@@ -54,9 +54,19 @@ function fixture(t: TestContext, seat: "lead" | "supervisor" | "peer") {
   return { start, finish, body, sent, archived, logs, setRefetch: (value: Refetch) => { refetch = value; } };
 }
 
+function validRoleHandoff(seat: "lead" | "supervisor" | "peer", title: string, detail: string): string {
+  if (seat === "peer") {
+    return `1. Remaining Requirements & Failing Checks\n${title}: ${detail}\n\n2. Dead Ends & Do-Not-Retry\nNone`;
+  }
+  if (seat === "supervisor") {
+    return `1. Owner Goals & Active Constraints\n${title}: ${detail}\n\n2. Open Questions & Pending Confirmations\nNone`;
+  }
+  return `1. Current Wave & In-Flight State\n${title}: ${detail}\n\n2. Open Questions & Owner Decisions\nNone`;
+}
+
 test("Supervisor completion with an undefined timeline refetches and delivers its handoff", { timeout: 15_000 }, async t => {
   const f = fixture(t, "supervisor");
-  f.setRefetch(async () => ({ entries: [{ item: { type: "assistant_message", text: "# Owner goals\nContinue the approved work." } }] }));
+  f.setRefetch(async () => ({ entries: [{ item: { type: "assistant_message", text: validRoleHandoff("supervisor", "Owner goals", "Continue the approved work.") } }] }));
   await f.start(); await f.finish();
   assert.match(f.body(), /Continue the approved work/);
   assert.ok(f.sent.some(s => s.id === "successor-1" && s.text.includes("Continue the approved work")), f.logs.join("\n"));
@@ -64,7 +74,7 @@ test("Supervisor completion with an undefined timeline refetches and delivers it
 
 for (const seat of ["lead", "peer"] as const) test(`${seat} completion with an undefined timeline preserves the refetched handoff`, { timeout: 15_000 }, async t => {
   const f = fixture(t, seat);
-  f.setRefetch(async () => ({ entries: [{ item: { type: "assistant_message", text: "# Verified progress\nResume this exact slice." } }] }));
+  f.setRefetch(async () => ({ entries: [{ item: { type: "assistant_message", text: validRoleHandoff(seat, "Verified progress", "Resume this exact slice.") } }] }));
   await f.start(); await f.finish();
   assert.match(f.body(), /Resume this exact slice/);
   assert.ok(f.sent.some(s => s.id === "successor-1" && s.text.includes("Resume this exact slice")), f.logs.join("\n"));
@@ -75,8 +85,8 @@ for (const seat of ["lead", "supervisor", "peer"] as const) test(`${seat} recove
   const f = fixture(t, seat), calls: unknown[] = [];
   f.setRefetch(async options => { calls.push(options); return { entries: [
     { turnId: "completed", item: { type: "user_message", text: "Extract handoff" } },
-    { turnId: "completed", item: { type: "assistant_message", text: "# Correct turn\nKeep the verified work." } },
-    { turnId: "later", item: { type: "assistant_message", text: "# Unrelated turn\nDo something else." } },
+    { turnId: "completed", item: { type: "assistant_message", text: validRoleHandoff(seat, "Correct turn", "Keep the verified work.") } },
+    { turnId: "later", item: { type: "assistant_message", text: validRoleHandoff(seat, "Unrelated turn", "Do something else.") } },
   ] }; });
   await f.start(); await f.finish({ turnId: "completed" });
   assert.match(f.body(), /Correct turn/); assert.doesNotMatch(f.body(), /Unrelated turn/);
@@ -103,7 +113,7 @@ for (const seat of ["lead", "supervisor", "peer"] as const) test(`${seat} builds
 for (const seat of ["lead", "supervisor", "peer"] as const) {
   test(`${seat} uses the legacy tail directly for a null turn identity`, { timeout: 15_000 }, async t => {
     const f = fixture(t, seat), calls: unknown[] = [];
-    f.setRefetch(async options => { calls.push(options); return { entries: [{ item: { type: "assistant_message", text: "# Legacy handoff\nContinue without turn identities." } }] }; });
+    f.setRefetch(async options => { calls.push(options); return { entries: [{ item: { type: "assistant_message", text: validRoleHandoff(seat, "Legacy handoff", "Continue without turn identities.") } }] }; });
     await f.start(); await f.finish({ turnId: null });
     assert.match(f.body(), /Legacy handoff/);
     assert.deepEqual(calls, [{ direction: "tail", limit: 20 }]);
@@ -118,8 +128,8 @@ for (const seat of ["lead", "supervisor", "peer"] as const) {
         return { entries: [{ ...(mode === "ignored" ? { turnId: "completed" } : {}), item: { type: "turn_completed" } }] };
       }
       return { entries: [
-        { ...(mode === "untagged" ? {} : { turnId: "completed" }), item: { type: "assistant_message", text: "# Recovered handoff\nKeep the approved plan." } },
-        ...(mode === "untagged" ? [] : [{ turnId: "later", item: { type: "assistant_message", text: "# Wrong handoff\nUnrelated work." } }]),
+        { ...(mode === "untagged" ? {} : { turnId: "completed" }), item: { type: "assistant_message", text: validRoleHandoff(seat, "Recovered handoff", "Keep the approved plan.") } },
+        ...(mode === "untagged" ? [] : [{ turnId: "later", item: { type: "assistant_message", text: validRoleHandoff(seat, "Wrong handoff", "Unrelated work.") } }]),
       ] };
     });
     await f.start(); await f.finish({ turnId: "completed" });
@@ -131,7 +141,7 @@ for (const seat of ["lead", "supervisor", "peer"] as const) {
     const f = fixture(t, seat);
     let reads = 0;
     f.setRefetch(async () => { reads++; return { entries: [] }; });
-    await f.start(); await f.finish({ timeline: [{ type: "assistant_message", text: "# Inline handoff\nRetain the legacy reply." }] });
+    await f.start(); await f.finish({ timeline: [{ type: "assistant_message", text: validRoleHandoff(seat, "Inline handoff", "Retain the legacy reply.") }] });
     assert.match(f.body(), /Inline handoff/); assert.equal(reads, 0);
   });
 

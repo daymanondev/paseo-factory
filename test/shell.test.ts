@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import contribute from "../plugin/index.server.ts";
 import { pluginDirFor, resolvePaseoHome, stateDirFor } from "../plugin/server/paths.ts";
-import { claimCliBinDir, ensureClaimCli, ensureGitShim, injectClaimCliPath } from "../plugin/server/shell.ts";
+import { claimCliBinDir, ensureClaimCli, ensureGitShim, ensureOwnerCli, injectClaimCliPath, ownerCliBinDir, ownerCliPath, runtimeBinDir } from "../plugin/server/shell.ts";
 import { Ledger } from "../plugin/server/core/ledger.ts";
 import { resolveProject } from "../plugin/server/core/project.ts";
 import { disposeDir, gitCommitAll, makeTempDir, repoRoot } from "./helpers.ts";
@@ -1195,4 +1195,34 @@ test("check-bundle stays green under the git hook environment (GIT_DIR/GIT_INDEX
     env: { ...process.env, GIT_DIR: gitdir, GIT_INDEX_FILE: join(gitdir, "index") },
   });
   assert.equal(run.status, 0, `check-bundle must pass with the hook env exported:\n${run.stdout}${run.stderr}`);
+});
+
+test("ensureOwnerCli materializes UUID-free <stateDir>/owner-bin/factory outside <stateDir>/bin/ and repairs permission drift", (t) => {
+  const dir = makeTempDir("owner-cli-shim-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const uuid = "11111111-2222-3333-4444-555555555555";
+  const pluginDir = join(dir, "plugins", "paseo-factory", uuid, "checkout", "plugin");
+  cpSync(join(repoRoot, "plugin", "bin"), join(pluginDir, "bin"), { recursive: true });
+  cpSync(join(repoRoot, "plugin", "shared"), join(pluginDir, "shared"), { recursive: true });
+
+  const shim = ensureOwnerCli(stateDir, pluginDir, "/Applications/Paseo.app/Contents/Frameworks/Paseo Helper.app/Contents/MacOS/Paseo Helper");
+  assert.equal(shim, ownerCliPath(stateDir));
+  assert.equal(ownerCliBinDir(stateDir), join(stateDir, "owner-bin"));
+  assert.equal(existsSync(join(claimCliBinDir(stateDir), "factory")), false, "factory must never live in Peer PATH <stateDir>/bin/");
+  assert.equal(existsSync(join(runtimeBinDir(stateDir), "factory.mjs")), true, "runtime-bin/factory.mjs is staged");
+  assert.ok((statSync(shim).mode & 0o111) !== 0, "owner-bin/factory is executable");
+
+  const body = readFileSync(shim, "utf8");
+  assert.ok(body.includes(join(runtimeBinDir(stateDir), "factory.mjs")), "shim targets staged runtime-bin/factory.mjs");
+  assert.ok(body.includes("ELECTRON_RUN_AS_NODE=1"), "shim sets ELECTRON_RUN_AS_NODE=1");
+  assert.ok(!body.includes(uuid), "shim is UUID-free");
+  assert.ok(!body.includes("--home"), "shim does not bake --home");
+  assert.ok(!body.includes("FACTORY_STATE_DIR="), "shim does not bake FACTORY_STATE_DIR=");
+  assert.ok(!body.includes("PASEO_HOME="), "shim does not bake PASEO_HOME=");
+
+  // Permission drift (0o644) is repaired even when file contents already match.
+  chmodSync(shim, 0o644);
+  ensureOwnerCli(stateDir, pluginDir, "/Applications/Paseo.app/Contents/Frameworks/Paseo Helper.app/Contents/MacOS/Paseo Helper");
+  assert.ok((statSync(shim).mode & 0o111) !== 0, "ensureOwnerCli restores 0o755 permissions");
 });

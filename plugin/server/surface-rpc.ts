@@ -6,7 +6,7 @@ import { readHandoffProgress, laneRef } from "./handoff-progress.ts";
 import type { GateQueueAheadEntryView, GateQueueEntryView, GateQueueView, LastReleaseView, OverviewLatestGate, OverviewProjectEntry, PanelGateQueueEntry, PanelView, ReleaseOriginView, ReleaseSettingsView, ScopedLaneRef, StoreReleaseRunnerStatus, StoreReleaseView, TaskView } from "../shared/view.ts";
 import type { HandoffProgress, HandoffAction, HandoffRequest, HandoffReply } from "../shared/handoff.ts";
 import { clearReleaseRequest, clearStoreReleaseRequest, readProjectSettings, readReleaseRequest, readReleaseSettings, readStoreReleaseRequest, readStoreReleaseSettings, setProjectReleaseSettings, setProjectSkillPacks, setProjectStoreReleaseSettings, resetProjectSkillPacks } from "./core/project-settings.ts";
-import { appendSetupAudit, clearSetupAudit, clearSetupProposal, formatSetupActionLabel, recoverInterruptedSetupProposal, writeSetupProposal } from "./core/factory-setup.ts";
+import { appendSetupAudit, classifySetupActionScope, clearSetupAudit, clearSetupProposal, formatSetupActionLabel, recoverInterruptedSetupProposal, writeSetupProposal } from "./core/factory-setup.ts";
 import type { SetupProposalRecord } from "./core/factory-setup.ts";
 import { SUPERVISOR_STORE_RELEASE_BOUNDARY } from "./core/roles-contract.ts";
 import { applySetupProposalSteps } from "./factory-setup-runner.ts";
@@ -5729,6 +5729,13 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
             if (!res.ok) throw new FactoryError(res.code, res.error);
             return `Helper MCP ${name} ${enabled ? "enabled" : "disabled"} (machine-wide)`;
           },
+          onStepDone: (checkpointSteps) => {
+            writeSetupProposal(deps.stateDir, target.project.slug, {
+              ...applyingRecord,
+              steps: checkpointSteps,
+              updatedAt: new Date().toISOString(),
+            });
+          },
         });
 
         if (!applied.ok) {
@@ -5751,10 +5758,15 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
             steps: applied.steps,
           });
           const failedStep = applied.steps[applied.failedIndex];
-          const stepLabel = failedStep ? formatSetupActionLabel(failedStep.action) : `step ${applied.failedIndex + 1}`;
+          const stepLabel = failedStep
+            ? `[${classifySetupActionScope(failedStep.action)}] ${formatSetupActionLabel(failedStep.action)}`
+            : `step ${applied.failedIndex + 1}`;
           const completedLines = applied.steps
             .filter((step) => step.status === "done")
-            .map((step) => `- [done] ${formatSetupActionLabel(step.action)}${step.summary ? `: ${step.summary}` : ""}`);
+            .map(
+              (step) =>
+                `- [done] [${classifySetupActionScope(step.action)}] ${formatSetupActionLabel(step.action)}${step.summary ? `: ${step.summary}` : ""}`,
+            );
           const failureNotice = [
             `[Setup Proposal failed] proposalId=${existing.id} failedAt="${stepLabel}" (${applied.code}): ${applied.error}`,
             ...(completedLines.length > 0 ? ["Completed before failure:", ...completedLines] : []),
@@ -5786,7 +5798,8 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           projectSlug: target.project.slug,
         });
         const stepLines = applied.steps.map(
-          (step) => `- ${formatSetupActionLabel(step.action)}: ${step.summary ?? "done"}`,
+          (step) =>
+            `- [${classifySetupActionScope(step.action)}] ${formatSetupActionLabel(step.action)}: ${step.summary ?? "done"}`,
         );
         const wakeupLines = [
           `[Setup Proposal approved & applied] proposalId=${existing.id}`,

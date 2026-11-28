@@ -180,8 +180,8 @@ try {
           reads.push(options);
           return { entries: [
             { turnId: "handoff-turn", item: { type: "user_message", text: "Extract handoff" } },
-            { turnId: "handoff-turn", item: { type: "assistant_message", text: "# Hook handoff\nCarry the correct turn forward." } },
-            { turnId: "later-turn", item: { type: "assistant_message", text: "# Wrong turn\nUnrelated work." } },
+            { turnId: "handoff-turn", item: { type: "assistant_message", text: "1. Current Wave & In-Flight State\nHook handoff: Carry the correct turn forward.\n\n2. Open Questions & Owner Decisions\nNone" } },
+            { turnId: "later-turn", item: { type: "assistant_message", text: "1. Current Wave & In-Flight State\nWrong turn: Unrelated work.\n\n2. Open Questions & Owner Decisions\nNone" } },
           ] };
         } },
       }),
@@ -192,7 +192,7 @@ try {
     const started = await handlers.get("factory.handoff.start")!({ projectRoot: workspace, seat: "lead" }, { paseo: daemon });
     assert.ok(started.ok, JSON.stringify(started));
     await turnEndedHook(legacyServer
-      ? { agent: { id: "hook-lead" }, outcome: { kind: "completed" }, timeline: [{ type: "assistant_message", text: "# Legacy hook handoff\nCarry the inline reply forward." }] }
+      ? { agent: { id: "hook-lead" }, outcome: { kind: "completed" }, timeline: [{ type: "assistant_message", text: "1. Current Wave & In-Flight State\nLegacy hook handoff: Carry the inline reply forward.\n\n2. Open Questions & Owner Decisions\nNone" }] }
       : { agent: { id: "hook-lead" }, outcome: { kind: "completed" }, turnId: "handoff-turn", get timeline(): never { throw new Error("modern hook read removed timeline"); } }, { paseo: daemon });
     const handoffPath = join(stateDir, "projects", project.slug, "lead-handoff.md");
     await until(() => existsSync(handoffPath) && sent.some(text => text.includes(legacyServer ? "Carry the inline reply" : "Carry the correct turn")));

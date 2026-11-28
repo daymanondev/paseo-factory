@@ -108,7 +108,16 @@ import type {
   SpoolSupervisorReportRequest,
 } from "./spool.ts";
 import type { SurfaceAgentSnapshot, SurfaceDaemonApi } from "./surface-rpc.ts";
-import { capHandoffText, normalizeHandoffPaths, parseHandoffFile, renderHandoffFile, validHandoffText } from "./handoff-text.ts";
+import {
+  capHandoffText,
+  EXTRACTION_LEAD_CLAUSES,
+  EXTRACTION_SHARED_CLAUSES,
+  normalizeHandoffPaths,
+  parseHandoffFile,
+  renderExtractionTaggingParagraph,
+  renderHandoffFile,
+  validHandoffText,
+} from "./handoff-text.ts";
 import type { HandoffFileMetadata } from "./handoff-text.ts";
 import { readHandoffProgress, writeHandoffProgress, laneRef, laneValue } from "./handoff-progress.ts";
 import { buildSubstituteHandover, extractCleanTimelineText, readNotebook, readHandoverGit, renderOpenTaskEvidence } from "./substitute-handover.ts";
@@ -676,7 +685,11 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
       const handoffPath = join(projectStateDir(deps.stateDir, slug), "lead-handoff.md");
       if (!existsSync(handoffPath)) return undefined;
       const parsed = parseHandoffFile(readFileSync(handoffPath, "utf8"));
-      return validHandoffText(parsed.body) || parsed.body === INTERRUPTED_HANDOFF_EXTRACTION_NOTE ? parsed : undefined;
+      return parsed.body.startsWith("# Plugin-built handover") ||
+        parsed.body === INTERRUPTED_HANDOFF_EXTRACTION_NOTE ||
+        validHandoffText(parsed.body, { role: "lead" })
+        ? parsed
+        : undefined;
     } catch {
       return undefined;
     }
@@ -1129,7 +1142,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
       const { slug } = ownedSupervisor;
       await projectLane(slug, async () => {
         try {
-          if (await supervisorHandoff.turnEnded(slug, input.agentId, lastAssistantText(input.timeline), input.outcome.kind, input.turnId ?? null)) return;
+          if (await supervisorHandoff.turnEnded(slug, input.agentId, lastAssistantText(input.timeline, "supervisor"), input.outcome.kind, input.turnId ?? null)) return;
           const path = mailboxPath(slug);
           const state = readLeadMailbox(path);
           let retryingFailedSupervisorBatch = false;
@@ -1309,7 +1322,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     const handoffRequestedAt = new Date().toISOString();
     // Persist the snapshot before the outgoing seat can overwrite its previous handoff.
     const prior = readDiskHandoffText(slug);
-    atomicJson(extractionPath(slug), { requestedAt: handoffRequestedAt, prior: validHandoffText(prior) ? prior : undefined, stale: false, sends: 1 });
+    atomicJson(extractionPath(slug), { requestedAt: handoffRequestedAt, prior: prior?.startsWith("# Plugin-built handover") || validHandoffText(prior, { role: "lead" }) ? prior : undefined, stale: false, sends: 1 });
     handingOverBySlug.add(slug);
     writeRotationState(slug, root, { rotationState: "handing_over", handoffRequestedAt });
     let lead: SurfaceAgentSnapshot | undefined;
@@ -1377,7 +1390,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     const snapshot = readExtraction(slug);
     let handoffText: string | null = null;
     if (input.outcome.kind === "completed" && input.fuseReason === undefined) {
-      handoffText = lastAssistantText(input.timeline);
+      handoffText = lastAssistantText(input.timeline, "lead");
       if (handoffText === null && input.agentId !== "") {
         try {
           const entries = await refetchTurnTimeline(resolveDaemon().agents.ref(input.agentId).timeline, input.turnId ?? null);
@@ -1385,12 +1398,12 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
             const item = entry.item ?? entry as { type?: string; text?: string };
             return typeof item.type === "string" ? [{ type: item.type, text: item.text }] : [];
           });
-          handoffText = lastAssistantText(timeline);
+          handoffText = lastAssistantText(timeline, "lead");
         } catch { /* Native timelines are best effort. */ }
         if (!stillCurrent(slug, "handoff completion")) return;
       }
     }
-    if (!validHandoffText(handoffText) && input.fuseReason !== "extraction-send-failed") {
+    if (!validHandoffText(handoffText, { role: "lead" }) && input.fuseReason !== "extraction-send-failed") {
       try {
         const stat = statSync(handoffPath);
         // v0.6.1: the disk fallback reads the BODY — the file's metadata
@@ -1400,16 +1413,16 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
             !(snapshot !== undefined && snapshot.requestedAt === requestedAt && disk === snapshot.prior)) handoffText = disk;
       } catch { /* A fresh file remains a secondary fallback. */ }
     }
-    let prior = snapshot !== undefined && snapshot.requestedAt === requestedAt && validHandoffText(snapshot.prior) ? snapshot.prior : undefined;
+    let prior = snapshot !== undefined && snapshot.requestedAt === requestedAt && validHandoffText(snapshot.prior, { role: "lead" }) ? snapshot.prior : undefined;
     if (prior === undefined) {
       try {
         if (Number.isFinite(requestedMs) && statSync(handoffPath).mtimeMs < requestedMs) {
           const disk = readDiskHandoffText(slug);
-          if (validHandoffText(disk)) prior = disk;
+          if (validHandoffText(disk, { role: "lead" })) prior = disk;
         }
       } catch { /* No earlier disk handoff. */ }
     }
-    const substitute = !validHandoffText(handoffText);
+    const substitute = !validHandoffText(handoffText, { role: "lead" });
     const stale = false;
     if (substitute) {
       updateProgress(slug, { state: "substitute", handover: "substitute" });
@@ -1421,7 +1434,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
       if (!stillCurrent(slug, "handoff completion")) return;
       const events = projectOwnAndTaskEventsOf(slug, root);
       const digestEvents = events.filter(evt => !(evt.event === "git_blocked" && (!("task" in evt) || typeof evt.task !== "string")));
-      handoffText = buildSubstituteHandover({ digest: renderLedgerDigest(digestEvents), notebook: readNotebook(projectNotebookPath(deps.stateDir, slug)), git: readHandoverGit(root), tasks: renderOpenTaskEvidence(foldTasks(events)), timeline, maxBytes: LEAD_HANDOFF_MAX_BYTES });
+      handoffText = buildSubstituteHandover({ digest: renderLedgerDigest(digestEvents), notebook: readNotebook(projectNotebookPath(deps.stateDir, slug)), git: readHandoverGit(root), tasks: renderOpenTaskEvidence(foldTasks(events)), timeline, maxBytes: LEAD_HANDOFF_MAX_BYTES, omitKickoffDuplicates: true });
     } else handoffText = capHandoffText(normalizeHandoffPaths(handoffText!, [root]), LEAD_HANDOFF_MAX_BYTES);
     updateProgress(slug, { handover: substitute ? "substitute" : "extracted" });
     atomicJson(extractionPath(slug), { requestedAt, prior, stale, ...(snapshot?.sends === undefined ? {} : { sends: snapshot.sends }) });
@@ -1897,6 +1910,17 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     const target = resolveTargetProject(request, "supervisor dispatch");
     if (!target.ok) return target;
     const { root, slug } = target;
+    if (readProjectRegistration(deps.stateDir, slug) === undefined && request.allowUnregistered !== true) {
+      return {
+        id: request.id,
+        ok: false,
+        code: "unregistered-project",
+        message:
+          `${root} (slug ${slug}) is not a registered Project — nothing was queued; a directive for it would sit in a mailbox no Supervisor reads. ` +
+          `Register it first (\`factory project register --workspace "${root}"\`) or pick a registered Project (\`factory project list\`). ` +
+          `Pass \`allowUnregistered: true\` (--allow-unregistered) only to hold a directive for a Supervisor seated later.`,
+      };
+    }
     await prepareOpenDesignDispatch({ state: deps.stateDir, slug, root, requestId: request.id, userHome: deps.home ? resolveVaultUserHome(deps.home) : undefined });
     const laneOutcome = await projectLane(slug, async (): Promise<{ ok: true; mailId: string } | { ok: false; code: string; error: string }> => {
       // v0.6.1 (ADR 0057 §5): resolve-only. An absent Supervisor holds the mail;
@@ -2222,7 +2246,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
             } catch { /* Lost-Lead recovery remains useful without optional evidence. */ }
             finally { clearTimeout(evidenceTimer); }
             if (!stillCurrent(registration.slug, "lost-Lead recovery")) return;
-            const body = buildSubstituteHandover({ digest: renderLedgerDigest(digestEvents), notebook: readNotebook(projectNotebookPath(deps.stateDir, registration.slug)), git: readHandoverGit(registration.root), tasks: renderOpenTaskEvidence(foldTasks(events)), timeline, maxBytes: LEAD_HANDOFF_MAX_BYTES });
+            const body = buildSubstituteHandover({ digest: renderLedgerDigest(digestEvents), notebook: readNotebook(projectNotebookPath(deps.stateDir, registration.slug)), git: readHandoverGit(registration.root), tasks: renderOpenTaskEvidence(foldTasks(events)), timeline, maxBytes: LEAD_HANDOFF_MAX_BYTES, omitKickoffDuplicates: true });
             mkdirSync(projectStateDir(deps.stateDir, registration.slug), { recursive: true });
             writeFileSync(join(projectStateDir(deps.stateDir, registration.slug), "lead-handoff.md"), renderHandoffFile(body, { leadId: agentId, writtenAt: new Date().toISOString() }));
           }
@@ -2452,9 +2476,11 @@ export function renderHandoffExtractionPrompt(slug: string, reason: HandoffProgr
   return [
     `# Lead handoff extraction — project ${slug}`,
     "",
-    reason === "context-mark" ? `Your context window has crossed the ${LEAD_ROTATE_TOKENS.toLocaleString("en-US")}-token rotation threshold, so this standing Lead seat is rotating: you are being retired, and a fresh successor Lead continues the project from your handoff.` : `This standing Lead seat is handing off (${reason}). A fresh successor Lead continues the project from your handoff.`,
+    reason === "context-mark"
+      ? `Your context window has crossed the ${LEAD_ROTATE_TOKENS.toLocaleString("en-US")}-token rotation threshold, so this standing Lead seat is rotating: you are being retired, and ${EXTRACTION_LEAD_CLAUSES.freshSuccessorContinues}`
+      : `This standing Lead seat is handing off (${reason}). A fresh successor Lead continues the project from your handoff.`,
     "",
-    "Put the entire Markdown handoff directly in your final assistant message, in one piece, without running shell commands or writing files to disk. The plugin server reads your reply and persists it automatically, capping it at 8 KB. Keep it a lean tactical baton, not an archive: never copy-paste active Contract.description blocks verbatim (they are already recorded in ledger.jsonl), and never write detailed post-mortems or test inventories of already-accepted waves. Record strictly project facts, architectural decisions, open questions, failed approaches, and repo-relative file pointers — never cite Factory MCP tool names, CLI commands/flags, SLP workflow laws, or plugin wiring quirks, and never include file:// URLs (the harness injects fresh role rules and machine-verified state automatically). Use exactly these five sections in order:",
+    `${EXTRACTION_SHARED_CLAUSES.deliverInFinalMessage} ${EXTRACTION_SHARED_CLAUSES.deliverInOnePiece} The plugin server reads your reply and persists it automatically, capping it at 8 KB. ${EXTRACTION_LEAD_CLAUSES.keepLeanBaton} ${EXTRACTION_LEAD_CLAUSES.neverCopyContractDesc} ${EXTRACTION_LEAD_CLAUSES.recordedInLedger} ${EXTRACTION_LEAD_CLAUSES.neverWritePostMortems} ${EXTRACTION_LEAD_CLAUSES.recordProjectFacts} — ${EXTRACTION_LEAD_CLAUSES.neverCiteMcpTools} ${EXTRACTION_LEAD_CLAUSES.harnessInjectsState} ${EXTRACTION_SHARED_CLAUSES.fiveSectionsIntro}`,
     "",
     "1. Current Wave & In-Flight State",
     "2. Open Questions & Owner Decisions",
@@ -2462,7 +2488,9 @@ export function renderHandoffExtractionPrompt(slug: string, reason: HandoffProgr
     "4. Read-First Files — repo-relative path:line only (never file:// URLs)",
     "5. Key Technical Findings & Next Wave Plan",
     "",
-    "Start no new tasks, spawn no agents, set no contracts, and accept nothing — the handoff reply is this turn's only deliverable. End your turn after the complete Markdown document.",
+    renderExtractionTaggingParagraph(EXTRACTION_LEAD_CLAUSES.taggingSource, EXTRACTION_LEAD_CLAUSES.taggingUnverified),
+    "",
+    `${EXTRACTION_LEAD_CLAUSES.startNoNewLeadTasks} — ${EXTRACTION_LEAD_CLAUSES.replyOnlyDeliverable} ${EXTRACTION_SHARED_CLAUSES.endTurnDocument}`,
   ].join("\n");
 }
 
@@ -2676,10 +2704,10 @@ export function agentOfTask(
 }
 
 /** The timeline's last assistant text — the handoff-file fallback's source. */
-function lastAssistantText(timeline: readonly { type: string; text?: string }[] = []): string | null {
+function lastAssistantText(timeline: readonly { type: string; text?: string }[] = [], role: "lead" | "supervisor" = "lead"): string | null {
   for (let i = timeline.length - 1; i >= 0; i -= 1) {
     const item = timeline[i]!;
-    if (item.type === "assistant_message") return validHandoffText(item.text) ? item.text : null;
+    if (item.type === "assistant_message") return validHandoffText(item.text, { role }) ? item.text : null;
   }
   return null;
 }

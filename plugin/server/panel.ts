@@ -14,7 +14,7 @@ import { existsSync } from "node:fs";
 import type { AgentView, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelUsageWindow, PanelView, PanelProfile, ScopedLaneRef, SeatAllowedAction, ProjectView, TaskView } from "../shared/view.ts";
 import { foldProjectUsageSummary, type ModelUsageRow, type ProjectUsageFile, type UsageBuckets } from "./core/usage-status.ts";
 import { MAX_ATTEMPTS } from "./core/events.ts";
-import { formatSetupActionLabel, type SetupProposalRecord } from "./core/factory-setup.ts";
+import { classifySetupActionScope, formatSetupActionLabel, isSetupActionMachineWide, type SetupProposalRecord } from "./core/factory-setup.ts";
 import { openDesignBundleReady, readOpenDesignLink } from "./core/open-design/open-design-link-state.ts";
 import { readProjectSettings } from "./core/project-settings.ts";
 import { HANDOFF_EXTRACTION_MAX_SENDS, HANDOFF_EXTRACTION_TIMEOUT_MS, handoffMarkTokens } from "./handoff-limits.ts";
@@ -327,8 +327,10 @@ function needsYou(input: PanelInput): PanelNeedsYouItem[] {
         reason: proposal.reason,
         actions: proposal.steps.map((step) => ({
           label: formatSetupActionLabel(step.action),
-          ...(step.action.kind === "set_helper_mcp" ? { machineWide: true } : {}),
+          machineWide: isSetupActionMachineWide(step.action),
+          scope: classifySetupActionScope(step.action),
           status: step.status,
+          ...(step.summary !== undefined && step.summary !== "" ? { summary: step.summary } : {}),
           ...(step.error !== undefined ? { error: step.error } : {}),
         })),
         warnings: proposal.warnings ? [...proposal.warnings] : [],

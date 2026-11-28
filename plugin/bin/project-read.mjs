@@ -9,9 +9,35 @@
  * `root` — and `factory.mjs` (status, cost, dispatch guard) reads Projects
  * through it too.
  */
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { projectStateDir, resolveProject } from "./project.mjs";
+import { resolveRealGitBinary } from "./worktree-policy.mjs";
+
+/**
+ * Reads up to `limit` recent commits (`git log --oneline -n <limit>`) from
+ * `workspaceRoot`. Returns `[]` safely for non-git dirs, unborn repos, or any
+ * git error. Read-only context for Mode A preflight.
+ */
+export function readRecentCommits(workspaceRoot, limit = 5) {
+  if (typeof workspaceRoot !== "string" || workspaceRoot.trim() === "") return [];
+  const n = Number.isInteger(limit) && limit > 0 ? limit : 5;
+  try {
+    const stdout = execFileSync(resolveRealGitBinary(), ["log", "--oneline", "-n", String(n)], {
+      cwd: workspaceRoot,
+      encoding: "utf8",
+      timeout: 5000,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+  } catch {
+    return [];
+  }
+}
 
 /** Parses one project.json; undefined unless it is a well-formed registration. */
 export function readProjectRegistration(stateDir, slug) {

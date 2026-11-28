@@ -1,7 +1,7 @@
 /** Pure interpretation of a Task's current Contract epoch and its Attempts.
  * Numeric Attempt identities are local to this epoch, never the whole Task.
  */
-import type { AttemptAccepted, ContractSet, FreshEyesWritten, GateFinished, LedgerEvent, NeedsHuman, TaskClosed } from "./events.ts";
+import type { AttemptAccepted, ContractSet, FreshEyesWritten, GateFinished, LedgerEvent, NeedsHuman, PermitDenied, TaskClosed } from "./events.ts";
 
 export type AcceptanceRole = "owner" | "supervisor" | "lead" | "agent";
 export type TaskStateStatus = "accepted" | "closed" | "needs-human" | "running" | "waiting" | "ready-to-accept" | "red";
@@ -81,4 +81,41 @@ export function hasUnansweredPeerAsk(events: readonly LedgerEvent[], task: strin
   if (latestAsk === undefined || latestAsk.seq <= state.contract.seq) return false;
   const latestRepoke = last(state.epoch, "repoke_dispatched");
   return latestRepoke === undefined || latestAsk.seq > latestRepoke.seq;
+}
+
+export interface RepokeLedgerContext {
+  contract: ContractSet | undefined;
+  contractUnchanged: boolean;
+  latestDenial: PermitDenied | undefined;
+}
+
+/**
+ * Pure Ledger derivation for R5.2 delta `repoke` and `denial-stall` citation:
+ * filters out events at or after `beforeSeq` (preventing a just-appended
+ * `repoke_dispatched` from self-shadowing), determines whether `contract.seq`
+ * was already delivered via an earlier `spawn_dispatched` or `repoke_dispatched`
+ * in the current epoch, and resolves the latest epoch `permit_denied`.
+ */
+export function repokeContextFromLedger(
+  events: readonly LedgerEvent[],
+  task: string,
+  options: { agent?: string; beforeSeq?: number } = {},
+): RepokeLedgerContext {
+  const filtered =
+    options.beforeSeq === undefined ? events : events.filter((event) => event.seq < options.beforeSeq!);
+  const state = projectTask(filtered, task);
+  const contract = state.contract;
+  if (contract === undefined) {
+    return { contract: undefined, contractUnchanged: false, latestDenial: undefined };
+  }
+  const contractUnchanged = state.epoch.some(
+    (event) =>
+      (event.event === "spawn_dispatched" || event.event === "repoke_dispatched") &&
+      event.seq > contract.seq,
+  );
+  const denials = state.epoch.filter((event): event is PermitDenied => event.event === "permit_denied");
+  const latestDenial =
+    (options.agent !== undefined ? denials.findLast((event) => event.agent === options.agent) : undefined) ??
+    denials.at(-1);
+  return { contract, contractUnchanged, latestDenial };
 }

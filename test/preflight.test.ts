@@ -114,11 +114,17 @@ function slimPacketFixture(t: TestContext): string {
   return root;
 }
 
-test('the Lead kickoff packet is byte-identical to the pre-0.12.4 render (Supervisor slimming never touches it)', t => {
+test('the Lead kickoff packet uses the 5-section front-loaded order and preserves repository/lane/task state (ADR 0075)', t => {
   const root = slimPacketFixture(t);
   const lean = buildSeatKickoffPacket({ role: 'lead', projectSlug: 'repo', projectRoot: root, ledgerEvents: [], lanes: { agent: 'claude' }, omitSystemPromptDuplicates: true });
   const expected = [
     '--- [paseo-factory seat kickoff packet · role=lead · project=repo] ---',
+    '## 1. Role & Core Goal',
+    '- Seat: lead (project repo)',
+    '- Role MCP tools (paseo_factory): `lead_set_contract`, `lead_dispatch_agent`, `lead_read_ledger`, `lead_verify`, `lead_merge`, `lead_release`, `lead_report_to_supervisor`',
+    '## 2. Front-Loaded Rules & Negative Constraints',
+    '- Law: Fire-and-End-Turn: orient within <= 3 small boundary reads (dispatch a read-only `scout` or `architect` Peer first whenever deeper repo/design discovery is needed), outline the serial-wave roadmap, call `lead_set_contract` then `lead_dispatch_agent` (or `factory contract` + `factory run`) for the current wave only, and IMMEDIATELY end your turn — never poll, never sleep, never grep raw `ledger.jsonl` or `~/.paseo/plugins/**`, and never edit product source code on `<project-root>`.',
+    '## 3. Repository & Task State',
     `- Workspace: ${root}`,
     '- Git: branch=`(detached/unborn)`, head=`(no commits)`, status=clean',
     '- Top-level files: AGENTS.md, package.json, src',
@@ -127,37 +133,44 @@ test('the Lead kickoff packet is byte-identical to the pre-0.12.4 render (Superv
     '- Build/Test commands: package.json scripts (test: `node --test`, typecheck: `tsc --noEmit`)',
     '- Active lanes: agent=claude',
     '- Ledger tasks: none (clean slate)',
-    '- Role MCP tools (paseo_factory): `lead_set_contract`, `lead_dispatch_agent`, `lead_read_ledger`, `lead_verify`, `lead_merge`, `lead_release`, `lead_report_to_supervisor`',
-    '- Law: Fire-and-End-Turn: orient within <= 3 small boundary reads (dispatch a read-only `scout` or `architect` Peer first whenever deeper repo/design discovery is needed), outline the serial-wave roadmap, call `lead_set_contract` then `lead_dispatch_agent` (or `factory contract` + `factory run`) for the current wave only, and IMMEDIATELY end your turn — never poll, never sleep, never grep raw `ledger.jsonl` or `~/.paseo/plugins/**`, and never edit product source code on `<project-root>`.',
+    '## 4. Verification, Notebook & Helper Context',
+    '- Verification gate: run Contract `gate` via `lead_verify` / `agent_claim`.',
+    '## 5. Output & Turn Protocol',
+    '- Turn protocol: contract and dispatch one bounded wave via `lead_set_contract` + `lead_dispatch_agent` (or report completion via `lead_report_to_supervisor`), then end turn.',
     '--- [end seat kickoff packet] ---',
     '',
   ].join('\n');
   assert.equal(lean, expected);
 
-  // The complete packet keeps the same line order, with the wave laws trailing.
+  // The complete packet keeps the 5-section order with wave laws in Section 2.
   const full = buildSeatKickoffPacket({ role: 'lead', projectSlug: 'repo', projectRoot: root, ledgerEvents: [], lanes: { agent: 'claude' } }).split('\n');
-  const order = ['- Workspace: ', '- Git: ', '- Top-level files: ', '- Memory/docs present: ', '- Project memory: ', '- Build/Test commands: ', '- Active lanes: ', '- Ledger tasks: ', '- Role MCP tools (paseo_factory): ', '- Law: Fire-and-End-Turn: '];
+  const order = ['## 1. ', '- Role MCP tools (paseo_factory): ', '## 2. ', '- Law: Fire-and-End-Turn: ', '## 3. ', '- Workspace: ', '- Git: ', '- Top-level files: ', '- Memory/docs present: ', '- Project memory: ', '- Build/Test commands: ', '- Active lanes: ', '- Ledger tasks: ', '## 4. ', '## 5. '];
   const at = order.map(prefix => full.findIndex(line => line.startsWith(prefix)));
-  assert.ok(at.every(i => i > 0), 'every lead line is present');
-  assert.deepEqual([...at].sort((a, b) => a - b), at, 'lead lines keep their original order');
+  assert.ok(at.every(i => i > 0), 'every lead section and line is present');
+  assert.deepEqual([...at].sort((a, b) => a - b), at, 'lead sections and lines keep front-loaded order');
 });
 
-test('the Supervisor kickoff packet leads with the tool table and the one behavioural law, and drops the Lead-only repository inventory', t => {
+test('the Supervisor kickoff packet leads with the 5-section front-loaded tool table and law, and drops the Lead-only repository inventory', t => {
   const root = slimPacketFixture(t);
   for (const omit of [false, true]) {
     const packet = buildSeatKickoffPacket({ role: 'supervisor', projectSlug: 'repo', projectRoot: root, ledgerEvents: [], lanes: { agent: 'claude' }, omitSystemPromptDuplicates: omit });
     const lines = packet.split('\n');
     assert.match(lines[0]!, /^--- \[paseo-factory seat kickoff packet · role=supervisor · project=repo\] ---$/);
-    assert.match(lines[1]!, /^- Role MCP tools \(paseo_factory\): `supervisor_dispatch_lead`/, 'the tool table sits directly after the header');
-    assert.match(lines[2]!, /^- Law: Fire-and-End-Turn: call `supervisor_dispatch_lead`/, 'the Fire-and-End-Turn law follows it');
-    assert.equal(lines[3], `- Workspace: ${root}`);
+    assert.equal(lines[1], '## 1. Role & Core Goal');
+    assert.equal(lines[2], '- Seat: supervisor (project repo)');
+    assert.match(lines[3]!, /^- Role MCP tools \(paseo_factory\): `supervisor_dispatch_lead`/, 'the tool table sits in Section 1');
+    assert.equal(lines[4], '## 2. Front-Loaded Rules & Negative Constraints');
+    assert.match(lines[5]!, /^- Law: Fire-and-End-Turn: call `supervisor_dispatch_lead`/, 'the Fire-and-End-Turn law opens Section 2');
+    const sec3Idx = lines.indexOf('## 3. Repository & Task State');
+    assert.ok(sec3Idx > 5);
+    assert.equal(lines[sec3Idx + 1], `- Workspace: ${root}`);
     for (const dropped of ['- Top-level files: ', '- Memory/docs present: ', '- Build/Test commands: ']) {
       assert.ok(!lines.some(line => line.startsWith(dropped)), `the Supervisor packet drops ${dropped}`);
     }
     assert.equal(lines.filter(line => line.startsWith('- Role MCP tools')).length, 1, 'the tool table is not repeated at the tail');
     assert.equal(lines.filter(line => line.startsWith('- Law: Fire-and-End-Turn')).length, 1, 'the law is not repeated at the tail');
     // Everything else stays.
-    for (const kept of ['- Git: ', '- Project memory: read before acting: AGENTS.md', '- Active lanes: agent=claude', '- Ledger tasks: none (clean slate)']) {
+    for (const kept of ['- Git: ', '- Project memory: read before acting: AGENTS.md', '- Active lanes: agent=claude', '- Ledger tasks: none (clean slate)', '## 4. ', '## 5. ']) {
       assert.ok(lines.some(line => line.startsWith(kept)), `the Supervisor packet keeps ${kept}`);
     }
     assert.equal(lines.includes(`- Law: ${SUPERVISOR_OUTCOME_BOUNDARY}`), !omit, 'the outcome boundary rides only the self-contained packet');

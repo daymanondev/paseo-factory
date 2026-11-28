@@ -35,6 +35,13 @@ export type SeatName = keyof typeof SEAT_TITLES;
 /** The working-agent role — task-bound, worktree-rooted, never a seat. */
 export type RoleName = SeatName | "agent";
 
+/** ADR 0074 role contract byte budgets enforced by `test/role-budgets-and-disposition.test.ts`. */
+export const ROLE_PROMPT_BYTE_BUDGETS: Readonly<Record<RoleName, number>> = {
+  supervisor: 6144,
+  lead: 12288,
+  agent: 4608,
+} as const;
+
 /** The 1-line role skill trigger index footers (ADR 0010 §6). */
 export const ROLE_SKILL_INDEX: Record<RoleName, string> = {
   supervisor: "grilling, domain-modeling",

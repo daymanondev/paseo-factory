@@ -1,0 +1,353 @@
+/**
+ * Unified Peer prompt assembly (ADR 0075 Q6/Q11): single pure-Node source of
+ * truth shared across the plugin server (`spool.ts`, `peer-handoff.ts`) via
+ * `plugin/server/core/peer-prompt.ts` and the plain-JS CLIs (`driver.mjs`,
+ * `bridge.mjs`) via `scripts/generate-policies.mjs` inline CJS closures.
+ *
+ * Strictly topology-blind (ADR 0069): never mentions Owner, Supervisor, Driver,
+ * Factory CLI, GateQueue, or retired `agent_escalate_blocker`.
+ */
+import { isReadOnlyPeerDisposition, type PeerDisposition } from "./events.ts";
+import {
+  activeContractSnapshot,
+  formatActiveContractDelta,
+  formatDenialStallCitation,
+  formatReopenIfBlock,
+  PEER_PREMISE_CHECK_REMINDER,
+  peerHandoffContinuationFooter,
+  READ_ONLY_DISPOSITION_EVIDENCE,
+  READ_ONLY_DISPOSITION_FENCE,
+  readOnlyDispositionEvidence,
+  renderPeerDispositionGuidance,
+  type ContractSnapshotInput,
+} from "./disposition-prompt.ts";
+
+export {
+  activeContractSnapshot,
+  formatActiveContractDelta,
+  formatDenialStallCitation,
+  formatReopenIfBlock,
+  PEER_PREMISE_CHECK_REMINDER,
+  peerHandoffContinuationFooter,
+  READ_ONLY_DISPOSITION_EVIDENCE,
+  READ_ONLY_DISPOSITION_FENCE,
+  readOnlyDispositionEvidence,
+  renderPeerDispositionGuidance,
+};
+export type { ContractSnapshotInput };
+
+const DRIVER_BRIEF_TEMPLATE = `Do the assigned work on branch \`<branch>\`. Use fast slice checks during TDD (never pre-run the full cumulative Gate); when done: commit, run
+\`git rev-parse HEAD\`, then \`factory-claim --task <task-id> --sha <sha>\`, and end your turn immediately once \`queued\` (automated verification runs asynchronously).
+If the result is RED: read the note line, fix, make a NEW commit, claim
+again with the new sha. Never edit tests just to make them green.
+
+Your shells under the daemon start without git/node/npm on PATH — export
+PATH="<path>" first.`;
+
+function driverReadOnlyBriefBody(task: string, pathValue: string, disposition: "architect" | "reviewer" | "scout"): string {
+  return `This session is Read-Only (disposition ${disposition}): the
+${READ_ONLY_DISPOSITION_FENCE} — edit no
+files and make no commits. When done, call
+\`factory-claim --task ${task} --outcome <complete|partial|blocked|reopen> --scope <text> --verification <text> --unknowns <text>\`
+— no commit, no sha — putting the evidence your disposition owes into
+\`verification\` and \`unknowns\`: ${READ_ONLY_DISPOSITION_EVIDENCE[disposition]}.
+
+Your shells under the daemon start without git/node/npm on PATH — export
+PATH="${pathValue}" first.`;
+}
+
+/** Canonical `Required skills to open first` line when Contract specifies explicit skills. */
+export function formatRequiredSkillsLine(skills: readonly string[]): string {
+  return `Required skills to open first: ${skills.join(", ")} (read ~/.agents/skills/<skill>/SKILL.md or .agents/skills/<skill>/SKILL.md before starting)`;
+}
+
+/** Lightweight skill-pack discipline line when Contract omits explicit skills. */
+export function formatSkillDisciplineLine(packs?: readonly string[]): string {
+  return packs !== undefined && packs.length > 0
+    ? `Skill discipline (${packs.join(", ")} pack active): apply tdd and open only the specific skill(s) in <available_skills> relevant to this task's slice — never bulk-read unrelated SKILL.md files.`
+    : "Skill discipline: apply tdd and open only the specific skill(s) in <available_skills> relevant to this task's slice — never bulk-read unrelated SKILL.md files.";
+}
+
+/**
+ * Topology-blind denial-stall re-poke message for `plugin/bin/driver.mjs`,
+ * directing the blocked Peer to `agent_ask` instead of leaking `Owner`.
+ */
+export function buildDriverRepokeText(task: string, rule: string): string {
+  return `Your permit ask for task ${task} was denied (rule ${rule}). The turn ended without a Claim. Continue by a route that needs no denied permission and make your Claim — or call \`agent_ask\` with the blocking constraint instead of guessing.`;
+}
+
+export interface DriverPeerPromptInput {
+  task: string;
+  pathValue: string;
+  description?: string | null;
+  skills?: readonly string[];
+  branch?: string;
+  disposition?: PeerDisposition | string;
+  reopenConditions?: readonly string[];
+}
+
+function asReadOnlyDisposition(value: string | undefined): "architect" | "reviewer" | "scout" | undefined {
+  if (value === "architect" || value === "reviewer" || value === "scout") {
+    return value;
+  }
+  return undefined;
+}
+
+/** Canonical driver brief builder (`plugin/bin/driver.mjs` `renderBrief`). */
+export function buildDriverPeerPrompt(input: DriverPeerPromptInput): string {
+  const branch = input.branch ?? input.task;
+  const effectiveDisposition =
+    typeof input.disposition === "string" && input.disposition !== "" ? input.disposition : "engineer";
+  const readOnlyDisposition = asReadOnlyDisposition(effectiveDisposition);
+  const body =
+    readOnlyDisposition !== undefined
+      ? driverReadOnlyBriefBody(input.task, input.pathValue, readOnlyDisposition)
+      : DRIVER_BRIEF_TEMPLATE.replaceAll("<branch>", branch)
+          .replaceAll("<task-id>", input.task)
+          .replace('PATH="<path>" first.', `PATH="${input.pathValue}" first.`);
+  const guidance = renderPeerDispositionGuidance(readOnlyDisposition ?? "engineer");
+  let brief = `${body}\n\n${guidance}`;
+  if (input.description !== undefined && input.description !== null) {
+    brief = `Task: ${input.description}\n\n${brief}`;
+  }
+  if (effectiveDisposition !== "engineer") {
+    brief = `Disposition: ${effectiveDisposition}\n\n${brief}`;
+  }
+  if (Array.isArray(input.skills) && input.skills.length > 0) {
+    brief = `${formatRequiredSkillsLine(input.skills)}\n\n${brief}`;
+  }
+  const reopenIf = formatReopenIfBlock(input.reopenConditions);
+  if (reopenIf !== "") {
+    brief = `${brief}\n\n${reopenIf}`;
+  }
+  return `${brief}\n\n${PEER_PREMISE_CHECK_REMINDER}`;
+}
+
+export interface BridgePeerPromptInput {
+  task: string;
+  description?: string;
+  skills?: readonly string[];
+  disposition?: PeerDisposition | string;
+  scope?: readonly string[];
+  artifact?: string;
+  reopenConditions?: readonly string[];
+}
+
+/** Canonical MCP bridge fallback Peer prompt builder (`plugin/bin/bridge.mjs`). */
+export function buildBridgePeerPrompt(input: BridgePeerPromptInput): string {
+  const promptParts: string[] = [];
+  if (Array.isArray(input.skills) && input.skills.length > 0) {
+    promptParts.push(formatRequiredSkillsLine(input.skills));
+  }
+  if (typeof input.description === "string" && input.description.trim() !== "") {
+    promptParts.push(`Task (${input.task}): ${input.description.trim()}`);
+  }
+  if (typeof input.disposition === "string" && input.disposition !== "" && input.disposition !== "engineer") {
+    promptParts.push(`Disposition: ${input.disposition}`);
+  }
+  if (Array.isArray(input.scope) && input.scope.length > 0) {
+    promptParts.push(`Allowed scope: ${input.scope.join(", ")}`);
+  }
+  const artifactClause =
+    typeof input.artifact === "string" && input.artifact.trim() !== ""
+      ? `produce artifact ${input.artifact} and `
+      : "";
+  const readOnlyDisposition = asReadOnlyDisposition(input.disposition);
+  const readOnlyEvidence =
+    readOnlyDisposition !== undefined ? READ_ONLY_DISPOSITION_EVIDENCE[readOnlyDisposition] : undefined;
+  promptParts.push(
+    readOnlyEvidence === undefined
+      ? `Execute task ${input.task}: ${artifactClause}run fast slice checks during TDD (never pre-run the full cumulative Gate), commit on branch factory/${input.task}, call agent_claim (automated verification runs asynchronously), and end your turn immediately once \`queued\`.`
+      : `Execute task ${input.task}: this session is Read-Only (disposition ${readOnlyDisposition}) — ${READ_ONLY_DISPOSITION_FENCE}; never commit, never edit files. Call agent_claim with no commit and no sha, supplying \`outcome\`, \`scope\`, \`verification\`, and \`unknowns\` carrying your ${readOnlyDisposition} evidence: ${readOnlyEvidence}.`,
+  );
+  promptParts.push(renderPeerDispositionGuidance(readOnlyDisposition ?? "engineer"));
+  const reopenIfBlock = formatReopenIfBlock(input.reopenConditions);
+  if (reopenIfBlock !== "") {
+    promptParts.push(reopenIfBlock);
+  }
+  promptParts.push(PEER_PREMISE_CHECK_REMINDER);
+  return promptParts.join("\n\n");
+}
+
+/**
+ * Strips the Contract's `description` payload when checking whether a Peer
+ * prompt already contains structural headers or footers, so adversarial text
+ * inside `Contract.description` cannot spoof and suppress real guidance or
+ * `Skill discipline` injection.
+ */
+export function stripPeerDescriptionForCheck(prompt: string, task: string, description?: string): string {
+  if (typeof description !== "string") return prompt;
+  const trimmed = description.trim();
+  if (trimmed === "") return prompt;
+
+  let stripped = prompt;
+  let matchedTaskHeader = false;
+  const headerPrefixes = [`Task (${task}): `, "Task: "];
+  const variants = description === trimmed ? [description] : [description, trimmed];
+
+  for (const prefix of headerPrefixes) {
+    for (const variant of variants) {
+      const target = `${prefix}${variant}`;
+      const atStart = stripped.startsWith(target);
+      const sepTarget = `\n\n${target}`;
+      const hasMid = stripped.includes(sepTarget);
+      if (atStart || hasMid) {
+        matchedTaskHeader = true;
+        if (atStart) {
+          stripped = `${prefix}${stripped.slice(target.length)}`;
+        }
+        if (hasMid) {
+          stripped = stripped.replaceAll(sepTarget, `\n\n${prefix}`);
+        }
+      }
+    }
+  }
+
+  if (!matchedTaskHeader && (trimmed.length >= 12 || trimmed.includes("\n"))) {
+    stripped = stripped.replaceAll(description, "");
+    if (trimmed !== description) {
+      stripped = stripped.replaceAll(trimmed, "");
+    }
+  }
+  return stripped;
+}
+
+export interface EnrichSpoolPeerPromptInput {
+  task: string;
+  prompt: string;
+  contract?: Pick<ContractSnapshotInput, "description" | "skills" | "disposition" | "scope" | "reopenConditions">;
+  skillPacks?: readonly string[];
+}
+
+/**
+ * Enriches an incoming Spool `spawn` Peer prompt against `contract` without
+ * relying on `startsWith("Execute task ...")` and without letting
+ * `Contract.description` spoof structural sections.
+ */
+export function enrichSpoolPeerPrompt(input: EnrichSpoolPeerPromptInput): string {
+  const { task, prompt, contract, skillPacks } = input;
+  if (contract === undefined) return prompt;
+
+  const outsideDesc = stripPeerDescriptionForCheck(prompt, task, contract.description);
+  const prefix: string[] = [];
+
+  const hasRequiredSkills = /(?:^|\n\n)Required skills to open first:/.test(outsideDesc);
+  const hasSkillDiscipline = /(?:^|\n\n)Skill discipline(?:\s*\([^)]+\))?:/.test(outsideDesc);
+  if (contract.skills !== undefined && contract.skills.length > 0) {
+    if (!hasRequiredSkills) {
+      prefix.push(formatRequiredSkillsLine(contract.skills));
+    }
+  } else if (!hasRequiredSkills && !hasSkillDiscipline) {
+    prefix.push(formatSkillDisciplineLine(skillPacks));
+  }
+
+  if (
+    contract.description !== undefined &&
+    contract.description.trim() !== "" &&
+    !/(?:^|\n\n)Task(?:\s*\([^)]+\))?:/.test(outsideDesc)
+  ) {
+    prefix.push(`Task (${task}): ${contract.description.trim()}`);
+  }
+
+  if (isReadOnlyPeerDisposition(contract.disposition) && !/(?:^|\n\n)Disposition:\s*/.test(outsideDesc)) {
+    prefix.push(`Disposition: ${contract.disposition}`);
+  }
+
+  if (contract.scope !== undefined && contract.scope.length > 0 && !/(?:^|\n\n)Allowed scope:\s*/.test(outsideDesc)) {
+    prefix.push(`Allowed scope: ${contract.scope.join(", ")}`);
+  }
+
+  const missingMiddle: string[] = [];
+  if (!/(?:^|\n\n)Disposition guidance \(/.test(outsideDesc)) {
+    missingMiddle.push(renderPeerDispositionGuidance(contract.disposition));
+  }
+  const reopenBlock = formatReopenIfBlock(contract.reopenConditions);
+  if (reopenBlock !== "" && !outsideDesc.includes(reopenBlock) && !/(?:^|\n\n)Reopen if:/.test(outsideDesc)) {
+    missingMiddle.push(reopenBlock);
+  }
+
+  const needsReminder = !outsideDesc.includes(PEER_PREMISE_CHECK_REMINDER) && !/\bagent_ask\b/.test(outsideDesc);
+
+  let bodyWithSuffix = prompt;
+  if (
+    missingMiddle.length > 0 &&
+    !needsReminder &&
+    outsideDesc.trimEnd().endsWith(PEER_PREMISE_CHECK_REMINDER)
+  ) {
+    const reminderIndex = bodyWithSuffix.lastIndexOf(PEER_PREMISE_CHECK_REMINDER);
+    if (reminderIndex !== -1) {
+      const before = bodyWithSuffix.slice(0, reminderIndex).trimEnd();
+      const after = bodyWithSuffix.slice(reminderIndex);
+      bodyWithSuffix = [before, ...missingMiddle, after].filter((part) => part !== "").join("\n\n");
+    } else {
+      bodyWithSuffix = [bodyWithSuffix.trimEnd(), ...missingMiddle].filter((part) => part !== "").join("\n\n");
+    }
+  } else {
+    const trailing = [...missingMiddle, ...(needsReminder ? [PEER_PREMISE_CHECK_REMINDER] : [])];
+    if (trailing.length > 0) {
+      bodyWithSuffix = [bodyWithSuffix.trimEnd(), ...trailing].filter((part) => part !== "").join("\n\n");
+    }
+  }
+
+  return [...prefix, bodyWithSuffix].filter((part) => part !== "").join("\n\n");
+}
+
+/**
+ * Ensures `Disposition guidance (...)` is present outside `contract.description`
+ * in `createTaskPeer`, inserting it before trailing `PEER_PREMISE_CHECK_REMINDER`
+ * when present. Never appends `renderPeerSkillScope` (owned solely by `roles.ts`).
+ */
+export function ensurePeerDispositionGuidance(
+  prompt: string,
+  task: string,
+  contract?: Pick<ContractSnapshotInput, "description" | "disposition">,
+): string {
+  if (contract === undefined) return prompt;
+  const outsideDesc = stripPeerDescriptionForCheck(prompt, task, contract.description);
+  if (/(?:^|\n\n)Disposition guidance \(/.test(outsideDesc)) {
+    return prompt;
+  }
+  const guidance = renderPeerDispositionGuidance(contract.disposition);
+  if (outsideDesc.includes(PEER_PREMISE_CHECK_REMINDER)) {
+    const reminderIndex = prompt.lastIndexOf(PEER_PREMISE_CHECK_REMINDER);
+    if (reminderIndex !== -1) {
+      const before = prompt.slice(0, reminderIndex).trimEnd();
+      const after = prompt.slice(reminderIndex);
+      return before === "" ? `${guidance}\n\n${after}` : `${before}\n\n${guidance}\n\n${after}`;
+    }
+  }
+  return `${prompt.trimEnd()}\n\n${guidance}`;
+}
+
+export interface PeerContinuationPromptInput {
+  task: string;
+  contract: ContractSnapshotInput;
+  digest: string;
+  handoffPath: string;
+  handoffBody: string;
+}
+
+/** Canonical Peer-2 automatic handoff continuation prompt builder (`plugin/server/peer-handoff.ts`). */
+export function buildPeerContinuationPrompt(input: PeerContinuationPromptInput): string {
+  const { task, contract, digest, handoffPath, handoffBody } = input;
+  const disposition = contract.disposition ?? "engineer";
+  const readOnlyEvidence = readOnlyDispositionEvidence(contract.disposition);
+  const reopenBlock = formatReopenIfBlock(contract.reopenConditions);
+  return [
+    `# Peer handoff — Task ${task}`,
+    "You are the fresh successor Peer at 0% context. Continue from the existing Task worktree state; preserve completed work and uncommitted edits.",
+    "## Active Contract Brief",
+    `Disposition: ${disposition}${readOnlyEvidence === undefined ? "" : " (Read-Only)"}`,
+    renderPeerDispositionGuidance(disposition),
+    contract.description ?? "(no description)",
+    `Allowed scope: ${contract.scope?.join(", ") ?? "the Task worktree"}`,
+    `Required skills: ${contract.skills?.join(", ") ?? "role defaults"}`,
+    `Gate: ${readOnlyEvidence !== undefined && contract.gate.trim() === "" ? "(none)" : contract.gate}`,
+    ...(reopenBlock === "" ? [] : [reopenBlock]),
+    "## Machine-Verified Worktree Digest",
+    digest,
+    `## Outgoing Peer Handoff (${handoffPath})`,
+    handoffBody,
+    peerHandoffContinuationFooter(contract.disposition),
+  ].join("\n\n");
+}

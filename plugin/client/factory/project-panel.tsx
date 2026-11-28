@@ -198,16 +198,22 @@ function SetupProposalCard({ theme, item, mobile, wide, actions }: { theme: Plug
       {reasonText !== null && reasonText !== "" ? <Text style={text(theme, "meta")}>{reasonText}</Text> : null}
       {sp !== undefined && sp.actions.length > 0 ? (
         <View style={{ gap: SPACING[1] }}>
-          {sp.actions.map((step, index) => (
-            <View key={`${index}-${step.label}`} testID={`factory-setup-proposal-action-${index}`} style={{ gap: SPACING[0.5] }}>
-              <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
-                <Text style={{ ...text(theme, "label"), color: theme.colors.foreground, flexShrink: 1 }}>{`• ${step.label}`}</Text>
-                {step.machineWide === true ? <ToneBadge theme={theme} label="machine-wide" colour={palette.wait} dot={false} pill={false} /> : null}
-                <ToneBadge theme={theme} label={step.status} colour={setupStepStatusColour(palette, step.status)} dot={step.status === "done" || step.status === "failed"} pill={false} />
+          {sp.actions.map((step, index) => {
+            const isMachineWide = step.machineWide === true || step.scope === "machine-wide";
+            const isProjectScoped = !isMachineWide && (step.scope === "project-scoped" || step.machineWide === false);
+            return (
+              <View key={`${index}-${step.label}`} testID={`factory-setup-proposal-action-${index}`} style={{ gap: SPACING[0.5] }}>
+                <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
+                  <Text style={{ ...text(theme, "label"), color: theme.colors.foreground, flexShrink: 1 }}>{`• ${step.label}`}</Text>
+                  {isMachineWide ? <ToneBadge theme={theme} label="machine-wide" colour={palette.wait} dot={false} pill={false} /> : null}
+                  {isProjectScoped ? <ToneBadge theme={theme} label="project-scoped" colour={palette.idle} dot={false} pill={false} /> : null}
+                  <ToneBadge theme={theme} label={step.status} colour={setupStepStatusColour(palette, step.status)} dot={step.status === "done" || step.status === "failed"} pill={false} />
+                </View>
+                {step.summary !== undefined && step.summary !== "" ? <Text style={text(theme, "meta")}>{step.summary}</Text> : null}
+                {step.error !== undefined && step.error !== "" ? <Text style={{ ...text(theme, "meta"), color: palette.bad }}>{step.error}</Text> : null}
               </View>
-              {step.error !== undefined && step.error !== "" ? <Text style={{ ...text(theme, "meta"), color: palette.bad }}>{step.error}</Text> : null}
-            </View>
-          ))}
+            );
+          })}
         </View>
       ) : null}
       {sp !== undefined && sp.warnings.length > 0 ? (

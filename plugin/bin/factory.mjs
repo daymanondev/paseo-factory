@@ -55,7 +55,7 @@ import {
   saveLanes,
 } from "./lanes-config.mjs";
 import { resolveProject } from "./project.mjs";
-import { diagnose, formatDiagnosis, readProjectRegistrations, workspaceRegistrationState } from "./project-read.mjs";
+import { diagnose, formatDiagnosis, readProjectRegistrations, readRecentCommits, workspaceRegistrationState } from "./project-read.mjs";
 
 // The contract stanza's authoring-law block mirrors docs/runbooks/live-run.md
 // step 3 (the ratified R2–R6 batch, ticket 02 / v0.0.8) — help text and
@@ -258,12 +258,17 @@ commands:
 
   supervisor Seat-aware directive dispatch or Lead -> Supervisor reporting
              (v0.0.23, ADR 0015 §3/§5).
-             supervisor dispatch [--project <slug>] [--workspace <dir>] [--allow-unregistered] --message "<text>"
+             supervisor dispatch [--project <slug>] [--workspace <dir>] [--allow-unregistered] (--message "<text>" | --message-stdin | --message-file <path>)
                                            route a directive into the Project's
                                            Supervisor mailbox (to="supervisor")
                                            when called from a normal chat, or
                                            transparently into Lead (to="lead")
                                            when called from Supervisor.
+                                           --message-stdin and --message-file
+                                           preserve multi-line, $, and backtick
+                                           directives verbatim (mutually
+                                           exclusive with --message and
+                                           positional text).
                                            With --workspace from a normal chat the
                                            folder must be a registered Project:
                                            otherwise it exits 2 naming "project
@@ -271,7 +276,7 @@ commands:
                                            nothing. --allow-unregistered restores
                                            the legacy held dispatch (mail held for
                                            a Supervisor seated later).
-             supervisor report [--project <slug>] [--workspace <dir>] --message "<text>"
+             supervisor report [--project <slug>] [--workspace <dir>] (--message "<text>" | --message-stdin | --message-file <path>)
                                            queue a Lead wave-completion or
                                            escalation report in the Project's
                                            Supervisor mailbox (to="supervisor",
@@ -330,12 +335,12 @@ commands:
              ledger reads as before.
              status [--project <slug>]
 
-  gate-queue Inspect or configure the daemon-wide Gate queue (ADR 0068):
+  gate-queue Inspect or configure the daemon-wide Gate queue (ADR 0068, ADR 0075):
              gate-queue status [--json]
-             gate-queue pause [--json]
+             gate-queue pause --confirm [--json]
              gate-queue resume [--json]
              gate-queue concurrency <n> [--json]  (integer >= 1)
-             gate-queue cancel <queueId> [--note <text>] [--json]
+             gate-queue cancel <queueId> --confirm [--note <text>] [--json]
 
   cost       Print the Cost read over the whole ledger (v0.0.8): one row per
              task — lane, attempts, wall (first spawn → last verdict,
@@ -355,6 +360,14 @@ commands:
              project.json (only well-formed registrations count; the plugin
              need not be running, nothing is written). --json prints
              {"home": "<home>", "projects": [{"slug", "root", "home"}]}.
+
+  preflight [--workspace <dir>] [--door <path>] [--json]
+             Consolidated local-only Mode A preflight, never prompts: runs the
+             doctor check (CLI door + recorded plugin install + home +
+             workspace resolution + registration) plus registered projects,
+             recentCommits (git log --oneline -5 when resolved, []
+             otherwise), and profileCount in one call. Exit 2 only when the
+             CLI door or recorded plugin install is stale (or flags are bad).
 
   doctor [--workspace <dir>] [--door <path>] [--json]
              Local-only preflight, never prompts: the CLI door (this script, or
@@ -1263,6 +1276,8 @@ if (command === "supervisor") {
     project: { type: "string" },
     workspace: { type: "string" },
     message: { type: "string" },
+    "message-stdin": { type: "boolean", default: false },
+    "message-file": { type: "string" },
     "wait-secs": { type: "string" },
     "allow-unregistered": { type: "boolean", default: false },
   });
@@ -1272,13 +1287,50 @@ if (command === "supervisor") {
     if (parsed.values["allow-unregistered"] === true && sub !== "dispatch") {
       fail("supervisor report: --allow-unregistered only applies to supervisor dispatch");
     }
-    const message = typeof parsed.values.message === "string" ? parsed.values.message : parsed.positionals[1];
-    if (message === undefined || message.trim() === "") {
-      fail(`supervisor ${sub}: --message "<text>" is required (or one positional message)`);
-    }
     if (parsed.positionals.length > 2) fail(`supervisor ${sub}: unexpected positional "${parsed.positionals[2]}"`);
-    if (parsed.values.message !== undefined && parsed.positionals.length > 1) {
-      fail(`supervisor ${sub}: pass the message either as --message or as one positional, not both`);
+    const hasMessageFlag = parsed.values.message !== undefined;
+    const hasPositional = parsed.positionals.length > 1;
+    const hasStdinFlag = parsed.values["message-stdin"] === true;
+    const hasFileFlag = parsed.values["message-file"] !== undefined;
+    const messageSourceCount =
+      Number(hasMessageFlag) + Number(hasPositional) + Number(hasStdinFlag) + Number(hasFileFlag);
+    if (messageSourceCount === 0) {
+      fail(`supervisor ${sub}: one of --message "<text>", --message-stdin, --message-file <path>, or one positional message is required`);
+    }
+    if (messageSourceCount > 1) {
+      fail(`supervisor ${sub}: pass exactly one message source (--message, --message-stdin, --message-file, or one positional), not multiple`);
+    }
+    let message;
+    if (hasMessageFlag) {
+      message = parsed.values.message;
+    } else if (hasPositional) {
+      message = parsed.positionals[1];
+    } else if (hasFileFlag) {
+      const rawFile = parsed.values["message-file"];
+      if (typeof rawFile !== "string" || rawFile.trim() === "") {
+        fail(`supervisor ${sub}: --message-file requires a non-empty file path`);
+      }
+      const filePath = resolvePath(rawFile);
+      try {
+        message = readFileSync(filePath, "utf8");
+      } catch (err) {
+        fail(`supervisor ${sub}: cannot read --message-file "${filePath}" — ${err instanceof Error ? err.message : String(err)}`);
+      }
+    } else {
+      const chunks = [];
+      for await (const chunk of process.stdin) {
+        chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
+      }
+      message = Buffer.concat(chunks).toString("utf8");
+    }
+    if (typeof message !== "string" || message.trim() === "") {
+      fail(`supervisor ${sub}: message cannot be empty or whitespace-only`);
+    }
+    if (parsed.values.project !== undefined && parsed.values.project.trim() === "") {
+      fail(`supervisor ${sub}: --project needs a slug`);
+    }
+    if (parsed.values.workspace !== undefined && parsed.values.workspace.trim() === "") {
+      fail(`supervisor ${sub}: --workspace needs a directory`);
     }
     const hasProject = typeof parsed.values.project === "string" && parsed.values.project.trim() !== "";
     const hasWorkspace = typeof parsed.values.workspace === "string" && parsed.values.workspace.trim() !== "";
@@ -1323,6 +1375,7 @@ if (command === "supervisor") {
         kind: sub === "dispatch" ? "supervisor_dispatch" : "supervisor_report",
         ...(hasProject ? { project: parsed.values.project.trim() } : {}),
         ...(hasWorkspace ? { workspace: resolvePath(parsed.values.workspace) } : {}),
+        ...(sub === "dispatch" && parsed.values["allow-unregistered"] === true ? { allowUnregistered: true } : {}),
         message,
       },
       waitSeconds(parsed),
@@ -1480,6 +1533,46 @@ if (command === "project" && rest[0] === "list") {
   console.log(`factory: ${projects.length} registered Project${projects.length === 1 ? "" : "s"} in ${home}`);
   for (const project of projects) console.log(`  ${project.slug}  ${project.root}  (home: ${project.home})`);
   process.exit(0);
+}
+
+// `preflight` (ADR 0075 Q1): consolidated local-only Mode A preflight —
+// combines `doctor` diagnosis, registered `projects`, `recentCommits` (up to
+// 5), and saved `profileCount` in one read-only invocation.
+if (command === "preflight") {
+  const parsed = parseCommandOptions({
+    json: { type: "boolean", default: false },
+    workspace: { type: "string" },
+    door: { type: "string" },
+  });
+  if (parsed.positionals.length > 0) fail(`preflight: unexpected positional "${parsed.positionals[0]}"`);
+  if (parsed.values.workspace !== undefined && parsed.values.workspace.trim() === "") {
+    fail("preflight: --workspace needs a directory");
+  }
+  if (parsed.values.door !== undefined && parsed.values.door.trim() === "") {
+    fail("preflight: --door needs a path");
+  }
+  const diagnosis = diagnose({
+    home,
+    homeSource: resolveHomeSource(homeFlag),
+    stateDir,
+    workspaceDir: resolvePath(parsed.values.workspace ?? process.cwd()),
+    doorPath: resolvePath(parsed.values.door ?? process.argv[1]),
+    cmd: factoryCmd,
+  });
+  const projects = readProjectRegistrations(stateDir).map((registration) => ({ slug: registration.slug, root: registration.root, home }));
+  const recentCommits = diagnosis.workspace.resolved ? readRecentCommits(diagnosis.workspace.root, 5) : [];
+  const listedProfiles = listLaneProfiles(stateDir);
+  const profileCount = listedProfiles.ok ? listedProfiles.profiles.length : 0;
+  const code = diagnosis.ok ? 0 : 2;
+  if (parsed.values.json === true) {
+    await writeJsonAndExit({ ...diagnosis, projects, recentCommits, profileCount }, code);
+  }
+  console.log(formatDiagnosis(diagnosis).replace(/^factory doctor/, "factory preflight"));
+  console.log(`  projects:    ${projects.length}`);
+  console.log(`  profiles:    ${profileCount}`);
+  console.log(`  commits:     ${recentCommits.length}`);
+  for (const commit of recentCommits) console.log(`    ${commit}`);
+  process.exit(code);
 }
 
 // `doctor` (ticket 01): a local-only preflight — the active CLI door, the home
@@ -1729,6 +1822,7 @@ if (command === "gate-queue") {
   const parsed = parseCommandOptions({
     json: { type: "boolean", default: false },
     note: { type: "string" },
+    confirm: { type: "boolean", default: false },
     "wait-secs": { type: "string" },
   });
   const sub = parsed.positionals[0];
@@ -1751,6 +1845,47 @@ if (command === "gate-queue") {
   let request;
   if (sub === "pause" || sub === "resume") {
     if (parsed.positionals.length > 1) fail(`gate-queue ${sub}: unexpected positional "${parsed.positionals[1]}"`);
+    if (sub === "pause" && parsed.values.confirm !== true) {
+      const { GATE_QUEUE_FILENAME, readPersistedGateQueue, snapshotFromGateQueueFile } = await import("./gate-queue-status.mjs");
+      const queuePath = join(stateDir, GATE_QUEUE_FILENAME);
+      const persisted = readPersistedGateQueue(queuePath);
+      const snap = snapshotFromGateQueueFile(
+        persisted ?? { schemaVersion: 1, paused: false, concurrency: 1, items: [] },
+      );
+      const affected = [...snap.running, ...snap.queued];
+      const confirmCommand = `${factoryCmd} gate-queue pause --confirm`;
+      const message = `gate-queue pause requires --confirm (${snap.paused ? "currently paused" : "currently active"}, ${snap.running.length} running, ${snap.queued.length} queued).`;
+      if (parsed.values.json === true) {
+        await writeJsonAndExit({
+          ok: false,
+          code: "confirmation-required",
+          action: "pause",
+          paused: snap.paused,
+          runningCount: snap.running.length,
+          queuedCount: snap.queued.length,
+          affected: affected.map((item) => ({
+            id: item.id,
+            projectSlug: item.projectSlug,
+            task: item.task,
+            attempt: item.attempt,
+            status: item.status,
+            ref: `${item.projectSlug}/${item.task}#${item.attempt}`,
+          })),
+          confirmCommand,
+          message,
+        }, 2);
+      }
+      const lines = [
+        `factory: confirmation-required: gate-queue pause affects the entire daemon (${snap.paused ? "currently paused" : "currently active"}, ${snap.running.length} running, ${snap.queued.length} queued).`,
+        ...(affected.length > 0
+          ? affected.map((item) => `  - [${item.status}] ${item.projectSlug}/${item.task}#${item.attempt} (id=${item.id})`)
+          : [`  (no running or queued Gate items in ${queuePath})`]),
+        "Running Gate items will finish; queued items and new shell Gates will hold until `gate-queue resume`.",
+        `Re-run with --confirm to execute:\n  ${confirmCommand}`,
+      ];
+      console.error(lines.join("\n"));
+      process.exit(2);
+    }
     request = { id: randomId(), kind: "gate_queue", action: sub };
   } else if (sub === "concurrency") {
     const raw = parsed.positionals[1];
@@ -1760,8 +1895,51 @@ if (command === "gate-queue") {
   } else if (sub === "cancel") {
     const queueId = parsed.positionals[1];
     if (queueId === undefined || queueId.trim() === "" || parsed.positionals.length > 2) fail(`gate-queue cancel: expected <queueId>`);
+    const targetQueueId = queueId.trim();
     const note = typeof parsed.values.note === "string" && parsed.values.note.trim() !== "" ? parsed.values.note.trim() : undefined;
-    request = { id: randomId(), kind: "gate_queue", action: "cancel", queueId: queueId.trim(), ...(note === undefined ? {} : { note }) };
+    if (parsed.values.confirm !== true) {
+      const { GATE_QUEUE_FILENAME, readPersistedGateQueue, snapshotFromGateQueueFile } = await import("./gate-queue-status.mjs");
+      const queuePath = join(stateDir, GATE_QUEUE_FILENAME);
+      const persisted = readPersistedGateQueue(queuePath);
+      const snap = snapshotFromGateQueueFile(
+        persisted ?? { schemaVersion: 1, paused: false, concurrency: 1, items: [] },
+      );
+      const target = [...snap.running, ...snap.queued].find((item) => item.id === targetQueueId);
+      const confirmCommand = `${factoryCmd} gate-queue cancel ${targetQueueId}${note === undefined ? "" : ` --note ${JSON.stringify(note)}`} --confirm`;
+      const message = target !== undefined
+        ? `gate-queue cancel requires --confirm: will abort ${target.projectSlug}/${target.task}#${target.attempt} (status=${target.status}, id=${target.id}).`
+        : `gate-queue cancel requires --confirm: "${targetQueueId}" was not found in local ${queuePath} (${snap.running.length} running, ${snap.queued.length} queued); nothing was sent to the daemon.`;
+      if (parsed.values.json === true) {
+        await writeJsonAndExit({
+          ok: false,
+          code: "confirmation-required",
+          action: "cancel",
+          queueId: targetQueueId,
+          found: target !== undefined,
+          affected: target === undefined
+            ? []
+            : [{
+                id: target.id,
+                projectSlug: target.projectSlug,
+                task: target.task,
+                attempt: target.attempt,
+                status: target.status,
+                ref: `${target.projectSlug}/${target.task}#${target.attempt}`,
+              }],
+          confirmCommand,
+          message,
+        }, 2);
+      }
+      const lines = [
+        target !== undefined
+          ? `factory: confirmation-required: gate-queue cancel will abort ${target.projectSlug}/${target.task}#${target.attempt} (status=${target.status}, id=${target.id}) and settle that Attempt red (cancelled-by-owner).`
+          : `factory: confirmation-required: gate-queue cancel "${targetQueueId}" was not found in local ${queuePath} (${snap.running.length} running, ${snap.queued.length} queued); nothing was sent to the daemon.`,
+        `Re-run with --confirm to submit:\n  ${confirmCommand}`,
+      ];
+      console.error(lines.join("\n"));
+      process.exit(2);
+    }
+    request = { id: randomId(), kind: "gate_queue", action: "cancel", queueId: targetQueueId, ...(note === undefined ? {} : { note }) };
   } else {
     fail(`gate-queue: unknown subcommand "${sub ?? "(none)"}" — use "gate-queue status | pause | resume | concurrency <n> | cancel <queueId>"`);
   }

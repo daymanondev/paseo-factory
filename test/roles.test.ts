@@ -491,6 +491,96 @@ test("agy-pre-tool-hook.mjs fast-allows unbound sessions and enforces seat-write
   );
   assert.equal(leadDenyProductCommit.decision, "deny", "Lead denied staging/committing product source in agy-pre-tool-hook.mjs");
   assert.match(String(leadDenyProductCommit.reason), /lead-git-fence/);
+
+  // 4. Nested-quote bypass hardening in agy-pre-tool-hook.mjs across lead, supervisor, and agent
+  const runShellHook = (seat: string, commandLine: string) =>
+    JSON.parse(
+      execFileSync(process.execPath, [hookBin], {
+        input: JSON.stringify({
+          toolCall: { name: "run_command", args: { CommandLine: commandLine } },
+          workspacePaths: [repoDir],
+        }),
+        env: {
+          PATH: process.env.PATH,
+          PASEO_FACTORY_SEAT: seat,
+          PASEO_FACTORY_STATE_DIR: stateDir,
+          PASEO_FACTORY_PROJECT_ROOT: repoDir,
+        },
+        encoding: "utf8",
+      }),
+    );
+
+  for (const seat of ["lead", "supervisor", "agent"] as const) {
+    for (const cmd of [`bash -c "'git' 'push' '--force'"`, `bash -c "'git' 'tag' 'v1.0.0'"`]) {
+      const res = runShellHook(seat, cmd);
+      assert.equal(res.decision, "deny", `${seat} must deny nested-quote release fence command: ${cmd}`);
+      assert.match(String(res.reason), /release-fence/);
+    }
+  }
+
+  for (const seat of ["lead", "supervisor"] as const) {
+    for (const cmd of [
+      `bash -c "'git' 'reset' '--hard'"`,
+      `bash -c "'git' 'checkout' '--' '.'"`,
+      `bash -c "'git' -C /tmp 'reset' '--hard'"`,
+    ]) {
+      const res = runShellHook(seat, cmd);
+      assert.equal(res.decision, "deny", `${seat} must deny nested-quote destructive git command: ${cmd}`);
+      assert.match(String(res.reason), /Seat git fence/);
+    }
+  }
+
+  const leadAllowApostropheCommit = runShellHook("lead", `git add GLOSSARY.md docs/ && git commit -m "docs: it's fine"`);
+  assert.equal(leadAllowApostropheCommit.decision, "allow", "Lead allowed to commit whitelisted docs with apostrophe in commit message");
+
+  // 5. Challenger R2 parity & bypass hardening in agy-pre-tool-hook.mjs
+  for (const seat of ["supervisor", "lead", "agent"] as const) {
+    const res = runShellHook(seat, `echo "it's fine" 2>&1`);
+    assert.equal(res.decision, "allow", `${seat} must allow benign 2>&1 redirection`);
+  }
+
+  for (const seat of ["supervisor", "lead"] as const) {
+    for (const cmd of [
+      `bash -c 'echo x >"~/.ssh/authorized_keys"'`,
+      `bash -c 'echo x >"/etc/passwd"'`,
+    ]) {
+      const res = runShellHook(seat, cmd);
+      assert.equal(res.decision, "deny", `${seat} must deny attached-quote outside write: ${cmd}`);
+      assert.match(String(res.reason), /Seat write fence/);
+    }
+
+    const gitConfigReset = runShellHook(seat, `bash -c 'git -c foo=bar reset --hard'`);
+    assert.equal(gitConfigReset.decision, "deny", `${seat} must deny git -c foo=bar reset --hard`);
+    assert.match(String(gitConfigReset.reason), /Seat git fence/);
+
+    const gitConfigStatus = runShellHook(seat, `git -c alias.foo=bar status`);
+    assert.equal(gitConfigStatus.decision, "allow", `${seat} must allow benign git -c alias.foo=bar status`);
+
+    for (const cmd of [
+      `bash -c 'echo ok;git reset --hard'`,
+      `bash -c 'echo ok&&git reset --hard'`,
+    ]) {
+      const res = runShellHook(seat, cmd);
+      assert.equal(res.decision, "deny", `${seat} must deny unspaced chained reset --hard: ${cmd}`);
+      assert.match(String(res.reason), /Seat git fence/);
+    }
+  }
+
+  for (const seat of ["supervisor", "lead", "agent"] as const) {
+    const pushRes = runShellHook(seat, `bash -c 'git push;echo ok'`);
+    assert.equal(pushRes.decision, "deny", `${seat} must deny unspaced chained git push`);
+    assert.match(String(pushRes.reason), /release-fence/);
+  }
+
+  const leadNestedStageDeny = runShellHook("lead", `bash -c "'git' 'add' 'src/index.ts' && 'git' 'commit' '-m' 'bypass'"`);
+  assert.equal(leadNestedStageDeny.decision, "deny", "Lead denied nested-quoted staging of product source");
+  assert.match(String(leadNestedStageDeny.reason), /lead-git-fence/);
+
+  const leadSpacedDocsAllow = runShellHook("lead", `git add "docs/my file.md" && git commit -m "docs: it's fine"`);
+  assert.equal(leadSpacedDocsAllow.decision, "allow", "Lead allowed normal quoted path with spaces under docs/");
+
+  const leadNestedDocsAllow = runShellHook("lead", `bash -c "'git' 'add' 'docs/my file.md' && 'git' 'commit' '-m' 'docs: ok'"`);
+  assert.equal(leadNestedDocsAllow.decision, "allow", "Lead allowed nested-quoted path with spaces under docs/");
 });
 
 test("agy-pre-tool-hook.mjs fences read-only dispositions at Layer 1 (ADR 0053 §3, ticket 05): a scout Peer's write tools and shell file-writes deny; engineer and omitted stay allowed; reads always pass", (t) => {

@@ -1520,7 +1520,8 @@ test("Fuse 2: handing_over timeout (via scheduled timer and via pumpProjectLead)
     });
     const handoffPath = join(projectStateDir(stateDir, slug), "lead-handoff.md");
     mkdirSync(projectStateDir(stateDir, slug), { recursive: true });
-    writeFileSync(handoffPath, "# Fresh Handoff Written Before Timeout\nRoadmap intact.");
+    const freshBeforeTimeout = "1. Current Wave & In-Flight State\nFresh Handoff Written Before Timeout: Roadmap intact.\n\n2. Open Questions & Owner Decisions\nNone";
+    writeFileSync(handoffPath, freshBeforeTimeout);
 
     await leadMail.pumpProjectLead(slug);
 
@@ -1528,7 +1529,7 @@ test("Fuse 2: handing_over timeout (via scheduled timer and via pumpProjectLead)
     assert.ok(successorId && successorId !== "agent-lead-partial-write");
     const successorSends = fake.sent.filter((s) => s.agentId === successorId);
     assert.equal(successorSends.length, 1);
-    assert.match(successorSends[0]!.text, /# Fresh Handoff Written Before Timeout\nRoadmap intact\./);
+    assert.ok(successorSends[0]!.text.includes(freshBeforeTimeout));
   }
 });
 
@@ -1589,10 +1590,11 @@ test("a canceled extraction turn keeps handing_over — no archive, no successor
   assert.equal(readProjectRegistration(stateDir, slug)?.rotationState, "handing_over");
 
   // The completed extraction turn still completes the handoff cleanly and drains the held mail.
+  const handoffAfterPause = "1. Current Wave & In-Flight State\nHandoff after the pause: The roadmap survived the stop.\n\n2. Open Questions & Owner Decisions\nNone";
   await leadMail.onLeadTurnEnded({
     agentId: "agent-lead-stopped",
     outcome: { kind: "completed" },
-    timeline: [{ type: "assistant_message", text: "# Handoff after the pause\nThe roadmap survived the stop." }],
+    timeline: [{ type: "assistant_message", text: handoffAfterPause }],
   });
   const reg = readProjectRegistration(stateDir, slug);
   assert.equal(reg?.rotationState, "normal");
@@ -1600,7 +1602,7 @@ test("a canceled extraction turn keeps handing_over — no archive, no successor
   assert.ok(successorId && successorId !== "agent-lead-stopped");
   const successorSends = fake.sent.filter((s) => s.agentId === successorId);
   assert.equal(successorSends.length, 1);
-  assert.match(successorSends[0]!.text, /# Handoff after the pause\nThe roadmap survived the stop\./);
+  assert.ok(successorSends[0]!.text.includes(handoffAfterPause));
   assert.match(successorSends[0]!.text, /Held while the extraction is stopped/);
 });
 
@@ -1805,7 +1807,7 @@ test("loud degraded completion: every degraded handoff completion appends exactl
     await leadMail.onLeadTurnEnded({
       agentId: lead.id,
       outcome: { kind: "completed" },
-      timeline: [{ type: "assistant_message", text: "# Clean Handoff\nThe roadmap continues untouched." }],
+      timeline: [{ type: "assistant_message", text: "1. Current Wave & In-Flight State\nClean Handoff: The roadmap continues untouched.\n\n2. Open Questions & Owner Decisions\nNone" }],
     });
     assert.equal(readProjectRegistration(stateDir, slug)?.rotationState, "normal");
     assert.equal(supervisorNeedsHuman(stateDir, slug).length, 0, "a healthy rotation appends no Supervisor mail");
@@ -2003,17 +2005,18 @@ test("boot after a restart re-sends the extraction to the alive Lead instead of 
 
   // Recovery produces a fresh handoff whenever possible: the re-sent extraction
   // completing with valid text yields the successor a fresh (non-stale) kickoff.
+  const freshAfterBoot = "1. Current Wave & In-Flight State\nFresh Handoff After Boot: Written by the re-sent extraction.\n\n2. Open Questions & Owner Decisions\nNone";
   await restarted.onLeadTurnEnded({
     agentId: lead.id,
     outcome: { kind: "completed" },
-    timeline: [{ type: "assistant_message", text: "# Fresh Handoff After Boot\nWritten by the re-sent extraction." }],
+    timeline: [{ type: "assistant_message", text: freshAfterBoot }],
   });
   assert.equal(readProjectRegistration(f.stateDir, f.slug)?.rotationState, "normal");
   const successorId = readProjectRegistration(f.stateDir, f.slug)?.lead;
   assert.ok(successorId && successorId !== lead.id);
   const successorSends = f.fake.sent.filter((s) => s.agentId === successorId);
   assert.equal(successorSends.length, 1);
-  assert.ok(successorSends[0]!.text.includes("# Fresh Handoff After Boot\nWritten by the re-sent extraction."));
+  assert.ok(successorSends[0]!.text.includes(freshAfterBoot));
   assert.doesNotMatch(successorSends[0]!.text, /latest extraction did not complete/, "the fresh extraction is not flagged stale");
 });
 
@@ -2048,7 +2051,7 @@ test("Paseo 0.13.0 compatibility: completeHandoff refetches tail timeline via da
             return {
               entries: [
                 { item: { type: "user_message", text: "Extract handoff" } },
-                { item: { type: "assistant_message", text: "# Handoff from Paseo 0.13.0 tail refetch\nWave 2 ready." } },
+                { item: { type: "assistant_message", text: "1. Current Wave & In-Flight State\nHandoff from Paseo 0.13.0 tail refetch: Wave 2 ready.\n\n2. Open Questions & Owner Decisions\nNone" } },
               ],
             };
           },
@@ -2069,7 +2072,7 @@ test("Paseo 0.13.0 compatibility: completeHandoff refetches tail timeline via da
   const successorId = "agent-created-1";
   const successorSends = fake.sent.filter((s) => s.agentId === successorId);
   assert.equal(successorSends.length, 1);
-  assert.match(successorSends[0]!.text, /# Handoff from Paseo 0\.13\.0 tail refetch\nWave 2 ready\./);
+  assert.match(successorSends[0]!.text, /Handoff from Paseo 0\.13\.0 tail refetch: Wave 2 ready\./);
 });
 
 
@@ -2102,7 +2105,7 @@ test("quiet-point handoff binds the roster to the current Peer and combines its 
   await leadMail.notifyPeer({ task: "wave", kind: "verdict", text: "wave GREEN" });
   assert.equal(readProjectRegistration(stateDir, slug)?.rotationState, "handing_over");
   assert.equal(fake.sent.filter(s => s.agentId === lead.id).length, 1, "the extraction prompt reached the outgoing Lead");
-  await leadMail.onLeadTurnEnded({ agentId: lead.id, outcome: { kind: "completed" }, timeline: [{ type: "assistant_message", text: "# Handoff\nWait for wave." }] });
+  await leadMail.onLeadTurnEnded({ agentId: lead.id, outcome: { kind: "completed" }, timeline: [{ type: "assistant_message", text: "1. Current Wave & In-Flight State\nWait for wave.\n\n2. Open Questions & Owner Decisions\nNone" }] });
   const successorId = "agent-created-1";
   const sent = fake.sent.filter(s => s.agentId === successorId);
   assert.equal(sent.length, 1);
@@ -2129,7 +2132,7 @@ test("a pending rotation pumps into a handoff after its Peer stops even without 
   await leadMail.pumpProjectLead(slug);
   assert.equal(readProjectRegistration(stateDir, slug)?.rotationState, "handing_over", "the pump began the handoff with no verdict mail at all");
   assert.equal(fake.sent.filter(s => s.agentId === lead.id).length, 1);
-  await leadMail.onLeadTurnEnded({ agentId: lead.id, outcome: { kind: "completed" }, timeline: [{ type: "assistant_message", text: "# Handoff\nPeer died before any verdict." }] });
+  await leadMail.onLeadTurnEnded({ agentId: lead.id, outcome: { kind: "completed" }, timeline: [{ type: "assistant_message", text: "1. Current Wave & In-Flight State\nPeer died before any verdict.\n\n2. Open Questions & Owner Decisions\nNone" }] });
   assert.equal(fake.sent.filter(s => s.agentId === "agent-created-1").length, 1, "the successor's Turn-1 kickoff delivered once");
   await leadMail.pumpProjectLead(slug);
   assert.equal(fake.sent.filter(s => s.agentId === "agent-created-1").length, 1, "a second pump re-delivers nothing");
@@ -2432,10 +2435,11 @@ test("quiet-point Lead rotation (ADR 0031, v0.0.93): rotation_pending holds the 
   //    successor spawns at 0%, rotation resets to normal, and Turn 1
   //    delivers the kickoff packet + handoff + the Peer's verdict + the
   //    held directive together in one immediate atomic turn.
+  const t03Handoff = "1. Current Wave & In-Flight State\nHandoff for T-03: Review T-03 when Peer finishes.\n\n2. Open Questions & Owner Decisions\nNone";
   await leadMail.onLeadTurnEnded({
     agentId: lead.id,
     outcome: { kind: "completed" },
-    timeline: [{ type: "assistant_message", text: "# Handoff for T-03\nReview T-03 when Peer finishes." }],
+    timeline: [{ type: "assistant_message", text: t03Handoff }],
   });
   assert.equal(readProjectRegistration(stateDir, slug)?.rotationState, "normal");
   assert.equal(fake.agents.some((a) => a.id === lead.id), false, "the outgoing Lead was archived at completion");
@@ -2444,7 +2448,7 @@ test("quiet-point Lead rotation (ADR 0031, v0.0.93): rotation_pending holds the 
   // can date it against the outgoing Lead's last activity.
   const handoffOnDisk = readFileSync(join(projectStateDir(stateDir, slug), "lead-handoff.md"), "utf8");
   assert.match(handoffOnDisk, new RegExp(`^<!-- paseo-factory handoff: lead=${lead.id} written-at=\\S+ -->`), "the handover file records the outgoing Lead id and a written-at timestamp");
-  assert.match(handoffOnDisk, /# Handoff for T-03/, "the handover body follows the metadata header");
+  assert.match(handoffOnDisk, /Handoff for T-03/, "the handover body follows the metadata header");
   const successorId = "agent-created-1";
   const successor = fake.agents.find((a) => a.id === successorId);
   assert.ok(successor);
@@ -2452,7 +2456,7 @@ test("quiet-point Lead rotation (ADR 0031, v0.0.93): rotation_pending holds the 
   assert.equal(successorSends.length, 1, "the Successor Lead receives its Turn-1 kickoff immediately upon creation, despite the neighbor Project's Peer still running");
   assert.match(successorSends[0]!.text, /\[paseo-factory seat kickoff packet · role=lead/);
   assert.match(successorSends[0]!.text, /# Lead handoff — project/);
-  assert.match(successorSends[0]!.text, /# Handoff for T-03\nReview T-03 when Peer finishes\./);
+  assert.ok(successorSends[0]!.text.includes(t03Handoff));
   assert.doesNotMatch(successorSends[0]!.text, /paseo-factory handoff:/, "the file's metadata header never leaks into the successor's kickoff");
   assert.match(successorSends[0]!.text, /T-03 attempt 1 ended GREEN/);
   assert.match(successorSends[0]!.text, /Directive held through rotation_pending/);
@@ -2527,7 +2531,7 @@ test("quiet-point Lead rotation (ADR 0031, v0.0.93): rotation_pending holds the 
   assert.equal(unstartedSends.length, 1, "unstarted closed successor Lead received reconstructed handoff + mail after restart");
   assert.match(unstartedSends[0]!.text, /\[paseo-factory seat kickoff packet · role=lead/);
   assert.match(unstartedSends[0]!.text, /# Lead handoff — project/);
-  assert.match(unstartedSends[0]!.text, /# Handoff for T-03\nReview T-03 when Peer finishes\./);
+  assert.match(unstartedSends[0]!.text, /Handoff for T-03: Review T-03 when Peer finishes\./);
   assert.match(unstartedSends[0]!.text, /Recovered verdict after restart/);
 });
 
@@ -2559,12 +2563,13 @@ async function unstartedSuccessorKickoff(t: TestContext, handoffFile: string): P
 }
 
 test("v0.6.1 (ADR 0057 §11 hygiene): a disk-fed successor kickoff dates the handover — a fresh file carries no staleness line and no metadata leak", async (t) => {
+  const freshDiskHandoff = "1. Current Wave & In-Flight State\nFresh handoff: Wave N complete, T-09 green.\n\n2. Open Questions & Owner Decisions\nNone";
   const kickoff = await unstartedSuccessorKickoff(
     t,
-    `<!-- paseo-factory handoff: lead=agent-lead-old written-at=${new Date().toISOString()} -->\n\n# Fresh handoff\nWave N complete, T-09 green.`,
+    `<!-- paseo-factory handoff: lead=agent-lead-old written-at=${new Date().toISOString()} -->\n\n${freshDiskHandoff}`,
   );
   assert.match(kickoff, /# Lead handoff — project/);
-  assert.match(kickoff, /# Fresh handoff\nWave N complete, T-09 green\./, "the handover body rides the kickoff");
+  assert.ok(kickoff.includes(freshDiskHandoff), "the handover body rides the kickoff");
   assert.doesNotMatch(kickoff, /Staleness notice/, "a dated, current handover is trusted — no staleness line");
   assert.doesNotMatch(kickoff, /paseo-factory handoff:/, "the file's metadata header never leaks into the kickoff");
   assert.match(kickoff, /Successor Turn-1 Discipline:.*do NOT `grep` or `cat` raw `<projectStateDir>\/ledger\.jsonl`/, "successor kickoff guards against raw ledger.jsonl archaeology");
@@ -2572,8 +2577,9 @@ test("v0.6.1 (ADR 0057 §11 hygiene): a disk-fed successor kickoff dates the han
 });
 
 test("v0.6.1 (ADR 0057 §11 hygiene): a disk-fed successor kickoff marks a handover WITHOUT metadata stale-unknown — even with no lost Lead", async (t) => {
-  const kickoff = await unstartedSuccessorKickoff(t, "# Legacy handoff\nWave 2 was mid-flight.\n");
-  assert.match(kickoff, /# Legacy handoff\nWave 2 was mid-flight\./, "the legacy handover still rides the kickoff");
+  const legacyDiskHandoff = "1. Current Wave & In-Flight State\nLegacy handoff: Wave 2 was mid-flight.\n\n2. Open Questions & Owner Decisions\nNone\n";
+  const kickoff = await unstartedSuccessorKickoff(t, legacyDiskHandoff);
+  assert.ok(kickoff.includes(legacyDiskHandoff.trim()), "the legacy handover still rides the kickoff");
   assert.match(kickoff, /Staleness notice: this handover may predate the lost Lead's last activity — its age is unknown/, "a file without the v0.6.1 metadata is stale-unknown, never fresh");
   assert.match(kickoff, /Re-read the Ledger and the repository/, "the notice tells the successor to re-read the Ledger and repository");
 });
@@ -3146,10 +3152,10 @@ test("Lead handoff persists the final Markdown reply, caps UTF-8 at 8 KB (LEAD_H
   assert.match(prompt, /never write detailed post-mortems or test inventories of already-accepted waves/i);
   const path = join(projectStateDir(f.stateDir, f.slug), "lead-handoff.md");
   writeFileSync(path, "# Disk fallback\nOlder than the reply.");
-  const reply = "# Reply handoff\n" + "Roadmap 🧭\n".repeat(4000);
+  const reply = "1. Current Wave & In-Flight State\nReply handoff\n\n2. Open Questions & Owner Decisions\n" + "Roadmap 🧭\n".repeat(4000);
   await f.leadMail.onLeadTurnEnded({ agentId: lead.id, outcome: { kind: "completed" }, timeline: [{ type: "assistant_message", text: reply }] });
   const persisted = handoffBodyOnDisk(path);
-  assert.match(persisted, /^# Reply handoff/);
+  assert.match(persisted, /^1\. Current Wave & In-Flight State\nReply handoff/);
   assert.ok(Buffer.byteLength(persisted) <= LEAD_HANDOFF_MAX_BYTES);
   assert.match(persisted, /\n\.\.\.\[truncated\]$/);
   assert.doesNotMatch(persisted, /�/);
@@ -3177,7 +3183,7 @@ test("Machine-Verified Active Peer Roster summarizes accepted Tasks into one cou
 
   // Quiet-point rotation (the seeded agents are idle): turn 1 ends at 135k -> handing_over -> turn 2 completes
   await leadMail.onLeadTurnEnded({ agentId: lead.id, outcome: { kind: "completed" }, timeline: [] });
-  await leadMail.onLeadTurnEnded({ agentId: lead.id, outcome: { kind: "completed" }, timeline: [{ type: "assistant_message", text: "# Handoff\nWave 2 mid-flight." }] });
+  await leadMail.onLeadTurnEnded({ agentId: lead.id, outcome: { kind: "completed" }, timeline: [{ type: "assistant_message", text: "1. Current Wave & In-Flight State\nWave 2 mid-flight.\n\n2. Open Questions & Owner Decisions\nNone" }] });
 
   const successorId = readProjectRegistration(stateDir, slug)?.lead;
   assert.ok(successorId && successorId !== lead.id);
@@ -3211,7 +3217,7 @@ test("Machine-Verified Active Peer Roster reports '- active unaccepted tasks: no
   }
 
   await leadMail.onLeadTurnEnded({ agentId: lead.id, outcome: { kind: "completed" }, timeline: [] });
-  await leadMail.onLeadTurnEnded({ agentId: lead.id, outcome: { kind: "completed" }, timeline: [{ type: "assistant_message", text: "# Handoff\nAll waves accepted." }] });
+  await leadMail.onLeadTurnEnded({ agentId: lead.id, outcome: { kind: "completed" }, timeline: [{ type: "assistant_message", text: "1. Current Wave & In-Flight State\nAll waves accepted.\n\n2. Open Questions & Owner Decisions\nNone" }] });
 
   const successorId = readProjectRegistration(stateDir, slug)?.lead;
   assert.ok(successorId && successorId !== lead.id);
@@ -3429,7 +3435,9 @@ test("Owner Replace now creates a plugin-built handover and delivers held mail t
   assert.equal(reply.progress?.handover, "substitute");
   const successor = f.fake.sent.find(send => send.agentId !== "lead-owner");
   assert.ok(successor);
-  for (const section of ["Plugin-built handover", "Ledger digest", "Project notebook", "Git state", "Open Tasks", "Recent timeline", "Keep the Owner's requested outcome"]) assert.ok(successor.text.includes(section), section);
+  for (const section of ["Plugin-built handover", "Dirty worktree delta", "Open Tasks", "Recent timeline", "Keep the Owner's requested outcome"]) assert.ok(successor.text.includes(section), section);
+  const subSlice = successor.text.slice(successor.text.indexOf("# Plugin-built handover"));
+  for (const dup of ["## Ledger digest", "## Project notebook", "## Git state"]) assert.equal(subSlice.includes(dup), false, `substitute must omit ${dup}`);
   assert.equal(f.fake.agents.some(agent => agent.id === "lead-owner"), false);
 });
 
@@ -3536,7 +3544,7 @@ test("Hand off now skips a scheduled Lead quiet point and holds a running Peer's
   assert.ok(started.ok); assert.equal(started.progress?.state, "handing-over");
   await f.leadMail.notifyPeer({ task: "T-skip", kind: "verdict", text: "Peer report during extraction" });
   assert.equal(f.fake.sent.filter(send => send.text.includes("Peer report during extraction")).length, 0);
-  await f.leadMail.onLeadTurnEnded({ agentId: "lead-skip", outcome: { kind: "completed" }, timeline: [{ type: "assistant_message", text: "# Lead continuity\nKeep the running Peer." }] });
+  await f.leadMail.onLeadTurnEnded({ agentId: "lead-skip", outcome: { kind: "completed" }, timeline: [{ type: "assistant_message", text: "1. Current Wave & In-Flight State\nKeep the running Peer.\n\n2. Open Questions & Owner Decisions\nNone" }] });
   const progress = await f.leadMail.handoff({ slug: f.slug, action: "handover" });
   assert.ok(progress.ok); assert.equal(progress.progress?.state, "done"); assert.equal(progress.source, "extracted");
   assert.ok(f.fake.sent.some(send => send.agentId !== "lead-skip" && send.text.includes("Peer report during extraction") && send.text.includes("Keep the running Peer")));
@@ -3572,7 +3580,7 @@ for (const reason of ["context-mark", "provider-change", "owner"] as const) {
       assert.ok(handover.ok); observed.push(handover.progress!.state);
       throw new Error("successor unavailable");
     };
-    await f.leadMail.onLeadTurnEnded({ agentId: `lead-${reason}`, outcome: { kind: "completed" }, timeline: [{ type: "assistant_message", text: "# Extracted continuity\nThe bounded next wave remains open." }] });
+    await f.leadMail.onLeadTurnEnded({ agentId: `lead-${reason}`, outcome: { kind: "completed" }, timeline: [{ type: "assistant_message", text: "1. Current Wave & In-Flight State\nThe bounded next wave remains open.\n\n2. Open Questions & Owner Decisions\nNone" }] });
     assert.deepEqual(observed, ["creating-successor"]);
     const failed = await f.leadMail.handoff({ slug: f.slug, action: "handover" });
     assert.ok(failed.ok); assert.equal(failed.progress?.state, "failed"); assert.equal(failed.progress?.reason, reason); assert.equal(failed.source, "extracted");
@@ -3644,7 +3652,7 @@ test("Replace now retries a failed Lead successor through the mobile handoff RPC
   await f.surface.handoff({ projectRoot: f.projectRoot, seat: "lead" }, "start");
   const create = f.fake.daemon.agents.create;
   f.fake.daemon.agents.create = async () => { throw new Error("provider unavailable"); };
-  await f.leadMail.onLeadTurnEnded({ agentId: "lead-mobile-recovery", outcome: { kind: "completed" }, timeline: [{ type: "assistant_message", text: "# Lead continuity\nRetain the extracted release decision." }] });
+  await f.leadMail.onLeadTurnEnded({ agentId: "lead-mobile-recovery", outcome: { kind: "completed" }, timeline: [{ type: "assistant_message", text: "1. Current Wave & In-Flight State\nRetain the extracted release decision.\n\n2. Open Questions & Owner Decisions\nNone" }] });
   const failed = await f.surface.handoff({ projectRoot: f.projectRoot, seat: "lead" }, "handover");
   assert.ok(failed.ok); assert.equal(failed.progress?.state, "failed"); assert.equal(failed.source, "extracted");
   await f.leadMail.enqueueLeadMail(f.slug, { from: "supervisor", kind: "directive", text: "Held during failed succession" });
@@ -3907,9 +3915,13 @@ test("Lead substitute strips # Lead handoff extraction prompt echoes and exclude
   assert.ok(handover.ok);
   const text = handover.text!;
   assert.equal(text.includes("# Lead handoff extraction"), false, "strips echoed Lead extraction prompt");
-  assert.equal(text.includes("git refused release-fence"), false, "excludes task-less git_blocked from substitute Ledger digest");
-  assert.ok(text.includes("store release stage started [android] (on-request)"), "retains Project store_release_* in substitute Ledger digest");
+  assert.equal(text.includes("## Ledger digest"), false, "Turn-1 Lead substitute omits duplicate Ledger digest");
+  assert.equal(text.includes("## Project notebook"), false, "Turn-1 Lead substitute omits duplicate Project notebook");
+  assert.equal(text.includes("## Git state"), false, "Turn-1 Lead substitute omits duplicate full Git state");
+  assert.equal(text.includes("git refused release-fence"), false, "excludes task-less git_blocked from substitute");
   assert.ok(text.includes("Assistant: Next wave targets checkout retry recovery."));
+  const successorKickoff = f.fake.sent.find((s) => s.agentId !== "lead-clean-sub")?.text ?? "";
+  assert.ok(successorKickoff.includes("runId=sr-lead-keep, action=stage, platforms=[android], status=running"), "retains Project store_release_* in successor Seat kickoff packet");
 });
 
 test("Lead extraction prompt enforces Priority-First 4-Layer isolation and normalizes file:// root URLs before capping", async (t) => {
@@ -3919,6 +3931,8 @@ test("Lead extraction prompt enforces Priority-First 4-Layer isolation and norma
     prompt,
     /1\. Current Wave & In-Flight State[\s\S]*2\. Open Questions & Owner Decisions[\s\S]*3\. Dead Ends & Failed Approaches[\s\S]*4\. Read-First Files[\s\S]*5\. Key Technical Findings & Next Wave Plan/,
   );
+  assert.match(prompt, /\[verified\]/);
+  assert.match(prompt, /\[assumed\/unverified\]/);
   assert.match(prompt, /never cite Factory MCP tool names, CLI commands\/flags, SLP workflow laws, or plugin wiring quirks/);
   assert.match(prompt, /never include file:\/\/ URLs/);
 
@@ -3932,7 +3946,7 @@ test("Lead extraction prompt enforces Priority-First 4-Layer isolation and norma
     timeline: [
       {
         type: "assistant_message",
-        text: `# 1. Current Wave & In-Flight State\nInspect [${f.projectRoot}/README.md](file://${f.projectRoot}/README.md) and file://${f.projectRoot}/src/main.ts\nSymbol lead_merge stays intact.`,
+        text: `# 1. Current Wave & In-Flight State\nInspect [${f.projectRoot}/README.md](file://${f.projectRoot}/README.md) and file://${f.projectRoot}/src/main.ts\nSymbol lead_merge stays intact.\n\n# 2. Open Questions & Owner Decisions\nNone`,
       },
     ],
   });
@@ -4405,4 +4419,45 @@ test("ADR 0073 wave 3a: notifySupervisorSetup wakes live Supervisor with system 
     assert.match(sent.text, /Setup Proposal declined/);
     assert.doesNotMatch(sent.text, /compaction-safe/);
   }
+});
+
+test("dispatchSupervisor enforces unregistered-project for non-seat dispatches unless allowUnregistered or seat=supervisor", async (t) => {
+  const f = makeSpooledRuntime(t);
+  const unregDir = makeTempDir("unreg-dispatch-");
+  disposeDir(t, unregDir);
+  writeFileSync(join(unregDir, "README.md"), "unregistered\n");
+  gitCommitAll(unregDir);
+  const resolved = resolveProject(unregDir);
+  assert.ok(resolved.ok);
+
+  // 1. Default non-seat dispatch to unregistered workspace is refused with zero disk mutations.
+  const refused = await f.leadMail.dispatchSupervisor({
+    id: "sup-unreg-1",
+    kind: "supervisor_dispatch",
+    workspace: resolved.root,
+    message: "Blocked",
+  });
+  assert.equal(refused.ok, false);
+  if (!refused.ok) assert.equal(refused.code, "unregistered-project");
+  assert.equal(existsSync(join(f.stateDir, "projects", resolved.slug)), false);
+
+  // 2. Explicit allowUnregistered: true admits the held dispatch.
+  const escaped = await f.leadMail.dispatchSupervisor({
+    id: "sup-unreg-2",
+    kind: "supervisor_dispatch",
+    workspace: resolved.root,
+    message: "Legacy held",
+    allowUnregistered: true,
+  });
+  assert.equal(escaped.ok, true, escaped.ok ? "" : escaped.message);
+
+  // 3. Supervisor seat bypasses to Lead.
+  const seatBypass = await f.leadMail.dispatchSupervisor({
+    id: "sup-unreg-3",
+    kind: "supervisor_dispatch",
+    workspace: resolved.root,
+    message: "Supervisor to Lead",
+    seat: "supervisor",
+  });
+  assert.equal(seatBypass.ok, true, seatBypass.ok ? "" : seatBypass.message);
 });

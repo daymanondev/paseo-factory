@@ -24,13 +24,19 @@ export {
   WATCH_QUESTIONS,
   buildCodeAnswers,
   buildWatchPrompt,
+  isTestFilePath,
+  parseWatchAnswers,
   renderTimelineTranscript,
   runWatchPass,
+  sliceDiffWithBudget,
   watchLaneAvailable,
 } from "./watch.ts";
 export type {
   CodeAnswersInput,
   CopilotRunner,
+  RepeatedErrorCount,
+  SecretRegexHit,
+  TestDiffStats,
   TimelineFetcher,
   TimelineFetchResult,
   WatchOutcome,
@@ -68,6 +74,7 @@ export type { PiAgentRole, ProvisionPiHomeOptions } from "./pi-home.ts";
 export {
   FOOTER_MARK,
   LEAD_STORE_RELEASE_LAW,
+  ROLE_PROMPT_BYTE_BUDGETS,
   ROLE_SKILL_INDEX,
   SEAT_TITLES,
   SUPERVISOR_STORE_RELEASE_BOUNDARY,
@@ -148,6 +155,7 @@ export {
   WATCH_TIMELINE_MAX_CHARS,
   WATCH_DIFF_MAX_CHARS,
   WATCH_GATE_OUTPUT_MAX_CHARS,
+  WATCH_TOOL_CONTENT_MAX_CHARS,
   WATCH_CALLOUT_THRESHOLD,
 } from "./constants.ts";
 export type {
@@ -194,10 +202,29 @@ export {
   REPOKE_MESSAGE_MAX_CHARS,
 } from "./events.ts";
 
-export { projectTask, hasUnansweredPeerAsk } from "./task-state.ts";
+export { projectTask, hasUnansweredPeerAsk, repokeContextFromLedger } from "./task-state.ts";
 export { taskStatusLines } from "./task-status.ts";
 export type { TaskStatusOptions } from "./task-status.ts";
-export type { AcceptanceRole, AttemptState, ReviewState, TaskClosure } from "./task-state.ts";
+export type { AcceptanceRole, AttemptState, RepokeLedgerContext, ReviewState, TaskClosure } from "./task-state.ts";
+export {
+  buildBridgePeerPrompt,
+  buildDriverPeerPrompt,
+  buildDriverRepokeText,
+  buildPeerContinuationPrompt,
+  enrichSpoolPeerPrompt,
+  ensurePeerDispositionGuidance,
+  formatActiveContractDelta,
+  formatDenialStallCitation,
+  formatRequiredSkillsLine,
+  formatSkillDisciplineLine,
+  stripPeerDescriptionForCheck,
+} from "./peer-prompt.ts";
+export type {
+  BridgePeerPromptInput,
+  DriverPeerPromptInput,
+  EnrichSpoolPeerPromptInput,
+  PeerContinuationPromptInput,
+} from "./peer-prompt.ts";
 
 export { legacyIdentityMappingIsValid, planLegacyIdentity, resolveLedgerReference, remapLedgerReferences, classifyEventIdentities, semanticEventContent, canonicalHistoryJson, historyHash } from "./history-identity.ts";
 export type { IdentityMappingEntry, LegacyIdentityMapping, IdentityPlan, ReferenceResolution } from "./history-identity.ts";
@@ -221,19 +248,23 @@ export {
   FACTORY_SETUP_RECOVERED_APPLYING_ERROR,
   FACTORY_SETUP_TIER1_COMPANIONS,
   FACTORY_SETUP_TIER2_COMPANIONS,
+  SETUP_SECRET_PATTERNS,
   appendSetupAudit,
   canonicalizeSetupActions,
+  classifySetupActionScope,
   classifySetupActionTier,
   classifySetupBundleTier,
   clearSetupAudit,
   clearSetupProposal,
   computeSetupActionsHash,
   formatSetupActionLabel,
+  isSetupActionMachineWide,
   isValidGitBranchRef,
   isValidSetupBranchName,
   readSetupAudit,
   readSetupProposal,
   recoverInterruptedSetupProposal,
+  scanSecretPatterns,
   scrubSetupDiagnostic,
   setupAuditPath,
   setupProposalPath,
@@ -243,14 +274,18 @@ export {
 export type {
   FactorySetupAction,
   FactorySetupActionKind,
+  FactorySetupActionScope,
   FactorySetupCompanionId,
   FactorySetupTier,
+  SecretPatternHit,
   SetupActionStepResult,
   SetupActionStepStatus,
   SetupAuditActor,
   SetupAuditEntry,
   SetupProposalRecord,
   SetupProposalStatus,
+  SetupSecretPatternPhase,
+  SetupSecretPatternRule,
   ValidatedFactorySetupInput,
 } from "./factory-setup.ts";
 

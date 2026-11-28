@@ -56,41 +56,34 @@ export function writableRootsFor(workspace: string, stateDir: string, homeDir: s
 // ---- tokenizer -----------------------------------------------------------------------------
 
 /**
- * Control/ glue trimmed from token ends — deliberately NOT `<` or `>`: those
+ * Control/quote glue trimmed from token ends — deliberately NOT `<` or `>`: those
  * belong to redirection tokens (`>dest`, `2>dest`), which S2 must see whole.
  */
-const OPERATOR_CHARS = ";|&()$`";
+const TOKEN_EDGE_CHARS = `'";|&()$\``;
 
 /**
  * Splits a shell line into judgment tokens: whitespace-split, each token with
- * quote characters removed from both ends and operator glue trimmed. Quotes
- * are stripped INDEPENDENTLY per end: a quoted multiword string (`bash -c
- * 'git push --force'`) yields the pieces `'git` / `--force'`, and both must
- * become their inner words — "the tokens are in the string" (ticket 01, why
- * S1 catches wrapped invocations). Not a shell parser; a deny-list scanner.
+ * quote characters and operator glue trimmed iteratively from both ends until
+ * fixed point. Quotes are stripped INDEPENDENTLY per end: a quoted multiword
+ * string (`bash -c 'git push --force'`) or nested-quoted string
+ * (`bash -c 'sh -c "git reset --hard"'`, `bash -c "'git' 'push' '--force'"`,
+ * `bash -c $'git reset --hard'`) yields the inner words — "the tokens are in
+ * the string" (ticket 01, why S1 catches wrapped invocations). Not a shell
+ * parser; a deny-list scanner.
  */
 export function shellTokens(command: string): string[] {
   return command
-    .split(/\s+/)
+    .split(/(?:\s+|;|&&|\|\|)+/)
     .filter((t) => t !== "")
-    .map(stripQuotes)
-    .map((t) => trimOperators(t))
+    .map(stripTokenEdges)
     .filter((t) => t !== "");
 }
 
-function stripQuotes(token: string): string {
+function stripTokenEdges(token: string): string {
   let start = 0;
   let end = token.length;
-  if (start < end && (token[start] === "'" || token[start] === '"')) start += 1;
-  if (end > start && (token[end - 1] === "'" || token[end - 1] === '"')) end -= 1;
-  return token.slice(start, end);
-}
-
-function trimOperators(token: string): string {
-  let start = 0;
-  let end = token.length;
-  while (start < end && OPERATOR_CHARS.includes(token[start])) start += 1;
-  while (end > start && OPERATOR_CHARS.includes(token[end - 1])) end -= 1;
+  while (start < end && TOKEN_EDGE_CHARS.includes(token[start]!)) start += 1;
+  while (end > start && TOKEN_EDGE_CHARS.includes(token[end - 1]!)) end -= 1;
   return token.slice(start, end);
 }
 
@@ -474,7 +467,11 @@ function judgeReleaseFenceSegment(tokens: readonly string[]): ChokeDecision {
  * observed agent corpus (which this module's case table replays).
  */
 function judgeS1(tokens: readonly string[], allowWorktreeDiscard = false): ChokeDecision {
-  const words = tokens.filter((t) => !WRAPPER_WORDS.has(t) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(t));
+  const words = tokens.filter((t, idx) => {
+    const prev = idx > 0 ? tokens[idx - 1] : undefined;
+    if (prev !== undefined && GIT_GLOBAL_VALUE_FLAGS.has(prev)) return true;
+    return !WRAPPER_WORDS.has(t) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(t);
+  });
   for (let i = 0; i < words.length; i++) {
     if (!isGitWord(words[i])) continue;
     const refusal = refuseGitArgv(words.slice(i + 1));
@@ -553,14 +550,19 @@ function judgeS2(tokens: readonly string[], roots: WritableRoots): ChokeDecision
  * operand, the DEST_IS_LAST commands' last operand, every `rm` operand,
  * `sed -i`'s last operand, and `dd`'s `of=` values.
  */
+function stripSurroundingQuotes(value: string): string {
+  return value.replace(/^['"]+|['"]+$/g, "");
+}
+
 function shellWriteDestinations(tokens: readonly string[]): string[] {
   const destinations: string[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     const redirect = token.match(/^(?:\d*|&)>>?(.*)$/);
     if (redirect) {
-      const dest = redirect[1] !== "" ? redirect[1] : tokens[i + 1];
-      if (dest !== undefined && !/^&(?:\d+|-)$/.test(dest) && dest !== "/dev/null") destinations.push(dest);
+      const rawDest = redirect[1] !== "" ? redirect[1] : tokens[i + 1];
+      const dest = rawDest !== undefined ? stripSurroundingQuotes(rawDest) : undefined;
+      if (dest !== undefined && dest !== "" && !/^&(?:\d+|-)$/.test(dest) && dest !== "/dev/null") destinations.push(dest);
       continue;
     }
     if (token === "tee") {
@@ -587,7 +589,10 @@ function shellWriteDestinations(tokens: readonly string[]): string[] {
     }
     if (token === "dd") {
       for (const t of tokens.slice(i + 1)) {
-        if (t.startsWith("of=")) destinations.push(t.slice(3));
+        if (t.startsWith("of=")) {
+          const dest = stripSurroundingQuotes(t.slice(3));
+          if (dest !== "") destinations.push(dest);
+        }
       }
     }
   }

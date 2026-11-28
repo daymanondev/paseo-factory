@@ -54,6 +54,7 @@ export type FactorySetupAction =
   | { kind: "vault_hydrate" };
 
 export type FactorySetupActionKind = FactorySetupAction["kind"];
+export type FactorySetupActionScope = "machine-wide" | "project-scoped";
 export type SetupProposalStatus = "pending" | "applying" | "failed";
 export type SetupActionStepStatus = "pending" | "done" | "failed" | "skipped";
 export type SetupAuditActor = "supervisor" | "owner-approved" | "owner-declined" | "owner-dismissed";
@@ -458,6 +459,24 @@ export function classifySetupBundleTier(actions: readonly FactorySetupAction[]):
   return actions.some((action) => classifySetupActionTier(action) === 2) ? 2 : 1;
 }
 
+export function classifySetupActionScope(action: FactorySetupAction): FactorySetupActionScope {
+  switch (action.kind) {
+    case "install_companion":
+    case "set_helper_mcp":
+      return "machine-wide";
+    case "vault_hydrate":
+    case "set_release_mode":
+    case "set_store_release_mode":
+    case "set_skill_pack":
+    case "sync_open_design":
+      return "project-scoped";
+  }
+}
+
+export function isSetupActionMachineWide(action: FactorySetupAction): boolean {
+  return classifySetupActionScope(action) === "machine-wide";
+}
+
 export function formatSetupActionLabel(action: FactorySetupAction): string {
   switch (action.kind) {
     case "install_companion":
@@ -484,6 +503,185 @@ export function computeSetupActionsHash(actions: readonly FactorySetupAction[]):
   return createHash("sha256").update(canonicalJson(canonical)).digest("hex");
 }
 
+export type SetupSecretPatternPhase = "pre-collapse" | "post-collapse";
+
+export interface SetupSecretPatternRule {
+  readonly id: string;
+  readonly label: string;
+  readonly phase: SetupSecretPatternPhase;
+  /** Non-global RegExp (no `g` flag) so callers never share mutable `lastIndex`. */
+  readonly pattern: RegExp;
+  readonly replacement: string;
+}
+
+export interface SecretPatternHit {
+  readonly id: string;
+  readonly label: string;
+  readonly count: number;
+}
+
+/**
+ * Ordered secret-detection rules shared between `scrubSetupDiagnostic` and Watch's
+ * deterministic `secret_regex_hits` pre-scanner (ADR 0075 Decision 3).
+ * Patterns intentionally omit the `g` flag so shared rule definitions remain stateless.
+ */
+export const SETUP_SECRET_PATTERNS: readonly SetupSecretPatternRule[] = [
+  {
+    id: "pem-private-key",
+    label: "PEM private key",
+    phase: "pre-collapse",
+    pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/,
+    replacement: "[REDACTED_PRIVATE_KEY]",
+  },
+  {
+    id: "pem-private-key-truncated",
+    label: "Truncated PEM private key",
+    phase: "pre-collapse",
+    pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*/,
+    replacement: "[REDACTED_PRIVATE_KEY]",
+  },
+  {
+    id: "url-userpass",
+    label: "URL user:pass credentials",
+    phase: "post-collapse",
+    pattern: /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/,
+    replacement: "$1[REDACTED]@",
+  },
+  {
+    id: "http-userinfo",
+    label: "HTTP URL userinfo",
+    phase: "post-collapse",
+    pattern: /(https?:\/\/)([^/\s:@]+)@/i,
+    replacement: "$1[REDACTED]@",
+  },
+  {
+    id: "query-secret",
+    label: "URL query secret",
+    phase: "post-collapse",
+    pattern: /([?&](?:api[_-]?key|token|secret|password|passphrase|auth|access_token)=)([^&\s]+)/i,
+    replacement: "$1[REDACTED]",
+  },
+  {
+    id: "auth-header",
+    label: "Bearer/Basic auth header",
+    phase: "post-collapse",
+    pattern: /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/i,
+    replacement: "$1 [REDACTED]",
+  },
+  {
+    id: "github-token",
+    label: "GitHub token",
+    phase: "post-collapse",
+    pattern: /\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,})\b/,
+    replacement: "[REDACTED_TOKEN]",
+  },
+  {
+    id: "provider-api-key",
+    label: "Provider/Cloud API key",
+    phase: "post-collapse",
+    pattern: /\b(?:sk-[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{16,}|AKIA[0-9A-Z]{16})\b/,
+    replacement: "[REDACTED_KEY]",
+  },
+  {
+    id: "env-secret-assignment",
+    label: "Environment secret assignment",
+    phase: "post-collapse",
+    pattern:
+      /\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSPHRASE|API_KEY|AUTH_KEY|ASC_KEY[A-Z0-9_]*|PRIVATE_KEY)[A-Z0-9_]*)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/i,
+    replacement: "$1=[REDACTED]",
+  },
+] as const;
+
+const REDACTED_PLACEHOLDER_LITERALS = new Set([
+  "[REDACTED]",
+  "[REDACTED_TOKEN]",
+  "[REDACTED_KEY]",
+  "[REDACTED_PRIVATE_KEY]",
+]);
+
+function cloneGlobalPattern(pattern: RegExp): RegExp {
+  const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
+  return new RegExp(pattern.source, flags);
+}
+
+function stripAnsiEscapes(text: string): string {
+  return text
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "")
+    .replace(/\u001b[@-_]/g, "");
+}
+
+function isPlaceholderMatch(ruleId: string, match: RegExpMatchArray): boolean {
+  const whole = match[0];
+  if (REDACTED_PLACEHOLDER_LITERALS.has(whole)) return true;
+  switch (ruleId) {
+    case "url-userpass":
+      return REDACTED_PLACEHOLDER_LITERALS.has(match[2] ?? "") && REDACTED_PLACEHOLDER_LITERALS.has(match[3] ?? "");
+    case "http-userinfo":
+    case "query-secret":
+      return REDACTED_PLACEHOLDER_LITERALS.has(match[2] ?? "");
+    case "auth-header": {
+      const rest = whole.replace(/^(?:Bearer|Basic)\s+/i, "").trim();
+      return REDACTED_PLACEHOLDER_LITERALS.has(rest);
+    }
+    case "env-secret-assignment": {
+      const eq = whole.indexOf("=");
+      if (eq === -1) return false;
+      let rhs = whole.slice(eq + 1).trim();
+      if ((rhs.startsWith('"') && rhs.endsWith('"')) || (rhs.startsWith("'") && rhs.endsWith("'"))) {
+        rhs = rhs.slice(1, -1).trim();
+      }
+      return REDACTED_PLACEHOLDER_LITERALS.has(rhs);
+    }
+    default:
+      return false;
+  }
+}
+
+/**
+ * Statelessly scans `text` for matches against `SETUP_SECRET_PATTERNS` without
+ * sharing `/g` `lastIndex` state or returning raw matched secret strings.
+ * Guards against double-counting complete PEM blocks as truncated PEMs and
+ * ignores exact `[REDACTED*]` literal placeholders.
+ */
+export function scanSecretPatterns(text: string): SecretPatternHit[] {
+  const raw = String(text);
+  if (raw === "") return [];
+
+  const ansiCleaned = stripAnsiEscapes(raw);
+  const hits: SecretPatternHit[] = [];
+
+  let preScanText = ansiCleaned;
+  for (const rule of SETUP_SECRET_PATTERNS) {
+    if (rule.phase !== "pre-collapse") continue;
+    const matches = [...preScanText.matchAll(cloneGlobalPattern(rule.pattern))].filter(
+      (m) => !isPlaceholderMatch(rule.id, m),
+    );
+    if (matches.length > 0) {
+      hits.push({ id: rule.id, label: rule.label, count: matches.length });
+      // Prevent complete PEM blocks from also counting as truncated PEM blocks,
+      // and avoid re-scanning matched PEM interiors in post-collapse env checks.
+      preScanText = preScanText.replace(cloneGlobalPattern(rule.pattern), rule.replacement);
+    }
+  }
+
+  const collapsed = preScanText
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(ASCII_CONTROL_GLOBAL_RE, "");
+
+  for (const rule of SETUP_SECRET_PATTERNS) {
+    if (rule.phase !== "post-collapse") continue;
+    const matches = [...collapsed.matchAll(cloneGlobalPattern(rule.pattern))].filter(
+      (m) => !isPlaceholderMatch(rule.id, m),
+    );
+    if (matches.length > 0) {
+      hits.push({ id: rule.id, label: rule.label, count: matches.length });
+    }
+  }
+
+  return hits;
+}
+
 /**
  * Strips ANSI escape sequences and control characters, redacts common secret
  * patterns (PEM private keys, Bearer/Basic auth, URL credentials, GitHub/API
@@ -491,26 +689,21 @@ export function computeSetupActionsHash(actions: readonly FactorySetupAction[]):
  */
 export function scrubSetupDiagnostic(text: string, maxChars = FACTORY_SETUP_MAX_DIAGNOSTIC_CHARS): string {
   const limit = Number.isFinite(maxChars) && maxChars >= 1 ? Math.floor(maxChars) : FACTORY_SETUP_MAX_DIAGNOSTIC_CHARS;
-  let cleaned = String(text)
-    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
-    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "")
-    .replace(/\u001b[@-_]/g, "")
-    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]")
-    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*/g, "[REDACTED_PRIVATE_KEY]")
+  let cleaned = stripAnsiEscapes(String(text));
+  for (const rule of SETUP_SECRET_PATTERNS) {
+    if (rule.phase === "pre-collapse") {
+      cleaned = cleaned.replace(cloneGlobalPattern(rule.pattern), rule.replacement);
+    }
+  }
+  cleaned = cleaned
     .replace(/[\r\n\t]+/g, " ")
-    .replace(ASCII_CONTROL_GLOBAL_RE, "")
-    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/g, "$1[REDACTED]@")
-    .replace(/(https?:\/\/)([^/\s:@]+)@/gi, "$1[REDACTED]@")
-    .replace(/([?&](?:api[_-]?key|token|secret|password|passphrase|auth|access_token)=)([^&\s]+)/gi, "$1[REDACTED]")
-    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi, "$1 [REDACTED]")
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,})\b/g, "[REDACTED_TOKEN]")
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{16,}|AKIA[0-9A-Z]{16})\b/g, "[REDACTED_KEY]")
-    .replace(
-      /\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSPHRASE|API_KEY|AUTH_KEY|ASC_KEY[A-Z0-9_]*|PRIVATE_KEY)[A-Z0-9_]*)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
-      "$1=[REDACTED]",
-    )
-    .replace(/\s+/g, " ")
-    .trim();
+    .replace(ASCII_CONTROL_GLOBAL_RE, "");
+  for (const rule of SETUP_SECRET_PATTERNS) {
+    if (rule.phase === "post-collapse") {
+      cleaned = cleaned.replace(cloneGlobalPattern(rule.pattern), rule.replacement);
+    }
+  }
+  cleaned = cleaned.replace(/\s+/g, " ").trim();
 
   if (cleaned.length <= limit) return cleaned;
   if (limit === 1) return "…";
@@ -781,8 +974,9 @@ export function recoverInterruptedSetupProposal(
           error: FACTORY_SETUP_RECOVERED_APPLYING_ERROR,
         };
       }
+      const { error: _staleError, ...rest } = step;
       return {
-        ...step,
+        ...rest,
         status: "skipped",
       };
     });

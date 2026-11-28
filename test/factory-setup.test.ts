@@ -15,6 +15,7 @@ import {
   FACTORY_SETUP_RECOVERED_APPLYING_ERROR,
   FACTORY_SETUP_TIER1_COMPANIONS,
   FACTORY_SETUP_TIER2_COMPANIONS,
+  SETUP_SECRET_PATTERNS,
   appendSetupAudit,
   canonicalizeSetupActions,
   classifySetupActionTier,
@@ -27,6 +28,7 @@ import {
   readSetupAudit,
   readSetupProposal,
   recoverInterruptedSetupProposal,
+  scanSecretPatterns,
   scrubSetupDiagnostic,
   setupAuditPath,
   setupProposalPath,
@@ -907,5 +909,98 @@ test("src/factory-setup.ts has zero plugin/@getpaseo/import.meta usage, matches 
   assert.equal(core.computeSetupActionsHash, computeSetupActionsHash);
   assert.equal(core.recoverInterruptedSetupProposal, recoverInterruptedSetupProposal);
   assert.equal(core.scrubSetupDiagnostic, scrubSetupDiagnostic);
+  assert.equal(core.SETUP_SECRET_PATTERNS, SETUP_SECRET_PATTERNS);
+  assert.equal(core.scanSecretPatterns, scanSecretPatterns);
   assert.equal(core.FACTORY_SETUP_COMPANION_IDS, FACTORY_SETUP_COMPANION_IDS);
+  assert.equal(typeof core.classifySetupActionScope, "function");
+  assert.equal(typeof core.isSetupActionMachineWide, "function");
+});
+
+// 13. Blast-radius scope classification and skipped-step error hygiene (ADR 0075 R6.3)
+test("classifySetupActionScope & isSetupActionMachineWide partition all 7 action kinds and recoverInterruptedSetupProposal strips stale error from skipped steps", (t) => {
+  assert.equal(core.classifySetupActionScope({ kind: "install_companion", id: "factory-release-lab" }), "machine-wide");
+  assert.equal(core.classifySetupActionScope({ kind: "install_companion", id: "factory-skills-pack" }), "machine-wide");
+  assert.equal(core.classifySetupActionScope({ kind: "set_helper_mcp", name: "github", enabled: true }), "machine-wide");
+  assert.equal(core.isSetupActionMachineWide({ kind: "install_companion", id: "factory-release-lab" }), true);
+  assert.equal(core.isSetupActionMachineWide({ kind: "set_helper_mcp", name: "github", enabled: false }), true);
+
+  for (const action of [
+    { kind: "vault_hydrate" },
+    { kind: "set_release_mode", mode: "on-request" },
+    { kind: "set_store_release_mode", mode: "on-request" },
+    { kind: "set_skill_pack", pack: "expo", enabled: true },
+    { kind: "sync_open_design", projectId: "od-1" },
+  ] satisfies FactorySetupAction[]) {
+    assert.equal(core.classifySetupActionScope(action), "project-scoped");
+    assert.equal(core.isSetupActionMachineWide(action), false);
+  }
+
+  const dir = makeTempDir("paseo-setup-recover-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const actions: FactorySetupAction[] = [
+    { kind: "install_companion", id: "factory-release-lab" },
+    { kind: "set_release_mode", mode: "on-request" },
+    { kind: "set_skill_pack", pack: "expo", enabled: true },
+  ];
+  writeSetupProposal(
+    stateDir,
+    "alpha",
+    makeProposal({
+      status: "applying",
+      actions,
+      steps: [
+        { index: 0, action: actions[0]!, tier: 2, status: "done", summary: "Installed Release Lab" },
+        { index: 1, action: actions[1]!, tier: 2, status: "pending" },
+        { index: 2, action: actions[2]!, tier: 1, status: "pending", error: "stale error from prior attempt" },
+      ],
+    }),
+  );
+
+  const recovered = recoverInterruptedSetupProposal(stateDir, "alpha");
+  assert.ok(recovered !== undefined);
+  assert.equal(recovered.status, "failed");
+  assert.equal(recovered.steps[0]?.status, "done");
+  assert.equal(recovered.steps[0]?.summary, "Installed Release Lab");
+  assert.equal(recovered.steps[1]?.status, "failed");
+  assert.equal(recovered.steps[1]?.error, FACTORY_SETUP_RECOVERED_APPLYING_ERROR);
+  assert.equal(recovered.steps[2]?.status, "skipped");
+  assert.equal(recovered.steps[2]?.error, undefined);
+});
+
+// 12. Shared secret pattern extraction (ADR 0075 M1)
+test("SETUP_SECRET_PATTERNS are non-global and scanSecretPatterns is stateless, guards PEM double-counting, and ignores redacted placeholders", () => {
+  assert.equal(SETUP_SECRET_PATTERNS.length, 9);
+  for (const rule of SETUP_SECRET_PATTERNS) {
+    assert.equal(rule.pattern.global, false, `${rule.id}: pattern must omit /g flag`);
+    assert.ok(rule.label.trim().length > 0, `${rule.id}: label non-empty`);
+    assert.ok(rule.phase === "pre-collapse" || rule.phase === "post-collapse");
+  }
+
+  // Complete PEM block counts ONLY as pem-private-key, never also pem-private-key-truncated.
+  const fullPem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----";
+  const pemHits = scanSecretPatterns(fullPem);
+  assert.deepEqual(pemHits, [{ id: "pem-private-key", label: "PEM private key", count: 1 }]);
+
+  // Truncated PEM block counts as pem-private-key-truncated.
+  const truncPem = "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIPsecret";
+  const truncHits = scanSecretPatterns(truncPem);
+  assert.deepEqual(truncHits, [{ id: "pem-private-key-truncated", label: "Truncated PEM private key", count: 1 }]);
+
+  // Literal redacted placeholders are ignored.
+  const redacted =
+    "https://[REDACTED]@github.com/org/repo?token=[REDACTED] Bearer [REDACTED] " +
+    "API_KEY=[REDACTED] GH_TOKEN=\"[REDACTED_TOKEN]\" KEY=[REDACTED_KEY] PEM=[REDACTED_PRIVATE_KEY]";
+  assert.deepEqual(scanSecretPatterns(redacted), []);
+
+  // Repeated calls are stateless and never echo raw secret strings.
+  const rawSecret = "ghp_1234567890abcdef123456";
+  const sample = `token=${rawSecret} key=sk-svc-9f8a7b6c5d4e3f2a1b0c9988776655`;
+  const h1 = scanSecretPatterns(sample);
+  const h2 = scanSecretPatterns(sample);
+  assert.deepEqual(h1, h2);
+  assert.ok(h1.some((h) => h.id === "github-token" && h.count === 1));
+  assert.ok(h1.some((h) => h.id === "provider-api-key" && h.count === 1));
+  assert.equal(JSON.stringify(h1).includes(rawSecret), false);
+  assert.equal(JSON.stringify(h1).includes("sk-svc-"), false);
 });

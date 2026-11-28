@@ -1,9 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import type { TaskView } from "../shared/view.ts";
-import { capHandoffText } from "./handoff-text.ts";
-
-const EXTRACTION_PROMPT_ECHO_RE = /^(?:# (?:Peer|Lead) handoff extraction\b|Supervisor handoff:)/i;
+import { capHandoffText, isExtractionPromptEcho } from "./handoff-text.ts";
 
 /**
  * Extracts only human-readable `user_message` and `assistant_message` text
@@ -27,7 +25,7 @@ export function extractCleanTimelineText(
       continue;
     }
     const trimmed = text.trim();
-    if (trimmed === "" || EXTRACTION_PROMPT_ECHO_RE.test(trimmed)) continue;
+    if (trimmed === "" || isExtractionPromptEcho(trimmed)) continue;
     const collapsed = trimmed.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n");
     const speaker = type === "user_message" ? "User" : "Assistant";
     messages.push(`${speaker}: ${collapsed}`);
@@ -42,6 +40,23 @@ export function extractCleanTimelineText(
   return bounded.join("\n\n");
 }
 
+function extractDirtyWorktreeDelta(git: string): string {
+  if (!git || git.trim() === "") return "(none available)";
+  const lines = git.split(/\r?\n/);
+  const dirtyIdx = lines.findIndex((line) => /^Dirty files:\s*/i.test(line));
+  if (dirtyIdx >= 0) {
+    const inline = lines[dirtyIdx]!.replace(/^Dirty files:\s*/i, "").trim();
+    const rest = lines.slice(dirtyIdx + 1).join("\n").trim();
+    const combined = [inline, rest].filter(Boolean).join("\n");
+    return combined || "(clean)";
+  }
+  const filtered = lines
+    .filter((line) => !/^(?:Branch|HEAD):/i.test(line.trim()))
+    .join("\n")
+    .trim();
+  return filtered || "(clean)";
+}
+
 /** Shared continuity document for a dead or unresponsive Supervisor, Lead or Peer. */
 export function buildSubstituteHandover(input: {
   digest: string;
@@ -50,14 +65,22 @@ export function buildSubstituteHandover(input: {
   tasks: string;
   timeline: string;
   maxBytes: number;
+  omitKickoffDuplicates?: boolean;
 }): string {
-  const sections: [string, string][] = [
-    ["Ledger digest", input.digest],
-    ...(input.notebook === undefined ? [] : [["Project notebook", input.notebook] as [string, string]]),
-    ["Git state", input.git],
-    ["Open Tasks", input.tasks],
-    ["Recent timeline", input.timeline],
-  ];
+  const sections: [string, string][] =
+    input.omitKickoffDuplicates === true
+      ? [
+          ["Dirty worktree delta", extractDirtyWorktreeDelta(input.git)],
+          ["Open Tasks", input.tasks],
+          ["Recent timeline", input.timeline],
+        ]
+      : [
+          ["Ledger digest", input.digest],
+          ...(input.notebook === undefined ? [] : [["Project notebook", input.notebook] as [string, string]]),
+          ["Git state", input.git],
+          ["Open Tasks", input.tasks],
+          ["Recent timeline", input.timeline],
+        ];
   // Reserve each section's space so a large notebook cannot erase later evidence.
   const budget = Math.max(64, Math.floor((input.maxBytes - 256) / sections.length));
   return capHandoffText("# Plugin-built handover\n\n" + sections.map(([title, body]) =>

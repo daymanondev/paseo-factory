@@ -58,6 +58,8 @@ export const WATCH_TOTAL_BUDGET_MS = 60_000;
 export const WATCH_TIMELINE_MAX_CHARS = 64_000;
 export const WATCH_DIFF_MAX_CHARS = 16_000;
 export const WATCH_GATE_OUTPUT_MAX_CHARS = 8_000;
+/** Max rendered characters for `tool_call/read`, `write`, and `search` bodies in Watch timelines (ADR 0075 Q9). */
+export const WATCH_TOOL_CONTENT_MAX_CHARS = 400;
 
 /**
  * The Watch callout & soft-block threshold (ticket 03 §7, amended by ADR 0074):

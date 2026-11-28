@@ -40,10 +40,10 @@ test('Supervisor provider handoff carries Owner goals and held reports into its 
   const f = fixture(t);
   const changed = await f.surface.lanesSet({ projectRoot: f.root, lane: 'supervisor', value: 'claude/opus-4-8' }); assert.equal(changed.ok, true);
   assert.equal(f.created.length, 0);
-  assert.match(f.sent[0]?.text ?? '', /Owner Goals & Active Constraints[\s\S]*Open Questions & Pending Confirmations[\s\S]*Decisions Taken/i);
+  assert.match(f.sent[0]?.text ?? '', /1\. Owner Goals & Active Constraints[\s\S]*2\. Open Questions & Pending Confirmations[\s\S]*3\. Decisions Taken[\s\S]*4\. Active Seat & Verification State[\s\S]*5\. Next Action \/ Resume Cue/i);
   const report = await f.runtime.reportSupervisor({ id: 'report', kind: 'supervisor_report', project: f.slug, message: 'Wave is ready' }); assert.equal(report.ok, true);
   assert.equal(f.mailbox().supervisorQueued.length, 1);
-  await f.runtime.onLeadTurnEnded({ agentId: 'old', outcome: { kind: 'completed' }, timeline: [{ type: 'assistant_message', text: '## Owner goals\nShip safely\n## Decisions taken\nUse new lane\n## Open questions\nNone' }] });
+  await f.runtime.onLeadTurnEnded({ agentId: 'old', outcome: { kind: 'completed' }, timeline: [{ type: 'assistant_message', text: '1. Owner Goals & Active Constraints\nShip safely\n2. Open Questions & Pending Confirmations\nNone\n3. Decisions Taken\nUse new lane' }] });
   assert.equal(f.created[0]?.provider, 'claude/opus-4-8');
   const kickoff = f.sent.find(s => s.id === 'successor-1')!.text;
   assert.match(kickoff, /seat kickoff packet/); assert.match(kickoff, /Ship safely/); assert.match(kickoff, /live Lead: lead/i); assert.match(kickoff, /Held reports: 1/); assert.match(kickoff, /Wave is ready/);
@@ -87,7 +87,8 @@ test('Replace now uses a bounded substitute and releases a Supervisor with a par
   const replaced = await f.surface.handoff({ projectRoot: f.root, seat: 'supervisor' }, 'replaceNow'); assert.ok(replaced.ok); assert.equal(replaced.progress?.state, 'done'); assert.equal(replaced.progress?.handover, 'substitute');
   const handover = await f.surface.handoff({ projectRoot: f.root, seat: 'supervisor' }, 'handover'); assert.ok(handover.ok); assert.equal(handover.source, 'substitute');
   assert.ok(Buffer.byteLength(handover.text!) <= 4096);
-  for (const section of ['Plugin-built handover', 'Ledger digest', 'Project notebook', 'Git state', 'Open Tasks', 'Recent timeline']) assert.ok(handover.text!.includes(section));
+  for (const section of ['Plugin-built handover', 'Dirty worktree delta', 'Open Tasks', 'Recent timeline']) assert.ok(handover.text!.includes(section));
+  for (const dup of ['## Ledger digest', '## Project notebook', '## Git state']) assert.equal(handover.text!.includes(dup), false);
   assert.deepEqual(f.archived, []); assert.deepEqual(f.stopped, []); assert.equal(f.sent.some(s => s.id === 'lead'), false);
   assert.equal(readProjectRegistration(f.stateDir, f.slug)?.releasedSupervisors?.[0]?.waitingOnLead, 'lead');
   assert.match(f.sent.find(s => s.id === 'old' && /successor-1/.test(s.text))?.text ?? '', /successor-1/);
@@ -124,7 +125,7 @@ test('a failed successor kickoff survives restart and resumes with the same succ
   await f.surface.handoff({ projectRoot: f.root, seat: 'supervisor' }, 'start');
   await f.runtime.reportSupervisor({ id: 'held', kind: 'supervisor_report', project: f.slug, message: 'Retain this report' });
   f.failSend(true);
-  await f.runtime.onLeadTurnEnded({ agentId: 'old', outcome: { kind: 'completed' }, timeline: [{ type: 'assistant_message', text: '## Owner goals\nResume the same work\n## Decisions taken\nKeep the Lead\n## Open questions\nNone' }] });
+  await f.runtime.onLeadTurnEnded({ agentId: 'old', outcome: { kind: 'completed' }, timeline: [{ type: 'assistant_message', text: '1. Owner Goals & Active Constraints\nResume the same work\n2. Open Questions & Pending Confirmations\nNone\n3. Decisions Taken\nKeep the Lead' }] });
   assert.equal(f.created.length, 1); assert.equal(f.sent.some(s => s.id === 'successor-1'), false); assert.equal(f.mailbox().supervisorQueued.length, 1);
   f.restart(); f.failSend(false); await f.runtime.pumpProjectSupervisor(f.slug);
   assert.equal(f.created.length, 1); assert.equal(f.sent.filter(s => s.id === 'successor-1').length, 1);
@@ -179,7 +180,7 @@ test('running Supervisor ignores the interrupted Owner turn and hands over only 
   const waiting = await f.surface.handoff({ projectRoot: f.root, seat: 'supervisor' }, 'handover');
   assert.ok(waiting.ok); assert.equal(waiting.progress?.state, 'handing-over');
   assert.equal(f.created.length, 0); assert.deepEqual(f.archived, []);
-  await f.runtime.onLeadTurnEnded({ agentId: 'old', outcome: { kind: 'completed' }, timeline: [{ type: 'assistant_message', text: '## Owner goals\nPreserve the active conversation\n## Decisions taken\nKeep the Lead working\n## Open questions\nNext milestone' }] });
+  await f.runtime.onLeadTurnEnded({ agentId: 'old', outcome: { kind: 'completed' }, timeline: [{ type: 'assistant_message', text: '1. Owner Goals & Active Constraints\nPreserve the active conversation\n2. Open Questions & Pending Confirmations\nNext milestone\n3. Decisions Taken\nKeep the Lead working' }] });
   const completed = await f.surface.handoff({ projectRoot: f.root, seat: 'supervisor' }, 'handover');
   assert.ok(completed.ok); assert.equal(completed.progress?.state, 'done'); assert.equal(completed.source, 'extracted');
   assert.match(f.sent.find(s => s.id === 'successor-1')?.text ?? '', /Preserve the active conversation/);
@@ -217,7 +218,7 @@ test('Supervisor handoff survives restart and recovers an empty completed event 
   await f.runtime.onLeadTurnEnded({ agentId: 'old', outcome: { kind: 'canceled' }, timeline: [] });
   assert.equal(f.created.length, 0);
   const ref = f.daemon.agents.ref;
-  f.daemon.agents.ref = id => ({ ...ref(id), timeline: { refetch: async () => ({ entries: [{ item: { type: 'assistant_message', text: '## Owner goals\nFinish the SDK-compatible handoff\n## Decisions taken\nKeep the running Lead\n## Open questions\nNone' } }] }) } });
+  f.daemon.agents.ref = id => ({ ...ref(id), timeline: { refetch: async () => ({ entries: [{ item: { type: 'assistant_message', text: '1. Owner Goals & Active Constraints\nFinish the SDK-compatible handoff\n2. Open Questions & Pending Confirmations\nNone\n3. Decisions Taken\nKeep the running Lead' } }] }) } });
   await f.runtime.onLeadTurnEnded({ agentId: 'old', outcome: { kind: 'completed' }, timeline: [] });
   const handover = await f.surface.handoff({ projectRoot: f.root, seat: 'supervisor' }, 'handover');
   assert.ok(handover.ok); assert.equal(handover.progress?.state, 'done'); assert.equal(handover.source, 'extracted');
@@ -357,7 +358,9 @@ test('Supervisor extraction prompt enforces Priority-First isolation and normali
   const f = fixture(t);
   await f.surface.handoff({ projectRoot: f.root, seat: 'supervisor' }, 'start');
   const prompt = f.sent[0]!.text;
-  assert.match(prompt, /1\. Owner Goals & Active Constraints[\s\S]*2\. Open Questions & Pending Confirmations[\s\S]*3\. Decisions Taken/);
+  assert.match(prompt, /1\. Owner Goals & Active Constraints[\s\S]*2\. Open Questions & Pending Confirmations[\s\S]*3\. Decisions Taken[\s\S]*4\. Active Seat & Verification State[\s\S]*5\. Next Action \/ Resume Cue/);
+  assert.match(prompt, /\[verified\]/);
+  assert.match(prompt, /\[assumed\/unverified\]/);
   assert.match(prompt, /never record Factory MCP tool schemas, CLI flags, SLP workflow rules, runtime wiring bugs, or file:\/\/ URLs/);
 
   await f.runtime.onLeadTurnEnded({
@@ -366,7 +369,7 @@ test('Supervisor extraction prompt enforces Priority-First isolation and normali
     timeline: [
       {
         type: 'assistant_message',
-        text: `## Owner Goals & Active Constraints\nReview [README.md](file://${f.root}/README.md) and file://${f.root}/docs/spec.md\nKeep supervisor_dispatch_lead note intact.`,
+        text: `1. Owner Goals & Active Constraints\nReview [README.md](file://${f.root}/README.md) and file://${f.root}/docs/spec.md\nKeep supervisor_dispatch_lead note intact.\n2. Open Questions & Pending Confirmations\nNone`,
       },
     ],
   });

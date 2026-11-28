@@ -446,7 +446,9 @@ export type SkillHubView = z.infer<typeof SkillHubViewSchema>;
 export const SetupProposalActionViewSchema = z.object({
   label: z.string(),
   machineWide: z.boolean().optional(),
+  scope: z.enum(["machine-wide", "project-scoped"]).optional(),
   status: z.enum(["pending", "done", "failed", "skipped"]),
+  summary: z.string().optional(),
   error: z.string().optional(),
 });
 export type SetupProposalActionView = z.infer<typeof SetupProposalActionViewSchema>;

@@ -871,3 +871,64 @@ test("formatSetupActionLabel produces deterministic human labels for every Facto
     "Hydrate Private Vault (project-scoped)",
   );
 });
+
+test("applySetupProposalSteps invokes onStepDone after each completed step and skips non-contiguous done steps", async (t) => {
+  const dir = makeTempDir("paseo-setup-checkpoint-");
+  disposeDir(t, dir);
+  const projectRoot = join(dir, "repo");
+  mkdirSync(projectRoot, { recursive: true });
+  const home = join(dir, "paseo-home");
+  const stateDir = join(home, "plugin-state", "paseo-factory");
+  const userHome = join(dir, "user-home");
+  const project = { slug: "alpha", root: projectRoot };
+
+  const checkpoints: Array<{ doneCount: number; summaries: Array<string | undefined> }> = [];
+  const executed: string[] = [];
+
+  const result = await applySetupProposalSteps(
+    { stateDir, home, userHome },
+    project,
+    {
+      steps: [
+        { index: 0, action: { kind: "install_companion", id: "factory-release-lab" }, tier: 2, status: "done", summary: "Prior done 0" },
+        { index: 1, action: { kind: "set_release_mode", mode: "on-request" }, tier: 2, status: "failed", error: "old failure" },
+        { index: 2, action: { kind: "set_skill_pack", pack: "tdd", enabled: true }, tier: 1, status: "done", summary: "Prior done 2" },
+        { index: 3, action: { kind: "set_store_release_mode", mode: "on-request" }, tier: 2, status: "skipped" },
+      ],
+    },
+    {
+      installCompanion: async () => {
+        executed.push("install");
+        return "should not run";
+      },
+      applyReleaseMode: async () => {
+        executed.push("release");
+        return "Set Release mode";
+      },
+      applySkillPack: async () => {
+        executed.push("skill");
+        return "should not run";
+      },
+      applyStoreReleaseMode: async () => {
+        executed.push("store");
+        return "Set Store release mode";
+      },
+      onStepDone: (steps) => {
+        checkpoints.push({
+          doneCount: steps.filter((s) => s.status === "done").length,
+          summaries: steps.map((s) => s.summary),
+        });
+      },
+    },
+  );
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(executed, ["release", "store"]);
+  assert.equal(checkpoints.length, 2);
+  assert.equal(checkpoints[0]?.doneCount, 3);
+  assert.equal(checkpoints[0]?.summaries[0], "Prior done 0");
+  assert.equal(checkpoints[0]?.summaries[1], "Set Release mode");
+  assert.equal(checkpoints[1]?.doneCount, 4);
+  assert.equal(checkpoints[1]?.summaries[2], "Prior done 2");
+  assert.equal(checkpoints[1]?.summaries[3], "Set Store release mode");
+});

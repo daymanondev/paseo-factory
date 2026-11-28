@@ -14,12 +14,19 @@ import type { SurfaceAgentSnapshot, SurfaceDaemonApi } from "./surface-rpc.ts";
 import { stopAgentViaCli, type DaemonReply } from "./daemon-cli.ts";
 import { boundTaskPeers, peerIsRunning } from "./task-peers.ts";
 import { associateTaskPeer, createTaskPeer, resolvePeerDispatchLane, resolveSpawnWorkspaceAndParent } from "./spool.ts";
-import { formatReopenIfBlock, peerHandoffContinuationFooter, readOnlyDispositionEvidence, renderPeerDispositionGuidance } from "./core/disposition-prompt.ts";
+import { buildPeerContinuationPrompt } from "./core/peer-prompt.ts";
 import { laneRef, readHandoffProgress, writeHandoffProgress } from "./handoff-progress.ts";
 import type { HandoffRequest, HandoffReply, HandoffProgress } from "../shared/handoff.ts";
 import { buildSubstituteHandover, extractCleanTimelineText, readHandoverGit, renderOpenTaskEvidence } from "./substitute-handover.ts";
 import { foldTasks, renderLedgerLine } from "./view.ts";
-import { capHandoffText, normalizeHandoffPaths, validHandoffText } from "./handoff-text.ts";
+import {
+  capHandoffText,
+  EXTRACTION_PEER_CLAUSES,
+  EXTRACTION_SHARED_CLAUSES,
+  normalizeHandoffPaths,
+  renderExtractionTaggingParagraph,
+  validHandoffText,
+} from "./handoff-text.ts";
 
 import { handoffMarkTokens, PEER_CONTEXT_MARK_TOKENS } from "./handoff-limits.ts";
 
@@ -51,17 +58,19 @@ export function renderPeerHandoffExtractionPrompt(input: {
   const maxKb = Math.round((input.maxBytes ?? SUMMARY_BYTES) / 1024);
   const triggerLine =
     input.reason === "context-mark"
-      ? `Your context crossed ${(input.mark ?? PEER_HANDOFF_TOKENS).toLocaleString("en-US")} tokens. Start no new work and submit no Claim during extraction.`
-      : "The Owner requested a successor. Start no new work and submit no Claim during extraction.";
+      ? `Your context crossed ${(input.mark ?? PEER_HANDOFF_TOKENS).toLocaleString("en-US")} tokens. ${EXTRACTION_SHARED_CLAUSES.startNoNewPeerWork}`
+      : `The Owner requested a successor. ${EXTRACTION_SHARED_CLAUSES.startNoNewPeerWork}`;
   return [
     `# Peer handoff extraction — Task ${input.task}`,
     triggerLine,
-    `Preserve the existing committed work and uncommitted edits. Put the entire Markdown handoff directly in your final assistant message, in one piece, without running shell commands or writing files to disk. The plugin server reads your reply and persists it automatically, capping it at ${maxKb} KB. Use these four sections in order:`,
+    `${EXTRACTION_SHARED_CLAUSES.preservePeerWork} ${EXTRACTION_SHARED_CLAUSES.deliverInFinalMessage} ${EXTRACTION_SHARED_CLAUSES.deliverInOnePiece} The plugin server reads your reply and persists it automatically, capping it at ${maxKb} KB. ${EXTRACTION_SHARED_CLAUSES.fiveSectionsIntro}`,
     "1. Remaining Requirements & Failing Checks",
     "2. Dead Ends & Do-Not-Retry — approaches or fixes attempted, exact errors, and why they failed so the successor does not repeat them",
     "3. Read-First Files for Successor — repo-relative path:line pointers only (never file:// URLs; up to 10 items)",
     "4. Completed & Verified Slice",
-    "Describe code, tests, commands, and repository facts only — never mention Factory MCP tools (`agent_claim`, `agent_ask`), CLI commands, Factory workflow rules, or runtime bugs (fresh tooling loads automatically for your successor). Never include `file://` URLs or copy `git status` / `git log` blocks (authoritative worktree git state is injected automatically by the harness). Record completed checks and exact remaining failures. This bounded handoff is this turn's only deliverable; end your turn after the complete Markdown document.",
+    "5. Open Risks & Assumptions — unverified hypotheses, external dependencies, or partial state",
+    renderExtractionTaggingParagraph(EXTRACTION_PEER_CLAUSES.taggingSource, EXTRACTION_PEER_CLAUSES.taggingUnverified),
+    `${EXTRACTION_PEER_CLAUSES.describeCodeOnly} — ${EXTRACTION_PEER_CLAUSES.neverMentionMcpTools} ${EXTRACTION_PEER_CLAUSES.freshToolingPeer} ${EXTRACTION_PEER_CLAUSES.neverIncludeFileUrlsGit} ${EXTRACTION_PEER_CLAUSES.authoritativeGitState} ${EXTRACTION_PEER_CLAUSES.recordCompletedChecks} ${EXTRACTION_PEER_CLAUSES.boundedDeliverablePeer} ${EXTRACTION_PEER_CLAUSES.endTurnLower}`,
   ].join("\n\n");
 }
 
@@ -217,12 +226,12 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
       let summary: string | undefined;
       if (!state.forceSubstitute && input?.outcome.kind === "completed") {
         const reply = (input.timeline ?? []).filter(item => item.type === "assistant_message").at(-1)?.text;
-        if (validHandoffText(reply)) summary = reply;
+        if (validHandoffText(reply, { role: "peer" })) summary = reply;
         if (summary === undefined) {
           try {
             const timeline = await bounded(refetchTurnTimeline(daemon.agents.ref(state.outgoingId!).timeline, input.turnId ?? null));
             const reply = timeline.map(entry => entry.item ?? entry).filter(item => item.type === "assistant_message").at(-1)?.text;
-            if (validHandoffText(reply)) summary = reply;
+            if (validHandoffText(reply, { role: "peer" })) summary = reply;
           } catch { /* Fuse fallback also covers unreadable native timelines. */ }
         }
       }
@@ -232,7 +241,7 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
           const unchangedLocal = candidate !== path && state.localHandoffStamp !== undefined && fileStamp(candidate) === state.localHandoffStamp;
           if (!unchangedLocal && statSync(candidate).mtimeMs + 1 >= state.requestedAt!) {
             const disk = readFileSync(candidate, "utf8");
-            if (validHandoffText(disk)) summary = disk;
+            if (validHandoffText(disk, { role: "peer" })) summary = disk;
           }
         } catch { /* Extraction file absent or unreadable. */ }
       }
@@ -303,25 +312,14 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
       state.toLane = provider; save(slug, task, state); progress(slug, task, state, "creating-successor");
       const meta = await resolveSpawnWorkspaceAndParent(factoryOf(slug, task), daemon, task, state.worktree, deps.home);
       const labels = { seat: "agent", project: slug, task, epoch: String(contract.seq), peerHandoff: handoffKey };
-      // The disposition-aware continuation prompt (ADR 0054 §3 + ADR 0069):
-      // uses topology-blind helpers from `disposition-prompt.ts` and renders
-      // `Reopen if:` whenever `contract.reopenConditions` is non-empty.
-      const disposition = contract.disposition ?? "engineer";
-      const readOnlyEvidence = readOnlyDispositionEvidence(contract.disposition);
-      const reopenBlock = formatReopenIfBlock(contract.reopenConditions);
-      const prompt = [
-          `# Peer handoff — Task ${task}`, "You are the fresh successor Peer at 0% context. Continue from the existing Task worktree state; preserve completed work and uncommitted edits.",
-          "## Active Contract Brief",
-          `Disposition: ${disposition}${readOnlyEvidence === undefined ? "" : " (Read-Only)"}`,
-          renderPeerDispositionGuidance(disposition),
-          contract.description ?? "(no description)",
-          `Allowed scope: ${contract.scope?.join(", ") ?? "the Task worktree"}`, `Required skills: ${contract.skills?.join(", ") ?? "role defaults"}`,
-          `Gate: ${readOnlyEvidence !== undefined && contract.gate.trim() === "" ? "(none)" : contract.gate}`,
-          ...(reopenBlock === "" ? [] : [reopenBlock]),
-          "## Machine-Verified Worktree Digest", digest,
-          `## Outgoing Peer Handoff (${path})`, readFileSync(path, "utf8"),
-          peerHandoffContinuationFooter(contract.disposition),
-        ].join("\n\n");
+      // The unified disposition-aware continuation prompt (ADR 0054 §3, ADR 0069, ADR 0075 Q6/Q11).
+      const prompt = buildPeerContinuationPrompt({
+        task,
+        contract,
+        digest,
+        handoffPath: path,
+        handoffBody: readFileSync(path, "utf8"),
+      });
       if (!eligible(slug, contract)) return;
       // Never reallocate/reset the worktree: this is continuation, including dirty files.
       try { successorId = await createTaskPeer({ factory: factoryOf(slug, task), daemon, task, worktree: state.worktree, provider, prompt, home: deps.home, spawnMeta: meta, extraLabels: labels }); } catch (error) { progress(slug, task, state, "failed", String(error)); throw error; }
@@ -426,7 +424,12 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
             try {
               await bounded(deps.daemon().agents.ref(peer.id).send([
                 `Andon Checkpoint (Task ${task}): you have used ~50% of your context budget (${reading.usedTokens.toLocaleString("en-US")} / ${mark.toLocaleString("en-US")} tokens) with no Claim or Ask recorded in this epoch.`,
-                "Before spending the remaining budget, verify whether any Brief premise, Gate assumption, dependency, or task scope boundary conflicts with the codebase. If anything is flawed or mismatched, call `agent_ask` now instead of forcing a workaround; otherwise continue toward a focused `agent_claim`.",
+                "Before your next tool call, write a brief 3-line self-check:",
+                [
+                  '- Verified progress: <what is directly verified in files/tests so far, or "None">',
+                  '- Premise/Gate conflict: <any Brief premise, Gate assumption, dependency, or scope conflict with the codebase, or "None">',
+                  "- Next action: <if any conflict exists, call `agent_ask` now; otherwise finish and call `agent_claim`>",
+                ].join("\n"),
               ].join("\n\n")));
             } catch (error) {
               deps.log(`Andon Checkpoint send failed for ${slug}/${task}: ${String(error)}`);

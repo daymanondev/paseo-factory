@@ -84,6 +84,134 @@ test("the tokenizer exposes quoted and glued words as plain tokens", () => {
   assert.deepEqual(shellTokens("it's fine"), ["it's", "fine"], "an apostrophe inside a word is not quoting");
 });
 
+test("judgeSeatShellCommand preserves quote-blind S1 enforcement for wrapped git commands (ADR 0075 R6.1)", () => {
+  const decision = judgeSeatShellCommand("bash -c 'git push --force'", "/ws/proj", "/state");
+  assert.equal(decision.behavior, "deny");
+  assert.equal(decision.rule, "dangerous-git");
+});
+
+test("shellTokens fixed-point edge trimming closes nested-quote, ANSI-C, subshell, and quoted-S2 bypasses while preserving benign forms", () => {
+  assert.deepEqual(shellTokens(`bash -c 'sh -c "git reset --hard"'`), ["bash", "-c", "sh", "-c", "git", "reset", "--hard"]);
+  assert.deepEqual(shellTokens(`bash -c 'eval "git reset --hard"'`), ["bash", "-c", "eval", "git", "reset", "--hard"]);
+  assert.deepEqual(shellTokens(`bash -c "'git' 'push' '--force'"`), ["bash", "-c", "git", "push", "--force"]);
+  assert.deepEqual(shellTokens(`bash -c "'git' 'reset' '--hard'"`), ["bash", "-c", "git", "reset", "--hard"]);
+  assert.deepEqual(shellTokens(`bash -c $'git reset --hard'`), ["bash", "-c", "git", "reset", "--hard"]);
+  assert.deepEqual(shellTokens(`$(bash -c 'git reset --hard')`), ["bash", "-c", "git", "reset", "--hard"]);
+  assert.deepEqual(shellTokens(`bash -c 'echo x > "~/.ssh/authorized_keys"'`), ["bash", "-c", "echo", "x", ">", "~/.ssh/authorized_keys"]);
+
+  assert.deepEqual(shellTokens(`"it's fine"`), ["it's", "fine"]);
+  assert.deepEqual(shellTokens("2>&1"), ["2>&1"]);
+  assert.deepEqual(shellTokens(`echo "done" >>out.txt`), ["echo", "done", ">>out.txt"]);
+  assert.deepEqual(shellTokens(`git commit -m "fix: handle force lease"`), ["git", "commit", "-m", "fix:", "handle", "force", "lease"]);
+
+  const roots = shellRoots();
+  for (const cmd of [
+    `bash -c 'sh -c "git reset --hard"'`,
+    `bash -c 'eval "git reset --hard"'`,
+    `bash -c "'git' 'push' '--force'"`,
+    `bash -c "'git' 'reset' '--hard'"`,
+    `bash -c $'git reset --hard'`,
+    `$(bash -c 'git reset --hard')`,
+  ]) {
+    const peer = judgeShellCommand(cmd, roots);
+    assert.equal(peer.behavior, "deny", `judgeShellCommand must deny ${cmd}`);
+    assert.equal(peer.rule, "policy:S1-git-vocabulary", `judgeShellCommand rule for ${cmd}`);
+
+    const seat = judgeSeatShellCommand(cmd, "/ws/proj", "/state");
+    assert.equal(seat.behavior, "deny", `judgeSeatShellCommand must deny ${cmd}`);
+    assert.equal(seat.rule, "dangerous-git", `judgeSeatShellCommand rule for ${cmd}`);
+  }
+
+  const quotedS2Cmd = `bash -c 'echo x > "~/.ssh/authorized_keys"'`;
+  const peerS2 = judgeShellCommand(quotedS2Cmd, roots);
+  assert.equal(peerS2.behavior, "deny", "quoted home redirection denies via S2");
+  assert.equal(peerS2.rule, "policy:S2-outside-writable");
+
+  const seatS2 = judgeSeatShellCommand(quotedS2Cmd, "/ws/proj", "/state");
+  assert.equal(seatS2.behavior, "deny", "quoted home redirection denies in judgeSeatShellCommand");
+  assert.equal(seatS2.rule, "seat-write-fence");
+
+  for (const benign of [
+    `echo "it's fine" 2>&1`,
+    `echo "done" >>out.txt`,
+    `git commit -m "fix: handle force lease"`,
+  ]) {
+    assert.equal(judgeShellCommand(benign, roots).behavior, "allow", `judgeShellCommand must allow ${benign}`);
+  }
+  for (const benignSeat of [
+    `echo "it's fine" 2>&1`,
+    `echo "done" >>docs/out.txt`,
+    `git commit -m "fix: handle force lease"`,
+  ]) {
+    assert.equal(judgeSeatShellCommand(benignSeat, "/ws/proj", "/state").behavior, "allow", `judgeSeatShellCommand must allow ${benignSeat}`);
+  }
+});
+
+test("attached-quote S2 redirections, git -c <var>=<val> S1 operands, and unspaced ;/&&/|| in -c payloads are caught without false positives", () => {
+  const roots = shellRoots();
+
+  // 1. Attached-quote S2 redirections and dd of=
+  for (const cmd of [
+    `bash -c 'echo x >"~/.ssh/authorized_keys"'`,
+    `bash -c 'echo x >"/etc/passwd"'`,
+    `bash -c 'dd of="~/.ssh/authorized_keys"'`,
+  ]) {
+    const peer = judgeShellCommand(cmd, roots);
+    assert.equal(peer.behavior, "deny", `judgeShellCommand must deny ${cmd}`);
+    assert.equal(peer.rule, "policy:S2-outside-writable", `judgeShellCommand rule for ${cmd}`);
+
+    const seat = judgeSeatShellCommand(cmd, "/ws/proj", "/state");
+    assert.equal(seat.behavior, "deny", `judgeSeatShellCommand must deny ${cmd}`);
+    assert.equal(seat.rule, "seat-write-fence", `judgeSeatShellCommand rule for ${cmd}`);
+  }
+
+  // 2. git -c <var>=<val> operand preservation in judgeS1
+  const gitConfigReset = `bash -c 'git -c foo=bar reset --hard'`;
+  const peerGitConfig = judgeShellCommand(gitConfigReset, roots);
+  assert.equal(peerGitConfig.behavior, "deny", `judgeShellCommand must deny ${gitConfigReset}`);
+  assert.equal(peerGitConfig.rule, "policy:S1-git-vocabulary");
+  const seatGitConfig = judgeSeatShellCommand(gitConfigReset, "/ws/proj", "/state");
+  assert.equal(seatGitConfig.behavior, "deny", `judgeSeatShellCommand must deny ${gitConfigReset}`);
+  assert.equal(seatGitConfig.rule, "dangerous-git");
+
+  assert.equal(judgeShellCommand(`git -c alias.foo=bar status`, roots).behavior, "allow");
+  assert.equal(judgeSeatShellCommand(`git -c alias.foo=bar status`, "/ws/proj", "/state").behavior, "allow");
+
+  // 3. Unspaced ;, &&, || inside quoted -c payloads (preserving single & in URLs and 2>&1)
+  assert.deepEqual(shellTokens(`bash -c 'echo ok;git reset --hard'`), ["bash", "-c", "echo", "ok", "git", "reset", "--hard"]);
+  assert.deepEqual(shellTokens(`bash -c 'git push;echo ok'`), ["bash", "-c", "git", "push", "echo", "ok"]);
+  assert.deepEqual(shellTokens(`bash -c 'echo ok&&git reset --hard'`), ["bash", "-c", "echo", "ok", "git", "reset", "--hard"]);
+  assert.deepEqual(shellTokens(`bash -c 'echo ok||git reset --hard'`), ["bash", "-c", "echo", "ok", "git", "reset", "--hard"]);
+  assert.deepEqual(shellTokens(`curl "https://example.com?a=1&b=2"`), ["curl", "https://example.com?a=1&b=2"]);
+
+  for (const cmd of [
+    `bash -c 'echo ok;git reset --hard'`,
+    `bash -c 'echo ok&&git reset --hard'`,
+    `bash -c 'echo ok||git reset --hard'`,
+  ]) {
+    const peer = judgeShellCommand(cmd, roots);
+    assert.equal(peer.behavior, "deny", `judgeShellCommand must deny ${cmd}`);
+    assert.equal(peer.rule, "policy:S1-git-vocabulary");
+
+    const seat = judgeSeatShellCommand(cmd, "/ws/proj", "/state");
+    assert.equal(seat.behavior, "deny", `judgeSeatShellCommand must deny ${cmd}`);
+    assert.equal(seat.rule, "dangerous-git");
+  }
+
+  for (const cmd of [`bash -c 'git push;echo ok'`]) {
+    const peer = judgeShellCommand(cmd, roots);
+    assert.equal(peer.behavior, "deny", `judgeShellCommand must deny ${cmd}`);
+    assert.equal(peer.rule, "release-fence");
+
+    const seat = judgeSeatShellCommand(cmd, "/ws/proj", "/state");
+    assert.equal(seat.behavior, "deny", `judgeSeatShellCommand must deny ${cmd}`);
+    assert.equal(seat.rule, "release-fence");
+  }
+
+  assert.equal(judgeShellCommand(`curl "https://example.com?a=1&b=2"`, roots).behavior, "allow");
+  assert.equal(judgeSeatShellCommand(`curl "https://example.com?a=1&b=2"`, "/ws/proj", "/state").behavior, "allow");
+});
+
 test("relative destinations resolve against the workspace and stay allowed; ~ expands to the injected home", () => {
   const roots = shellRoots();
   assert.equal(judgeShellCommand("echo x > report.txt", roots).behavior, "allow");

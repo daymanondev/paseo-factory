@@ -9,7 +9,13 @@ import { projectStateDir, projectNotebookPath, readProjectRegistration, writePro
 import { readLeadMailbox, requeueLeadMail, deliverLeadMail } from './core/mailbox.ts';
 import { buildSeatKickoffPacket } from './core/preflight.ts';
 import { isPiSeat } from './roles.ts';
-import { capHandoffText, normalizeHandoffPaths, validHandoffText } from './handoff-text.ts';
+import {
+  capHandoffText,
+  EXTRACTION_SUPERVISOR_CLAUSES,
+  normalizeHandoffPaths,
+  renderExtractionTaggingParagraph,
+  validHandoffText,
+} from './handoff-text.ts';
 import { laneRef, laneValue, readHandoffProgress, writeHandoffProgress } from './handoff-progress.ts';
 import { buildSubstituteHandover, extractCleanTimelineText, readHandoverGit, readNotebook } from './substitute-handover.ts';
 import type { HandoffProgress, HandoffRequest, HandoffReply } from '../shared/handoff.ts';
@@ -18,6 +24,22 @@ import type { LeadMailItem } from './core/mailbox.ts';
 import { refetchTurnTimeline } from './turn-timeline.ts';
 
 export const SUPERVISOR_HANDOFF_MAX_BYTES = 4 * 1024;
+
+export function renderSupervisorHandoffExtractionPrompt(maxBytes = SUPERVISOR_HANDOFF_MAX_BYTES): string {
+  return [
+    `${EXTRACTION_SUPERVISOR_CLAUSES.replyFirstPrefix} below ${maxBytes} UTF-8 bytes (4 KB) in five sections in order:`,
+    '1. Owner Goals & Active Constraints',
+    '2. Open Questions & Pending Confirmations',
+    '3. Decisions Taken',
+    '4. Active Seat & Verification State',
+    '5. Next Action / Resume Cue',
+    renderExtractionTaggingParagraph(
+      EXTRACTION_SUPERVISOR_CLAUSES.taggingSource,
+      EXTRACTION_SUPERVISOR_CLAUSES.taggingUnverified,
+    ),
+    `${EXTRACTION_SUPERVISOR_CLAUSES.captureProjectGoals} — ${EXTRACTION_SUPERVISOR_CLAUSES.neverRecordSchemas} ${EXTRACTION_SUPERVISOR_CLAUSES.freshToolingBoot} ${EXTRACTION_SUPERVISOR_CLAUSES.doNotDispatchLead} ${EXTRACTION_SUPERVISOR_CLAUSES.handsHeldReports}`,
+  ].join('\n\n');
+}
 const EpisodeSchema = z.object({ outgoingId: z.string(), requestedAt: z.string(), interruptedOwnerTurn: z.boolean().optional(), successorId: z.string().optional(), text: z.string().optional(), kickoff: z.string().optional(), kickoffDelivered: z.boolean().optional(), noticeSent: z.boolean().optional() });
 type Episode = z.infer<typeof EpisodeSchema>;
 export function createSupervisorHandoffRuntime(deps: {
@@ -61,17 +83,17 @@ export function createSupervisorHandoffRuntime(deps: {
       let tail: Awaited<ReturnType<typeof timelineTail>> | undefined;
       // Some SDKs omit the event timeline. Only a completed extraction may
       // recover a reply here; error/timeout tails remain substitute evidence.
-      if (recoverCompletedReply && !validHandoffText(extracted)) {
+      if (recoverCompletedReply && !validHandoffText(extracted, { role: 'supervisor' })) {
         tail = await timelineTail(data.outgoingId, turnId);
         extracted = tail.map(entry => entry.item ?? entry as { type?: string; text?: string })
-          .findLast(item => item.type === 'assistant_message' && validHandoffText(item.text))?.text ?? null;
+          .findLast(item => item.type === 'assistant_message' && validHandoffText(item.text, { role: 'supervisor' }))?.text ?? null;
       }
-      const source = validHandoffText(extracted) ? 'extracted' : 'substitute';
+      const source = validHandoffText(extracted, { role: 'supervisor' }) ? 'extracted' : 'substitute';
       const timeline = source === 'substitute'
         ? extractCleanTimelineText(tail ?? await timelineTail(data.outgoingId, turnId)) || '(outgoing Supervisor unavailable)'
         : '';
       if (source === 'substitute') update(slug, { state: 'substitute' });
-      data.text = source === 'extracted' ? capHandoffText(normalizeHandoffPaths(extracted!, [reg.root]), SUPERVISOR_HANDOFF_MAX_BYTES) : buildSubstituteHandover({ ...evidence, notebook: readNotebook(projectNotebookPath(deps.stateDir, slug)), git: readHandoverGit(reg.root), timeline, maxBytes: SUPERVISOR_HANDOFF_MAX_BYTES });
+      data.text = source === 'extracted' ? capHandoffText(normalizeHandoffPaths(extracted!, [reg.root]), SUPERVISOR_HANDOFF_MAX_BYTES) : buildSubstituteHandover({ ...evidence, notebook: readNotebook(projectNotebookPath(deps.stateDir, slug)), git: readHandoverGit(reg.root), timeline, maxBytes: SUPERVISOR_HANDOFF_MAX_BYTES, omitKickoffDuplicates: true });
       writeFileSync(path(slug, 'supervisor-handoff.md'), data.text);
       save(slug, data); update(slug, { state: 'creating-successor', handover: source });
     }
@@ -187,13 +209,7 @@ export function createSupervisorHandoffRuntime(deps: {
       else {
         arm(slug, deps.timeoutMs);
         try {
-          await deps.daemon().agents.ref(outgoing.id).send([
-            `Supervisor handoff: reply first with a short continuity handover below ${SUPERVISOR_HANDOFF_MAX_BYTES} UTF-8 bytes in three sections in order:`,
-            '1. Owner Goals & Active Constraints',
-            '2. Open Questions & Pending Confirmations',
-            '3. Decisions Taken',
-            'Capture strictly project goals, scope/product decisions, and pending Owner confirmations — never record Factory MCP tool schemas, CLI flags, SLP workflow rules, runtime wiring bugs, or file:// URLs (fresh tooling and kickoff state load automatically at successor boot). Do not dispatch work or message the Lead; the plugin persists your reply and hands held reports to your successor.',
-          ].join('\n\n'));
+          await deps.daemon().agents.ref(outgoing.id).send(renderSupervisorHandoffExtractionPrompt());
         }
         catch { await complete(slug); }
       }

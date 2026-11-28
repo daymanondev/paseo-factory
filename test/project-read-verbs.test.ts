@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveProject } from "../plugin/bin/project.mjs";
+import { saveLaneProfile } from "../plugin/bin/lanes-config.mjs";
 import { disposeDir, gitCommitAll, makeTempDir, repoRoot } from "./helpers.ts";
 
 /**
@@ -243,4 +244,55 @@ test("doctor: --workspace targets another folder; a bogus flag fails closed with
   const json = JSON.parse(cli(["--home", home, "doctor", "--workspace", project.root, "--json"]).stdout);
   assert.equal(json.workspace.root, project.root);
   assert.equal(cli(["--home", home, "doctor", "--bogus"]).status, 2);
+});
+
+test("preflight: consolidates doctor, projects, recentCommits, and profileCount in one local read", (t) => {
+  const { home, stateDir } = fakeHome(t);
+  const project = gitProject(t, "preflight-proj");
+  seedRegistration(stateDir, project.slug, { root: project.root });
+  saveLaneProfile(stateDir, {
+    id: "fast",
+    name: "Fast",
+    lanes: {
+      supervisor: "pi/zcode/glm-5.3",
+      lead: "pi/zcode/glm-5.3",
+      worker: "pi/zcode/glm-5.3",
+      watch: "pi/zcode/glm-5.3",
+      freshEyes: "pi/zcode/glm-5.3",
+      release: "pi/zcode/glm-5.3",
+    },
+  });
+
+  const r = cli(["--home", home, "preflight", "--workspace", project.root, "--json"], { cwd: project.root });
+  assert.equal(r.status, 0, r.stderr);
+  const json = JSON.parse(r.stdout);
+  assert.equal(json.ok, true);
+  assert.equal(json.home, home);
+  assert.equal(json.registered, true);
+  assert.equal(json.workspace.root, project.root);
+  assert.equal(json.projects.length, 1);
+  assert.equal(json.projects[0].slug, project.slug);
+  assert.equal(json.profileCount, 1);
+  assert.ok(Array.isArray(json.recentCommits) && json.recentCommits.length >= 1);
+
+  const nonGit = makeTempDir("paseo-factory-nongit-");
+  disposeDir(t, nonGit);
+  const nonGitRes = cli(["--home", home, "preflight", "--workspace", nonGit, "--json"]);
+  assert.equal(nonGitRes.status, 0, nonGitRes.stderr);
+  const nonGitJson = JSON.parse(nonGitRes.stdout);
+  assert.equal(nonGitJson.workspace.resolved, false);
+  assert.deepEqual(nonGitJson.recentCommits, []);
+
+  // Unborn git repository (0 commits): resolved=true, recentCommits=[]
+  const unborn = makeTempDir("paseo-factory-unborn-");
+  disposeDir(t, unborn);
+  spawnSync("git", ["init", "-q"], { cwd: unborn });
+  const unbornRes = cli(["--home", home, "preflight", "--workspace", unborn, "--json"]);
+  assert.equal(unbornRes.status, 0, unbornRes.stderr);
+  const unbornJson = JSON.parse(unbornRes.stdout);
+  assert.equal(unbornJson.workspace.resolved, true);
+  assert.deepEqual(unbornJson.recentCommits, []);
+
+  assert.equal(cli(["--home", home, "preflight", "--workspace", ""]).status, 2);
+  assert.equal(cli(["--home", home, "preflight", "extra-pos"]).status, 2);
 });

@@ -25,6 +25,20 @@ export function claimCliBinDir(stateDir: string): string {
 }
 
 /**
+ * Dedicated directory for the Owner CLI shim (`<stateDir>/owner-bin/factory`),
+ * kept strictly outside `<stateDir>/bin/` so `factory` is never placed on an
+ * agent's PATH.
+ */
+export function ownerCliBinDir(stateDir: string): string {
+  return join(stateDir, "owner-bin");
+}
+
+/** Canonical UUID-free Owner CLI shim path (`<stateDir>/owner-bin/factory`). */
+export function ownerCliPath(stateDir: string): string {
+  return join(ownerCliBinDir(stateDir), "factory");
+}
+
+/**
  * Self-contained staging directory for `plugin/bin/*.mjs` runtime scripts under
  * `<stateDir>/runtime-bin` (kept separate from `<stateDir>/bin` so only the 12
  * wrapper executables sit on agent PATHs). Staging scripts here ensures
@@ -85,7 +99,11 @@ export function stagePluginBinScripts(stateDir: string, pluginDir: string): stri
     }
     return stagedBinDir;
   }
-  if (existsSync(join(stagedBinDir, "git-shim.mjs")) || existsSync(join(stagedBinDir, "factory-claim.mjs"))) {
+  if (
+    existsSync(join(stagedBinDir, "git-shim.mjs")) ||
+    existsSync(join(stagedBinDir, "factory-claim.mjs")) ||
+    existsSync(join(stagedBinDir, "factory.mjs"))
+  ) {
     return stagedBinDir;
   }
   return srcBinDir;
@@ -160,6 +178,28 @@ export function ensureGitShim(stateDir: string, pluginDir: string, nodeBinary: s
       nodeBinary,
     });
   }
+}
+
+/**
+ * (Re)generate `<stateDir>/owner-bin/factory` — the UUID-free Owner CLI shim
+ * (ADR 0075 Q8). Points strictly to staged `<stateDir>/runtime-bin/factory.mjs`
+ * (outside Peer-PATH `<stateDir>/bin/`), with zero baked `--home`, zero
+ * `FACTORY_STATE_DIR=`, and zero `PASEO_HOME=`, so `--home` and `$PASEO_HOME`
+ * precedence works dynamically across plugin checkout UUID rotations.
+ */
+export function ensureOwnerCli(stateDir: string, pluginDir: string, nodeBinary: string): string {
+  stagePluginBinScripts(stateDir, pluginDir);
+  const target = ownerCliPath(stateDir);
+  const script = join(runtimeBinDir(stateDir), "factory.mjs");
+  mkdirSync(dirname(target), { recursive: true });
+  const body =
+    `#!/bin/sh\n` +
+    `ELECTRON_RUN_AS_NODE=1 exec ${shellQuote(nodeBinary)} ${shellQuote(script)} "$@"\n`;
+  if (!existsSync(target) || readFileSync(target, "utf8") !== body) {
+    writeFileSync(target, body);
+  }
+  chmodSync(target, 0o755);
+  return target;
 }
 
 function ensureGeneratedWrapper(input: {

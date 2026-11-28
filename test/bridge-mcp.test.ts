@@ -4444,3 +4444,65 @@ test("R2 bridge.mjs kickoff disposition delivery across all 4 dispositions, R3 h
     assert.equal(acc?.watchAck, `verified ${task} manually`);
   }
 });
+
+test("unbound factory_dispatch_supervisor enforces registration locally before spool writes and forwards allowUnregistered", async () => {
+  const homeDir = mkdtempSync(join(tmpdir(), "factory-bridge-unreg-"));
+  const stateDir = join(homeDir, "plugin-state", "paseo-factory");
+  const regRepo = makeGitRepo();
+  const unregRepo = makeGitRepo();
+  const factory = createFactory({ stateDir, eyeCliProbe: () => false });
+  const reg = ensureProjectRegistered(stateDir, regRepo);
+  assert.equal(reg.ok, true);
+
+  const dispatched: Array<Record<string, unknown>> = [];
+  const spool = startSpool(stateDir, factory, {
+    pollMs: 25,
+    supervisorDispatch: async (req) => {
+      dispatched.push({ ...req });
+      return { id: req.id, ok: true, summary: "queued", project: "x", mailId: "m-1" };
+    },
+  });
+
+  try {
+    const responses = await runMcpSession({
+      args: ["--state-dir", stateDir],
+      env: { PATH: process.env.PATH },
+      requests: [
+        { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+        { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "factory_dispatch_supervisor", arguments: { workspace: unregRepo, message: "Blocked" } } },
+        { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "factory_dispatch_supervisor", arguments: { workspace: "", message: "Blocked" } } },
+        { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "factory_dispatch_supervisor", arguments: { workspace: homeDir, message: "Blocked" } } },
+        { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "factory_dispatch_supervisor", arguments: { workspace: regRepo, message: "Registered OK" } } },
+        { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "factory_dispatch_supervisor", arguments: { workspace: unregRepo, message: "Legacy OK", allowUnregistered: true } } },
+      ],
+    });
+
+    const unregRes = responses[1].result as { isError?: boolean; content: Array<{ text: string }> };
+    assert.equal(unregRes.isError, true);
+    assert.match(unregRes.content[0].text, /unregistered-project/);
+
+    const emptyWsRes = responses[2].result as { isError?: boolean; content: Array<{ text: string }> };
+    assert.equal(emptyWsRes.isError, true);
+    assert.match(emptyWsRes.content[0].text, /unknown-project/);
+
+    const nonGitRes = responses[3].result as { isError?: boolean; content: Array<{ text: string }> };
+    assert.equal(nonGitRes.isError, true);
+    assert.match(nonGitRes.content[0].text, /unknown-project/);
+
+    const regRes = responses[4].result as { isError?: boolean; content: Array<{ text: string }> };
+    assert.notEqual(regRes.isError, true, regRes.content[0].text);
+
+    const allowRes = responses[5].result as { isError?: boolean; content: Array<{ text: string }> };
+    assert.notEqual(allowRes.isError, true, allowRes.content[0].text);
+
+    assert.equal(dispatched.length, 2);
+    assert.equal(dispatched[0]?.message, "Registered OK");
+    assert.equal(dispatched[1]?.message, "Legacy OK");
+    assert.equal(dispatched[1]?.allowUnregistered, true);
+  } finally {
+    spool.stop();
+    rmSync(homeDir, { recursive: true, force: true });
+    rmSync(regRepo, { recursive: true, force: true });
+    rmSync(unregRepo, { recursive: true, force: true });
+  }
+});

@@ -1044,12 +1044,19 @@ test("a turn ending at >= 160k acks its batch, locks handing_over, holds arrivin
 
   // (2): the extraction turn completes, its assistant text becoming the
   // handoff file — the full archive → successor → reset → drain sequence.
+  const validLeadHandoff = [
+    "1. Current Wave & In-Flight State",
+    "Goal: ship the roadmap.",
+    "",
+    "2. Open Questions & Owner Decisions",
+    "None",
+  ].join("\n");
   await leadMail.onLeadTurnEnded({
     agentId: "agent-lead-1",
     outcome: { kind: "completed" },
     timeline: [
       { type: "user_message", text: "extract your handoff" },
-      { type: "assistant_message", text: "# Handoff\nGoal: ship the roadmap." },
+      { type: "assistant_message", text: validLeadHandoff },
     ],
   });
 
@@ -1060,7 +1067,7 @@ test("a turn ending at >= 160k acks its batch, locks handing_over, holds arrivin
   const handoffPath = join(projectStateDir(stateDir, slug), "lead-handoff.md");
   const handoffOnDisk = readFileSync(handoffPath, "utf8");
   assert.match(handoffOnDisk, /^<!-- paseo-factory handoff: lead=agent-lead-1 written-at=\S+ -->/, "the handover file records the outgoing Lead id and a written-at timestamp");
-  assert.equal(parseHandoffFile(handoffOnDisk).body, "# Handoff\nGoal: ship the roadmap.", "the body under the header is the extracted handoff text");
+  assert.equal(parseHandoffFile(handoffOnDisk).body, validLeadHandoff, "the body under the header is the extracted handoff text");
 
   // The outgoing Lead was cancelled (best-effort) and archived; the successor
   // is the one live seat=lead agent, and the registry names it.
@@ -1082,7 +1089,7 @@ test("a turn ending at >= 160k acks its batch, locks handing_over, holds arrivin
   assert.ok(kickoff.text.includes(taskWorktreePath(stateDir, slug, "T1")), "the roster names the Task worktree");
   assert.ok(kickoff.text.includes("factory/T1"), "the roster names the branch");
   assert.ok(kickoff.text.includes("Ledger State Digest"), "the kickoff carries the ledger digest");
-  assert.ok(kickoff.text.includes("# Handoff\nGoal: ship the roadmap."), "the kickoff carries the handoff text");
+  assert.ok(kickoff.text.includes(validLeadHandoff), "the kickoff carries the handoff text");
 
   // Reset + drain: rotation is normal again and the held batch reached the successor.
   assert.equal(readProjectRegistration(stateDir, slug)?.rotationState, "normal");

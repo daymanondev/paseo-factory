@@ -55,7 +55,7 @@ test("policy generation is byte-stable, checks stale output without rewriting, a
   const run = (check = false) => spawnSync(process.execPath, [join(dir, "scripts/generate-policies.mjs"), ...(check ? ["--check"] : [])], { encoding: "utf8", timeout: 30_000 });
   const initialCheck = run(true);
   assert.equal(initialCheck.status, 0, initialCheck.stderr);
-  const files = ["scope.mjs", "ledger-read.mjs", "worktree-policy.mjs", "process-policy.mjs", "task-status.mjs", "history-import.mjs", "history-stage.mjs", "history-upgrade.mjs", "vault.mjs", "bridge.mjs", "agy-pre-tool-hook.mjs"];
+  const files = ["scope.mjs", "ledger-read.mjs", "worktree-policy.mjs", "process-policy.mjs", "task-status.mjs", "history-import.mjs", "history-stage.mjs", "history-upgrade.mjs", "vault.mjs", "bridge.mjs", "driver.mjs", "agy-pre-tool-hook.mjs"];
   const before = files.map((file) => readFileSync(join(dir, "plugin/bin", file), "utf8"));
   assert.equal(run().status, 0);
   assert.deepEqual(files.map((file) => readFileSync(join(dir, "plugin/bin", file), "utf8")), before);
@@ -69,7 +69,7 @@ test("policy generation is byte-stable, checks stale output without rewriting, a
   assert.equal(run().status, 0);
   assert.equal(run(true).status, 0);
   assert.deepEqual(files.map((file) => readFileSync(join(dir, "plugin/bin", file), "utf8")), before);
-  for (const [file, marker] of [["bridge.mjs", "// BEGIN GENERATED TASK STATUS POLICY"], ["bridge.mjs", "// BEGIN GENERATED STORE RELEASE CAPABILITY POLICY"], ["agy-pre-tool-hook.mjs", "// BEGIN GENERATED SCOPE POLICY"], ["agy-pre-tool-hook.mjs", "// BEGIN GENERATED SHELL HEREDOC POLICY"], ["agy-pre-tool-hook.mjs", "// BEGIN GENERATED AGY MCP SCHEMA HEAL POLICY"]]) {
+  for (const [file, marker] of [["bridge.mjs", "// BEGIN GENERATED TASK STATUS POLICY"], ["bridge.mjs", "// BEGIN GENERATED STORE RELEASE CAPABILITY POLICY"], ["bridge.mjs", "// BEGIN GENERATED PEER PROMPT POLICY"], ["driver.mjs", "// BEGIN GENERATED PEER PROMPT POLICY"], ["agy-pre-tool-hook.mjs", "// BEGIN GENERATED SCOPE POLICY"], ["agy-pre-tool-hook.mjs", "// BEGIN GENERATED SHELL HEREDOC POLICY"], ["agy-pre-tool-hook.mjs", "// BEGIN GENERATED AGY MCP SCHEMA HEAL POLICY"]]) {
     const path = join(dir, "plugin/bin", file!);
     const original = readFileSync(path, "utf8");
     const damaged = original.replace(marker!, `${marker}\n// simulated inline policy drift`);
@@ -89,7 +89,7 @@ test("policy generation is byte-stable, checks stale output without rewriting, a
   rmSync(join(dir, "node_modules"));
   rmSync(join(dir, "src"), { recursive: true });
   const urls: string[] = [];
-  for (const file of files.filter((file) => file !== "bridge.mjs" && file !== "agy-pre-tool-hook.mjs")) {
+  for (const file of files.filter((file) => file !== "bridge.mjs" && file !== "driver.mjs" && file !== "agy-pre-tool-hook.mjs")) {
     const single = join(dir, "single-assets", file);
     mkdirSync(single, { recursive: true });
     cpSync(join(dir, "plugin/bin", file), join(single, "asset.mjs"));

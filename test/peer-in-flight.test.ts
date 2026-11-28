@@ -190,3 +190,41 @@ test("projectStreamOf, projectEventsOf, and projectOwnAndTaskEventsOf stay O(N) 
   assert.equal(ownAndTasks.length, 3002, "retains Project A store_release_started + 3,001 task events");
   assert.ok(elapsedMs < 250, `expected linear filtering in < 250ms, took ${elapsedMs.toFixed(1)}ms`);
 });
+
+test("buildSubstituteHandover({ omitKickoffDuplicates: true }) omits kickoff duplicates while keeping dirty worktree delta, Open Tasks, Recent timeline, and UTF-8 ceiling", () => {
+  const baseInput = {
+    digest: "DIGEST_SHOULD_BE_OMITTED",
+    notebook: "NOTEBOOK_SHOULD_BE_OMITTED",
+    git: "Branch: main\nHEAD: abc1234\nDirty files:\nM src/app.ts\n?? scratch.tmp",
+    tasks: "T-01: running; Attempts: 1",
+    timeline: "Assistant: verified unit tests",
+    maxBytes: 4096,
+  };
+
+  const fullDefault = buildSubstituteHandover(baseInput);
+  const fullFalse = buildSubstituteHandover({ ...baseInput, omitKickoffDuplicates: false });
+  assert.equal(fullDefault, fullFalse, "omitKickoffDuplicates=false matches omitted byte-for-byte");
+
+  const deduped = buildSubstituteHandover({ ...baseInput, omitKickoffDuplicates: true });
+  assert.ok(deduped.includes("# Plugin-built handover"));
+  assert.equal(deduped.includes("## Ledger digest"), false);
+  assert.equal(deduped.includes("## Project notebook"), false);
+  assert.equal(deduped.includes("## Git state"), false);
+  assert.equal(deduped.includes("DIGEST_SHOULD_BE_OMITTED"), false);
+  assert.equal(deduped.includes("NOTEBOOK_SHOULD_BE_OMITTED"), false);
+  assert.equal(deduped.includes("Branch: main"), false);
+  assert.equal(deduped.includes("HEAD: abc1234"), false);
+  assert.ok(deduped.includes("## Dirty worktree delta\nM src/app.ts\n?? scratch.tmp"));
+  assert.ok(deduped.includes("## Open Tasks\nT-01: running; Attempts: 1\n\n## Recent timeline\nAssistant: verified unit tests"));
+
+  const cleanBounded = buildSubstituteHandover({
+    ...baseInput,
+    git: "Branch: main\nHEAD: abc1234\nDirty files:\n(clean)",
+    timeline: "Assistant: 🧪 kiểm tra đ\n".repeat(100),
+    maxBytes: 256,
+    omitKickoffDuplicates: true,
+  });
+  assert.ok(Buffer.byteLength(cleanBounded, "utf8") <= 256);
+  assert.equal(cleanBounded.includes("\uFFFD"), false);
+  assert.match(cleanBounded, /\(clean\)/);
+});

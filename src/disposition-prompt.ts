@@ -155,6 +155,34 @@ export function activeContractSnapshot(contract: ContractSnapshotInput | undefin
 }
 
 /**
+ * Formats a Ledger-derived delta Contract header when `unchanged` is true
+ * (meaning an earlier `spawn_dispatched` or `repoke_dispatched` in the
+ * current epoch already delivered `contract.seq`), or falls back to the full
+ * `activeContractSnapshot(contract)` when updated or not yet delivered.
+ */
+export function formatActiveContractDelta(contract: ContractSnapshotInput | undefined, unchanged: boolean): string {
+  if (unchanged && contract !== undefined) {
+    return `Active Contract: seq ${contract.seq} (unchanged)`;
+  }
+  return activeContractSnapshot(contract);
+}
+
+/**
+ * Formats an exact `permit_denied` `rule` + `reason` citation for a
+ * `denial-stall` re-poke nudge under topology-blind `agent_ask` framing.
+ */
+export function formatDenialStallCitation(
+  denial: { rule?: string; reason?: string } | undefined,
+): string | undefined {
+  if (denial === undefined) return undefined;
+  const rule = typeof denial.rule === "string" ? denial.rule.trim() : "";
+  const reason = typeof denial.reason === "string" ? denial.reason.trim() : "";
+  if (rule === "" && reason === "") return undefined;
+  const detail = rule !== "" && reason !== "" ? `${rule} — ${reason}` : rule !== "" ? rule : reason;
+  return `Latest permission denial: ${detail}. Continue by a route that avoids that denial, or call \`agent_ask\` with concrete evidence if the brief or allowed scope prevents progress.`;
+}
+
+/**
  * The topology-blind, disposition-aware continuation footer for re-poke /
  * reply turns (`lead_reply_peer` / `lead_repoke_agent`): omits Factory
  * internals (`GateQueue` / `Owner` / `Supervisor`) and closes with the

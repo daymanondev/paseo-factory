@@ -207,6 +207,7 @@ export interface ApplySetupProposalOptions {
     projectId: string;
   }) => Promise<string> | string;
   hydrateVault?: (input: { project: FactorySetupProjectTarget }) => Promise<string>;
+  onStepDone?: (steps: SetupActionStepResult[]) => void;
   vaultHydrateTimeoutMs?: number;
   companionInstallTimeoutMs?: number;
 }
@@ -688,6 +689,7 @@ export async function applySetupProposalSteps(
 
   for (let i = firstPendingIndex; i < steps.length; i += 1) {
     const step = steps[i]!;
+    if (step.status === "done") continue;
     try {
       const summary = await executeSingleSetupAction(deps, project, step.action, options);
       steps[i] = {
@@ -697,6 +699,7 @@ export async function applySetupProposalSteps(
         status: "done",
         summary: scrubSetupDiagnostic(summary),
       };
+      options.onStepDone?.(steps.map((entry) => ({ ...entry })));
     } catch (err) {
       const code = err instanceof FactoryError ? err.code : "setup-step-failed";
       const scrubbedError = scrubSetupDiagnostic(err instanceof Error ? err.message : String(err));

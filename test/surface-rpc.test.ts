@@ -10104,7 +10104,11 @@ test("ADR 0073 wave 3a: snapshot, seatsDirectory, and overview project setup-pro
   assert.equal(needsYou[0]?.setupProposal?.status, "failed", "interrupted applying recovers to failed on read");
   assert.deepEqual(needsYou[0]?.setupProposal?.warnings, ["Vault key ascKey missing — add in Private Vault"]);
   assert.equal(needsYou[0]?.setupProposal?.actions[0]?.status, "done");
+  assert.equal(needsYou[0]?.setupProposal?.actions[0]?.machineWide, false);
+  assert.equal(needsYou[0]?.setupProposal?.actions[0]?.scope, "project-scoped");
+  assert.equal(needsYou[0]?.setupProposal?.actions[0]?.summary, "Set Release mode to on-request");
   assert.equal(needsYou[0]?.setupProposal?.actions[1]?.machineWide, true);
+  assert.equal(needsYou[0]?.setupProposal?.actions[1]?.scope, "machine-wide");
   assert.equal(needsYou[0]?.setupProposal?.actions[1]?.status, "failed");
   assert.ok(needsYou.some((item) => item.kind === "needs-human"));
   assert.ok(needsYou.some((item) => item.kind === "no-supervisor"));
@@ -10476,13 +10480,25 @@ test("ADR 0073 wave 3a: fail-fast partial failure, Retry resume, Decline wakeup,
     releaseCalls += 1;
     return origReleaseWrite(input, ctx);
   };
+  let midApplyStep0Snapshot: ReturnType<typeof readSetupProposal> | undefined;
+  const origHelperMcpSet = handlers.helperMcpsSetEnabled;
+  (handlers as { helperMcpsSetEnabled: typeof origHelperMcpSet }).helperMcpsSetEnabled = async (input) => {
+    if (midApplyStep0Snapshot === undefined) {
+      midApplyStep0Snapshot = readSetupProposal(base.stateDir, project.slug);
+    }
+    return origHelperMcpSet(input);
+  };
 
   // Attempt 1 fails at step 1 -> step 0 done, step 1 failed, step 2 skipped
   const fail1 = await handlers.setupProposalApprove({ projectRoot: repo, proposalId: "prop-retry-1", actionsHash });
   assert.equal(fail1.ok, false);
+  assert.equal(midApplyStep0Snapshot?.status, "applying", "step 0 completion checkpoints applying proposal on disk before step 1");
+  assert.equal(midApplyStep0Snapshot?.steps[0]?.status, "done");
+  assert.equal(midApplyStep0Snapshot?.steps[0]?.summary, "Set Release mode to on-request");
   const persisted1 = readSetupProposal(base.stateDir, project.slug);
   assert.equal(persisted1?.status, "failed");
   assert.equal(persisted1?.steps[0]?.status, "done");
+  assert.equal(persisted1?.steps[0]?.summary, "Set Release mode to on-request");
   assert.equal(persisted1?.steps[1]?.status, "failed");
   assert.equal(persisted1?.steps[2]?.status, "skipped");
   assert.equal(readStoreReleaseSettings(base.stateDir, project.slug).mode, "off", "step 2 was skipped");

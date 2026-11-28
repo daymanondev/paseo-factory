@@ -85,7 +85,7 @@ test("200k Peer turn completion hands existing committed and uncommitted work to
   assert.match(f.sent[0]!.text, /200,000/);
   assert.match(f.sent[0]!.text, /Completed & Verified Slice/);
   assert.equal(f.created.length, 0);
-  writeFileSync(f.handoff, "# Completed & Verified Slice\nThe slice is implemented; fix the targeted check.");
+  writeFileSync(f.handoff, "1. Remaining Requirements & Failing Checks\nPlease fix the targeted check.\n\n4. Completed & Verified Slice\nThe completed slice is implemented.");
   await f.runtime.onLeadTurnEnded(ended(f.peer.id));
   assert.deepEqual(f.archived, [f.peer.id]);
   assert.equal(f.created.length, 1);
@@ -145,8 +145,9 @@ test("a read-only Contract's automatic 200k crossing halts without Peer-2, while
   f.factory.setContract({ task: "T-04", workspace: f.root, gate: "", disposition: "reviewer", description: "Audit the slice" });
   const ownerStarted = await f.surface.handoff({ projectRoot: f.root, seat: "peer:T-04" }, "start");
   assert.equal(ownerStarted.ok, true);
-  writeFileSync(f.handoff, "# Completed & Verified Slice\nPartial findings; the retry policy is unverified.");
-  await f.runtime.onLeadTurnEnded(ended(f.peer.id, "# Completed & Verified Slice\nPartial findings; the retry policy is unverified."));
+  const reviewerHandoff = "1. Remaining Requirements & Failing Checks\nThe retry policy is unverified.\n\n4. Completed & Verified Slice\nPartial findings.";
+  writeFileSync(f.handoff, reviewerHandoff);
+  await f.runtime.onLeadTurnEnded(ended(f.peer.id, reviewerHandoff));
   const successor = f.created[0]!;
   assert.match(successor.prompt!, /Disposition: reviewer|disposition reviewer/, "the successor prompt names the disposition");
   assert.match(successor.prompt!, /Read-Only/, "the successor prompt states the session is Read-Only");
@@ -172,7 +173,7 @@ test("a read-only Contract's automatic 200k crossing halts without Peer-2, while
 test("an engineer 200k successor follows serial slice checks and async no-double-gate Claim discipline (ADR 0068)", async t => {
   const f = fixture(t);
   await f.runtime.onLeadTurnEnded(ended(f.peer.id));
-  writeFileSync(f.handoff, "# Completed & Verified Slice\nPartial work committed.");
+  writeFileSync(f.handoff, "1. Remaining Requirements & Failing Checks\nNone.\n\n4. Completed & Verified Slice\nPartial work committed.");
   await f.runtime.onLeadTurnEnded(ended(f.peer.id));
   const successor = f.created[0]!;
   assert.doesNotMatch(successor.prompt!, /Run the full cumulative Gate before calling/i);
@@ -198,7 +199,7 @@ for (const sensor of ["live", "native transcript"] as const) {
     // The cancellation event from interrupting the original turn cannot settle extraction.
     await f.runtime.onLeadTurnEnded({ ...ended(f.peer.id), outcome: { kind: "canceled" } });
     assert.equal(f.created.length, 0);
-    await f.runtime.onLeadTurnEnded(ended(f.peer.id, "Read README.md first; the slice check fails."));
+    await f.runtime.onLeadTurnEnded(ended(f.peer.id, "1. Remaining Requirements & Failing Checks\nThe slice check fails.\n\n3. Read-First Files for Successor\nRead README.md first."));
     assert.equal(f.created.length, 1, f.logs.join("\n"));
     assert.match(f.created[0]!.prompt!, /Read README.md first/);
   });
@@ -444,9 +445,9 @@ test("Peer handoff persists the final reply without file writes and caps Unicode
   assert.match(f.sent[0]!.text, /entire Markdown handoff directly in your final assistant message, in one piece/);
   assert.match(f.sent[0]!.text, /without running shell commands or writing files to disk/);
   writeFileSync(f.handoff, "# Disk fallback\nUse only without a reply.");
-  await f.runtime.onLeadTurnEnded(ended(f.peer.id, "# Peer reply\n" + "Verified 🧪\n".repeat(2000)));
+  await f.runtime.onLeadTurnEnded(ended(f.peer.id, "1. Remaining Requirements & Failing Checks\nCheck remaining assertions.\n\n4. Completed & Verified Slice\n" + "Verified 🧪\n".repeat(2000)));
   const saved = readFileSync(f.handoff, "utf8");
-  assert.match(saved, /^# Peer reply/);
+  assert.match(saved, /^1\. Remaining Requirements & Failing Checks/);
   assert.ok(Buffer.byteLength(saved) <= 12 * 1024);
   assert.match(saved, /\n\.\.\.\[truncated\]$/);
   assert.doesNotMatch(saved, /�/);
@@ -463,14 +464,15 @@ for (const mode of ["fresh", "stale", "refusal"] as const) {
       utimesSync(localPath, new Date(1000), new Date(1000));
     }
     await f.runtime.onLeadTurnEnded(ended(f.peer.id));
-    if (mode === "fresh") writeFileSync(localPath, "# Fresh local handoff\nContinue the journey.");
+    const freshLocal = "1. Remaining Requirements & Failing Checks\nContinue the journey.\n\n2. Dead Ends & Do-Not-Retry\nNone";
+    if (mode === "fresh") writeFileSync(localPath, freshLocal);
     if (mode === "refusal") {
       writeFileSync(localPath, "Permission denied: cannot write the handoff.");
       writeFileSync(f.handoff, "The handoff was not written: permission denied.");
     }
     await f.runtime.onLeadTurnEnded(ended(f.peer.id, "Permission denied: cannot write outside the workspace."));
     const saved = readFileSync(f.handoff, "utf8");
-    if (mode === "fresh") assert.equal(saved, "# Fresh local handoff\nContinue the journey.");
+    if (mode === "fresh") assert.equal(saved, freshLocal);
     else {
       assert.match(saved, /outgoing Peer was interrupted during handoff extraction/);
       assert.doesNotMatch(saved, /Permission denied|not written|Stale local handoff/);
@@ -495,10 +497,11 @@ test("Peer extraction waits the full 180-second default fuse", async t => {
 test("Peer refetches the final handoff when the turn event contains no assistant message", async t => {
   const f = fixture(t);
   const ref = f.daemon.agents.ref;
-  f.daemon.agents.ref = id => ({ ...ref(id), timeline: { refetch: async () => ({ entries: [{ item: { type: "assistant_message", text: "# Refetched handoff\nContinue verified work." } }] }) } });
+  const refetched = "1. Remaining Requirements & Failing Checks\nContinue verified work.\n\n2. Dead Ends & Do-Not-Retry\nNone";
+  f.daemon.agents.ref = id => ({ ...ref(id), timeline: { refetch: async () => ({ entries: [{ item: { type: "assistant_message", text: refetched } }] }) } });
   await f.runtime.onLeadTurnEnded(ended(f.peer.id));
   await f.runtime.onLeadTurnEnded({ ...ended(f.peer.id), timeline: [{ type: "tool_call" }] });
-  assert.equal(readFileSync(f.handoff, "utf8"), "# Refetched handoff\nContinue verified work.");
+  assert.equal(readFileSync(f.handoff, "utf8"), refetched);
   assert.match(f.created[0]!.prompt!, /Continue verified work/);
 });
 
@@ -521,7 +524,7 @@ test("Owner Peer handoff uses its chosen lane, preserves Task continuity, and le
   const started = await f.surface.handoff({ projectRoot: f.root, seat: "peer:T-04", lane: "codex/chosen:high" }, "start");
   assert.equal(started.ok, true);
   if (started.ok) assert.equal(started.progress?.state, "handing-over");
-  await f.runtime.onLeadTurnEnded(ended(f.peer.id, "# Peer handoff\nContinue verified progress."));
+  await f.runtime.onLeadTurnEnded(ended(f.peer.id, "1. Remaining Requirements & Failing Checks\nContinue verified progress.\n\n2. Dead Ends & Do-Not-Retry\nNone"));
   assert.equal(f.created.length, 1, f.logs.join("\n"));
   assert.deepEqual(f.created[0]!.config, { provider: "codex/chosen", thinkingOptionId: "high" });
   assert.equal(f.created[0]!.cwd, f.cwd);
@@ -717,7 +720,7 @@ test("auto context-mark Peer handoff preserves the epoch spawn thinking via sibl
   f.factory.requestSpawn({ task: "T-04", provider: "antigravity/gemini-4-hydrogen-high", arity: 1, worktree: f.cwd, thinking: "low", thinkingReason: "Mechanical slice" });
 
   await f.runtime.onLeadTurnEnded(ended(f.peer.id));
-  writeFileSync(f.handoff, "# Completed & Verified Slice\nCarry on with the remaining check.");
+  writeFileSync(f.handoff, "1. Remaining Requirements & Failing Checks\nCarry on with the remaining check.\n\n4. Completed & Verified Slice\nDone.");
   await f.runtime.onLeadTurnEnded(ended(f.peer.id));
 
   assert.equal(f.created.length, 1);
@@ -751,7 +754,7 @@ test("auto context-mark Peer handoff normalizes legacy effort-suffixed Antigravi
   f.factory.requestSpawn({ task: "T-04", provider: "antigravity/gemini-4-hydrogen-high", arity: 1, worktree: f.cwd, thinking: "low", thinkingReason: "Mechanical slice" });
 
   await f.runtime.onLeadTurnEnded(ended(f.peer.id));
-  writeFileSync(f.handoff, "# Completed & Verified Slice\nCarry on with the remaining check.");
+  writeFileSync(f.handoff, "1. Remaining Requirements & Failing Checks\nCarry on with the remaining check.\n\n4. Completed & Verified Slice\nDone.");
   await f.runtime.onLeadTurnEnded(ended(f.peer.id));
 
   assert.equal(f.created.length, 1);
@@ -823,7 +826,9 @@ test("renderPeerHandoffExtractionPrompt unifies context-mark and owner prompts w
   const ownerPrompt = renderPeerHandoffExtractionPrompt({ task: "T-09", reason: "owner" });
   for (const prompt of [ctxPrompt, ownerPrompt]) {
     assert.match(prompt, /^# Peer handoff extraction — Task T-09/);
-    assert.match(prompt, /1\. Remaining Requirements & Failing Checks[\s\S]*2\. Dead Ends & Do-Not-Retry[\s\S]*3\. Read-First Files for Successor[\s\S]*4\. Completed & Verified Slice/);
+    assert.match(prompt, /1\. Remaining Requirements & Failing Checks[\s\S]*2\. Dead Ends & Do-Not-Retry[\s\S]*3\. Read-First Files for Successor[\s\S]*4\. Completed & Verified Slice[\s\S]*5\. Open Risks & Assumptions/);
+    assert.match(prompt, /\[verified\]/);
+    assert.match(prompt, /\[assumed\/unverified\]/);
     assert.equal(prompt.includes("Worktree Git Status"), false, "never asks Peer to duplicate worktreeDigest");
     assert.match(prompt, /never mention Factory MCP tools/);
     assert.match(prompt, /Never include `file:\/\/` URLs/);

@@ -394,7 +394,6 @@ export function buildSeatKickoffPacket(input: SeatKickoffPacketInput): string {
     }
   }
 
-  const roleLines = [`- Role MCP tools (paseo_factory): ${roleTools}`, `- Law: ${fireAndEndTurn}`];
   const emitStoreReleaseLaw = !omitDuplicates || input.includeDynamicStoreReleaseContract === true;
   const dynamicStoreReleaseLawLines = emitStoreReleaseLaw
     ? input.role === "lead"
@@ -406,9 +405,30 @@ export function buildSeatKickoffPacket(input: SeatKickoffPacketInput): string {
         : []
     : [];
 
-  return [
-    `--- [paseo-factory seat kickoff packet · role=${input.role} · project=${input.projectSlug}] ---`,
-    ...(isSupervisor ? roleLines : []),
+  const linkedDesign = !omitDuplicates ? linkedDesignSpecification(input.projectRoot, undefined, input.role) : "";
+  const helperRoster = input.role === "lead" && !omitDuplicates ? renderHelperMcpRoster(input.helperMcps ?? []) : "";
+  const staticLawLines = omitDuplicates
+    ? []
+    : input.role === "lead"
+      ? LEAD_WAVE_LAWS.map((law) => `- Law: ${law}`)
+      : [`- Law: ${SUPERVISOR_OUTCOME_BOUNDARY}`];
+
+  const section1Lines = [
+    "## 1. Role & Core Goal",
+    `- Seat: ${input.role} (project ${input.projectSlug})`,
+    `- Role MCP tools (paseo_factory): ${roleTools}`,
+    ...(linkedDesign === "" ? [] : [linkedDesign]),
+  ];
+
+  const section2Lines = [
+    "## 2. Front-Loaded Rules & Negative Constraints",
+    `- Law: ${fireAndEndTurn}`,
+    ...staticLawLines,
+    ...dynamicStoreReleaseLawLines,
+  ];
+
+  const section3Lines = [
+    "## 3. Repository & Task State",
     `- Workspace: ${input.projectRoot}`,
     `- Git: branch=\`${branch}\`, head=\`${head}\`, status=${statusSummary}`,
     ...releaseLines,
@@ -417,21 +437,37 @@ export function buildSeatKickoffPacket(input: SeatKickoffPacketInput): string {
     ...leadOnlyBuildLines,
     `- Active lanes: ${lanesSummary}`,
     `- Ledger tasks: ${tasksSummary}`,
+  ];
+
+  const section4Lines = [
+    "## 4. Verification, Notebook & Helper Context",
     ...notebookLines,
-    // ADR 0047 §1.2: a Turn-1 packet prepended to a seat whose
-    // `config.systemPrompt` already carries `buildRoleKickoffPrompt(role)`
-    // drops the duplicated static blocks — design spec, helper-MCP roster,
-    // and wave laws — keeping only the Fire-and-End-Turn law and the
-    // dynamic repository preflight lines above.
-    ...(omitDuplicates ? [] : [linkedDesignSpecification(input.projectRoot, undefined, input.role)]),
-    ...(input.role === "lead" && !omitDuplicates ? [renderHelperMcpRoster(input.helperMcps ?? [])] : []),
-    ...(isSupervisor ? [] : roleLines),
-    ...(omitDuplicates
-      ? []
-      : input.role === "lead"
-        ? LEAD_WAVE_LAWS.map((law) => `- Law: ${law}`)
-        : [`- Law: ${SUPERVISOR_OUTCOME_BOUNDARY}`]),
-    ...dynamicStoreReleaseLawLines,
+    ...(notebookLines.length === 0
+      ? [
+          isSupervisor
+            ? "- Verification gate: delegated to Lead via `supervisor_dispatch_lead`."
+            : "- Verification gate: run Contract `gate` via `lead_verify` / `agent_claim`.",
+        ]
+      : []),
+    ...(helperRoster === "" ? [] : [helperRoster]),
+  ];
+
+  const section5Lines = [
+    "## 5. Output & Turn Protocol",
+    `- Turn protocol: ${
+      isSupervisor
+        ? "relay measured Ledger/Gate/Watch/report facts via `supervisor_dispatch_lead` or Owner chat; never edit product code."
+        : "contract and dispatch one bounded wave via `lead_set_contract` + `lead_dispatch_agent` (or report completion via `lead_report_to_supervisor`), then end turn."
+    }`,
+  ];
+
+  return [
+    `--- [paseo-factory seat kickoff packet · role=${input.role} · project=${input.projectSlug}] ---`,
+    ...section1Lines,
+    ...section2Lines,
+    ...section3Lines,
+    ...section4Lines,
+    ...section5Lines,
     `--- [end seat kickoff packet] ---`,
     "",
   ].join("\n");

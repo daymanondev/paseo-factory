@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { ensureFactorySkill, ensureFactorySkillSafe, factorySkillPath, renderFactorySkill } from "../src/index.ts";
@@ -288,16 +288,20 @@ test("an unusable Antigravity skills root warns once and boot still reconciles t
   }
 });
 
-test("after an install refresh the next sync re-renders every root with the new install's door — no baked checkout UUID survives", async (t) => {
+test("after an install refresh the next sync re-renders every root with the UUID-free owner-bin/factory shim and refreshes runtime-bin", async (t) => {
   const dir = makeTempDir();
   disposeDir(t, dir);
   const paseoHome = join(dir, ".paseo");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const ownerShim = join(stateDir, "owner-bin", "factory");
+  const runtimeFactory = join(stateDir, "runtime-bin", "factory.mjs");
   const oldUuid = "4a2d08ae-314c-4be6-a586-73a51c6a8577";
   const newUuid = "7615f22f-7223-4bf3-a112-e94361435609";
   const installAt = (uuid: string): string => {
     const pluginDir = join(paseoHome, "plugins", "paseo-factory", uuid, "checkout", "plugin");
     mkdirSync(join(pluginDir, "bin"), { recursive: true });
     writeFileSync(join(pluginDir, "paseo.plugin.json"), JSON.stringify({ id: "paseo-factory" }));
+    writeFileSync(join(pluginDir, "bin", "factory.mjs"), `// staged marker ${uuid}\n`);
     writeFileSync(
       join(paseoHome, "config.json"),
       JSON.stringify({ plugins: { "paseo-factory": { source: "directory", path: pluginDir, enabled: true } } }),
@@ -314,13 +318,20 @@ test("after an install refresh the next sync re-renders every root with the new 
   installAt(oldUuid);
   const stop = bootPluginAt(t, dir);
   try {
-    assert.ok(everyRoot((c) => c.includes(oldUuid)), "initial boot bakes the active install's door into every root");
+    assert.ok(existsSync(ownerShim), "owner-bin/factory shim materialized at boot");
+    assert.ok((statSync(ownerShim).mode & 0o111) !== 0, "owner-bin/factory shim is executable");
+    assert.ok(!existsSync(join(stateDir, "bin", "factory")), "factory is never placed inside Peer PATH <stateDir>/bin/");
+    const shimBody = readFileSync(ownerShim, "utf8");
+    assert.ok(shimBody.includes(runtimeFactory) && !shimBody.includes(oldUuid), "owner-bin/factory points to runtime-bin/factory.mjs without UUID");
+    assert.ok(everyRoot((c) => c.includes(ownerShim)), "initial boot renders every root with <stateDir>/owner-bin/factory");
+    assert.ok(everyRoot((c) => !c.includes(oldUuid)), "initial boot bakes zero checkout UUIDs");
 
     // Paseo updates the plugin: a new checkout + config.json; the post-boot re-sync follows.
     installAt(newUuid);
-    await settle(() => everyRoot((c) => c.includes(newUuid)));
-    assert.ok(everyRoot((c) => c.includes(newUuid)), "the re-sync re-renders every root with the new install's door");
-    assert.ok(everyRoot((c) => !c.includes(oldUuid)), "no root keeps the old install UUID");
+    await settle(() => existsSync(runtimeFactory) && readFileSync(runtimeFactory, "utf8").includes(newUuid));
+    assert.ok(readFileSync(runtimeFactory, "utf8").includes(newUuid), "runtime-bin/factory.mjs refreshes to the new install");
+    assert.ok(everyRoot((c) => c.includes(ownerShim)), "every root keeps pointing to the stable owner-bin/factory shim");
+    assert.ok(everyRoot((c) => !c.includes(oldUuid) && !c.includes(newUuid)), "no root embeds old or new install UUIDs");
   } finally {
     stop();
   }
@@ -340,11 +351,13 @@ const at = (needle: string, from = 0) => {
   return i;
 };
 
-test("pre-flight: Mode A resolves the git root and queries registration before any dispatch", () => {
-  const doctor = at('factory doctor --workspace "$PWD" --json');
+test("pre-flight: Mode A resolves the git root and queries registration via consolidated preflight before any dispatch", () => {
+  const preflightCmd = at('factory preflight --workspace "$PWD" --json');
   const dispatch = at('factory supervisor dispatch --workspace "$PWD" --message "<directive>"');
-  assert.ok(doctor < dispatch, "the registration query precedes the dispatch command");
-  assert.ok(modeA.includes("`.registered`") && modeA.includes("`.workspace.root`"), "the registration answer is read from doctor's JSON");
+  assert.ok(preflightCmd < dispatch, "the preflight query precedes the dispatch command");
+  for (const field of ["`.workspace`", "`.registered`", "`.home`", "`.projects`", "`.recentCommits`", "`.profileCount`", "`.workspace.root`"]) {
+    assert.ok(modeA.includes(field), `preflight reads ${field}`);
+  }
   assert.ok(/subdirector/i.test(modeA) && /git root/i.test(modeA), "a subdirectory invocation resolves to the git root and says so");
 });
 
@@ -353,21 +366,24 @@ test("pre-flight: an unregistered folder gets a three-way choice — register he
   assert.ok(modeA.includes("Pick an existing Project") && modeA.includes("Abort"), "all three options are offered");
   assert.ok(at("Abort", choice) > choice, "register-here leads the list, abort closes it");
   assert.ok(at("factory project register --workspace", choice) > choice, "register here runs project register on the resolved root");
-  assert.ok(modeA.includes("factory project list --json"), "the existing-Project list comes from project list --json");
+  assert.ok(modeA.includes("`.projects`"), "the existing-Project list comes from preflight's .projects");
   assert.ok(/slug.*root.*home/s.test(modeA.slice(modeA.indexOf("Pick an existing Project"))), "pick-existing labels carry slug + root + home");
 });
 
-test("directive packing: step 3 packs evidence between the echo and the dispatch, Owner words verbatim", () => {
+test("directive packing: step 3 packs the 5-section relay between echo and dispatch with Owner words verbatim", () => {
   const echo = at("Echo to the Owner");
   const pack = at("3. **Pack the directive**");
   const dispatch = at("4. Run a single command:");
   assert.ok(echo < pack && pack < dispatch, "echo, then packing, then dispatch");
   const step = modeA.slice(pack, dispatch);
   assert.ok(/Owner's words stay verbatim/.test(step) && /never rewrite, reorder, or drop them/.test(step), "the Owner's words are the verbatim goal");
-  for (const field of ["**Evidence:**", "**Already at HEAD:**", "**Done when:**", "**Out of scope:**"]) {
+  for (const field of ["**Goal:**", "**Evidence:**", "**Recent commits (read-only context):**", "**Done when:**", "**Out of scope:**"]) {
     assert.ok(step.includes(field), `the packing step names ${field}`);
   }
-  assert.ok(step.includes("`git log --oneline -5`"), "already-done items are checked against the git log");
+  assert.ok(!step.includes("Already at HEAD:"), "Already at HEAD drop instruction is removed");
+  assert.doesNotMatch(step, /drop any item/i, "never instructs dropping Owner items");
+  assert.ok(step.includes("`git log --oneline -5`") && step.includes("`.recentCommits`"), "recent commits come from preflight or git log for seats");
+  assert.ok(/informational context only/i.test(step) && /never omit, rewrite, or reorder/i.test(step), "recent commits are informational read-only context");
   assert.ok(/verified or assumed/.test(step), "each fact is marked verified or assumed");
   assert.ok(/no new research/.test(step), "packing adds no new research");
   assert.ok(/Do not write the implementation as prose diffs/.test(step) && /do not split it into waves/.test(step), "no prose diffs, no waves");
@@ -375,33 +391,24 @@ test("directive packing: step 3 packs evidence between the echo and the dispatch
   assert.ok(/one-line directive with no evidence in this session goes out unchanged/.test(step), "a bare one-liner goes out unchanged");
 });
 
-test("directive packing: a multi-line or shell-active directive goes through a single-quoted heredoc", () => {
+test("directive packing: a multi-line or shell-active directive goes through --message-stdin or --message-file instead of heredoc", () => {
   const dispatch = at("4. Run a single command:");
   const stop = at("**STOP IMMEDIATELY:**");
   const step = modeA.slice(dispatch, stop);
   assert.ok(step.includes('factory supervisor dispatch --workspace "$PWD" --message "<directive>"'), "the pinned plain dispatch line stays");
-  assert.ok(/backticks or `\$`/.test(step) && /single-quoted heredoc/.test(step), "the heredoc rule names backticks and $");
-  assert.ok(step.includes(`--message "$(cat <<'EOF'`) && /^<directive>\nEOF\n\)"$/m.test(step), "the heredoc form is shown");
-  assert.ok(step.indexOf('--message "<directive>"') < step.indexOf("<<'EOF'"), "the plain form leads, the heredoc follows");
+  assert.ok(/backticks, `\$`, or quotes/.test(step), "the transport rule names backticks, $, and quotes");
+  assert.ok(step.includes('factory supervisor dispatch --workspace "$PWD" --message-stdin'), "shows --message-stdin");
+  assert.ok(step.includes('factory supervisor dispatch --workspace "$PWD" --message-file <path>'), "shows --message-file");
+  assert.equal(step.includes("$(cat <<'EOF'"), false, "fragile heredoc transport is removed");
+  assert.ok(step.indexOf('--message "<directive>"') < step.indexOf("--message-stdin"), "the plain form leads, safe transport follows");
 });
 
-test("directive packing: the heredoc example is a fenced sh block with EOF alone at column 0", () => {
-  const lines = preflight.split("\n");
-  assert.ok(lines.includes("EOF"), "a line exactly equal to EOF exists — bash only ends <<'EOF' there");
-  assert.ok(!lines.some((line) => /^\s+EOF$/.test(line)), "no indented EOF anywhere in the render");
-  const open = lines.findIndex((line) => line.includes("<<'EOF'"));
-  assert.ok(open > 0 && lines[open - 1] === "```sh", "the heredoc opens inside a fenced sh block");
-  assert.ok(lines[open]!.startsWith("factory supervisor dispatch --workspace"), "the first heredoc line starts at column 0");
-  assert.deepEqual(lines.slice(open + 1, open + 4), ["<directive>", "EOF", ')"'], "body, terminator and closer all sit at column 0");
-  assert.equal(lines[open + 4], "```", "the block closes right after the closer");
-});
-
-test("directive packing: step numbers are consistent after the renumber", () => {
+test("directive packing: step numbers are consistent after the renumber and STOP is unconditional", () => {
   assert.ok(modeA.includes("skips to step 3: no gate, no echo"), "a seat skips to the packing step");
   assert.ok(modeA.includes("go to step 2"), "registered / registered-here go to the echo");
-  const stop = modeA.slice(at("5. **STOP IMMEDIATELY:**"));
-  assert.ok(/step 6's optional lane-profile offer/.test(stop), "STOP's exception points at the lane-profile step");
-  assert.ok(at("6. **Lane profile") > at("5. **STOP IMMEDIATELY:**"), "lane profile is step 6, after STOP");
+  const stop = modeA.slice(at("5. **STOP IMMEDIATELY:**"), at("6. **Lane profile"));
+  assert.doesNotMatch(stop, /sole exception/i, "Step 5 STOP has no exception clause");
+  assert.ok(at("6. **Lane profile") > at("5. **STOP IMMEDIATELY:**"), "lane profile hint is step 6, after STOP");
   assert.ok(!/step 5's optional/.test(modeA) && !modeA.includes("4. **STOP"), "no stale numbering");
   const numbers = [...modeA.matchAll(/^(?:`)?(\d)\. /gm)].map((m) => Number(m[1]));
   assert.deepEqual(numbers.slice(0, 6), [1, 2, 3, 4, 5, 6], "top-level steps run 1..6 in order");
@@ -430,17 +437,17 @@ test("pre-flight: the Owner's explicit choice gates registration; no silent auto
   assert.ok(!preflight.includes("--allow-unregistered") || /only when the Owner (explicitly )?asks/i.test(modeA), "the legacy held-dispatch flag is Owner-opt-in only");
 });
 
-test("pre-flight: after a fresh register the directive dispatches first, then one optional lane-profile apply-or-skip — only when profiles exist", () => {
+test("pre-flight: after a fresh register with profiles > 0, Step 6 emits a passive 1-line closing hint without post-dispatch calls or follow-up turns", () => {
   const reg = at("factory project register --workspace");
   const dispatch = at('factory supervisor dispatch --workspace "$PWD"', reg);
-  const list = at("factory profile list --json", dispatch);
-  const apply = at('factory profile apply <id> --project "<root>"', list);
-  assert.ok(reg < dispatch && dispatch < list && list < apply, "register, then dispatch, then profile list, then apply");
-  assert.ok(!modeA.slice(0, dispatch).includes("factory profile list"), "no profile question sits ahead of the dispatch — it never delays the Owner's directive");
-  const step = modeA.slice(list - 400, apply + 200);
-  assert.ok(/alreadyRegistered/.test(step), "offered only after a register that created the Project");
-  assert.ok(/no profile[s]?\b.*(no question|silent|skip)/is.test(step), "no profiles: no question, default lanes apply silently");
-  assert.ok(/apply or skip/i.test(step) && /one question/i.test(step), "exactly one apply-or-skip question");
+  const step6 = modeA.slice(at("6. **Lane profile"));
+  const apply = step6.indexOf('factory profile apply <id> --project "<root>"');
+  assert.ok(reg < dispatch && apply >= 0, "register, then dispatch, then passive profile apply hint");
+  assert.ok(!modeA.slice(0, dispatch).includes("factory profile apply"), "no profile hint sits ahead of the dispatch");
+  assert.ok(/alreadyRegistered/.test(step6), "offered only after a register that created the Project");
+  assert.ok(/\.profileCount > 0/.test(step6) && /0 profiles.*omit.*silently/is.test(step6), "checks .profileCount > 0 and omits silently when 0 profiles");
+  assert.doesNotMatch(step6, /profile list --json/, "zero post-dispatch profile list calls");
+  assert.doesNotMatch(step6, /ask one question|apply or skip/i, "no interactive follow-up question");
 });
 
 test("pre-flight: a seat skips the gate AND the echo — it never echoes doctor fields it did not fetch", () => {
@@ -479,7 +486,7 @@ test("pre-flight: every factory verb and flag the rendered skill names is one th
     for (const flag of flags) assert.ok(blocks.some((l) => l.includes(flag)), `\`factory ${verb}\` documents ${flag}`);
   }
   const verbs = new Set(commands.map((c) => c.verb));
-  for (const verb of ["doctor", "project register", "project list", "profile list", "profile apply", "supervisor dispatch"]) {
+  for (const verb of ["preflight", "project register", "profile apply", "supervisor dispatch", "status"]) {
     assert.ok(verbs.has(verb), `the skill names \`factory ${verb}\``);
   }
 });

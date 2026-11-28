@@ -24,7 +24,7 @@ import { ensureCompanionPluginSkills } from "./server/core/skill-hub.ts";
 import { provisionPiAgentHome } from "./server/core/pi-home.ts";
 import { effectiveLanesForReconcile, healFactoryRoleProvidersInConfig, reconcilePaseoRoleProviders } from "./server/core/role-providers.ts";
 import { reloadDaemonConfigViaWs, warmPluginDaemonApiViaWs } from "./server/daemon-cli.ts";
-import { claimCliBinDir, ensureClaimCli, ensureGitShim, injectClaimCliPath } from "./server/shell.ts";
+import { claimCliBinDir, ensureClaimCli, ensureGitShim, ensureOwnerCli, injectClaimCliPath, ownerCliPath } from "./server/shell.ts";
 import { createChoke, normalizeAgentCreateRequest, startGitBlockIngestion } from "./server/choke.ts";
 import { createTimelineFetcher } from "./server/timeline.ts";
 import type { TimelineSourceApi } from "./server/timeline.ts";
@@ -48,7 +48,7 @@ import { migrateLegacyExecutionState } from "./server/core/project-settings.ts";
 import { migrateLegacyRootState } from "./server/core/ledger-migration.ts";
 import { hasActiveStoreReleases, onStoreReleaseActivityChange } from "./server/store-release.ts";
 
-const SHELL_VERSION = "0.28.0";
+const SHELL_VERSION = "0.29.0";
 
 const log = (message: string) => console.log(`[${PLUGIN_ID}] ${message}`);
 
@@ -178,8 +178,8 @@ export default function contribute(server: PluginServerContext) {
 
   const reconcileGlobalFactorySkills = (activePluginDir: string | undefined, logReconciled = false): void => {
     const quoted = (value: string) => (/\s/.test(value) ? `"${value}"` : value);
-    const runner = /Paseo Helper/i.test(process.execPath) ? `ELECTRON_RUN_AS_NODE=1 ${quoted(process.execPath)}` : quoted(process.execPath);
-    const factoryCmd = activePluginDir === undefined ? "factory" : `${runner} ${quoted(join(activePluginDir, "bin", "factory.mjs"))}`;
+    const shimPath = ownerCliPath(stateDir);
+    const factoryCmd = activePluginDir !== undefined || existsSync(shimPath) ? quoted(shimPath) : "factory";
     for (const skillPath of ensureFactorySkillRootsSafe(homedir(), { factoryCmd }, log)) {
       if (logReconciled) log(`skill: /factory reconciled at ${skillPath}`);
     }
@@ -195,6 +195,7 @@ export default function contribute(server: PluginServerContext) {
       ensureClaimCli(stateDir, pluginDir, process.execPath);
       ensureGitShim(stateDir, pluginDir, process.execPath);
       ensureFactoryBinScripts(stateDir, pluginDir);
+      ensureOwnerCli(stateDir, pluginDir, process.execPath);
       reconcileAgyPluginForHost(pluginDir);
       reconcileGlobalFactorySkills(pluginDir, false);
       log(`re-synced plugin checkout -> ${pluginDir}`);
@@ -368,6 +369,7 @@ export default function contribute(server: PluginServerContext) {
         ensureClaimCli(stateDir, pluginDir, process.execPath);
         ensureGitShim(stateDir, pluginDir, process.execPath);
         ensureFactoryBinScripts(stateDir, pluginDir);
+        ensureOwnerCli(stateDir, pluginDir, process.execPath);
         log(`up v${SHELL_VERSION} — state ${stateDir}, plugin ${pluginDir}, claim CLI + git shim ${claimCliBinDir(stateDir)}`);
       }
 

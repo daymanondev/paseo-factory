@@ -1645,7 +1645,7 @@ test("factory gate-queue CLI manages concurrency, pause/resume, status, and enfo
   const badConc = await run(ownerCli, ["gate-queue", "concurrency", "0"], { PASEO_HOME: home });
   assert.equal(badConc.status, 2);
 
-  const paused = await run(ownerCli, ["gate-queue", "pause", "--json"], { PASEO_HOME: home });
+  const paused = await run(ownerCli, ["gate-queue", "pause", "--confirm", "--json"], { PASEO_HOME: home });
   assert.equal(paused.status, 0, paused.stderr);
   assert.equal(JSON.parse(paused.stdout).gateQueue.paused, true);
 
@@ -1753,4 +1753,125 @@ test("R5 factory accept --ack-watch unblocks Watch soft-block and R2 factory con
   const fReset = await run(ownerCli, ["contract", "--task", "CLI-FENCE", "--workspace", ws2, "--gate", "true", "--disposition", "engineer", "--reset-peer"], ownerEnv);
   assert.equal(fReset.status, 0, fReset.stderr);
   assert.deepEqual(stopped, ["peer-cli-1"]);
+});
+
+test("R6.2 factory gate-queue pause and cancel require --confirm, print impact preview to stderr without spool writes, and keep status/resume/concurrency unconfirmed", async (t) => {
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+  const home = join(dir, "paseo-home");
+  const stateDir = join(home, "plugin-state", "paseo-factory");
+  mkdirSync(stateDir, { recursive: true });
+  const requestsDir = join(spoolRootFor(stateDir), "requests");
+  const queuePath = join(stateDir, "gate-queue.json");
+
+  const listSpoolRequests = () => (existsSync(requestsDir) ? readdirSync(requestsDir) : []);
+
+  // 1. Empty / missing gate-queue.json: pause & cancel without --confirm still refuse with exit 2 and 0 spool writes
+  const emptyPause = await run(ownerCli, ["gate-queue", "pause"], { PASEO_HOME: home });
+  assert.equal(emptyPause.status, 2);
+  assert.match(emptyPause.stderr, /no running or queued Gate items/i);
+  assert.match(emptyPause.stderr, /--confirm/);
+  assert.deepEqual(listSpoolRequests(), []);
+
+  const missingCancel = await run(ownerCli, ["gate-queue", "cancel", "gq-missing"], { PASEO_HOME: home });
+  assert.equal(missingCancel.status, 2);
+  assert.match(missingCancel.stderr, /not found in local/i);
+  assert.match(missingCancel.stderr, /--confirm/);
+  assert.deepEqual(listSpoolRequests(), []);
+
+  // 2. Populated gate-queue.json: impact preview names <projectSlug>/<task>#<attempt> on stderr, exits 2, zero spool writes
+  const seededQueue = {
+    schemaVersion: 1,
+    paused: false,
+    concurrency: 2,
+    items: [
+      {
+        id: "gq-run-1",
+        projectSlug: "alpha-111111",
+        task: "T-01",
+        attempt: 1,
+        sha: "a".repeat(40),
+        cmd: "npm test",
+        cwd: dir,
+        timeoutMs: 60000,
+        enqueuedAt: "2026-11-28T00:00:00Z",
+        startedAt: "2026-11-28T00:00:01Z",
+        status: "running",
+      },
+      {
+        id: "gq-q-2",
+        projectSlug: "beta-222222",
+        task: "T-03",
+        attempt: 2,
+        sha: "b".repeat(40),
+        cmd: "npm test",
+        cwd: dir,
+        timeoutMs: 60000,
+        enqueuedAt: "2026-11-28T00:00:02Z",
+        status: "queued",
+      },
+    ],
+  };
+  const seededBytes = JSON.stringify(seededQueue, null, 2);
+  writeFileSync(queuePath, seededBytes, "utf8");
+
+  const pauseRefused = await run(ownerCli, ["gate-queue", "pause"], { PASEO_HOME: home });
+  assert.equal(pauseRefused.status, 2);
+  assert.match(pauseRefused.stderr, /alpha-111111\/T-01#1/);
+  assert.match(pauseRefused.stderr, /beta-222222\/T-03#2/);
+  assert.match(pauseRefused.stderr, /--confirm/);
+  assert.deepEqual(listSpoolRequests(), []);
+  assert.equal(readFileSync(queuePath, "utf8"), seededBytes);
+
+  const pauseRefusedJson = await run(ownerCli, ["gate-queue", "pause", "--json"], { PASEO_HOME: home });
+  assert.equal(pauseRefusedJson.status, 2);
+  const pausePayload = JSON.parse(pauseRefusedJson.stdout);
+  assert.equal(pausePayload.ok, false);
+  assert.equal(pausePayload.code, "confirmation-required");
+  assert.equal(pausePayload.action, "pause");
+  assert.deepEqual(pausePayload.affected.map((x: { ref: string }) => x.ref), ["alpha-111111/T-01#1", "beta-222222/T-03#2"]);
+  assert.deepEqual(listSpoolRequests(), []);
+
+  const cancelRefused = await run(ownerCli, ["gate-queue", "cancel", "gq-q-2", "--note", "superseded"], { PASEO_HOME: home });
+  assert.equal(cancelRefused.status, 2);
+  assert.match(cancelRefused.stderr, /beta-222222\/T-03#2/);
+  assert.match(cancelRefused.stderr, /--confirm/);
+  assert.deepEqual(listSpoolRequests(), []);
+  assert.equal(readFileSync(queuePath, "utf8"), seededBytes);
+
+  const cancelRefusedJson = await run(ownerCli, ["gate-queue", "cancel", "gq-q-2", "--json"], { PASEO_HOME: home });
+  assert.equal(cancelRefusedJson.status, 2);
+  const cancelPayload = JSON.parse(cancelRefusedJson.stdout);
+  assert.equal(cancelPayload.ok, false);
+  assert.equal(cancelPayload.code, "confirmation-required");
+  assert.equal(cancelPayload.action, "cancel");
+  assert.equal(cancelPayload.found, true);
+  assert.equal(cancelPayload.affected[0]?.ref, "beta-222222/T-03#2");
+  assert.deepEqual(listSpoolRequests(), []);
+
+  // 3. With live spool + gateQueue: --confirm executes pause/cancel, while status/resume/concurrency need no --confirm
+  const factory = createFactory({ stateDir, eyeCliProbe: () => false });
+  const { createGateQueue } = await import("../plugin/server/gate-queue.ts");
+  const gateQueue = createGateQueue({ stateDir, factory, concurrency: 1 });
+  const spool = startSpool(stateDir, factory, { pollMs: 15, gateQueue });
+  t.after(() => {
+    spool.stop();
+    gateQueue.stop();
+  });
+
+  const pauseOk = await run(ownerCli, ["gate-queue", "pause", "--confirm", "--json"], { PASEO_HOME: home });
+  assert.equal(pauseOk.status, 0, pauseOk.stderr);
+  assert.equal(JSON.parse(pauseOk.stdout).gateQueue.paused, true);
+
+  const resumeOk = await run(ownerCli, ["gate-queue", "resume", "--json"], { PASEO_HOME: home });
+  assert.equal(resumeOk.status, 0, resumeOk.stderr);
+  assert.equal(JSON.parse(resumeOk.stdout).gateQueue.paused, false);
+
+  const concOk = await run(ownerCli, ["gate-queue", "concurrency", "2", "--json"], { PASEO_HOME: home });
+  assert.equal(concOk.status, 0, concOk.stderr);
+  assert.equal(JSON.parse(concOk.stdout).gateQueue.concurrency, 2);
+
+  const cancelMissingConfirm = await run(ownerCli, ["gate-queue", "cancel", "gq-does-not-exist", "--confirm"], { PASEO_HOME: home });
+  assert.equal(cancelMissingConfirm.status, 2);
+  assert.match(cancelMissingConfirm.stderr, /queue-item-not-found/);
 });

@@ -141,7 +141,7 @@ test("--allow-unregistered restores the legacy held dispatch: the request reache
   assert.equal(dispatched[0]?.kind, "supervisor_dispatch");
   assert.equal(dispatched[0]?.workspace, repo.root);
   assert.equal(dispatched[0]?.message, "Dispatch first");
-  assert.equal("allowUnregistered" in (dispatched[0] ?? {}), false, "the opt-in is CLI-local; the wire shape is unchanged");
+  assert.equal(dispatched[0]?.allowUnregistered, true, "the opt-in forwards allowUnregistered: true to the server");
 });
 
 test("dispatch to a registered Project is unchanged: no guard output, the request reaches the plugin", async (t) => {
@@ -196,4 +196,62 @@ test("--project dispatch and supervisor report are unaffected by the guard", asy
   // No plugin runs here: the request is submitted (not refused locally) and times out.
   assert.equal(r.status, 2);
   assert.match(r.stderr, /No reply from the factory plugin/);
+});
+
+test("--message-stdin and --message-file preserve multi-line directives, $, backticks, and EOF verbatim", async (t) => {
+  const { dir, home, stateDir } = fakeHome(t);
+  const repo = gitRepo(dir, "transport-repo");
+  seedRegistration(stateDir, repo.slug, repo.root);
+  const dispatched = startRecordingSpool(t, stateDir);
+
+  const payload = "Line 1 with `cmd` and $HOME\nEOF\nLine 3\n";
+  const viaStdin = await new Promise<CliResult>((resolve) => {
+    const env: Record<string, string | undefined> = { ...process.env };
+    delete env.PASEO_HOME;
+    delete env.PASEO_AGENT_ID;
+    delete env.PASEO_FACTORY_SEAT;
+    const child = spawn(process.execPath, [ownerCli, "--home", home, "supervisor", "dispatch", "--workspace", repo.root, "--message-stdin", "--wait-secs", "10"], {
+      cwd: repo.root,
+      env: env as NodeJS.ProcessEnv,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (c: Buffer) => (stdout += c.toString()));
+    child.stderr.on("data", (c: Buffer) => (stderr += c.toString()));
+    child.stdin.end(payload);
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+  assert.equal(viaStdin.status, 0, viaStdin.stderr);
+  assert.equal(dispatched[0]?.message, payload);
+
+  const msgFile = join(dir, "directive.txt");
+  writeFileSync(msgFile, payload);
+  const viaFile = await run(["--home", home, "supervisor", "dispatch", "--workspace", repo.root, "--message-file", msgFile, "--wait-secs", "10"]);
+  assert.equal(viaFile.status, 0, viaFile.stderr);
+  assert.equal(dispatched[1]?.message, payload);
+});
+
+test("supervisor dispatch rejects conflicting message sources and unreadable/empty --message-file with exit 2", async (t) => {
+  const { dir, home, stateDir } = fakeHome(t);
+  const repo = gitRepo(dir, "conflict-repo");
+  seedRegistration(stateDir, repo.slug, repo.root);
+  const msgFile = join(dir, "msg.txt");
+  writeFileSync(msgFile, "hello\n");
+  const emptyFile = join(dir, "empty.txt");
+  writeFileSync(emptyFile, "   \n\t  ");
+
+  for (const args of [
+    ["--message", "a", "--message-stdin"],
+    ["--message", "a", "--message-file", msgFile],
+    ["--message-stdin", "--message-file", msgFile],
+    ["positional", "--message-file", msgFile],
+    ["--message-file", join(dir, "missing.txt")],
+    ["--message-file", dir],
+    ["--message-file", emptyFile],
+    ["--message-file", ""],
+  ]) {
+    const r = await run(["--home", home, "supervisor", "dispatch", "--workspace", repo.root, "--wait-secs", "1", ...args]);
+    assert.equal(r.status, 2, `expected exit 2 for ${args.join(" ")}`);
+    assert.ok(r.stderr.trim().length > 0);
+  }
 });

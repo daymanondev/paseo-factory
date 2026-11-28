@@ -253,6 +253,9 @@ test("Mid-Context Andon Checkpoint (~50%): strictly at completed turn_ended, fir
   assert.equal(checkpoints().length, 1);
   assert.equal(peerMsgs().length, msgsBeforeCheckpoint + 1, "does not double-send unclaimed-turn nudge on the same turn");
   const text = checkpoints()[0]!.text;
+  assert.match(text, /Verified progress:/);
+  assert.match(text, /Premise\/Gate conflict:/);
+  assert.match(text, /Next action:/);
   assert.match(text, /agent_ask/);
   assert.doesNotMatch(text, /\b(Owner|Supervisor|Driver|Factory CLI|GateQueue|Lead|paseo-factory)\b/);
   const statePath = join(projectStateDir(f.stateDir, f.slug), "peer-handoff-T-04.json");

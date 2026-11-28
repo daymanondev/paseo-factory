@@ -3559,8 +3559,8 @@ test("Wave 3b: Setup Proposal renders first in Needs you, keeps needsYouCount/di
     actions: [
       { label: "Install factory-release-lab", status: "done" },
       { label: "Enable GitHub Helper MCP", machineWide: true, status: "failed", error: "gh auth failed (redacted)" },
-      { label: "Set store release mode", status: "pending" },
-      { label: "Verify mobile targets", status: "skipped" },
+      { label: "Set store release mode", scope: "project-scoped", machineWide: false, status: "pending" },
+      { label: "Verify mobile targets", scope: "project-scoped", status: "skipped", summary: "Checked project manifest" },
     ],
     warnings: [
       "Missing Vault keys: ASC .p8 — add in Settings -> Private Vault.",
@@ -3612,8 +3612,11 @@ test("Wave 3b: Setup Proposal renders first in Needs you, keeps needsYouCount/di
   assert.match(action1, /gh auth failed \(redacted\)/);
   assert.ok(action1.includes("#c8253d"), "step error uses light FACTORY_PALETTE.bad");
   assert.match(action2, /Set store release mode/);
+  assert.match(action2, /project-scoped/);
   assert.match(action2, /pending/);
   assert.match(action3, /Verify mobile targets/);
+  assert.match(action3, /project-scoped/);
+  assert.match(action3, /Checked project manifest/);
   assert.match(action3, /skipped/);
 
   assert.ok(hasHook(card, "factory-setup-proposal-warning"));
@@ -3698,8 +3701,8 @@ test("Wave 3b: Setup Proposal uses dynamic FACTORY_PALETTE wait/bad tones with z
         const item = makeSetupProposalItem({
           status,
           actions: [
-            { label: "Install factory-release-lab", status: status === "failed" ? "done" : "pending" },
-            { label: "Enable GitHub Helper MCP", machineWide: true, status: status === "failed" ? "failed" : "pending", ...(status === "failed" ? { error: "failed step" } : {}) },
+            { label: "Install factory-release-lab", machineWide: true, scope: "machine-wide", status: status === "failed" ? "done" : "pending", ...(status === "failed" ? { summary: "Installed v0.2.0" } : {}) },
+            { label: "Set release mode", machineWide: false, scope: "project-scoped", status: status === "failed" ? "failed" : "pending", ...(status === "failed" ? { error: "failed step" } : {}) },
           ],
           warnings: ["Missing Vault keys"],
         });

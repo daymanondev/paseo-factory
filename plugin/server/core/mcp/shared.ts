@@ -487,6 +487,10 @@ export const sharedTools: Record<string, ToolDefinition> = {
       properties: {
         workspace: { type: "string", description: "Project repository root path." },
         message: { type: "string", description: "Directive message for Supervisor." },
+        allowUnregistered: {
+          type: "boolean",
+          description: "Optional explicit opt-in to hold a directive for an unregistered git workspace (default false).",
+        },
       },
       required: ["workspace", "message"],
     },

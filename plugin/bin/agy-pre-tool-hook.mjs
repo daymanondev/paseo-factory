@@ -868,8 +868,9 @@ function extractShellWriteTargets(command) {
     const t = tokens[i];
     const redir = /^(?:\d*|&)>>?(.*)$/.exec(t);
     if (redir) {
-      const dest = redir[1] !== "" ? redir[1] : tokens[i + 1];
-      if (dest) targets.push(dest);
+      const rawDest = redir[1] !== "" ? redir[1] : tokens[i + 1];
+      const dest = rawDest !== undefined ? rawDest.replace(/^['"]+|['"]+$/g, "") : undefined;
+      if (dest && !/^&(?:\d+|-)$/.test(dest) && dest !== "/dev/null") targets.push(dest);
       continue;
     }
     if (t === "tee") {
@@ -883,6 +884,13 @@ function extractShellWriteTargets(command) {
     } else if (t === "sed" && tokens.slice(i + 1).some((x) => x.startsWith("-i"))) {
       const ops = tokens.slice(i + 1).filter((x) => !x.startsWith("-"));
       if (ops.length > 0) targets.push(ops[ops.length - 1]);
+    } else if (t === "dd") {
+      for (const op of tokens.slice(i + 1)) {
+        if (op.startsWith("of=")) {
+          const dest = op.slice(3).replace(/^['"]+|['"]+$/g, "");
+          if (dest) targets.push(dest);
+        }
+      }
     }
   }
   return targets;
@@ -1742,7 +1750,11 @@ var sharedTools = {
       type: "object",
       properties: {
         workspace: { type: "string", description: "Project repository root path." },
-        message: { type: "string", description: "Directive message for Supervisor." }
+        message: { type: "string", description: "Directive message for Supervisor." },
+        allowUnregistered: {
+          type: "boolean",
+          description: "Optional explicit opt-in to hold a directive for an unregistered git workspace (default false)."
+        }
       },
       required: ["workspace", "message"]
     }
@@ -1997,8 +2009,8 @@ return module.exports;
 /** The quote-blind judgment tokenizer (mirrors src/choke.ts `shellTokens`). */
 function shellTokens(command) {
   return command
-    .split(/\s+/)
-    .map((t) => t.replace(/^['"]|['"]$/g, "").replace(/^[;|&()$`]+|[;|&()$`]+$/g, ""))
+    .split(/(?:\s+|;|&&|\|\|)+/)
+    .map((t) => t.replace(/^['";|&()$`]+|['";|&()$`]+$/g, ""))
     .filter(Boolean);
 }
 
@@ -2052,20 +2064,128 @@ function isProcessKillAgainstFactory(command) {
 const PROCESS_KILL_FENCE_MESSAGE =
   "process-kill fence: a pkill/kill/killall command aimed at Paseo or plugin-process is denied at ask time; the Layer-3 pkill/kill/killall shims (ADR 0016) still refuse it at exec time";
 
+const GIT_GLOBAL_VALUE_FLAGS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
+const SUPERVISOR_BLOCKED_GIT_SUBCOMMANDS = new Set(["commit", "merge", "cherry-pick", "rebase", "am", "apply", "stash", "reset", "clean"]);
+
+function shortGitCluster(token) {
+  return token.length >= 2 && token[0] === "-" && token[1] !== "-";
+}
+
+function gitClusterHas(token, letter) {
+  return shortGitCluster(token) && token.slice(1).includes(letter);
+}
+
+function segmentGitInvocations(segment) {
+  const tokens = shellTokens(segment);
+  const words = tokens.filter((t, idx) => {
+    const prev = idx > 0 ? tokens[idx - 1] : undefined;
+    if (prev !== undefined && GIT_GLOBAL_VALUE_FLAGS.has(prev)) return true;
+    return t !== "export" && !PROCESS_KILL_WRAPPER_PREFIXES.has(t) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(t);
+  });
+  const invocations = [];
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (word === "git" || word.endsWith("/git")) {
+      const argv = words.slice(i + 1);
+      let j = 0;
+      while (j < argv.length && argv[j] !== undefined && argv[j].startsWith("-")) {
+        j += GIT_GLOBAL_VALUE_FLAGS.has(argv[j]) ? 2 : 1;
+      }
+      const sub = argv[j];
+      if (sub !== undefined) {
+        invocations.push({ sub, args: argv.slice(j + 1) });
+      }
+    }
+  }
+  return invocations;
+}
+
+function isDestructiveGitInvocation(sub, args) {
+  switch (sub) {
+    case "push":
+      for (const token of args) {
+        if (token === "--force" || token === "--force-only" || token === "--delete" || token === "-d" || token === "-f") return true;
+        if (shortGitCluster(token) && (token.slice(1).includes("f") || token.slice(1).includes("d"))) return true;
+        if (token.startsWith("+") || token.startsWith(":")) return true;
+      }
+      return false;
+    case "reset":
+      return args.includes("--hard");
+    case "clean":
+      return args.some((token) => token === "--force" || (gitClusterHas(token, "f") && !gitClusterHas(token, "n")));
+    case "checkout": {
+      const dd = args.indexOf("--");
+      if (dd !== -1) {
+        const before = args.slice(0, dd);
+        if (before.length === 0 || (before.length === 1 && before[0] === "HEAD")) return true;
+      }
+      const dot = args.indexOf(".");
+      if (dot !== -1 && args.slice(0, dot).every((t) => t.startsWith("-"))) return true;
+      return args.some((token) => token === "-f" || token === "-F" || gitClusterHas(token, "f") || gitClusterHas(token, "F"));
+    }
+    case "restore": {
+      let hasSource = false;
+      let staged = false;
+      let worktree = false;
+      let pathspec = false;
+      for (let i = 0; i < args.length; i++) {
+        const token = args[i];
+        if (token === "-s" || token.startsWith("--source")) {
+          hasSource = true;
+          if (token === "-s" || token === "--source") i += 1;
+          continue;
+        }
+        if (gitClusterHas(token, "s")) {
+          hasSource = true;
+          continue;
+        }
+        if (token === "--staged" || token === "-S" || gitClusterHas(token, "S")) staged = true;
+        if (token === "--worktree" || token === "-W" || gitClusterHas(token, "W")) worktree = true;
+        if (!token.startsWith("-")) pathspec = true;
+      }
+      return pathspec && !hasSource && (!staged || worktree);
+    }
+    case "switch":
+      return args.some((token) => token === "-f" || gitClusterHas(token, "f"));
+    case "branch":
+      return args.includes("-D");
+    case "reflog":
+      return args[0] === "expire" && (args.includes("--expire=now") || args.includes("--expire-unreachable=now"));
+    case "gc":
+      return args.includes("--prune=now") || args.includes("--prune=all");
+    case "prune":
+      return args.includes("--expire=now");
+    default:
+      return false;
+  }
+}
+
 function isForbiddenSupervisorGit(command) {
-  if (!/\bgit\b/.test(command)) return false;
-  return /\bgit\s+(?:commit|merge|cherry-pick|rebase|am|apply|stash|reset|clean)\b/.test(command) ||
-    /\bgit\s+checkout\s+(?:-[bB]|--)\b/.test(command) ||
-    /\bgit\s+push\s+.*(?:--force|-f|--delete|-d)\b/.test(command);
+  for (const segment of splitShellSegments(command)) {
+    for (const { sub, args } of segmentGitInvocations(segment)) {
+      if (SUPERVISOR_BLOCKED_GIT_SUBCOMMANDS.has(sub)) return true;
+      if (isDestructiveGitInvocation(sub, args)) return true;
+      const dd = args.indexOf("--");
+      const flagSlice = dd === -1 ? args : args.slice(0, dd);
+      if (sub === "checkout") {
+        if (dd !== -1) return true;
+        if (flagSlice.some((token) => token === "-b" || token === "-B" || gitClusterHas(token, "b") || gitClusterHas(token, "B"))) return true;
+      }
+      if (sub === "switch") {
+        if (flagSlice.some((token) => token === "-c" || token === "-C" || token === "--create" || token === "--force-create" || gitClusterHas(token, "c") || gitClusterHas(token, "C"))) return true;
+      }
+    }
+  }
+  return false;
 }
 
 function isForbiddenLeadGit(command) {
-  if (!/\bgit\b/.test(command)) return false;
-  return /\bgit\s+reset\s+.*--hard\b/.test(command) ||
-    /\bgit\s+clean\s+.*(?:-f|--force)\b/.test(command) ||
-    /\bgit\s+checkout\s+(?:-[fF]|--)\b/.test(command) ||
-    /\bgit\s+branch\s+.*-D\b/.test(command) ||
-    /\bgit\s+push\s+.*(?:--force|-f|--delete|-d)\b/.test(command);
+  for (const segment of splitShellSegments(command)) {
+    for (const { sub, args } of segmentGitInvocations(segment)) {
+      if (isDestructiveGitInvocation(sub, args)) return true;
+    }
+  }
+  return false;
 }
 
 const RELEASE_FENCE_GIT_VALUE_FLAGS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
@@ -2137,15 +2257,14 @@ function releaseFenceReason(command) {
   return null;
 }
 
-function extractLeadGitStageTargets(command) {
+function extractLeadGitStageTargetsFromTokens(tokens) {
   const targets = [];
-  for (const segment of command.split(/(?:&&|\|\||;|\n)/)) {
-    const tokens = quoteAwareTokens(segment);
-    const gitIdx = tokens.findIndex((t) => t === "git" || t.endsWith("/git"));
-    if (gitIdx === -1) continue;
+  for (let gitIdx = 0; gitIdx < tokens.length; gitIdx++) {
+    const tok = tokens[gitIdx];
+    if (tok !== "git" && !tok.endsWith("/git")) continue;
     let subIdx = gitIdx + 1;
     while (subIdx < tokens.length && tokens[subIdx].startsWith("-")) {
-      if (["-C", "-c", "--git-dir", "--work-tree"].includes(tokens[subIdx])) subIdx += 2;
+      if (GIT_GLOBAL_VALUE_FLAGS.has(tokens[subIdx])) subIdx += 2;
       else subIdx += 1;
     }
     const sub = tokens[subIdx];
@@ -2166,6 +2285,38 @@ function extractLeadGitStageTargets(command) {
       if (arg.startsWith("-")) continue;
       if (arg !== ".") targets.push(arg);
     }
+  }
+  return targets;
+}
+
+function extractLeadGitStageTargets(command, depth = 0) {
+  const targets = [];
+  for (const segment of splitShellSegments(command)) {
+    const tokens = quoteAwareTokens(segment);
+    if (tokens.some((t) => t === "git" || t.endsWith("/git"))) {
+      targets.push(...extractLeadGitStageTargetsFromTokens(tokens));
+      continue;
+    }
+    if (depth < 4) {
+      const cmdIdx = commandWordIndex(tokens);
+      const cmdWord = tokens[cmdIdx];
+      const cmdBase = cmdWord ? (cmdWord.split("/").at(-1) ?? cmdWord) : "";
+      if (/sh$/.test(cmdBase)) {
+        let j = cmdIdx + 1;
+        while (j < tokens.length && tokens[j].startsWith("-") && !SHELL_DASH_C_FLAG.test(tokens[j])) j += 1;
+        if (j < tokens.length && SHELL_DASH_C_FLAG.test(tokens[j]) && tokens[j + 1] !== undefined) {
+          targets.push(...extractLeadGitStageTargets(tokens[j + 1], depth + 1));
+          continue;
+        }
+      } else if (cmdBase === "eval") {
+        const payload = tokens.slice(cmdIdx + 1).join(" ");
+        if (payload !== "") {
+          targets.push(...extractLeadGitStageTargets(payload, depth + 1));
+          continue;
+        }
+      }
+    }
+    targets.push(...extractLeadGitStageTargetsFromTokens(shellTokens(segment)));
   }
   return targets;
 }

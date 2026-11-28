@@ -479,7 +479,7 @@ test("repokeText is the design's fixed template — only the task and the denial
   assert.equal(
     repokeText("lead1-a", "policy:S1-git-vocabulary"),
     "Your permit ask for task lead1-a was denied (rule policy:S1-git-vocabulary). The turn ended without a Claim. " +
-      "Continue by a route that needs no denied permission and make your Claim — or end your turn stating what you need from the Owner.",
+      "Continue by a route that needs no denied permission and make your Claim — or call `agent_ask` with the blocking constraint instead of guessing.",
   );
   assert.equal(GRACE_MS, 30_000, "the denial-stall grace is fixed in code, not configuration (design §1)");
   assert.equal(RE_STALL_MS, 10 * 60_000, "the re-stall window rides the STALL_WARN precedent's size (design §3)");
