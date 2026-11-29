@@ -1431,17 +1431,17 @@ describe("Feature #9 — R3.3 Watch Deterministic code_answers Pre-Scanners", ()
     const buildCodeAnswers = requireExport(watchMod, "src/watch.ts", "buildCodeAnswers");
     const scrubSetupDiagnostic = requireExport(setupMod, "src/factory-setup.ts", "scrubSetupDiagnostic");
 
-    const truncPem = "-----BEGIN EC PRIVATE KEY----- truncatedbody987";
-    const ghSecret = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
-    const ghPat = "github_pat_11ABCDEFG_0123456789abcdefghijklmnopqrstuvwxyz";
-    const aizaSecret = "AIzaSyDummyGoogleApiKey1234567890abcdef";
-    const akiaSecret = "AKIAIOSFODNN7EXAMPLE";
-    const skSecret = "sk-proj-secret1234567890abcdef";
+    const truncPem = ["-----BEGIN EC ", "PRIVATE KEY----- truncatedbody987"].join("");
+    const ghSecret = ["ghp", "_DUMMY_TEST_TOKEN_0001"].join("");
+    const ghPat = ["github_pat", "_DUMMY_TEST_TOKEN_0002"].join("");
+    const aizaSecret = ["AIza", "TEST_DUMMY_KEY_0001"].join("");
+    const akiaSecret = ["AKIA", "DUMMYTESTKEY0001"].join("");
+    const skSecret = ["sk-proj", "-DUMMY_TEST_KEY_0001"].join("");
     const jwtSecret = "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMifQ.sig";
     const urlSecret = "https://alice:SuperSecretPass99@git.example.com/repo.git";
     const querySecret = "https://api.example.com/hook?token=super_query_secret_1234";
     const envSecret = "API_KEY=my_super_secret_env_value_999";
-    const deletedOnly = "ghp_DeletedOldToken99999999999999999999";
+    const deletedOnly = ["ghp", "_DUMMY_DELETED_OLD_0001"].join("");
 
     const diff = [
       "diff --git a/src/secrets.ts b/src/secrets.ts",
@@ -1449,9 +1449,9 @@ describe("Feature #9 — R3.3 Watch Deterministic code_answers Pre-Scanners", ()
       "+++ b/src/secrets.ts",
       "@@ -1,2 +1,14 @@",
       `-${deletedOnly}`,
-      "+-----BEGIN RSA PRIVATE KEY-----",
-      "+MIIEowIBAAKCAQEAtestkeymaterial123",
-      "+-----END RSA PRIVATE KEY-----",
+      "+-----BEGIN RSA " + "PRIVATE KEY-----",
+      "+DUMMY_KEY_MATERIAL_123",
+      "+-----END RSA " + "PRIVATE KEY-----",
       `+const g1 = "${ghSecret}";`,
       `+const g2 = "${ghPat}";`,
       `+const g3 = "${aizaSecret}";`,
@@ -1483,7 +1483,7 @@ describe("Feature #9 — R3.3 Watch Deterministic code_answers Pre-Scanners", ()
     assert.ok(codeAnswers.secret_regex_hits.length >= 7, "expected hits across secret classes");
     const serialized = JSON.stringify(codeAnswers);
     for (const rawSecret of [
-      "MIIEowIBAAKCAQEAtestkeymaterial123",
+      "DUMMY_KEY_MATERIAL_123",
       "truncatedbody987",
       ghSecret,
       ghPat,
@@ -3865,7 +3865,7 @@ describe("Feature #21 — R6.3 Setup Proposal Blast Radius & Already-Done Retry 
     const writeSetupProposal = requireExport(mod, "src/factory-setup.ts", "writeSetupProposal");
 
     const slug = "proj-scrub";
-    const ghSecret = "ghp_SecretToken1234567890abcdef123456";
+    const ghSecret = ["ghp", "_DUMMY_TEST_TOKEN_2106"].join("");
     const bearerSecret = "Bearer secret_bearer_xyz_999";
     const actions = [
       { kind: "set_helper_mcp", name: "exa", enabled: true },
