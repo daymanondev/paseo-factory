@@ -593,7 +593,14 @@ export function helperMcpRoster(servers: HelperMcpServerEntry[]) {
 }
 export function renderHelperMcpRoster(servers: Array<Pick<HelperMcpServerEntry, "name" | "transport" | "enabled" | "status">>): string {
   const enabled = servers.filter(s => s.enabled);
-  return ["Available Peer Helper MCPs:", ...enabled.map(s => `${s.name} [${s.transport} · ${s.status}]${["auth_expired", "missing_env"].includes(s.status) ? " — WARNING: credentials need Owner attention before dependent dispatch" : ""}`), ...(enabled.length ? [] : ["none configured"])].join("\n");
+  const antigravityHint = enabled.length > 0
+    ? ["Antigravity seats: call Factory-authenticated Helper MCPs via server name paseo-factory_helper_<name> (e.g. paseo-factory_helper_supabase), not legacy <name> or <name>_mcp."]
+    : [];
+  return [
+    "Available Peer Helper MCPs:",
+    ...enabled.map(s => `${s.name} [${s.transport} · ${s.status}]${["auth_expired", "missing_env"].includes(s.status) ? " — WARNING: credentials need Owner attention before dependent dispatch" : ""}`),
+    ...(enabled.length ? antigravityHint : ["none configured"]),
+  ].join("\n");
 }
 
 function fingerprint(server: HelperMcpServerEntry, bundle?: HelperOAuthBundle, staticSecret?: HelperMcpStaticSecret): string {

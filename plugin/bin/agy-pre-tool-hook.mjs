@@ -2478,10 +2478,51 @@ process.stdin.on("end", () => {
   }
 
   if (toolName === "call_mcp_tool") {
+    const serverName = String(toolInput.ServerName ?? toolInput.serverName ?? "").trim();
+    const readProvisionedHelperKeys = () => {
+      try {
+        const envDir = typeof process.env.PASEO_FACTORY_AGY_PLUGINS_DIR === "string" ? process.env.PASEO_FACTORY_AGY_PLUGINS_DIR.trim() : "";
+        const pluginsDir = envDir || join(homedir(), ".gemini", "config", "plugins");
+        const cfg = JSON.parse(readFileSync(join(pluginsDir, "paseo-factory", "mcp_config.json"), "utf8"));
+        const mcpServers = cfg && typeof cfg === "object" && cfg.mcpServers && typeof cfg.mcpServers === "object" ? cfg.mcpServers : {};
+        return Object.keys(mcpServers).filter((k) => k.startsWith("helper_"));
+      } catch {
+        return [];
+      }
+    };
+    const matchProvisionedHelper = (target, helperKeys) => {
+      if (!target) return null;
+      const lower = target.toLowerCase();
+      for (const key of helperKeys) {
+        const factoryServerName = `paseo-factory_${key}`;
+        if (lower === factoryServerName.toLowerCase()) {
+          return { factoryServerName, isAlias: false };
+        }
+        const base = key.slice("helper_".length).toLowerCase();
+        const norm = base.replace(/-/g, "_");
+        if (
+          lower === base ||
+          lower === `${base}_mcp` ||
+          lower === norm ||
+          lower === `${norm}_mcp`
+        ) {
+          return { factoryServerName, isAlias: true };
+        }
+      }
+      return null;
+    };
+    const helperMatch = matchProvisionedHelper(serverName, readProvisionedHelperKeys());
+    if (ctx.seat === "supervisor" || ctx.seat === "lead") {
+      if (serverName.startsWith("paseo-factory_helper_") || helperMatch?.isAlias) {
+        deny(`Helper MCP "${serverName}" is Peer-only (ADR 0031); delegate database or external tool work to a Task Peer.`);
+      }
+    } else if (ctx.seat === "agent" && helperMatch?.isAlias) {
+      deny(`Do not call unauthenticated "${serverName}"; call Factory-authenticated Helper MCP "${helperMatch.factoryServerName}" instead.`);
+    }
     try {
       agyMcpSchemaHeal.healAgyMcpSchemaForCall({
         seat: ctx.seat,
-        serverName: String(toolInput.ServerName ?? toolInput.serverName ?? "").trim(),
+        serverName,
         toolName: mcpCalledToolName,
       });
     } catch {

@@ -61,6 +61,12 @@ Each HTTP Helper MCP resolves authentication in strict precedence order (`authMo
 - **UI (`plugin/client/factory/helper-mcps.tsx`, `shell.tsx`, `plugins.tsx`):** Four new RPCs (`factory.helper_mcps.set_token`, `factory.helper_mcps.clear_auth`, `factory.helper_mcps.start_oauth`, `factory.helper_mcps.oauth_status`) expose `authMode` badges, inline masked `Set Token` (`TextInput` with `secureTextEntry`), `Sign in (OAuth)` (via `openExternalUrl`), `Clear Auth`, and `vaultWarning` inside the `HelperMcpsCard` `⋯ Manage` drawer. Raw tokens are never returned in `HelperMcpViewSchema` or snapshots.
 - **CLI (`src/helper-mcp-cli.ts` → `plugin/bin/helper-mcp.mjs`, wired in `plugin/bin/factory.mjs`):** Adds `factory helper-mcp list | set-token <name> [--token-env <VAR> | --stdin] | login <name> [--no-open] | clear-auth <name> | check`.
 
+### 8. Antigravity Lazy Plugin Provisioning & `call_mcp_tool` Role Fence / Redirect (`v0.30.1`)
+
+- When `usePerSessionAgyMcp` is `false` (`plugin/index.server.ts`), `provisionAgyPlugin` (`src/agy-home.ts`) writes enabled Antigravity-targeted Helper MCPs into `<agyPluginsDir>/paseo-factory/mcp_config.json` (`0o600`) under `helper_<name>` (exposed in Antigravity lazy mode as `paseo-factory_helper_<name>`, translating HTTP `url` → `serverUrl`).
+- `plugin/bin/agy-pre-tool-hook.mjs` enforces ADR 0031 at `PreToolUse` (`call_mcp_tool`): denies `paseo-factory_helper_*` and legacy aliases (`<name>`, `<name>_mcp`) on `Supervisor`/`Lead` seats, and redirects `Peer`s (`agent`) off unauthenticated legacy aliases onto `paseo-factory_helper_<name>`.
+- `surface-rpc.ts`, `plugin/index.server.ts` keepalive, and `helper-mcp-cli.ts` re-provision `provisionAgyPlugin` whenever Helper MCP credentials or toggles change.
+
 ## Considered Options
 
 - **Continue refreshing borrowed host `refresh_token`s and write back to `~/.gemini/antigravity/mcp_oauth_tokens.json`:** Rejected — violates ADR 0039's Strict Read-Only Host Law, risks corrupting Antigravity IDE's live token store without locking, and still breaks when Pi or a remote Vault machine rotates the same token.

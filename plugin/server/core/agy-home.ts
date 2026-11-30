@@ -9,6 +9,7 @@
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { resolveRoleScopedMcpServers } from "./helper-mcp-sync.ts";
 import { isElectronNodeBinary } from "./pi-home.ts";
 
 export interface ProvisionAgyPluginOptions {
@@ -204,6 +205,14 @@ export function resolveAgyPluginsDir(options: ProvisionAgyPluginOptions): string
   return join(homedir(), ".gemini", "config", "plugins");
 }
 
+export function agyHelperMcpKey(name: string): string {
+  return `helper_${name.replace(/[^A-Za-z0-9_-]/g, "_")}`;
+}
+
+export function agyHelperMcpServerName(name: string): string {
+  return `paseo-factory_${agyHelperMcpKey(name)}`;
+}
+
 export function provisionAgyPlugin(options: ProvisionAgyPluginOptions): string {
   const nodePath = options.nodePath ?? process.execPath;
   const { bridgeBinPath, agyHookBinPath } = ensureFactoryBinScripts(options.stateDir, options.pluginDir);
@@ -216,17 +225,43 @@ export function provisionAgyPlugin(options: ProvisionAgyPluginOptions): string {
     version: "0.0.26",
     description: "Role-scoped MCP bridge and PreToolUse execution fence for paseo-factory seats on Antigravity (agy)",
   };
-  const mcpConfigJson = {
-    mcpServers: {
-      paseo_factory: {
-        command: nodePath,
-        args: [bridgeBinPath, "--state-dir", options.stateDir],
-        // Paseo Desktop's execPath is an Electron helper — bridge.mjs must run
-        // in Node mode (v0.0.27, ADR 0017 §2).
-        ...(isElectronNodeBinary(nodePath) ? { env: { ELECTRON_RUN_AS_NODE: "1" } } : {}),
-      },
+  const mcpServers: Record<string, unknown> = {
+    paseo_factory: {
+      command: nodePath,
+      args: [bridgeBinPath, "--state-dir", options.stateDir],
+      // Paseo Desktop's execPath is an Electron helper — bridge.mjs must run
+      // in Node mode (v0.0.27, ADR 0017 §2).
+      ...(isElectronNodeBinary(nodePath) ? { env: { ELECTRON_RUN_AS_NODE: "1" } } : {}),
     },
   };
+  if (!options.perSessionMcp) {
+    try {
+      const helperMcps = resolveRoleScopedMcpServers({
+        stateDir: options.stateDir,
+        userHome: options.userHome,
+        role: "agent",
+        provider: "antigravity",
+      }) as Record<string, Record<string, unknown>>;
+      for (const [name, raw] of Object.entries(helperMcps)) {
+        const key = agyHelperMcpKey(name);
+        if (typeof raw.url === "string") {
+          mcpServers[key] = {
+            serverUrl: raw.url,
+            ...(raw.headers && typeof raw.headers === "object" ? { headers: raw.headers } : {}),
+          };
+        } else if (typeof raw.command === "string") {
+          mcpServers[key] = {
+            command: raw.command,
+            ...(Array.isArray(raw.args) ? { args: raw.args } : {}),
+            ...(raw.env && typeof raw.env === "object" ? { env: raw.env } : {}),
+          };
+        }
+      }
+    } catch {
+      // Never let Helper MCP discovery block provisioning the paseo_factory bridge.
+    }
+  }
+  const mcpConfigJson = { mcpServers };
   const quoted = (s: string) => (/\s/.test(s) ? `"${s}"` : s);
   // Plain Node starts the hook; it can launch an Electron binary in Node mode on every OS.
   const hookLauncher = join(pluginDir, "hook-launcher.cjs");
@@ -254,7 +289,8 @@ export function provisionAgyPlugin(options: ProvisionAgyPluginOptions): string {
   if (options.perSessionMcp) {
     rmSync(mcpConfigPath, { force: true });
   } else {
-    writeFileSync(mcpConfigPath, `${JSON.stringify(mcpConfigJson, null, 2)}\n`);
+    writeFileSync(mcpConfigPath, `${JSON.stringify(mcpConfigJson, null, 2)}\n`, { mode: 0o600 });
+    chmodSync(mcpConfigPath, 0o600);
   }
   writeFileSync(join(pluginDir, "hooks.json"), `${JSON.stringify(hooksJson, null, 2)}\n`);
   return pluginDir;

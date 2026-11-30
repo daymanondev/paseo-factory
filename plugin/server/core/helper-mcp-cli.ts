@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
+import { provisionAgyPlugin } from "./agy-home.ts";
 import { startFactoryOAuthFlow } from "./helper-mcp-oauth-flow.ts";
 import {
   clearHelperMcpAuth,
@@ -58,6 +59,9 @@ export async function helperMcpCommand(argv: string[], context: HelperMcpCliCont
   }
   const rest = argv.slice(1);
   const options = { stateDir: context.stateDir, userHome: context.userHome ?? homedir() };
+  const syncAgy = () => {
+    try { provisionAgyPlugin({ stateDir: options.stateDir, userHome: options.userHome }); } catch { /* Best-effort agy plugin sync. */ }
+  };
 
   if (subcommand === "list") {
     const parsed = parseArgs({ args: rest, options: { json: { type: "boolean", default: false } }, allowPositionals: false });
@@ -73,6 +77,7 @@ export async function helperMcpCommand(argv: string[], context: HelperMcpCliCont
   if (subcommand === "check") {
     const parsed = parseArgs({ args: rest, options: { json: { type: "boolean", default: false } }, allowPositionals: false });
     const catalog = await syncHelperMcps({ ...options, probe: true });
+    syncAgy();
     if (parsed.values.json) {
       console.log(JSON.stringify({ ok: true, helperMcps: helperMcpRoster(catalog.servers) }, null, 2));
     } else {
@@ -108,6 +113,7 @@ export async function helperMcpCommand(argv: string[], context: HelperMcpCliCont
       name,
       { bearerToken },
     );
+    syncAgy();
     const updated = catalog.servers.find(s => s.name === name);
     if (parsed.values.json) {
       console.log(JSON.stringify({ ok: true, helperMcps: helperMcpRoster(catalog.servers) }, null, 2));
@@ -125,6 +131,7 @@ export async function helperMcpCommand(argv: string[], context: HelperMcpCliCont
       return 2;
     }
     const catalog = await clearHelperMcpAuth(options, name);
+    syncAgy();
     const updated = catalog.servers.find(s => s.name === name);
     if (parsed.values.json) {
       console.log(JSON.stringify({ ok: true, helperMcps: helperMcpRoster(catalog.servers) }, null, 2));
@@ -153,6 +160,7 @@ export async function helperMcpCommand(argv: string[], context: HelperMcpCliCont
       console.error(`helper-mcp login: ${result.error}`);
       return 2;
     }
+    syncAgy();
     const updated = result.servers.find(s => s.name === name);
     if (updated) console.log(formatServerLine(updated));
     return 0;

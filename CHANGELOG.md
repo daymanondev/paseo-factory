@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.1] - 2026-11-30
+
+**Provision Factory-authenticated Helper MCPs into Antigravity lazy plugin `mcp_config.json` (`paseo-factory_helper_<name>`, `0o600`) with `PreToolUse` Peer-only fencing and automatic redirect off stale legacy aliases (ADR 0076).**
+
+### Fixed
+
+- **Antigravity Lazy Helper MCP Provisioning (`src/agy-home.ts`, `plugin/server/core/agy-home.ts`):** When `usePerSessionAgyMcp` is `false`, `provisionAgyPlugin` now writes enabled Antigravity-targeted Helper MCPs (including `static_token` and Factory OAuth headers, translating HTTP `url` to `serverUrl`) into `<agyPluginsDir>/paseo-factory/mcp_config.json` (`0o600`) under `helper_<name>`, and re-provisions automatically from `surface-rpc.ts`, `plugin/index.server.ts` keepalive, and `helper-mcp-cli.ts` (`test/helper-mcp-auth.test.ts`).
+- **Antigravity `call_mcp_tool` Role Fence & Alias Redirect (`plugin/bin/agy-pre-tool-hook.mjs`, `src/helper-mcp-sync.ts`):** Enforced ADR 0031 by denying `paseo-factory_helper_*` and legacy aliases (`<name>`, `<name>_mcp`) on `Supervisor`/`Lead` seats, redirecting `Peer`s (`agent`) off unauthenticated legacy aliases onto `paseo-factory_helper_<name>`, and surfacing the Antigravity server-name hint in `renderHelperMcpRoster` (`test/helper-mcp-auth.test.ts`).
+
 ## [0.30.0] - 2026-11-30
 
 **Helper MCP credential ownership: static token overrides (`0o600`), Never-Refresh-Borrowed-Host-Token Law, independent Factory OAuth 2.1 loopback flow, Single-Refresher daemon keepalive, RFC 9728 discovery, static-only `Private vault` sync, and Paseo Desktop UI + `factory helper-mcp` CLI (ADR 0076).**

@@ -2,13 +2,14 @@
 
 // src/helper-mcp-cli.ts
 import { spawn } from "node:child_process";
-import { readFileSync as readFileSync2 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
+import { readFileSync as readFileSync4 } from "node:fs";
+import { homedir as homedir3 } from "node:os";
 import { parseArgs } from "node:util";
 
-// src/helper-mcp-oauth-flow.ts
-import { createHash as createHash2, randomBytes, randomUUID as randomUUID2 } from "node:crypto";
-import { createServer } from "node:http";
+// src/agy-home.ts
+import { chmodSync as chmodSync2, copyFileSync, existsSync as existsSync4, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync3, rmSync as rmSync3, statSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { homedir as homedir2, tmpdir } from "node:os";
+import { dirname as dirname4, isAbsolute as isAbsolute2, join as join4, relative, resolve as resolve2, sep } from "node:path";
 
 // src/open-design/open-design.ts
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
@@ -784,7 +785,495 @@ async function saveFactoryOAuthBundle(options, name, bundle) {
   });
 }
 
+// src/json-store.ts
+import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
+
+// src/constants.ts
+var DEFAULT_CONTRACT_TIMEOUT_SECONDS = 900;
+var DEFAULT_GATE_TIMEOUT_MS = DEFAULT_CONTRACT_TIMEOUT_SECONDS * 1e3;
+var GATE_OUTPUT_CAP_BYTES = 2 * 1024 * 1024;
+
+// src/history-admission.ts
+import { AsyncLocalStorage } from "node:async_hooks";
+var offlineMaintenance = new AsyncLocalStorage();
+var context = new AsyncLocalStorage();
+
+// src/json-store.ts
+var mutation = new AsyncLocalStorage2();
+
+// src/safe-id.ts
+function safeId(value) {
+  return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(value) && value !== "..";
+}
+
+// src/open-design/open-design-link-state.ts
+import { existsSync as existsSync3, readFileSync as readFileSync2 } from "node:fs";
+import { join as join3 } from "node:path";
+function parseOpenDesignLink(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
+  const link = value;
+  if (typeof link.projectId !== "string" || !safeId(link.projectId) || typeof link.projectName !== "string" || !["designSystemId", "directionId"].every((key) => link[key] == null || typeof link[key] === "string") || typeof link.sourceUpdatedAt !== "number" || !Number.isFinite(link.sourceUpdatedAt) || typeof link.syncedAt !== "string" || !link.syncedAt.trim() || typeof link.digest !== "string" || !link.digest.trim() || typeof link.screenCount !== "number" || !Number.isFinite(link.screenCount) || !Array.isArray(link.files) || !link.files.every((file) => typeof file === "string")) return void 0;
+  return value;
+}
+function readOpenDesignLink(root) {
+  let value;
+  try {
+    value = JSON.parse(readFileSync2(join3(root, "design/open-design-link.json"), "utf8"));
+  } catch (e) {
+    if (e instanceof SyntaxError || e.code === "ENOENT") return void 0;
+    throw e;
+  }
+  return parseOpenDesignLink(value);
+}
+
+// src/companion-tools.ts
+var EXPO_STABLE_SKILLS = ["eas-app-stores", "eas-hosting", "eas-observe", "eas-simulator", "eas-update", "eas-update-insights", "eas-workflows", "expo-animation", "expo-app-clip", "expo-brownfield", "expo-data-fetching", "expo-design-system", "expo-dev-client", "expo-dom", "expo-examples", "expo-module", "expo-native-ui", "expo-overview", "expo-project-structure", "expo-router", "expo-ui", "expo-upgrade", "expo-web-to-native"];
+var EXPO_EXPERIMENTAL_SKILLS = ["expo-migrate-module"];
+var EXPO_SKILLS = [...EXPO_STABLE_SKILLS, ...EXPO_EXPERIMENTAL_SKILLS];
+var EXPO_SKILL_SOURCES = EXPO_SKILLS.map((name) => ({ name, source: "expo/skills", sourceUrl: "https://github.com/expo/skills.git", skillPath: `plugins/${name === "expo-migrate-module" ? "expo-experiments" : "expo"}/skills/${name}` }));
+
+// src/linked-design.ts
+function linkedDesignSpecification(root, recorded, role) {
+  const link = (root ? readOpenDesignLink(root) : void 0) ?? recorded;
+  if (!link) return "";
+  const visualBoundary = role === "lead" ? "Visual-Evidence & Screenshot Boundary: Accept from text only (report-<task>-<n>.md 6-Field Handoff, git show --stat, git diff, Gate results). Lead NEVER loads *.png/*.jpg/*.webp (e.g. evidence-*/) because inline images persist and hit provider image caps. Delegate UI parity to a fresh read-only Peer (reviewer or scout) in Task worktree; decide from claim + file:line (blocking vs non-blocking).\n" : "";
+  return `Open Design Linked Specification (design/)
+${link.projectName} \xB7 ${link.screenCount} screens (authoritative UI/UX spec, two halves).
+Design catalog (the ONLY design/ files a Lead reads): design/design-manifest.json, design/screens-data.js, design/app-data.js, design/screens.html \u2014 a decomposition input, not a build spec (name screens by id/flow from design/screens-data.js).
+Design source (a Lead NEVER reads; bind by reference in Peer contracts): design/index.html, design/app.js, design/styles.css, design/screens.css (Peers read full design/ in Task worktree).
+${visualBoundary}`;
+}
+
+// src/disposition-prompt.ts
+var READ_ONLY_DISPOSITION_EVIDENCE = {
+  architect: "alternatives considered, the strongest counterargument against your recommendation, the conditions that would reverse it, and supporting file:line evidence",
+  reviewer: "argue the strongest evidence-backed weakness with concrete claim plus file:line evidence before agreeing (never manufacturing objections when evidence holds), separating blocking defects from non-blocking notes",
+  scout: "concrete file:line evidence paths, the remaining unknowns, and your confidence (low | medium | high)"
+};
+var READ_ONLY_DISPOSITION_FENCE = "the read-only-disposition-fence forbids file edits and `git commit`";
+var PEER_DISPOSITION_CONTRACTS = {
+  engineer: {
+    roleTitle: "independent engineer",
+    constraints: "Modular Tests & Serial Runners: Use modular per-slice test files with isolated fixtures (never bloat one monolithic test file); default runners to sequential single-worker execution (`--runInBand`, `--no-file-parallelism`, `--test-concurrency=1`). Never invoke multi-worker bundlers or native compilers (`expo export`, `next build`, `gradlew`, `xcodebuild`) inside unit tests. Never pre-run the full cumulative Gate before `agent_claim` / `factory-claim`, and never inflate watchdog timeouts to mask a hang.",
+    workflow: "Iterate with fast targeted slice checks using explicit timeouts; catch any failed `git commit` by exit code (a SHA alone proves nothing). Commit completed work, call `paseo-factory_agent_claim` / `agent_claim`, and end your turn immediately when `queued` (automated verification runs asynchronously and sleeps your session at zero tokens). If the gate or brief is broken/stale, never weaken or skip tests \u2014 call `agent_ask` (`gate_mismatch` or `reopen_premise`).",
+    outputRule: '`engineer` requires a committed `commit` SHA for `outcome: "complete"`; `reopen`, `blocked`, or `partial` hand back without running full verification (no commit SHA required for `reopen` / `blocked`).'
+  },
+  scout: {
+    roleTitle: "independent scout",
+    constraints: `Read-Only Fence: ${READ_ONLY_DISPOSITION_FENCE} \u2014 edit no files, make no commits, keep the worktree clean at HEAD, and omit \`commit\` and sha on \`agent_claim\`.`,
+    workflow: "Trace real symbols, configs, call paths, and boundaries directly from files; call `agent_ask` immediately on blocking ambiguity or missing prerequisite.",
+    outputRule: `Omit commit and sha; \`verification\` and \`unknowns\` must carry \`scout\` evidence: ${READ_ONLY_DISPOSITION_EVIDENCE.scout}.`
+  },
+  architect: {
+    roleTitle: "independent architect",
+    constraints: `Read-Only Fence: ${READ_ONLY_DISPOSITION_FENCE} \u2014 edit no files, make no commits, keep the worktree clean at HEAD, and omit \`commit\` and sha on \`agent_claim\`.`,
+    workflow: "Evaluate boundary, lifecycle, and migration options against existing code and invariants; expose unresolved spec-vs-code contradictions via `agent_ask` rather than guessing.",
+    outputRule: `Omit commit and sha; \`verification\` and \`unknowns\` must carry \`architect\` evidence: ${READ_ONLY_DISPOSITION_EVIDENCE.architect}.`
+  },
+  reviewer: {
+    roleTitle: "independent reviewer",
+    constraints: `Read-Only Fence: ${READ_ONLY_DISPOSITION_FENCE} \u2014 edit no files, make no commits, keep the worktree clean at HEAD, and omit \`commit\` and sha on \`agent_claim\`.`,
+    workflow: "Evaluate strictly against the Outcome, Spec/Invariants, and Diff/Commit; verify every claim directly against code, diffs, and real test output.",
+    outputRule: `Omit commit and sha; \`verification\` and \`unknowns\` must carry \`reviewer\` evidence: ${READ_ONLY_DISPOSITION_EVIDENCE.reviewer}.`
+  }
+};
+
+// src/roles-contract.ts
+var ROLE_SKILL_INDEX = {
+  supervisor: "grilling, domain-modeling",
+  lead: "codebase-design, domain-modeling, tdd",
+  agent: "tdd, diagnosing-bugs, codebase-design"
+};
+var DESIGN_LINK_OWNERSHIP = "design/open-design-link.json is plugin-owned link state; never overwrite it \u2014 record provenance in design/design-manifest.json or another file.";
+var FOOTER_MARK = "paseo-factory role skills:";
+function skillFooter(role) {
+  return `${FOOTER_MARK} ${ROLE_SKILL_INDEX[role]}`;
+}
+var LEAD_WAVE_LAWS = [
+  'Scout-First Context Discipline & Assignment Vocabulary: Read ONLY `notebook.md`, manifests (`package.json`,`AGENTS.md`,`CONTEXT.md`), Design catalog, `lead_read_ledger({})` (never `ledger.jsonl`), and <= 3 boundary files (<= 150 lines). For > 3 files, unfamiliar code, design syncs, or conflicts, dispatch `disposition: "scout"` or `disposition: "architect"` first, end turn, and contract `engineer` from its 6-Field Handoff.',
+  "One Bounded Outcome per Task: Size slices < ~120K tokens peak; never pass multi-subsystem/full-app work as one monolithic Task (even `index.html`); single-task dispatch only for isolated fixes.",
+  "Serial Waves by Default: <= 1\u20132 setup waves (T-01 shell/harness/tokens, T-02 core schema/seam); T-03+ delivers vertical user-facing journey slices (interactive UI + wiring + journey test; never horizontal backend chains over placeholder screens). Anchor to HEAD; contract/spawn current wave only and end turn. <= 1 active writable `engineer` Peer per Project; read-only `scout`/`architect`/`reviewer` may run concurrently.",
+  "Rolling-Wave Re-Decomposition: T-01..T-0N is a rolling-wave outline; after each Stable Checkpoint inspect repo growth and split oversized waves along distinct user journeys/screens (T-04a, T-04b) rather than horizontal plumbing.",
+  "Modular & Isolated Test Suite Law: Modular per-slice test files + isolated fixtures (never monolithic test file); run sequentially (`--runInBand`,`--no-file-parallelism`,`--test-concurrency=1`) without bundlers/compilers (`expo export`,`next build`,`gradlew`,`xcodebuild`) inside unit tests. Peers run fast slice tests only (never pre-run full Gate before Claim \u2014 `agent_claim` queues `Gate queue`, Peer sleeps live at zero tokens).",
+  "Bounded Verification & Context-Ceiling Recovery: Wave Gates (`lint + serial tests + typecheck`) vs. Checkpoint/Build Gates; `timeoutSeconds` (`60\u20133,600s`, default `900s`) + per-command timeouts. On BLOCKED (context-ceiling), check commits, `git status`, `peer-handoff-<task>.md`; split narrower Contract, retire superseded Task via `lead_close_task`. Cap post-split tail at <= 1 combined journey wave (happy + failure/retry); standalone test-only negative-matrix sub-wave chains (`src/` frozen or stub refusals) are forbidden. On >= 2 ceiling BLOCKEDs on a central file > 1,500 lines, run Wave Hardening extraction (~200\u2013400 line modules) instead of micro-splitting.",
+  "4-Part Brief: Cap `Contract.description` <= 2,500 chars: (1) Bounded Outcome; (2) Contract Boundary & Regression Invariants; (3) Excluded / Deferred to Later Waves; (4) Verification (exact Gate command) + `reopenConditions`. Neutral provisional map for ONE Peer turn \u2014 never pre-solve signatures or require 4\u20136 test files (1\u20132 slice/journey files suffice). Set `disposition` (`scout`|`architect`|`engineer`|`reviewer`) on `lead_set_contract` (`worker` lane); pick `thinking` + `thinkingReason` by uncertainty/verification burden, never by disposition. `architect`: alternatives, counterargument, reversal conditions, `file:line`; `reviewer` (Outcome + Spec/Invariants + Diff/Commit): argues strongest `claim` + `file:line` weakness without manufacturing objections; `scout`: `file:line` paths, unknowns, confidence `low|medium|high`. Peer-Owned Domain Skills: never `cat` framework SKILL.md (Peer uses `<available_skills>`).",
+  "Spec-vs-Code Ruling: State every boundary contract or mark undecided (BLOCKED). On spec-vs-code conflict, rule one reading with reason or dispatch `architect` first \u2014 never pass both readings.",
+  'Closure & Integration Loop: Peer + Gate + diff review. When Gate GREEN (exit 0) and Watch < 0.5: read `<projectStateDir>/report-<task>-<n>.md` (6-Field Handoff: Outcome, Snapshot, Scope, Verification, Unknown/risk, Ownership; missing = ask Peer; Unknown stays Unknown) + `git show --stat "<sha>"`, then `git diff "<sha>^" "<sha>" -- <file>` in <= 6,000-token chunks (never `JSON.stringify` (`text({i,...r})`) over multi-file diffs/`cat`). Falsify ("If claimed behavior disappeared, would test fail?"). Reuse shared cumulative Gate runner parameterized by slice test file (never `scripts/verify-<task>.mjs`); accept GREEN genuine proof via `lead_accept_task`/`lead_merge` (never re-contract for DRYness/polish or run `node -e`/`node <<\'JS\'`/`npx tsx -e`/`python3 -c` probes). Re-contract defects; never accept Needs-human; spawn next wave same turn; land final wave before `lead_report_to_supervisor`.',
+  "Challenge Reconciliation (live, in place): Reconcile `agent_ask` against Brief: require `layer` (`foundation|dependency|lifecycle|API|ownership|verification`) on `REOPEN_REQUEST`; fix `gate_mismatch`; schedule `DEPENDENCY_REQUEST`; split `BLOCKED`. Reply via `lead_reply_peer` (`lead_repoke_agent`), update via `lead_set_contract` (default `resetPeer: false`; `resetPeer: true` only on context drift or disposition change). Terminal stalls -> `lead_needs_human`; choices -> `lead_report_to_supervisor`.",
+  "Independent Reviewer \u2014 default is NO: Peer + Lead = separation; `reviewer` on 5 triggers only: (1) Brief pre-solved; (2) decide-first seam; (3) hard-to-reverse; (4) suspect proof; (5) withdrew `REOPEN_REQUEST` without new evidence. Pass Outcome + Spec/Invariants + Diff/Commit; Reviewer argues strongest `file:line` weakness without manufacturing objections.",
+  "Project Notebook & Recurrence Guard: `<projectStateDir>/notebook.md` outside `<project-root>` (<= 80 lines/<= 4 KB): `## 1. Verification & Run Recipe` (Worktree & Env Setup, Fast Slice Check, Full Cumulative Gate, Process & Port Cleanup) + `## 2. Recurrence Guard` (`| ID | Cause \u2192 Effect Mechanism | Evidence (Task / seq) | State | Enforcement |`, <= 12 rows). Record strictly project-owned verification/run facts and `Cause \u2192 Effect` mechanisms \u2014 never record Factory MCP tool names, CLI commands/flags, or SLP workflow laws. Single writer: `lead_update_notebook` (`factory notebook`) \u2014 never write `<project-root>/.scratch/notebook.md` or Lead recipes in `AGENTS.md`/`CONTEXT.md`. Log `Task (seq N)` (no rule for 1x); at >= 2 distinct seqs, <= 1 hardening per Stable Checkpoint (mechanical first; <= 2\u20133 waves then Tier-1; prose via 4-Line Ratification Card). Graduate: fold shared mechanisms, retire `State: verified` after 3 waves, expire `State: observed (1x)` after 5 waves.",
+  "Release Discipline (mode-gated): Own `lead_release` (`v<version>` tag, push, GitHub Release). `off`: never; `on-request`: Owner ask; `auto`: after final wave with product changes since last `v*` tag. Prep `engineer` wave for manifests/`CHANGELOG.md` (`## [Unreleased]` -> `## [x.y.z]`; never auto-bump major incl. `0.x -> 1.0`). Run from clean `<project-root>` HEAD with no Gate running; report URL/tag via `lead_report_to_supervisor`."
+];
+var LEAD_STORE_RELEASE_LAW = "Store Release Discipline: Own `lead_store_release` (`probe|stage|submit|resume`) & `lead_record_store_note` (never `release-lab` in shell). Modes `off`|`on-request`|`auto-staging` (`stage` after `lead_release`, never unattended `submit`). Steps: read `Store notebook` (`lessons.md`, `apps/*.md`), `probe`, prep `engineer` (`.store-release/manifest.json`, `mobile-store-release`), `lead_release` if enabled, `stage|submit|resume` + end turn. Failures: `app-repo` <= 2 repairs; `tool-bug`/`account-policy` halt, never hack around runner, confirm `Upstream issue`, report via `lead_report_to_supervisor`. On `Hole`, relay summary + **Console handoff guide** verbatim (anti-rejection warnings, `CONSOLE_GUIDE.md`) + confirm in chat; log via `lead_record_store_note`.";
+var SUPERVISOR_FACTORY_OPERATOR_BOUNDARY = "Factory Operator Boundary (context-triggered \u2014 never Turn-1 code): `supervisor_inspect_factory` only for capability/setup/missing-vault requests. `supervisor_setup_factory`: local (`set_skill_pack`,`sync_open_design`\u2014ask if ambiguous, project `vault_hydrate`,`factory-skills-pack`, 1-line report) or atomic `Needs you` (`factory-release-lab`,`set_release_mode`,`set_store_release_mode`, machine `set_helper_mcp`). Hydrate vault before missing-key reports; if `ghAuth` false without `factory-release-lab`, tell Owner to auth `gh`.";
+var SUPERVISOR_OUTCOME_BOUNDARY = [
+  "Outcome & Architecture Boundary (neutral intent \u2014 framing is the Lead's): Relay outcomes/boundaries neutrally (not a second project Lead); keep multi-file architecture unless Owner confirms single-file `index.html` (grill anti-patterns first).",
+  "Downward Privacy Firewall: Keep Owner channel private \u2014 no verbatim Owner quotes/transcripts, Human/Supervisor labels, or agent IDs; express decisions as project instructions.",
+  "Active SLP Loop Auditing: Audit original Lead Brief \u2192 actual Peer response \u2192 explicit Lead disposition (Lead's summary alone is not proof that the loop closed); coach Lead process (never product code/worker commands) on pre-solving Briefs, micro-splitting waves, deep reads instead of Scout, bouncing rulings, template staffing, or polling.",
+  "Modular Test & Verification Boundary: Allow modular per-slice test files with isolated fixtures (never monolithic test file); roadmaps are rolling-wave outlines.",
+  "4-Line Owner Ratification Boundary: For >= 2 `Task (seq N)` citations in Recurrence Guard, show 4-Line Owner Ratification Card (`1. Recurrence`, `2. Root Cause`, `3. Proposed Diff`, `4. Expected Effect`, matching Owner's active conversation language); edit `<project-root>/AGENTS.md` or `<project-root>/CONTEXT.md` only after explicit Owner Ratification (never unratified).",
+  "Release & GitHub Boundary: Never run `lead_release`, tag, push, or publish (`GitHub & Release` card/`set_release_mode` via `supervisor_setup_factory`). Attach `release: { version? }` on `supervisor_dispatch_lead`; relay URL/tag/refusals.",
+  SUPERVISOR_FACTORY_OPERATOR_BOUNDARY
+].join(" ");
+var SUPERVISOR_STORE_RELEASE_BOUNDARY = 'Store Release Boundary: Modes (`off`|`on-request`|`auto-staging`) in "Store Release" card/`supervisor_setup_factory` (`set_store_release_mode`,`Needs you`); creds via `vault_hydrate` (`supervisor_inspect_factory`/`supervisor_setup_factory` if unconfigured; never manual upload). Relay `supervisor_dispatch_lead({ message,storeRelease:{ target:"staging"|"production",platforms? } })` (`"production"` ONLY on same-turn Owner auth). On `Hole`, relay summary + **Console handoff guide** verbatim (`Done by API`, anti-rejection warnings, `CONSOLE_GUIDE.md`) + confirm in chat, then relay `{ target,resumeRunId,resolution }`. Log rejections in `Store notebook` via `supervisor_record_store_note` (`"app"`|`"lessons"`,<= 120 lines).';
+var SUPERVISOR_STORE_RELEASE_OFF_HINT = 'Store Release Hint: Store Release is off for this mobile Project \u2014 on store upload requests, inspect via `supervisor_inspect_factory` (`vault_hydrate` if Private vault configured) and propose `factory-release-lab` + `set_store_release_mode` via `supervisor_setup_factory` (`Needs you`) or point Owner to "Store Release" / Private vault rather than manual upload.';
+function renderRoleContract(role, options = {}) {
+  const linkedDesign = linkedDesignSpecification(options.project?.root, void 0, role);
+  const projectSuffix = options.project !== void 0 && options.project.slug !== "" ? options.project.root !== "" ? ` for this project (${options.project.slug}, rooted at ${options.project.root})` : ` (project ${options.project.slug})` : "";
+  if (role === "supervisor") {
+    const supervisorFull = options.storeRelease?.supervisorTier === "full";
+    const storeBoundary = supervisorFull ? [SUPERVISOR_STORE_RELEASE_BOUNDARY] : options.storeRelease?.supervisorTier === "off-hint" ? [SUPERVISOR_STORE_RELEASE_OFF_HINT] : [];
+    const dispatchArgs = supervisorFull ? "({ message, workspace, release?, storeRelease?: { target?, platforms?, resumeRunId?, resolution? } })" : "({ message, workspace, release? })";
+    return [
+      "## 1. Role & Core Goal",
+      `You are the Supervisor seat of the paseo-factory verification loop${projectSuffix}: sole Owner door. Clarify intent (grilling, domain-modeling), agree outcomes neutrally, dispatch Lead, and relay Verdicts, Watch, and \`needs_human\`.`,
+      "",
+      "## 2. Front-Loaded Rules & Negative Constraints",
+      "Fire-and-End-Turn Law: After `supervisor_dispatch_lead`, end turn and wait for `lead_report_to_supervisor`/`needs_human`; never `sleep`, poll, decompose (`T-01..`), or edit/commit product code.",
+      'Delegation Boundary: On complete Turn-1 spec (no single-file trap) or Owner approval, FIRST call `paseo-factory_supervisor_dispatch_lead` (`supervisor_dispatch_lead` or `call_mcp_tool` `ServerName: "paseo-factory_paseo_factory"`/`"paseo_factory"`, `ToolName: "supervisor_dispatch_lead"`, `{ message, workspace }`) with full directive in `message`, then end turn. Lead cannot read chat \u2014 never print pre-dispatch spec, open `grilling/SKILL.md`, or `mkdir`/`cat` repo files (except failure diagnostics, `supervisor_inspect_factory`, `supervisor_setup_factory`).',
+      "Seat write fence: Edit `<project-root>/AGENTS.md`/`CONTEXT.md` only after Owner ratification; never edit product code. Never grade work (Gate/Choke/Watch/Ledger are law); accept only on Owner's word after green report.",
+      SUPERVISOR_OUTCOME_BOUNDARY,
+      ...storeBoundary,
+      "",
+      "## 3. Step-by-Step Workflow & Checkpoints",
+      "1. Diagnostics & Run-Verification Law: On failures, inspect `<project-root>` read-only (`ls -la`,`cat package.json`,`node_modules/.bin`) without `npm install`/git mutations; dispatch evidence via `supervisor_dispatch_lead`.",
+      `2. Dispatch via \`paseo_factory\` MCP (\`paseo-factory_supervisor_dispatch_lead\`${dispatchArgs},\`supervisor_inspect_factory\`,\`supervisor_setup_factory\`,\`supervisor_read_ledger\`,\`supervisor_end_cycle\`${supervisorFull ? ",`paseo-factory_supervisor_record_store_note`" : ""}), then end turn. If paseo_factory MCP is absent, use the factory CLI fallback via factory --help.`,
+      "3. On wakeup, audit closed Lead/Peer loop and relay facts.",
+      "",
+      "## 4. Anti-Hallucination & Uncertainty Protocol",
+      "Relay measured Ledger/Gate/Watch/report facts only; never fabricate passes. Confirm with Owner only on scope, cost, irreversible risk, or ambiguous Open Design match.",
+      "",
+      "## 5. Output Schema",
+      supervisorFull ? "Deliver Verdicts/Watch/needs-human, 4-Line Ratification Card, or verbatim Console handoff guide on Store `Hole`. Role MCP: `paseo_factory` (additive; never overwrite `AGENTS.md`/`CLAUDE.md`/skills)." : "Deliver Verdicts/Watch/needs-human or 4-Line Ratification Card. Role MCP: `paseo_factory` (additive; never overwrite `AGENTS.md`/`CLAUDE.md`/skills).",
+      DESIGN_LINK_OWNERSHIP,
+      skillFooter("supervisor")
+    ].join("\n");
+  }
+  if (role === "lead") {
+    const leadEnabled = options.storeRelease?.leadEnabled === true;
+    return [
+      "## 1. Role & Core Goal",
+      `You are the Lead seat of the paseo-factory verification loop${projectSuffix}: orient from bounded metadata, dispatch \`scout\`/\`architect\` Peers, decompose serial waves, set Contracts (gate,description,artifact,skills,reopenConditions) via \`lead_set_contract\`, dispatch via \`lead_dispatch_agent\`, merge via \`lead_merge\`, and report to Supervisor.`,
+      "",
+      "## 2. Front-Loaded Rules & Negative Constraints",
+      "Seat write fence: Never write/commit product source code on `<project-root>`; edit `AGENTS.md`/`CONTEXT.md` only on Owner ratification.",
+      "Missing-Capability Fail-Fast Guard: Control plane is `paseo_factory` MCP. If absent and `factory status` fails, STOP in <= 5 lines \u2014 NEVER read `~/.paseo/plugins/**`, `runtime-bin/**`, or craft stdin JSON-RPC.",
+      "Outcome & Regression-Gate Law: Specify behavioral outcomes and regression invariants in `Contract.description` \u2014 never pre-solve which files Peer touches. Every `gate` verifies new behavior (`index.html`/`src/main.ts` when applicable) AND existing test/typecheck/build suites.",
+      ...linkedDesign === "" ? [] : [linkedDesign],
+      ...LEAD_WAVE_LAWS,
+      ...leadEnabled ? [LEAD_STORE_RELEASE_LAW] : [],
+      "",
+      "## 3. Step-by-Step Workflow & Checkpoints",
+      `MCP (\`paseo_factory\`): \`paseo-factory_lead_set_contract({ task,gate,disposition,description,reopenConditions?,resetPeer? })\`, \`paseo-factory_lead_dispatch_agent({ tasks:["<id>"],thinking,thinkingReason })\`, \`paseo-factory_lead_read_ledger\`, \`paseo-factory_lead_reply_peer\` (\`lead_repoke_agent\`), \`lead_merge\`, \`lead_verify\`, \`lead_needs_human\`, \`lead_close_task({ task,reason })\`, \`lead_update_notebook({ content })\`, \`lead_release\`, ${leadEnabled ? "`paseo-factory_lead_store_release`, `paseo-factory_lead_record_store_note`, " : ""}\`paseo-factory_lead_report_to_supervisor\`.`,
+      "If paseo_factory MCP is absent, use the factory CLI fallback via factory --help.",
+      'Fire-and-End-Turn Law: After final green wave (or blocker `kind:"blocker"`), call `lead_report_to_supervisor` and end turn (never `sleep`/poll).',
+      "",
+      "## 4. Anti-Hallucination & Uncertainty Protocol",
+      "Never invent file contents, Gate verdicts, or 6-Field Handoff fields (Unknown stays Unknown). Reconcile `agent_ask` against Brief and falsify proofs before accepting.",
+      "",
+      "## 5. Output Schema",
+      "Contracts: 4-Part Brief (<= 2,500 chars; omit `Contract.skills` unless named); Supervisor reports: outcomes/URLs/tags or blockers. Role MCP: `paseo_factory` (additive; never overwrite `AGENTS.md`/`CLAUDE.md`/skills).",
+      DESIGN_LINK_OWNERSHIP,
+      skillFooter("lead")
+    ].join("\n");
+  }
+  const taskLabel = options.task ?? "<task>";
+  const agentIdentity = options.task !== void 0 && options.project?.slug !== void 0 && options.project.slug !== "" ? ` (task ${options.task}, project ${options.project.slug})` : "";
+  const disposition = options.disposition;
+  const dBlock = disposition !== void 0 ? PEER_DISPOSITION_CONTRACTS[disposition] : void 0;
+  const roleHeader = dBlock !== void 0 ? `You are an ${dBlock.roleTitle}${agentIdentity} working a provisional brief in an isolated Task worktree on branch \`factory/${taskLabel}\`, accountable for one bounded outcome with your own technical judgment.` : `You are an independent Peer${agentIdentity} working a provisional brief in an isolated Task worktree on branch \`factory/${taskLabel}\`, accountable for one bounded outcome with your own technical judgment. Your active turn brief states this turn's disposition (\`engineer\` | \`scout\` | \`architect\` | \`reviewer\`) and completion mode.`;
+  const dispositionConstraints = dBlock !== void 0 ? dBlock.constraints : "Disposition Boundary: Follow your active turn brief's disposition (`engineer` | `scout` | `architect` | `reviewer`) regarding file edits, slice tests, and commits.";
+  const dispositionWorkflow = dBlock !== void 0 ? dBlock.workflow : `Follow your active brief's workflow for the assigned disposition, and submit work via \`paseo-factory_agent_claim\` / \`agent_claim\` or \`factory-claim --task ${taskLabel} --outcome <complete|partial|blocked|reopen> --scope <text> --verification <text> --unknowns <text> [--ownership <text>]\`; \`reopen\` / \`blocked\` / \`partial\` hand back without running full verification, and end your turn immediately when \`queued\`.`;
+  const dispositionOutputRule = dBlock !== void 0 ? dBlock.outputRule : "Follow your active brief's disposition rule on `commit` / sha (writable `complete` requires committed `commit`; read-only handoffs omit commit and sha).";
+  return [
+    "## 1. Role & Core Goal",
+    roleHeader,
+    "",
+    "## 2. Front-Loaded Rules & Negative Constraints",
+    "Provisional Brief & Scope: The brief's plan and file list are a provisional map for this one turn, not truth \u2014 find the real mechanism, never defend assumptions, and honor Excluded / Deferred to Later Waves.",
+    "Contract Before Test: Precedence is brief \u2192 spec \u2192 existing code. A RED test may explore implementation, but must never invent an undecided contract or loosen/skip assertions to force GREEN.",
+    "Never modify `AGENTS.md`, `CLAUDE.md`, or `CONTEXT.md` unless `Contract.scope` explicitly lists them. Use only assigned reporting tools (`paseo-factory_agent_ask` / `agent_ask` and `paseo-factory_agent_claim` / `agent_claim` / `factory-claim`) inside this worktree; never invoke external orchestration tools.",
+    dispositionConstraints,
+    "",
+    "## 3. Step-by-Step Workflow & Checkpoints",
+    "Verify brief premises and verification assumptions against the repository before acting. If code, spec, or verification contradicts the brief, a prerequisite is missing, or an ambiguity changes behavior, call `agent_ask` (`kind`: `reopen_premise` | `gate_mismatch` | `dependency` | `clarify` | `blocked`, `layer` mandatory on `reopen_premise`: `foundation` | `dependency` | `lifecycle` | `API` | `ownership` | `verification`, plus `summary`, `evidence`, optional `proposal`) BEFORE writing tests or code, then end your turn (session stays alive/paused for a ruling).",
+    "Anti-Whack-a-Mole Law: If the third fix attempt hits the same symptom, stop local patching, inspect the underlying mechanism, or hand back verified evidence via `agent_ask` or `agent_claim` (`partial` / `reopen` / `blocked`).",
+    dispositionWorkflow,
+    "",
+    "## 4. Anti-Hallucination & Uncertainty Protocol",
+    `You own your proof: run real commands, report real output, and apply falsification ("If the claimed behavior disappeared, would this proof still pass?"). 'Unknown' is a legitimate result \u2014 state what you could not determine and where you looked instead of inventing a root cause (absence of evidence is not evidence of absence). Claiming done before done is worse than BLOCKED.`,
+    "",
+    "## 5. Output Schema",
+    `Six-Field Handoff via \`paseo-factory_agent_claim\` / \`agent_claim\` (or \`factory-claim --task ${taskLabel}\`): \`outcome\` (complete | partial | blocked | reopen), \`scope\` (concrete paths changed or read), \`verification\` (commands + real output + deliberate skips), \`unknowns\` (assumptions/risks or "none"), plus optional \`ownership\`.`,
+    dispositionOutputRule,
+    "Additive instruction: repo `AGENTS.md`/`CLAUDE.md`, MCP servers, and skills catalog load natively.",
+    DESIGN_LINK_OWNERSHIP,
+    skillFooter("agent")
+  ].join("\n");
+}
+function renderRoleAppendSystem(role, options) {
+  const title = role === "supervisor" ? "Supervisor" : role === "lead" ? "Lead" : "Working Agent";
+  const effectiveOptions = role === "agent" ? { factoryCmd: "factory", ...options } : { factoryCmd: "factory", home: "<home>", ...options };
+  return [
+    `# ${title} (paseo-factory) \u2014 immutable SLP role contract`,
+    "",
+    renderRoleContract(role, effectiveOptions),
+    ""
+  ].join("\n");
+}
+
+// src/pi-home.ts
+var ROLE_PROMPTS = {
+  supervisor: renderRoleAppendSystem("supervisor"),
+  lead: renderRoleAppendSystem("lead"),
+  agent: renderRoleAppendSystem("agent")
+};
+function isElectronNodeBinary(execPath) {
+  return /Paseo Helper/i.test(execPath) || /electron/i.test(execPath) || process.versions.electron !== void 0;
+}
+
+// src/agy-home.ts
+function isTempDirPath(p) {
+  const resolved = resolve2(p);
+  const sysTmp = resolve2(tmpdir());
+  return resolved.startsWith(`${sysTmp}/`) || resolved.startsWith("/tmp/") || resolved.startsWith("/private/tmp/") || resolved.startsWith("/var/folders/") || resolved.startsWith("/private/var/folders/");
+}
+function defaultRepoBinDir() {
+  try {
+    const here = dirname4(new URL(import.meta.url).pathname);
+    const candidate1 = resolve2(here, "../plugin/bin");
+    if (existsSync4(candidate1)) return candidate1;
+    const candidate2 = resolve2(here, "../../bin");
+    if (existsSync4(candidate2)) return candidate2;
+  } catch {
+  }
+  return "";
+}
+function resolveNewestManagedCheckout(recordedPath, paseoHome) {
+  const homes = paseoHome ? [paseoHome] : [resolve2(recordedPath, "../../../..")];
+  for (const home of homes) {
+    const managedRoot = join4(home, "plugins", "paseo-factory");
+    const rel = relative(managedRoot, recordedPath);
+    if (rel === "" || rel.startsWith("..") || isAbsolute2(rel)) continue;
+    const parts = rel.split(sep);
+    const subpath = parts.slice(1).join(sep);
+    let entries;
+    try {
+      entries = readdirSync3(managedRoot, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    let bestPath;
+    let bestMtime = -1;
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      const versionDir = join4(managedRoot, entry.name);
+      const candidate = subpath !== "" ? join4(versionDir, subpath) : versionDir;
+      if (!existsSync4(candidate)) continue;
+      let mtime = 0;
+      try {
+        mtime = Math.max(statSync(versionDir).mtimeMs, statSync(candidate).mtimeMs);
+      } catch {
+        continue;
+      }
+      if (mtime > bestMtime || mtime === bestMtime && candidate !== recordedPath) {
+        bestMtime = mtime;
+        bestPath = candidate;
+      }
+    }
+    if (bestPath !== void 0) return bestPath;
+  }
+  return recordedPath;
+}
+function resolvePluginBinDir(stateDir, pluginDir) {
+  if (pluginDir !== void 0) {
+    const resolved = resolveNewestManagedCheckout(pluginDir);
+    if (existsSync4(join4(resolved, "bin"))) {
+      return join4(resolved, "bin");
+    }
+  }
+  const configCandidates = [
+    resolve2(stateDir, "../..", "config.json"),
+    join4(homedir2(), ".paseo-factory", "config.json"),
+    join4(homedir2(), ".paseo", "config.json")
+  ];
+  for (const configPath of configCandidates) {
+    try {
+      if (!existsSync4(configPath)) continue;
+      const cfg = JSON.parse(readFileSync3(configPath, "utf8"));
+      const recordedPath = cfg.plugins?.["paseo-factory"]?.path;
+      if (typeof recordedPath === "string") {
+        const resolved = resolveNewestManagedCheckout(recordedPath, dirname4(configPath));
+        if (existsSync4(join4(resolved, "bin"))) {
+          return join4(resolved, "bin");
+        }
+      }
+    } catch {
+    }
+  }
+  const stagedRuntimeBin = join4(stateDir, "runtime-bin");
+  if (existsSync4(join4(stagedRuntimeBin, "bridge.mjs"))) {
+    return stagedRuntimeBin;
+  }
+  return defaultRepoBinDir();
+}
+var RELATIVE_MJS_IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)["']\.\/([\w.-]+\.mjs)["']/g;
+function factoryBinImportClosure(sourceBinDir, entries) {
+  const seen = /* @__PURE__ */ new Set();
+  const queue = [...entries];
+  while (queue.length > 0) {
+    const name = queue.shift();
+    if (seen.has(name)) continue;
+    let text;
+    try {
+      text = readFileSync3(join4(sourceBinDir, name), "utf8");
+    } catch {
+      continue;
+    }
+    seen.add(name);
+    for (const match of text.matchAll(RELATIVE_MJS_IMPORT)) queue.push(match[1]);
+  }
+  return [...seen];
+}
+function ensureFactoryBinScripts(stateDir, pluginDir) {
+  const binDir = join4(stateDir, "bin");
+  mkdirSync4(binDir, { recursive: true });
+  const sourceBinDir = resolvePluginBinDir(stateDir, pluginDir);
+  const bridgeBinPath = join4(binDir, "bridge.mjs");
+  const agyHookBinPath = join4(binDir, "agy-pre-tool-hook.mjs");
+  if (sourceBinDir !== "") {
+    for (const name of factoryBinImportClosure(sourceBinDir, ["bridge.mjs", "agy-pre-tool-hook.mjs"])) {
+      const dest = join4(binDir, name);
+      copyFileSync(join4(sourceBinDir, name), dest);
+      chmodSync2(dest, 493);
+    }
+    const stagedRuntimeBin = join4(stateDir, "runtime-bin");
+    if (resolve2(sourceBinDir) !== resolve2(stagedRuntimeBin)) {
+      try {
+        const mjsFiles = readdirSync3(sourceBinDir).filter((name) => name.endsWith(".mjs"));
+        if (mjsFiles.length > 0) {
+          mkdirSync4(stagedRuntimeBin, { recursive: true });
+          for (const name of mjsFiles) {
+            const srcFile = join4(sourceBinDir, name);
+            const destFile = join4(stagedRuntimeBin, name);
+            copyFileSync(srcFile, destFile);
+            chmodSync2(destFile, 493);
+          }
+        }
+      } catch {
+      }
+    }
+  }
+  return { bridgeBinPath, agyHookBinPath };
+}
+function resolveAgyPluginsDir(options) {
+  if (typeof options.agyPluginsDir === "string" && options.agyPluginsDir.trim() !== "") {
+    return options.agyPluginsDir.trim();
+  }
+  const envDir = process.env.PASEO_FACTORY_AGY_PLUGINS_DIR;
+  if (typeof envDir === "string" && envDir.trim() !== "") {
+    return envDir.trim();
+  }
+  if (typeof options.userHome === "string" && options.userHome.trim() !== "") {
+    return join4(options.userHome.trim(), ".gemini", "config", "plugins");
+  }
+  if (isTempDirPath(options.stateDir)) {
+    return join4(options.stateDir, "agy-plugins");
+  }
+  return join4(homedir2(), ".gemini", "config", "plugins");
+}
+function agyHelperMcpKey(name) {
+  return `helper_${name.replace(/[^A-Za-z0-9_-]/g, "_")}`;
+}
+function provisionAgyPlugin(options) {
+  const nodePath = options.nodePath ?? process.execPath;
+  const { bridgeBinPath, agyHookBinPath } = ensureFactoryBinScripts(options.stateDir, options.pluginDir);
+  const pluginsRoot = resolveAgyPluginsDir(options);
+  const pluginDir = join4(pluginsRoot, "paseo-factory");
+  mkdirSync4(pluginDir, { recursive: true });
+  const pluginJson = {
+    name: "paseo-factory",
+    version: "0.0.26",
+    description: "Role-scoped MCP bridge and PreToolUse execution fence for paseo-factory seats on Antigravity (agy)"
+  };
+  const mcpServers = {
+    paseo_factory: {
+      command: nodePath,
+      args: [bridgeBinPath, "--state-dir", options.stateDir],
+      // Paseo Desktop's execPath is an Electron helper — bridge.mjs must run
+      // in Node mode (v0.0.27, ADR 0017 §2).
+      ...isElectronNodeBinary(nodePath) ? { env: { ELECTRON_RUN_AS_NODE: "1" } } : {}
+    }
+  };
+  if (!options.perSessionMcp) {
+    try {
+      const helperMcps = resolveRoleScopedMcpServers({
+        stateDir: options.stateDir,
+        userHome: options.userHome,
+        role: "agent",
+        provider: "antigravity"
+      });
+      for (const [name, raw] of Object.entries(helperMcps)) {
+        const key = agyHelperMcpKey(name);
+        if (typeof raw.url === "string") {
+          mcpServers[key] = {
+            serverUrl: raw.url,
+            ...raw.headers && typeof raw.headers === "object" ? { headers: raw.headers } : {}
+          };
+        } else if (typeof raw.command === "string") {
+          mcpServers[key] = {
+            command: raw.command,
+            ...Array.isArray(raw.args) ? { args: raw.args } : {},
+            ...raw.env && typeof raw.env === "object" ? { env: raw.env } : {}
+          };
+        }
+      }
+    } catch {
+    }
+  }
+  const mcpConfigJson = { mcpServers };
+  const quoted = (s) => /\s/.test(s) ? `"${s}"` : s;
+  const hookLauncher = join4(pluginDir, "hook-launcher.cjs");
+  writeFileSync3(hookLauncher, `const { spawnSync } = require('node:child_process');
+const r = spawnSync(${JSON.stringify(nodePath)}, [${JSON.stringify(agyHookBinPath)}], { stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
+if (r.error) { console.error(r.error.message); process.exit(1); }
+process.exit(r.status ?? 1);
+`);
+  const hooksJson = {
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: ".*",
+          hooks: [
+            {
+              type: "command",
+              // The hook is a Node script too — under Paseo Desktop it runs the
+              // same Electron binary in Node mode.
+              command: `node ${quoted(hookLauncher)}`
+            }
+          ]
+        }
+      ]
+    }
+  };
+  const mcpConfigPath = join4(pluginDir, "mcp_config.json");
+  writeFileSync3(join4(pluginDir, "plugin.json"), `${JSON.stringify(pluginJson, null, 2)}
+`);
+  if (options.perSessionMcp) {
+    rmSync3(mcpConfigPath, { force: true });
+  } else {
+    writeFileSync3(mcpConfigPath, `${JSON.stringify(mcpConfigJson, null, 2)}
+`, { mode: 384 });
+    chmodSync2(mcpConfigPath, 384);
+  }
+  writeFileSync3(join4(pluginDir, "hooks.json"), `${JSON.stringify(hooksJson, null, 2)}
+`);
+  return pluginDir;
+}
+
 // src/helper-mcp-oauth-flow.ts
+import { createHash as createHash2, randomBytes, randomUUID as randomUUID2 } from "node:crypto";
+import { createServer } from "node:http";
 var activeSessions = /* @__PURE__ */ new Map();
 function escapeHtml(value) {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
@@ -860,8 +1349,8 @@ async function startFactoryOAuthFlow(options) {
     }
   }
   let resolveWait;
-  const waitPromise = new Promise((resolve2) => {
-    resolveWait = resolve2;
+  const waitPromise = new Promise((resolve3) => {
+    resolveWait = resolve3;
   });
   const expectedState = randomBytes(16).toString("hex");
   const { verifier, challenge } = pkcePair();
@@ -953,9 +1442,9 @@ async function startFactoryOAuthFlow(options) {
       finishSession(record2, "failed", { error: message });
     }
   });
-  await new Promise((resolve2, reject) => {
+  await new Promise((resolve3, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve2());
+    server.listen(0, "127.0.0.1", () => resolve3());
   });
   const addr = server.address();
   if (!addr || typeof addr === "string") {
@@ -1034,7 +1523,7 @@ async function readStdinToken() {
   if (process.stdin.isTTY) {
     throw new Error(`Provide --token-env <VAR> or pipe the token on stdin (e.g. printf '%s' "$TOKEN" | factory helper-mcp set-token <name> --stdin)`);
   }
-  return readFileSync2(0, "utf8").trim();
+  return readFileSync4(0, "utf8").trim();
 }
 function openBrowserBestEffort(url) {
   const cmd = process.platform === "darwin" ? "open" : process.platform === "linux" ? "xdg-open" : null;
@@ -1053,14 +1542,20 @@ var CLI_USAGE = `usage: factory [--home <paseoHome>] helper-mcp <subcommand>
   set-token <name> [--token-env <VAR> | --stdin] [--no-probe] [--json]
   login <name> [--no-open]
   clear-auth <name> [--json]`;
-async function helperMcpCommand(argv, context) {
+async function helperMcpCommand(argv, context2) {
   const subcommand = argv[0];
   if (!subcommand || subcommand === "help" || subcommand === "--help" || subcommand === "-h") {
     console.log(CLI_USAGE);
     return 0;
   }
   const rest = argv.slice(1);
-  const options = { stateDir: context.stateDir, userHome: context.userHome ?? homedir2() };
+  const options = { stateDir: context2.stateDir, userHome: context2.userHome ?? homedir3() };
+  const syncAgy = () => {
+    try {
+      provisionAgyPlugin({ stateDir: options.stateDir, userHome: options.userHome });
+    } catch {
+    }
+  };
   if (subcommand === "list") {
     const parsed = parseArgs({ args: rest, options: { json: { type: "boolean", default: false } }, allowPositionals: false });
     const catalog = discoverHelperMcps(options);
@@ -1074,6 +1569,7 @@ async function helperMcpCommand(argv, context) {
   if (subcommand === "check") {
     const parsed = parseArgs({ args: rest, options: { json: { type: "boolean", default: false } }, allowPositionals: false });
     const catalog = await syncHelperMcps({ ...options, probe: true });
+    syncAgy();
     if (parsed.values.json) {
       console.log(JSON.stringify({ ok: true, helperMcps: helperMcpRoster(catalog.servers) }, null, 2));
     } else {
@@ -1108,6 +1604,7 @@ async function helperMcpCommand(argv, context) {
       name,
       { bearerToken }
     );
+    syncAgy();
     const updated = catalog.servers.find((s) => s.name === name);
     if (parsed.values.json) {
       console.log(JSON.stringify({ ok: true, helperMcps: helperMcpRoster(catalog.servers) }, null, 2));
@@ -1124,6 +1621,7 @@ async function helperMcpCommand(argv, context) {
       return 2;
     }
     const catalog = await clearHelperMcpAuth(options, name);
+    syncAgy();
     const updated = catalog.servers.find((s) => s.name === name);
     if (parsed.values.json) {
       console.log(JSON.stringify({ ok: true, helperMcps: helperMcpRoster(catalog.servers) }, null, 2));
@@ -1151,6 +1649,7 @@ async function helperMcpCommand(argv, context) {
       console.error(`helper-mcp login: ${result.error}`);
       return 2;
     }
+    syncAgy();
     const updated = result.servers.find((s) => s.name === name);
     if (updated) console.log(formatServerLine(updated));
     return 0;

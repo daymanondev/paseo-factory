@@ -21,6 +21,7 @@ import { discoverOpenDesignProjects, exportOpenDesignProject, syncOpenDesignLink
 import type { HelperMcpConfigUpdate } from "./core/helper-mcp-sync.ts";
 import { clearHelperMcpAuth, discoverHelperMcps, helperMcpRoster, setHelperMcpEnabled, setHelperMcpStaticToken, syncHelperMcps } from "./core/helper-mcp-sync.ts";
 import { getFactoryOAuthSession, startFactoryOAuthFlow } from "./core/helper-mcp-oauth-flow.ts";
+import { provisionAgyPlugin } from "./core/agy-home.ts";
 import { provisionPiAgentHome } from "./core/pi-home.ts";
 import { expandHome, pluginDirFor } from "./paths.ts";
 import { liveSeatCandidates, seatCandidates } from "./seats.ts";
@@ -5304,6 +5305,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           const options = { stateDir: deps.stateDir, userHome: resolveSurfaceUserHome() };
           const result = await syncHelperMcps({ ...options, probe: true });
           provisionPiAgentHome({ stateDir: deps.stateDir, role: "agent", sourceAgentDir: join(options.userHome, ".pi/agent"), helperMcpSources: options });
+          try { provisionAgyPlugin({ stateDir: deps.stateDir, userHome: options.userHome }); } catch { /* Best-effort agy plugin sync. */ }
           return { ok: true as const, helperMcps: helperMcpRoster(result.servers) };
         } catch { return failure("helper-mcp-sync-failed", "Helper MCP sync could not complete; check host configuration permissions"); }
       });
@@ -5314,6 +5316,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           const options = { stateDir: deps.stateDir, userHome: resolveSurfaceUserHome() };
           const result = setHelperMcpEnabled(options, input.name, input);
           provisionPiAgentHome({ stateDir: deps.stateDir, role: "agent", sourceAgentDir: join(options.userHome, ".pi/agent"), helperMcpSources: options });
+          try { provisionAgyPlugin({ stateDir: deps.stateDir, userHome: options.userHome }); } catch { /* Best-effort agy plugin sync. */ }
           return { ok: true as const, helperMcps: helperMcpRoster(result.servers) };
         } catch { return failure("helper-mcp-toggle-failed", "Helper MCP toggle failed; server may no longer exist or configuration is not writable"); }
       });
@@ -5324,6 +5327,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           const options = { stateDir: deps.stateDir, userHome: resolveSurfaceUserHome() };
           const result = await setHelperMcpStaticToken({ ...options, probe: true }, input.name, { bearerToken: input.bearerToken });
           provisionPiAgentHome({ stateDir: deps.stateDir, role: "agent", sourceAgentDir: join(options.userHome, ".pi/agent"), helperMcpSources: options });
+          try { provisionAgyPlugin({ stateDir: deps.stateDir, userHome: options.userHome }); } catch { /* Best-effort agy plugin sync. */ }
           return { ok: true as const, helperMcps: helperMcpRoster(result.servers) };
         } catch (error) {
           return failure("helper-mcp-token-failed", error instanceof Error ? error.message : "Failed to save static Helper MCP token");
@@ -5336,6 +5340,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           const options = { stateDir: deps.stateDir, userHome: resolveSurfaceUserHome() };
           const result = await clearHelperMcpAuth(options, input.name);
           provisionPiAgentHome({ stateDir: deps.stateDir, role: "agent", sourceAgentDir: join(options.userHome, ".pi/agent"), helperMcpSources: options });
+          try { provisionAgyPlugin({ stateDir: deps.stateDir, userHome: options.userHome }); } catch { /* Best-effort agy plugin sync. */ }
           return { ok: true as const, helperMcps: helperMcpRoster(result.servers) };
         } catch (error) {
           return failure("helper-mcp-clear-auth-failed", error instanceof Error ? error.message : "Failed to clear Helper MCP credentials");
@@ -5350,6 +5355,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           if (completion.ok) {
             try {
               provisionPiAgentHome({ stateDir: deps.stateDir, role: "agent", sourceAgentDir: join(options.userHome, ".pi/agent"), helperMcpSources: options });
+              provisionAgyPlugin({ stateDir: deps.stateDir, userHome: options.userHome });
             } catch { /* Reprovision errors will surface on next Peer create or sync. */ }
           }
         });

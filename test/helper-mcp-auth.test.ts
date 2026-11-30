@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { createFactory } from "../plugin/server/core/factory.ts";
 import { inspectFactoryForProject } from "../plugin/server/factory-setup-runner.ts";
 import { createSurfaceHandlers } from "../plugin/server/surface-rpc.ts";
+import { agyHelperMcpKey, agyHelperMcpServerName, provisionAgyPlugin } from "../src/agy-home.ts";
 import { startFactoryOAuthFlow, getFactoryOAuthSession } from "../src/helper-mcp-oauth-flow.ts";
 import {
   clearHelperMcpAuth,
@@ -388,4 +389,99 @@ test("ADR 0076: Surface RPCs and factory helper-mcp CLI manage tokens cleanly wi
 
   // Verify setHelperMcpEnabled still preserves configuration.
   setHelperMcpEnabled({ stateDir, userHome }, "supa", { vaultSync: false });
+});
+
+test("ADR 0076 (v0.30.1): provisionAgyPlugin provisions lazy Helper MCPs with static token at 0o600 and removes mcp_config.json when perSessionMcp is true", async (t) => {
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "user");
+  const pi = join(userHome, ".pi/agent");
+  mkdirSync(pi, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+
+  writeFileSync(join(pi, "mcp.json"), JSON.stringify({ mcpServers: { supabase: { url: "https://mcp.supabase.com/mcp" } } }));
+  await setHelperMcpStaticToken({ stateDir, userHome, probe: false }, "supabase", { bearerToken: "sbp_agy_static_123" });
+
+  const pluginDir = provisionAgyPlugin({ stateDir, userHome });
+  const mcpConfigPath = join(pluginDir, "mcp_config.json");
+  assert.equal(existsSync(mcpConfigPath), true);
+  assert.equal(statSync(mcpConfigPath).mode & 0o777, 0o600);
+  const cfg = JSON.parse(readFileSync(mcpConfigPath, "utf8"));
+  assert.ok(cfg.mcpServers.paseo_factory);
+  const key = agyHelperMcpKey("supabase");
+  assert.equal(key, "helper_supabase");
+  assert.equal(agyHelperMcpServerName("supabase"), "paseo-factory_helper_supabase");
+  assert.equal(cfg.mcpServers[key].serverUrl, "https://mcp.supabase.com/mcp");
+  assert.equal(cfg.mcpServers[key].headers.Authorization, "Bearer sbp_agy_static_123");
+
+  provisionAgyPlugin({ stateDir, userHome, perSessionMcp: true });
+  assert.equal(existsSync(mcpConfigPath), false);
+});
+
+test("ADR 0076 (v0.30.1): agy-pre-tool-hook enforces Peer-only Helper MCP fence and redirects Peers off legacy aliases", (t) => {
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const workspaceDir = join(dir, "workspace");
+  const homeDir = join(dir, "home");
+  const pluginsDir = join(dir, "agy-plugins");
+  mkdirSync(join(pluginsDir, "paseo-factory"), { recursive: true });
+  mkdirSync(workspaceDir, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(homeDir, { recursive: true });
+
+  writeFileSync(
+    join(pluginsDir, "paseo-factory", "mcp_config.json"),
+    JSON.stringify({
+      mcpServers: {
+        paseo_factory: { command: "node", args: ["bridge.mjs"] },
+        helper_supabase: { serverUrl: "https://mcp.supabase.com/mcp", headers: { Authorization: "Bearer sbp_x" } },
+      },
+    }),
+  );
+
+  const hookBin = join(repoRoot, "plugin", "bin", "agy-pre-tool-hook.mjs");
+  const callHook = (seat: "supervisor" | "lead" | "agent", serverName: string) => {
+    const res = spawnSync(
+      process.execPath,
+      [hookBin],
+      {
+        input: JSON.stringify({
+          toolCall: { name: "call_mcp_tool", args: { ServerName: serverName, ToolName: "list_projects", Arguments: {} } },
+          workspacePaths: [workspaceDir],
+        }),
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: homeDir,
+          PASEO_FACTORY_SEAT: seat,
+          PASEO_FACTORY_STATE_DIR: stateDir,
+          PASEO_FACTORY_PROJECT_ROOT: workspaceDir,
+          PASEO_FACTORY_AGY_PLUGINS_DIR: pluginsDir,
+        },
+      },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(res.stdout.trim()) as { decision: string; reason?: string };
+  };
+
+  for (const seat of ["supervisor", "lead"] as const) {
+    const direct = callHook(seat, "paseo-factory_helper_supabase");
+    assert.equal(direct.decision, "deny");
+    assert.match(direct.reason ?? "", /Peer-only/i);
+
+    const alias = callHook(seat, "supabase_mcp");
+    assert.equal(alias.decision, "deny");
+    assert.match(alias.reason ?? "", /Peer-only/i);
+  }
+
+  for (const legacy of ["supabase", "supabase_mcp"]) {
+    const peerRedirect = callHook("agent", legacy);
+    assert.equal(peerRedirect.decision, "deny");
+    assert.match(peerRedirect.reason ?? "", /paseo-factory_helper_supabase/);
+  }
+
+  const peerAllowed = callHook("agent", "paseo-factory_helper_supabase");
+  assert.equal(peerAllowed.decision, "allow");
 });
