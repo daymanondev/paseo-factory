@@ -1,9 +1,21 @@
-/** Private vault projection: operational definitions and secret bundles travel separately. */
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+/** Private vault projection: static credentials replicate safely; rotating OAuth refresh tokens stay local (ADR 0039, ADR 0076). */
+import { existsSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { readHelperJson as read, writeHelperJson as write } from "./helper-mcp-store.ts";
-import { discoverHelperMcps, materializeHelperOAuth, readHelperOAuth } from "./helper-mcp-sync.ts";
-import type { HelperMcpOptions, HelperMcpServerEntry, HelperOAuthBundle } from "./helper-mcp-sync.ts";
+import {
+  discoverHelperMcps,
+  hasStaticOverride,
+  helperMcpSecretsPath,
+  helperOAuthPath,
+  materializeHelperOAuth,
+  readHelperMcpSecrets,
+  readHelperOAuth,
+  type HelperMcpOptions,
+  type HelperMcpServerEntry,
+  type HelperMcpStaticSecret,
+  type HelperOAuthBundle,
+} from "./helper-mcp-sync.ts";
+
 export function collectHelperMcpVault(options: HelperMcpOptions, runtime: string): void {
   const servers = discoverHelperMcps(options).servers.filter(server => server.enabled && server.vaultSync);
   if (servers.length === 0 && !existsSync(join(runtime, "config/helper-mcps.json")) && !existsSync(join(runtime, "secrets/shared/mcp-oauth.json"))) return;
@@ -22,9 +34,30 @@ export function collectHelperMcpVault(options: HelperMcpOptions, runtime: string
     fields[server.name] = secret;
     return copy;
   });
+
+  const localStatic = readHelperMcpSecrets(options.stateDir);
+  const staticSecrets: Record<string, HelperMcpStaticSecret> = {};
+  for (const server of servers) {
+    if (hasStaticOverride(localStatic[server.name])) {
+      staticSecrets[server.name] = localStatic[server.name];
+    }
+  }
+
+  // ADR 0076 Static-Only Rule: never replicate rotating OAuth refresh tokens or borrowed host tokens.
+  const oauth: Record<string, HelperOAuthBundle> = {};
+  for (const [name, bundle] of Object.entries(readHelperOAuth(options, servers))) {
+    if (bundle.origin !== "factory" || bundle.tokens.refreshToken) continue;
+    oauth[name] = bundle;
+  }
+
   write(join(runtime, "config/helper-mcps.json"), { servers: sanitized });
-  write(join(runtime, "secrets/shared/mcp-oauth.json"), { oauth: readHelperOAuth(options, servers), fields });
+  write(join(runtime, "secrets/shared/mcp-oauth.json"), {
+    oauth,
+    fields,
+    ...(Object.keys(staticSecrets).length ? { staticSecrets } : {}),
+  });
 }
+
 export function hydrateHelperMcpVault(options: HelperMcpOptions, runtime: string, overwrite: boolean): void {
   const configPath = join(runtime, "config/helper-mcps.json");
   if (!existsSync(configPath)) return;
@@ -50,10 +83,30 @@ export function hydrateHelperMcpVault(options: HelperMcpOptions, runtime: string
     } else byName.set(server.name, remote);
   }
   write(join(options.stateDir, "helper-mcps.json"), { ...stored, servers: [...byName.values()], overrides, targets, vaultSync });
+
+  const localStatic = readHelperMcpSecrets(options.stateDir, true);
+  const peerHome = options.roleHome ?? join(options.stateDir, "pi-agent/agent");
+  let staticChanged = false;
+  for (const [name, remoteSecret] of Object.entries((secrets.staticSecrets ?? {}) as Record<string, HelperMcpStaticSecret>)) {
+    if (overrides[name] !== true || !hasStaticOverride(remoteSecret)) continue;
+    if (overwrite || !hasStaticOverride(localStatic[name])) {
+      localStatic[name] = remoteSecret;
+      staticChanged = true;
+      rmSync(dirname(helperOAuthPath(peerHome, name)), { recursive: true, force: true });
+    }
+  }
+  if (staticChanged) {
+    write(helperMcpSecretsPath(options.stateDir), { servers: localStatic });
+  }
+
   const bundles = readHelperOAuth(options, discoverHelperMcps(options).servers.filter(s => s.enabled));
   for (const [name, remote] of Object.entries(secrets.oauth ?? {}) as Array<[string, HelperOAuthBundle]>) {
     if (overrides[name] !== true) continue;
-    if (!bundles[name] || (remote.tokens.expiresAt ?? 0) > (bundles[name].tokens.expiresAt ?? 0)) bundles[name] = remote;
+    // Never hydrate rotating OAuth grants with refreshToken across machines.
+    if (remote?.tokens?.refreshToken) continue;
+    if (!bundles[name] || (remote.tokens.expiresAt ?? 0) > (bundles[name].tokens.expiresAt ?? 0)) {
+      bundles[name] = { ...remote, origin: remote.origin ?? "factory" };
+    }
   }
   materializeHelperOAuth(options, bundles);
 }

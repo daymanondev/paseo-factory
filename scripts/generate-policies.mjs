@@ -27,6 +27,7 @@ const targets = [
   ["src/gate-queue-status.ts", "plugin/bin/gate-queue-status.mjs"],
   ["src/agy-transcript.ts", "plugin/bin/agy-transcript.mjs"],
   ["src/open-design/open-design-cli.ts", "plugin/bin/open-design.mjs"],
+  ["src/helper-mcp-cli.ts", "plugin/bin/helper-mcp.mjs"],
   ["src/vault.ts", "plugin/bin/vault.mjs"],
   ["src/task-status.ts", "plugin/bin/task-status.mjs"],
   ["src/history-upgrade.ts", "plugin/bin/history-upgrade.mjs"],

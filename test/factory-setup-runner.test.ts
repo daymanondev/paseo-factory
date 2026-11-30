@@ -238,7 +238,10 @@ test("Tier 0 inspectFactoryForProject is secret-free and respects context-budget
   assert.ok(snapshot.helperMcps.some((h) => h.name === "secret-stdio"));
   assert.ok(snapshot.helperMcps.some((h) => h.name === "secret-http"));
   for (const helper of snapshot.helperMcps) {
-    assert.deepEqual(Object.keys(helper).sort(), ["enabled", "machineWide", "name", "status"]);
+    assert.deepEqual(
+      Object.keys(helper).filter(k => k !== "statusDetail").sort(),
+      ["authMode", "enabled", "machineWide", "name", "status"],
+    );
     assert.equal(helper.machineWide, true);
   }
 });

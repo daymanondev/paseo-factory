@@ -21,6 +21,8 @@ import { ensureFactoryBinScripts, provisionAgyPlugin, resolveAgyPluginsDir } fro
 import { PLUGIN_ID, pluginDirFor, resolvePaseoHome, stateDirFor } from "./server/paths.ts";
 import { ensureFactorySkillRootsSafe } from "./server/core/skill.ts";
 import { ensureCompanionPluginSkills } from "./server/core/skill-hub.ts";
+import { hasExpiringFactoryOAuth, syncHelperMcps } from "./server/core/helper-mcp-sync.ts";
+import { cancelAllFactoryOAuthFlows } from "./server/core/helper-mcp-oauth-flow.ts";
 import { provisionPiAgentHome } from "./server/core/pi-home.ts";
 import { effectiveLanesForReconcile, healFactoryRoleProvidersInConfig, reconcilePaseoRoleProviders } from "./server/core/role-providers.ts";
 import { reloadDaemonConfigViaWs, warmPluginDaemonApiViaWs } from "./server/daemon-cli.ts";
@@ -48,7 +50,7 @@ import { migrateLegacyExecutionState } from "./server/core/project-settings.ts";
 import { migrateLegacyRootState } from "./server/core/ledger-migration.ts";
 import { hasActiveStoreReleases, onStoreReleaseActivityChange } from "./server/store-release.ts";
 
-const SHELL_VERSION = "0.29.0";
+const SHELL_VERSION = "0.30.0";
 
 const log = (message: string) => console.log(`[${PLUGIN_ID}] ${message}`);
 
@@ -705,6 +707,27 @@ export default function contribute(server: PluginServerContext) {
     void leadMail.sweepPeers().catch(error => log(`Peer context sweep deferred: ${String(error)}`)).finally(() => { peerSweepInFlight = false; });
   }, 5_000);
   peerSweepTimer.unref?.();
+  let helperKeepaliveInFlight = false;
+  const helperMcpKeepaliveTimer = setInterval(() => {
+    if (stopped || !booted || helperKeepaliveInFlight || pendingUpgradeFor(stateDir) !== undefined) return;
+    const userHome = homedir();
+    if (!hasExpiringFactoryOAuth({ stateDir, userHome }, 600)) return;
+    helperKeepaliveInFlight = true;
+    void syncHelperMcps({ stateDir, userHome, refreshWindowSeconds: 600 })
+      .then(() => {
+        provisionPiAgentHome({
+          stateDir,
+          role: "agent",
+          sourceAgentDir: join(userHome, ".pi/agent"),
+          helperMcpSources: { userHome },
+        });
+      })
+      .catch(error => log(`helper-mcp keepalive deferred: ${String(error)}`))
+      .finally(() => {
+        helperKeepaliveInFlight = false;
+      });
+  }, 5 * 60_000);
+  helperMcpKeepaliveTimer.unref?.();
   // The turn boundary (v0.0.20, ADR 0013 §5; v0.0.23, ADR 0015 §3): every
   // `agent.turn_ended` hands the Lead-mailbox runtime the event — it settles
   // the in-flight batch (`mail_acked` on completed, `mail_requeued` otherwise)
@@ -1014,6 +1037,8 @@ export default function contribute(server: PluginServerContext) {
     clearTimeout(postReadySyncTimer);
     clearInterval(recoveryTimer);
     clearInterval(peerSweepTimer);
+    clearInterval(helperMcpKeepaliveTimer);
+    cancelAllFactoryOAuthFlows();
     offPermissionAsked();
     offAgentCreate();
     offSessionOpen();

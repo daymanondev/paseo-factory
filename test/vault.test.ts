@@ -2042,7 +2042,7 @@ test("ADR 0036: collectLocalStateIntoRuntime collects ~/.agents/skills (excludin
   assert.equal(readFileSync(join(machineB, ".gemini/config/skills/tdd/SKILL.md"), "utf8"), "# TDD Skill\n");
 });
 
-test("Private vault replicates Helper MCP definitions separately from keys and OAuth", async (t) => {
+test("Private vault replicates Helper MCP definitions and static tokens while excluding rotating OAuth refresh tokens", async (t) => {
   const dir = makeTempDir(); disposeDir(t, dir);
   const source = join(dir, "source"), target = join(dir, "target");
   const state = join(source, "plugin-state/paseo-factory"), targetState = join(target, "plugin-state/paseo-factory");
@@ -2055,14 +2055,19 @@ test("Private vault replicates Helper MCP definitions separately from keys and O
     { name: "disabled", transport: "stdio", command: "npx", env: { DISABLED_KEY: "disabled-only" }, sources: ["pi"] },
     { name: "local", transport: "stdio", command: "npx", env: { LOCAL_KEY: "local-only" }, sources: ["claude"] },
   ], overrides: { exa: true, private: true, supabase: true, disabled: false }, targets: { supabase: ["pi", "claude"] }, vaultSync: { exa: true, supabase: true, disabled: true, local: true } }));
-  writeFileSync(join(state, "helper-mcp-oauth.json"), JSON.stringify({ supabase: { serverUrl: "https://mcp.supabase.com/mcp", tokens: { accessToken: "secret-access", refreshToken: "secret-refresh", expiresAt } } }));
+  writeFileSync(join(state, "helper-mcp-secrets.json"), JSON.stringify({ servers: {
+    supabase: { bearerToken: "sbp_static_pat_token", updatedAt: "2026-11-30T00:00:00.000Z" },
+    private: { bearerToken: "private-static-secret", updatedAt: "2026-11-30T00:00:00.000Z" },
+  } }));
+  writeFileSync(join(state, "helper-mcp-oauth.json"), JSON.stringify({ supabase: { origin: "factory", serverUrl: "https://mcp.supabase.com/mcp", tokens: { accessToken: "secret-access", refreshToken: "secret-refresh", expiresAt } } }));
   collectLocalStateIntoRuntime(source, { userHome: source });
   const definition = readFileSync(join(source, "vault-runtime/config/helper-mcps.json"), "utf8");
-  assert.doesNotMatch(definition, /secret-exa|secret-access|secret-refresh|private|disabled|local/);
+  assert.doesNotMatch(definition, /secret-exa|sbp_static_pat_token|secret-access|secret-refresh|private|disabled|local/);
   assert.deepEqual(JSON.parse(definition).servers.map((s: any) => s.name), ["exa", "supabase"]);
   const secrets = readFileSync(join(source, "vault-runtime/secrets/shared/mcp-oauth.json"), "utf8");
-  assert.match(secrets, /secret-exa/); assert.match(secrets, /secret-access/);
-  assert.doesNotMatch(secrets, /private-only|disabled-only|local-only/);
+  assert.match(secrets, /secret-exa/);
+  assert.match(secrets, /sbp_static_pat_token/);
+  assert.doesNotMatch(secrets, /secret-refresh|secret-access|private-static-secret|private-only|disabled-only|local-only/, "rotating OAuth tokens and non-synced secrets must never enter vault");
   cpSync(join(source, "vault-runtime"), join(target, "vault-runtime"), { recursive: true });
   mkdirSync(join(target, ".pi/agent"), { recursive: true });
   writeFileSync(join(target, ".pi/agent/mcp.json"), JSON.stringify({ mcpServers: { exa: { command: "npx", args: ["exa-mcp-server"], env: { EXA_API_KEY: "" } } } }));
@@ -2074,17 +2079,19 @@ test("Private vault replicates Helper MCP definitions separately from keys and O
   assert.equal(restored.vaultSync.supabase, true);
   assert.deepEqual(restored.targets.supabase, ["pi", "claude"]);
   assert.ok(restored.servers.find((s: any) => s.name === "supabase").sources.includes("vault"));
-  assert.equal(JSON.parse(readFileSync(join(targetState, "helper-mcp-oauth.json"), "utf8")).supabase.tokens.accessToken, "secret-access");
+  const restoredStatic = JSON.parse(readFileSync(join(targetState, "helper-mcp-secrets.json"), "utf8"));
+  assert.equal(restoredStatic.servers.supabase.bearerToken, "sbp_static_pat_token");
+  assert.equal(statSync(join(targetState, "helper-mcp-secrets.json")).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(readFileSync(join(targetState, "helper-mcp-oauth.json"), "utf8")), {});
   assert.equal(statSync(join(target, "vault-runtime/secrets/shared/mcp-oauth.json")).mode & 0o777, 0o600);
   const piToken = join(targetState, "pi-agent/agent/mcp-oauth", `sha256-${createHash("sha256").update("supabase").digest("hex")}`, "tokens.json");
-  assert.equal(JSON.parse(readFileSync(piToken, "utf8")).tokens.accessToken, "secret-access");
-  assert.equal(statSync(piToken).mode & 0o777, 0o600);
+  assert.equal(existsSync(piToken), false, "static token override removes Peer OAuth token file");
   assert.equal(existsSync(join(target, ".pi/agent/mcp-oauth")), false);
   saveVaultConfig(source, { repo: makeBareRemote(t), nodeId: "mcp-source" });
   await pushVault(source);
   const staged = readFileSync(join(source, "vault/secrets/shared/mcp-oauth.json"));
-  assert.doesNotMatch(staged.toString(), /secret-exa|secret-access|secret-refresh/);
-  assert.match(unsealVaultBuffer(staged, undefined).toString(), /secret-access/);
+  assert.doesNotMatch(staged.toString(), /secret-exa|sbp_static_pat_token|secret-access|secret-refresh/);
+  assert.match(unsealVaultBuffer(staged, undefined).toString(), /sbp_static_pat_token/);
 
 });
 

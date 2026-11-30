@@ -19,7 +19,8 @@ import { linkedPreviewBundle } from "./core/open-design/preview-bundle.ts";
 import { serveLinkedPreview } from "./core/open-design/preview-server.ts";
 import { discoverOpenDesignProjects, exportOpenDesignProject, syncOpenDesignLink, readOpenDesignLink, unlinkOpenDesign, prepareOpenDesignDispatch } from "./core/open-design/open-design-link.ts";
 import type { HelperMcpConfigUpdate } from "./core/helper-mcp-sync.ts";
-import { discoverHelperMcps, helperMcpRoster, setHelperMcpEnabled, syncHelperMcps } from "./core/helper-mcp-sync.ts";
+import { clearHelperMcpAuth, discoverHelperMcps, helperMcpRoster, setHelperMcpEnabled, setHelperMcpStaticToken, syncHelperMcps } from "./core/helper-mcp-sync.ts";
+import { getFactoryOAuthSession, startFactoryOAuthFlow } from "./core/helper-mcp-oauth-flow.ts";
 import { provisionPiAgentHome } from "./core/pi-home.ts";
 import { expandHome, pluginDirFor } from "./paths.ts";
 import { liveSeatCandidates, seatCandidates } from "./seats.ts";
@@ -109,6 +110,10 @@ import {
   handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover,
   helperMcpsSyncAndProbe,
   helperMcpsSetEnabled,
+  helperMcpsSetToken,
+  helperMcpsClearAuth,
+  helperMcpsStartOAuth,
+  helperMcpsOAuthStatus,
   pluginsCheckUpdates,
   skillsImport, skillsTogglePack, skillsPackSave, skillsPackDelete, skillsPackReset,
   releaseSettingsRead, releaseSettingsWrite,
@@ -5313,6 +5318,56 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         } catch { return failure("helper-mcp-toggle-failed", "Helper MCP toggle failed; server may no longer exist or configuration is not writable"); }
       });
     },
+    async helperMcpsSetToken(input: { name: string; bearerToken: string }) {
+      return serializeSeat("helper-mcps", async () => {
+        try {
+          const options = { stateDir: deps.stateDir, userHome: resolveSurfaceUserHome() };
+          const result = await setHelperMcpStaticToken({ ...options, probe: true }, input.name, { bearerToken: input.bearerToken });
+          provisionPiAgentHome({ stateDir: deps.stateDir, role: "agent", sourceAgentDir: join(options.userHome, ".pi/agent"), helperMcpSources: options });
+          return { ok: true as const, helperMcps: helperMcpRoster(result.servers) };
+        } catch (error) {
+          return failure("helper-mcp-token-failed", error instanceof Error ? error.message : "Failed to save static Helper MCP token");
+        }
+      });
+    },
+    async helperMcpsClearAuth(input: { name: string }) {
+      return serializeSeat("helper-mcps", async () => {
+        try {
+          const options = { stateDir: deps.stateDir, userHome: resolveSurfaceUserHome() };
+          const result = await clearHelperMcpAuth(options, input.name);
+          provisionPiAgentHome({ stateDir: deps.stateDir, role: "agent", sourceAgentDir: join(options.userHome, ".pi/agent"), helperMcpSources: options });
+          return { ok: true as const, helperMcps: helperMcpRoster(result.servers) };
+        } catch (error) {
+          return failure("helper-mcp-clear-auth-failed", error instanceof Error ? error.message : "Failed to clear Helper MCP credentials");
+        }
+      });
+    },
+    async helperMcpsStartOAuth(input: { name: string }) {
+      try {
+        const options = { stateDir: deps.stateDir, userHome: resolveSurfaceUserHome() };
+        const handle = await startFactoryOAuthFlow({ ...options, serverName: input.name });
+        void handle.waitForCompletion().then((completion) => {
+          if (completion.ok) {
+            try {
+              provisionPiAgentHome({ stateDir: deps.stateDir, role: "agent", sourceAgentDir: join(options.userHome, ".pi/agent"), helperMcpSources: options });
+            } catch { /* Reprovision errors will surface on next Peer create or sync. */ }
+          }
+        });
+        return { ok: true as const, sessionId: handle.sessionId, authUrl: handle.authUrl };
+      } catch (error) {
+        return failure("helper-mcp-oauth-start-failed", error instanceof Error ? error.message : "Failed to start Factory OAuth sign-in");
+      }
+    },
+    async helperMcpsOAuthStatus(input: { sessionId: string }) {
+      const session = getFactoryOAuthSession(input.sessionId);
+      if (!session) return failure("helper-mcp-oauth-unknown", "OAuth sign-in session not found or expired");
+      return {
+        ok: true as const,
+        state: session.state,
+        ...(session.error ? { error: session.error } : {}),
+        ...(session.servers ? { helperMcps: helperMcpRoster(session.servers) } : {}),
+      };
+    },
 
     async pluginsCheckUpdates(
       _input: Record<string, never>,
@@ -6269,6 +6324,10 @@ export function registerSurfaceRpc(
   server.handle(pluginsManage, (input, context) => handlers.pluginsManage(input, pass(context)));
   server.handle(helperMcpsSyncAndProbe, (input, context) => { pass(context); return handlers.helperMcpsSyncAndProbe(input); });
   server.handle(helperMcpsSetEnabled, (input, context) => { pass(context); return handlers.helperMcpsSetEnabled(input); });
+  server.handle(helperMcpsSetToken, (input, context) => { pass(context); return handlers.helperMcpsSetToken(input); });
+  server.handle(helperMcpsClearAuth, (input, context) => { pass(context); return handlers.helperMcpsClearAuth(input); });
+  server.handle(helperMcpsStartOAuth, (input, context) => { pass(context); return handlers.helperMcpsStartOAuth(input); });
+  server.handle(helperMcpsOAuthStatus, (input, context) => { pass(context); return handlers.helperMcpsOAuthStatus(input); });
   server.handle(pluginsCheckUpdates, (input, context) => handlers.pluginsCheckUpdates(input, pass(context)));
   server.handle(selfUpdateStatus, (input, context) => handlers.selfUpdateStatus(input, pass(context)));
   server.handle(selfUpdateApply, (input, context) => handlers.selfUpdateApply(input, pass(context)));

@@ -9,7 +9,7 @@ import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
-import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, lanesSet, lanesReset, lanesSetBatch, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, helperMcpsSyncAndProbe, helperMcpsSetEnabled, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, snapshot, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
+import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, lanesSet, lanesReset, lanesSetBatch, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, snapshot, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
 import { GH_LOGIN_CMD } from "./github-release-card.tsx";
 import type { GitHubPublishSubmitInput, ReleaseCardFeedback } from "./github-release-card.tsx";
 import type { StoreReleaseCardFeedback } from "./store-release-card.tsx";
@@ -100,6 +100,10 @@ export function FactoryShell({
 
   const helperMcpsSyncCall = useRpc(helperMcpsSyncAndProbe);
   const helperMcpsEnableCall = useRpc(helperMcpsSetEnabled);
+  const helperMcpsSetTokenCall = useRpc(helperMcpsSetToken);
+  const helperMcpsClearAuthCall = useRpc(helperMcpsClearAuth);
+  const helperMcpsStartOAuthCall = useRpc(helperMcpsStartOAuth);
+  const helperMcpsOAuthStatusCall = useRpc(helperMcpsOAuthStatus);
   const pluginsInstallCall = useRpc(pluginsInstall);
   const skillsImportCall = useRpc(skillsImport);
   const skillsTogglePackCall = useRpc(skillsTogglePack);
@@ -726,6 +730,48 @@ export function FactoryShell({
       return reply;
     }); },
     setHelperConfig: (name, config) => { void act("Update Peer MCP", () => helperMcpsEnableCall({ name, ...config })); },
+    setHelperToken: (name, bearerToken) => act("Save Helper MCP Token", async () => {
+      const reply = await helperMcpsSetTokenCall({ name, bearerToken });
+      if (reply.ok) setPluginsNote({ text: `Saved static token for ${name}.`, tone: "statusSuccess", pluginId: "all" });
+      return reply;
+    }),
+    clearHelperAuth: (name) => { void act("Clear Helper MCP Auth", async () => {
+      const reply = await helperMcpsClearAuthCall({ name });
+      if (reply.ok) setPluginsNote({ text: `Cleared Factory credentials for ${name}.`, tone: "statusSuccess", pluginId: "all" });
+      return reply;
+    }); },
+    startHelperOAuth: async (name) => {
+      const started = await helperMcpsStartOAuthCall({ name });
+      if (!started.ok) {
+        toast.error(`Sign in (${name}): ${started.error}`);
+        setPluginsNote({ text: `Sign in (${name}): ${started.error}`, tone: "statusDanger", pluginId: "all" });
+        return;
+      }
+      await openExternalUrl(started.authUrl);
+      toast.show(`Complete ${name} sign-in in your browser…`, { variant: "info" });
+      const deadline = Date.now() + 120_000;
+      while (mountedRef.current && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        if (!mountedRef.current) return;
+        const status = await helperMcpsOAuthStatusCall({ sessionId: started.sessionId });
+        if (!status.ok) {
+          toast.error(`Sign in (${name}): ${status.error}`);
+          setPluginsNote({ text: `Sign in (${name}): ${status.error}`, tone: "statusDanger", pluginId: "all" });
+          return;
+        }
+        if (status.state === "pending") continue;
+        refresh();
+        if (status.state === "completed") {
+          toast.show(`Connected ${name} via Factory OAuth.`, { variant: "success" });
+          setPluginsNote({ text: `Connected ${name} via Factory OAuth.`, tone: "statusSuccess", pluginId: "all" });
+        } else {
+          const message = status.error ?? `Sign-in ${status.state}`;
+          toast.error(`Sign in (${name}): ${message}`);
+          setPluginsNote({ text: `Sign in (${name}): ${message}`, tone: "statusDanger", pluginId: "all" });
+        }
+        return;
+      }
+    },
     checkUpdates: () => {
       setActivePluginAct({ kind: "check", target: "all", startedAt: Date.now() });
       void act("Check Updates", async () => {

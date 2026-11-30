@@ -53,7 +53,7 @@ import {
 } from "./core/companion-tools.ts";
 import type { CompanionToolRunner } from "./core/companion-tools.ts";
 import { projectSkillPackInventory } from "./core/skill-hub.ts";
-import { discoverHelperMcps, setHelperMcpEnabled } from "./core/helper-mcp-sync.ts";
+import { discoverHelperMcps, setHelperMcpEnabled, syncHelperMcpsIfNeeded, type HelperMcpAuthMode } from "./core/helper-mcp-sync.ts";
 import { provisionPiAgentHome } from "./core/pi-home.ts";
 import { discoverOpenDesignProjects, syncOpenDesignLink } from "./core/open-design/open-design-link.ts";
 import {
@@ -149,6 +149,8 @@ export interface FactoryInspectSnapshot {
     name: string;
     enabled: boolean;
     status: string;
+    authMode: HelperMcpAuthMode;
+    statusDetail?: string;
     machineWide: true;
   }>;
   openDesign: {
@@ -406,10 +408,18 @@ export async function inspectFactoryForProject(
     })),
   };
 
-  const helperMcps = discoverHelperMcps({ stateDir: deps.stateDir, userHome }).servers.map((server) => ({
+  let helperCatalog;
+  try {
+    helperCatalog = await syncHelperMcpsIfNeeded({ stateDir: deps.stateDir, userHome, minIntervalMs: 30_000 });
+  } catch {
+    helperCatalog = discoverHelperMcps({ stateDir: deps.stateDir, userHome });
+  }
+  const helperMcps = helperCatalog.servers.map((server) => ({
     name: server.name,
     enabled: server.enabled,
     status: server.status,
+    authMode: server.authMode,
+    ...(server.statusDetail ? { statusDetail: server.statusDetail } : {}),
     machineWide: true as const,
   }));
 

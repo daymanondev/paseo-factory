@@ -403,6 +403,8 @@ export const HelperMcpViewSchema = z.object({
   sources: z.array(z.enum(["antigravity", "pi", "claude", "vault", "factory"])),
   status: z.enum(["connected", "auth_expired", "missing_env", "unreachable", "disabled"]),
   statusDetail: z.string().optional(), oauthExpiresAt: z.number().optional(),
+  authMode: z.enum(["static_token", "factory_oauth", "host_readonly", "none"]).optional(),
+  vaultWarning: z.string().optional(),
 });
 
 export type HelperMcpConfigUpdate = Partial<Pick<z.infer<typeof HelperMcpViewSchema>, "enabled" | "targetProviders" | "vaultSync">>;

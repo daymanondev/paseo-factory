@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-11-30
+
+**Helper MCP credential ownership: static token overrides (`0o600`), Never-Refresh-Borrowed-Host-Token Law, independent Factory OAuth 2.1 loopback flow, Single-Refresher daemon keepalive, RFC 9728 discovery, static-only `Private vault` sync, and Paseo Desktop UI + `factory helper-mcp` CLI (ADR 0076).**
+
+### Added
+
+- **Static Credential Overrides & Hybrid Auth Ownership (`src/helper-mcp-sync.ts`, `plugin/server/core/helper-mcp-sync.ts`):** Added machine-wide `<stateDir>/helper-mcp-secrets.json` (`0o600`) static bearer token / header overrides that always take precedence over stale OAuth caches, remove Peer `mcp-oauth/sha256-*` files, inject `Authorization: Bearer` headers into `Peer` configs, and surface `authMode` (`static_token` | `factory_oauth` | `host_readonly` | `none`) and `vaultWarning` without leaking secrets (`test/helper-mcp-auth.test.ts`).
+- **Independent Factory OAuth 2.1 Loopback Flow (`src/helper-mcp-oauth-flow.ts`, `plugin/server/core/helper-mcp-oauth-flow.ts`):** Added `startFactoryOAuthFlow` (`127.0.0.1:0/callback`, RFC 7591 Dynamic Client Registration, PKCE `S256`, `state` verification) and RFC 9728 `/.well-known/oauth-protected-resource` discovery in `discoverOAuthMetadata` (`test/helper-mcp-auth.test.ts`).
+- **Refresh-on-Inspect & Daemon Keepalive (`plugin/server/factory-setup-runner.ts`, `plugin/index.server.ts`):** `inspectFactoryForProject` (`supervisor_inspect_factory`) now runs debounced `syncHelperMcpsIfNeeded` and returns secret-free `authMode` and `statusDetail`; added a 5-minute daemon `helperMcpKeepaliveTimer` via `hasExpiringFactoryOAuth` and clean OAuth flow teardown on shutdown (`test/factory-setup-runner.test.ts`, `test/helper-mcp-auth.test.ts`).
+- **Paseo Desktop UI Controls, RPCs, & `factory helper-mcp` CLI (`plugin/shared/{rpc,view}.ts`, `plugin/server/surface-rpc.ts`, `plugin/client/factory/{helper-mcps,plugins,shell}.tsx`, `src/helper-mcp-cli.ts`, `plugin/bin/{factory.mjs,helper-mcp.mjs}`, `scripts/generate-policies.mjs`):** Added `factory.helper_mcps.{set_token,clear_auth,start_oauth,oauth_status}` RPCs, masked `Set Token` (`secureTextEntry`), `Sign in (OAuth)` via `openExternalUrl`, `Clear Auth`, and `factory helper-mcp list|check|set-token|login|clear-auth` (`test/helper-mcp-auth.test.ts`, `test/client-surface.test.ts`).
+
+### Changed
+
+- **Never-Refresh-Borrowed-Host-Token Law & Single-Refresher Law (`src/helper-mcp-sync.ts`, `test/pi-home.test.ts`):** Factory never refreshes borrowed host OAuth tokens (`origin: "host"`) and strips `refreshToken` from Peer-materialized `tokens.json` files so only the Factory daemon rotates Factory-owned grants (`origin: "factory"`), preserving sanitized OAuth refresh errors in `statusDetail`.
+- **Static-Only `Private vault` Helper MCP Sync (`src/helper-mcp-vault.ts`, `test/vault.test.ts`):** `collectHelperMcpVault` and `hydrateHelperMcpVault` replicate `staticSecrets` (`0o600`) and sanitized `fields` while excluding rotating OAuth `refreshToken`s across machines.
+
+### Documentation
+
+- **ADR 0076 & `CONTEXT.md`:** Added `docs/adr/0076-helper-mcp-credential-ownership-static-token-overrides-isolated-oauth-and-keepalive.md` and updated `CONTEXT.md` with **Static credential override**, **Factory-owned OAuth grant**, and **Borrowed host token**.
+
 ## [0.29.0] - 2026-11-29
 
 **/factory verbatim relay & UUID-free `Owner CLI shim`, single-writer registration guard, `Watch` priority diff slicing & pre-scanners, structural `Handoff` validation & deduplication, unified delta `Peer` prompts, and operator checkpoints (ADR 0075).**

@@ -66,6 +66,7 @@ commands:
   transcript <agent-id | supervisor | lead> [--project <dir>] [--format md|html]
              [--out <path>] [--conversations-dir <dir>] (read-only, no daemon needed)
   open-design stage|lint|inspect|sync|od [--dir <mockupsDir>]
+  helper-mcp list|check|set-token|login|clear-auth (Peer Helper MCP credentials)
 
   contract   Set a task's done-criteria (the Owner's act — fixed before the
              agent starts; one contract per task id, the ledger is append-only)
@@ -655,6 +656,17 @@ if (command === "open-design") {
     if (result.data !== null) await writeJsonAndExit(result.data, result.code);
     process.exit(result.code);
   } catch (error) { console.error(String(error)); process.exit(2); }
+}
+
+if (command === "helper-mcp") {
+  const { helperMcpCommand } = await import("./helper-mcp.mjs");
+  try {
+    const code = await helperMcpCommand(rest, { stateDir });
+    process.exit(code);
+  } catch (error) {
+    console.error(`factory: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(2);
+  }
 }
 
 if (command === "contract") {

@@ -691,13 +691,15 @@ test("Peer merges harness MCP aliases, honors disabled sources and starts helper
   }
 });
 
-test("OAuth sync selects the newest harness token, refreshes it and authenticates every Peer provider", async (t) => {
+test("OAuth sync keeps host tokens read-only without refreshing, refreshes Factory-owned grants, and strips Peer refreshToken", async (t) => {
   const { createServer } = await import("node:http");
-  const { syncHelperMcps, helperOAuthPath, resolveRoleScopedMcpServers } = await import("../src/helper-mcp-sync.ts");
+  const { syncHelperMcps, saveFactoryOAuthBundle, helperOAuthPath, resolveRoleScopedMcpServers } = await import("../src/helper-mcp-sync.ts");
   const { statSync } = await import("node:fs");
   const dir = makeTempDir(); disposeDir(t, dir);
   let refreshBody = "";
+  let refreshCalls = 0;
   const server = createServer(async (req, res) => {
+    refreshCalls++;
     for await (const chunk of req) refreshBody += chunk;
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ access_token: "refreshed-token", refresh_token: "rotated-refresh", expires_in: 3600 }));
@@ -710,7 +712,7 @@ test("OAuth sync selects the newest harness token, refreshes it and authenticate
   mkdirSync(pi, { recursive: true }); mkdirSync(join(userHome, ".gemini/antigravity"), { recursive: true });
   writeFileSync(join(pi, "mcp.json"), JSON.stringify({ mcpServers: { supabase: { url } } }));
   const agPath = join(userHome, ".gemini/antigravity/mcp_oauth_tokens.json");
-  writeFileSync(agPath, JSON.stringify({ [url]: { client_id: "client", token_url: `${origin}/token`, token: { access_token: "ag-token", refresh_token: "ag-refresh", expiry: new Date(Date.now() + 60000).toISOString() } } }));
+  writeFileSync(agPath, JSON.stringify({ [url]: { client_id: "host-client", token_url: `${origin}/token`, token: { access_token: "ag-token", refresh_token: "ag-refresh", expiry: new Date(Date.now() + 60000).toISOString() } } }));
   const piToken = helperOAuthPath(pi, "supabase"); mkdirSync(join(piToken, ".."), { recursive: true });
   writeFileSync(piToken, JSON.stringify({ serverUrl: url, tokens: { accessToken: "old-pi", expiresAt: 1 } }));
   const options = { stateDir, userHome };
@@ -718,32 +720,50 @@ test("OAuth sync selects the newest harness token, refreshes it and authenticate
   // Upgrade the old whole-directory symlink without writing through it.
   mkdirSync(join(stateDir, "pi-agent/agent"), { recursive: true });
   symlinkSync(join(pi, "mcp-oauth"), join(stateDir, "pi-agent/agent/mcp-oauth"));
-  const result = await syncHelperMcps(options);
-  assert.equal(result.servers.find(s => s.name === "supabase")?.status, "connected");
-  assert.match(refreshBody, /refresh_token=ag-refresh/);
-  for (const path of [helperOAuthPath(join(stateDir, "pi-agent/agent"), "supabase")]) {
-    const token = JSON.parse(readFileSync(path, "utf8"));
-    assert.equal(token.tokens.accessToken, "refreshed-token");
-    assert.equal(token.tokens.refreshToken, "rotated-refresh");
-    assert.equal(statSync(path).mode & 0o777, 0o600);
-  }
+
+  // Borrowed host tokens are used read-only and NEVER refreshed remotely.
+  const hostResult = await syncHelperMcps(options);
+  assert.equal(refreshCalls, 0, "borrowed host token must never trigger remote refresh");
+  assert.equal(hostResult.servers.find(s => s.name === "supabase")?.status, "connected");
+  assert.equal(hostResult.servers.find(s => s.name === "supabase")?.authMode, "host_readonly");
+  const peerTokenPath = helperOAuthPath(join(stateDir, "pi-agent/agent"), "supabase");
+  const peerHostToken = JSON.parse(readFileSync(peerTokenPath, "utf8"));
+  assert.equal(peerHostToken.tokens.accessToken, "ag-token");
+  assert.equal(peerHostToken.tokens.refreshToken, undefined, "Single-Refresher Law: Peer copies never carry refreshToken");
+  assert.equal(statSync(peerTokenPath).mode & 0o777, 0o600);
   assert.equal(readFileSync(agPath, "utf8"), originalAg);
   assert.equal(readFileSync(piToken, "utf8"), originalPi);
   assert.equal(lstatSync(join(stateDir, "pi-agent/agent/mcp-oauth")).isSymbolicLink(), false);
+
+  // Factory-owned grant takes precedence over host tokens, refreshes when near expiry, and strips refreshToken in Peer copies.
+  await saveFactoryOAuthBundle({ ...options, probe: false }, "supabase", {
+    serverUrl: url,
+    tokenUrl: `${origin}/token`,
+    clientInfo: { clientId: "factory-client" },
+    tokens: { accessToken: "factory-expiring", refreshToken: "factory-refresh", expiresAt: Math.floor(Date.now() / 1000) + 60 },
+  });
+  const factoryResult = await syncHelperMcps(options);
+  assert.equal(refreshCalls, 1);
+  assert.match(refreshBody, /refresh_token=factory-refresh/);
+  assert.equal(factoryResult.servers.find(s => s.name === "supabase")?.status, "connected");
+  assert.equal(factoryResult.servers.find(s => s.name === "supabase")?.authMode, "factory_oauth");
+  const peerFactoryToken = JSON.parse(readFileSync(peerTokenPath, "utf8"));
+  assert.equal(peerFactoryToken.tokens.accessToken, "refreshed-token");
+  assert.equal(peerFactoryToken.tokens.refreshToken, undefined, "Peer copy strips rotated refreshToken");
+  const aggregate = JSON.parse(readFileSync(join(stateDir, "helper-mcp-oauth.json"), "utf8"));
+  assert.equal(aggregate.supabase.origin, "factory");
+  assert.equal(aggregate.supabase.tokens.refreshToken, "rotated-refresh");
+
   const sourceConfig = JSON.parse(readFileSync(join(pi, "mcp.json"), "utf8"));
   sourceConfig.mcpServers.supabase.headers = { authorization: "Bearer stale" };
   writeFileSync(join(pi, "mcp.json"), JSON.stringify(sourceConfig));
   const config = resolveRoleScopedMcpServers({ ...options, role: "agent" }) as any;
   assert.deepEqual(config.supabase.headers, { Authorization: "Bearer refreshed-token" });
   assert.deepEqual(resolveRoleScopedMcpServers({ ...options, role: "lead" }), {});
-  const newer = { serverUrl: url, tokens: { accessToken: "new-pi", expiresAt: Math.floor(Date.now() / 1000) + 7200 } };
-  writeFileSync(piToken, JSON.stringify(newer));
-  await syncHelperMcps(options);
-  assert.equal(readFileSync(agPath, "utf8"), originalAg);
-  assert.equal(JSON.parse(readFileSync(helperOAuthPath(join(stateDir, "pi-agent/agent"), "supabase"), "utf8")).tokens.accessToken, "new-pi");
   const home = provisionPiAgentHome({ stateDir, role: "agent", sourceAgentDir: pi, helperMcpSources: { userHome } });
   assert.equal(lstatSync(join(home, "mcp-oauth")).isSymbolicLink(), false);
-  assert.equal(JSON.parse(readFileSync(piToken, "utf8")).tokens.accessToken, "new-pi");
+  assert.equal(readFileSync(agPath, "utf8"), originalAg);
+  assert.equal(readFileSync(piToken, "utf8"), originalPi);
 });
 
 test("Catalog prefers authenticated endpoints and detects expired OAuth despite a stale header", async (t) => {
@@ -773,25 +793,30 @@ test("Catalog prefers authenticated endpoints and detects expired OAuth despite 
   assert.equal(servers.find(s => s.name === "figma")?.status, "missing_env");
 });
 
-test("OAuth sync retains registered client metadata and refuses to overwrite a damaged store", async (t) => {
-  const { syncHelperMcps, helperOAuthPath } = await import("../src/helper-mcp-sync.ts");
+test("OAuth sync retains Factory-owned client metadata and refuses to overwrite a damaged store", async (t) => {
+  const { syncHelperMcps, saveFactoryOAuthBundle, helperOAuthPath } = await import("../src/helper-mcp-sync.ts");
   const dir = makeTempDir(); disposeDir(t, dir);
   const userHome = join(dir, "user"), stateDir = join(dir, "state"), pi = join(userHome, ".pi/agent");
   mkdirSync(pi, { recursive: true }); mkdirSync(join(userHome, ".gemini/antigravity"), { recursive: true });
   const url = "https://mcp.supabase.com/mcp";
   writeFileSync(join(pi, "mcp.json"), JSON.stringify({ mcpServers: { supabase: { url } } }));
   const ag = join(userHome, ".gemini/antigravity/mcp_oauth_tokens.json");
-  writeFileSync(ag, JSON.stringify({ [url]: { token: { access_token: "newest", expiry: new Date(Date.now() + 7200000).toISOString() } } }));
-  const tokenFile = helperOAuthPath(pi, "supabase"); mkdirSync(join(tokenFile, ".."), { recursive: true });
-  writeFileSync(tokenFile, JSON.stringify({ serverUrl: url, clientInfo: { clientId: "registered-client", clientSecret: "registered-secret" }, tokens: { accessToken: "older", expiresAt: Math.floor(Date.now() / 1000) + 3600 } }));
+  writeFileSync(ag, JSON.stringify({ [url]: { token: { access_token: "host-newer", expiry: new Date(Date.now() + 7200000).toISOString() } } }));
+  await saveFactoryOAuthBundle({ stateDir, userHome, probe: false }, "supabase", {
+    serverUrl: url,
+    clientInfo: { clientId: "registered-client", clientSecret: "registered-secret" },
+    tokens: { accessToken: "factory-token", expiresAt: Math.floor(Date.now() / 1000) + 3600 },
+  });
   await syncHelperMcps({ stateDir, userHome });
-  assert.equal(JSON.parse(readFileSync(tokenFile, "utf8")).clientInfo.clientId, "registered-client");
-  assert.equal(JSON.parse(readFileSync(tokenFile, "utf8")).clientInfo.clientSecret, "registered-secret");
+  const peerFile = helperOAuthPath(join(stateDir, "pi-agent/agent"), "supabase");
+  assert.equal(JSON.parse(readFileSync(peerFile, "utf8")).clientInfo.clientId, "registered-client");
+  assert.equal(JSON.parse(readFileSync(peerFile, "utf8")).clientInfo.clientSecret, "registered-secret");
   writeFileSync(ag, '{"unrelated":');
   await syncHelperMcps({ stateDir, userHome });
   assert.equal(readFileSync(ag, "utf8"), '{"unrelated":');
   const aggregate = join(stateDir, "helper-mcp-oauth.json");
   const managed = JSON.parse(readFileSync(aggregate, "utf8")).supabase;
+  assert.equal(managed.origin, "factory");
   assert.equal(managed.clientInfo.clientId, "registered-client");
   assert.equal(managed.clientInfo.clientSecret, "registered-secret");
   writeFileSync(aggregate, '{"broken":');
@@ -942,7 +967,7 @@ test("resolveRoleScopedMcpServers delivers enabled Helper MCPs to non-pill provi
 
 test("Connectivity never refreshes or probes local-only MCPs and leaves host files unchanged", async (t) => {
   const { createServer } = await import("node:http");
-  const { syncHelperMcps, setHelperMcpEnabled, helperOAuthPath } = await import("../src/helper-mcp-sync.ts");
+  const { syncHelperMcps, setHelperMcpEnabled, saveFactoryOAuthBundle, helperOAuthPath } = await import("../src/helper-mcp-sync.ts");
   const dir = makeTempDir(); disposeDir(t, dir);
   const userHome = join(dir, "user"), stateDir = join(dir, "state"), pi = join(userHome, ".pi/agent");
   mkdirSync(pi, { recursive: true }); mkdirSync(join(userHome, ".gemini/antigravity"), { recursive: true });
@@ -956,7 +981,7 @@ test("Connectivity never refreshes or probes local-only MCPs and leaves host fil
   const url = `http://127.0.0.1:${address.port}/mcp`;
   const hostConfig = join(userHome, ".claude.json"), hostTokens = join(userHome, ".gemini/antigravity/mcp_oauth_tokens.json");
   writeFileSync(hostConfig, JSON.stringify({ mcpServers: { personal: { url } } }));
-  writeFileSync(hostTokens, JSON.stringify({ [url]: { client_id: "client", token_url: url.replace("/mcp", "/token"), token: { access_token: "expired", refresh_token: "refresh", expiry: "2020-01-01T00:00:00Z" } } }));
+  writeFileSync(hostTokens, JSON.stringify({ [url]: { client_id: "client", token_url: url.replace("/mcp", "/token"), token: { access_token: "expired", refresh_token: "host-refresh", expiry: "2020-01-01T00:00:00Z" } } }));
   const before = [hostConfig, hostTokens].map(path => readFileSync(path, "utf8"));
   const options = { stateDir, userHome };
   await syncHelperMcps({ ...options, probe: true });
@@ -964,6 +989,16 @@ test("Connectivity never refreshes or probes local-only MCPs and leaves host fil
   assert.deepEqual(JSON.parse(readFileSync(join(stateDir, "helper-mcp-oauth.json"), "utf8")), {});
   assert.equal(existsSync(helperOAuthPath(pi, "personal")), false);
   setHelperMcpEnabled(options, "personal", true);
+  // Host token is expired and must NOT be refreshed by sync.
+  await syncHelperMcps({ ...options, probe: true });
+  assert.deepEqual(requests, []);
+  // Factory-owned grant refreshes and probes normally when enabled.
+  await saveFactoryOAuthBundle({ ...options, probe: false }, "personal", {
+    serverUrl: url,
+    tokenUrl: url.replace("/mcp", "/token"),
+    clientInfo: { clientId: "factory-client" },
+    tokens: { accessToken: "expired", refreshToken: "factory-refresh", expiresAt: 1 },
+  });
   await syncHelperMcps({ ...options, probe: true });
   assert.deepEqual(requests, ["/token", "/mcp"]);
   assert.deepEqual([hostConfig, hostTokens].map(path => readFileSync(path, "utf8")), before);

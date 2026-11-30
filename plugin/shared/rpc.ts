@@ -792,6 +792,34 @@ export const helperMcpsSetEnabled = defineRpc({
   }),
   output: z.union([z.object({ ok: z.literal(true), helperMcps: z.array(HelperMcpViewSchema) }), Failure]),
 });
+export const helperMcpsSetToken = defineRpc({
+  name: "factory.helper_mcps.set_token",
+  input: z.object({ name: z.string().min(1), bearerToken: z.string().min(1) }),
+  output: z.union([z.object({ ok: z.literal(true), helperMcps: z.array(HelperMcpViewSchema) }), Failure]),
+});
+export const helperMcpsClearAuth = defineRpc({
+  name: "factory.helper_mcps.clear_auth",
+  input: z.object({ name: z.string().min(1) }),
+  output: z.union([z.object({ ok: z.literal(true), helperMcps: z.array(HelperMcpViewSchema) }), Failure]),
+});
+export const helperMcpsStartOAuth = defineRpc({
+  name: "factory.helper_mcps.start_oauth",
+  input: z.object({ name: z.string().min(1) }),
+  output: z.union([z.object({ ok: z.literal(true), sessionId: z.string(), authUrl: z.string() }), Failure]),
+});
+export const helperMcpsOAuthStatus = defineRpc({
+  name: "factory.helper_mcps.oauth_status",
+  input: z.object({ sessionId: z.string().min(1) }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      state: z.enum(["pending", "completed", "failed", "cancelled"]),
+      error: z.string().optional(),
+      helperMcps: z.array(HelperMcpViewSchema).optional(),
+    }),
+    Failure,
+  ]),
+});
 
 const OpenDesignProjectSchema = OpenDesignProjectLinkSchema.omit({ syncedAt: true, files: true });
 const OpenDesignBundleSchema = z.object({ project: OpenDesignProjectSchema, files: z.array(z.object({ path: z.string(), contentBase64: z.string() })) });

@@ -65,6 +65,9 @@ export interface PluginsActions {
   deletePack?(id: string): Promise<boolean>;
   syncHelpers?(): void;
   setHelperConfig?(name: string, config: HelperMcpConfigUpdate): void;
+  setHelperToken?(name: string, bearerToken: string): Promise<boolean>;
+  clearHelperAuth?(name: string): void;
+  startHelperOAuth?(name: string): Promise<void>;
   /** True while an on-demand update check is in flight. */
   checkingUpdates?: boolean;
   busy: boolean;
