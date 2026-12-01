@@ -633,3 +633,52 @@ test("RN / Hermes window: WorkspaceRowBadgeItem mounts, updates reactively, and 
     });
   });
 });
+
+test("workspaceRowBadgePlan and sidebarOverviewBadgePlan prioritize Store release cleanly (ADR 0079)", async () => {
+  const { workspaceRowBadgePlan, sidebarOverviewBadgePlan } = await import("../plugin/client/kit/directory.ts");
+  assert.equal(
+    workspaceRowBadgePlan("ws-rel", [
+      {
+        slug: "gp",
+        root: "/gp",
+        workspaceId: "ws-rel",
+        needsYouCount: 0,
+        handoffActive: false,
+        gateQueueStatus: "running",
+        storeReleaseStatus: "running",
+        storeReleaseBadge: "Releasing · Ph 3–6",
+      },
+    ])?.label,
+    "Releasing · Ph 3–6",
+  );
+  assert.equal(
+    workspaceRowBadgePlan("ws-rel", [
+      {
+        slug: "gp",
+        root: "/gp",
+        workspaceId: "ws-rel",
+        needsYouCount: 0,
+        handoffActive: true,
+        storeReleaseStatus: "running",
+        storeReleaseBadge: "Releasing · Ph 3–6",
+      },
+    ])?.label,
+    "Handing off",
+  );
+  const overviewBadge = sidebarOverviewBadgePlan(
+    [
+      {
+        slug: "gp",
+        root: "/gp",
+        workspaceId: "ws-rel",
+        needsYouCount: 0,
+        storeReleaseStatus: "running",
+      },
+    ],
+    null,
+    { runningCount: 1, pausedHoleCount: 0 },
+  );
+  assert.equal(overviewBadge?.label, "Releasing");
+  assert.equal(overviewBadge?.tone, "ok");
+  assert.equal(overviewBadge?.storeReleaseRunningCount, 1);
+});

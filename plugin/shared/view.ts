@@ -499,6 +499,7 @@ export const PanelNeedsYouActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("handoff-supervisor"), label: z.string() }),
   z.object({ kind: z.literal("retry-handoff"), seat: z.string(), label: z.string() }),
   z.object({ kind: z.literal("open-agent"), agentId: z.string(), label: z.string() }),
+  z.object({ kind: z.literal("open-release-lab"), label: z.string() }),
   z.object({ kind: z.literal("install-prerequisites"), label: z.string() }),
   /** No Supervisor or Lead lives to decide — the way forward is to start the Supervisor. */
   z.object({ kind: z.literal("start-supervisor"), label: z.string() }),
@@ -508,7 +509,7 @@ export const PanelNeedsYouActionSchema = z.discriminatedUnion("kind", [
 export type PanelNeedsYouAction = z.infer<typeof PanelNeedsYouActionSchema>;
 
 /** The Owner-actionable item kinds, in the order the list shows them. */
-export const PANEL_NEEDS_YOU_KINDS = ["setup-proposal", "needs-human", "attempt-ceiling", "seat-stuck", "no-supervisor", "supervisor-near-mark", "handoff-failed", "handoff-stuck", "prerequisites", "open-design-broken"] as const;
+export const PANEL_NEEDS_YOU_KINDS = ["setup-proposal", "needs-human", "store-release-hole", "attempt-ceiling", "seat-stuck", "no-supervisor", "supervisor-near-mark", "handoff-failed", "handoff-stuck", "prerequisites", "open-design-broken"] as const;
 
 export const PanelNeedsYouItemSchema = z.object({
   key: z.string(),
@@ -699,6 +700,83 @@ export const PanelUsageSchema = PanelUsageWindowSchema.extend({
 });
 export type PanelUsage = z.infer<typeof PanelUsageSchema>;
 
+export const StoreReleaseHoleSummarySchema = z.object({
+  runId: z.string(),
+  kind: z.string(),
+  phase: z.string(),
+  pausedAt: z.string(),
+  defaultResolution: z.unknown().optional(),
+  resolutionSpec: z.unknown().optional(),
+});
+export type StoreReleaseHoleSummary = z.infer<typeof StoreReleaseHoleSummarySchema>;
+
+export const StoreReleaseFailureSummarySchema = z.object({
+  failureClass: z.enum(["app-repo", "tool-bug", "account-policy"]),
+  platform: z.enum(["android", "ios"]).optional(),
+  phase: z.string().optional(),
+  code: z.string(),
+  message: z.string(),
+  upstreamIssuePath: z.string().optional(),
+});
+export type StoreReleaseFailureSummary = z.infer<typeof StoreReleaseFailureSummarySchema>;
+
+export const StoreReleasePhaseRemoteSchema = z.object({
+  status: z.string(),
+  ghRunId: z.string().optional(),
+  ghRunUrl: z.string().optional(),
+  fromPhase: z.string().optional(),
+  toPhase: z.string().optional(),
+  conclusion: z.string().nullable().optional(),
+  dispatchedAt: z.string().optional(),
+});
+export type StoreReleasePhaseRemote = z.infer<typeof StoreReleasePhaseRemoteSchema>;
+
+export const StoreReleasePhaseSummarySchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  state: z.string(),
+  startedAt: z.string().nullable(),
+  finishedAt: z.string().nullable(),
+  durationMs: z.number().int().nonnegative().nullable(),
+  remoteDispatch: StoreReleasePhaseRemoteSchema.nullable().optional(),
+});
+export type StoreReleasePhaseSummary = z.infer<typeof StoreReleasePhaseSummarySchema>;
+
+export const StoreReleaseRunSummarySchema = z.object({
+  id: z.string(),
+  playbook: z.string(),
+  status: z.string(),
+  platforms: z.array(z.string()),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  completedAt: z.string().nullable(),
+  error: z.string().nullable(),
+  failure: StoreReleaseFailureSummarySchema.nullable(),
+  executionTarget: z.enum(["local", "github-actions"]).optional(),
+  versionName: z.string().optional(),
+  buildNumber: z.number().int().optional(),
+  versionCode: z.number().int().optional(),
+  phases: z.array(StoreReleasePhaseSummarySchema).optional(),
+  stale: z.boolean().optional(),
+});
+export type StoreReleaseRunSummary = z.infer<typeof StoreReleaseRunSummarySchema>;
+
+export const ProjectActivityKindSchema = z.enum(["store-release", "wave", "directive", "idle"]);
+export type ProjectActivityKind = z.infer<typeof ProjectActivityKindSchema>;
+
+export const ProjectActivityViewSchema = z.object({
+  kind: ProjectActivityKindSchema,
+  headline: z.string(),
+  detail: z.string().nullable(),
+  tone: PanelToneSchema,
+  sinceAt: z.string().nullable(),
+  updatedAt: z.string().nullable(),
+  badgeLabel: z.string().nullable().optional(),
+  storeReleaseRun: StoreReleaseRunSummarySchema.nullable().optional(),
+  storeReleaseHole: StoreReleaseHoleSummarySchema.nullable().optional(),
+});
+export type ProjectActivityView = z.infer<typeof ProjectActivityViewSchema>;
+
 /** The workspace panel's whole world: header, Needs you, Seats, Open Design — or the not-a-Project readiness. */
 export const PanelViewSchema = z.object({
   usage: PanelUsageSchema.nullable().optional(),
@@ -721,6 +799,8 @@ export const PanelViewSchema = z.object({
   onboarding: PanelOnboardingSchema.nullable(),
   /** Active or queued Gate queue entries belonging to this Project (ADR 0068). */
   gateQueue: z.array(PanelGateQueueEntrySchema).optional(),
+  /** Single-focus Project activity projection (ADR 0079). */
+  activity: ProjectActivityViewSchema.nullable().optional(),
 });
 export type PanelView = z.infer<typeof PanelViewSchema>;
 
@@ -783,6 +863,10 @@ export const ProjectDirectoryEntrySchema = z.object({
   gateQueuePosition: z.number().int().min(1).nullable().optional(),
   /** True while the machine-wide Gate queue is paused. */
   gateQueuePaused: z.boolean().optional(),
+  /** Active Store release state for this Project when running or paused at a Hole (ADR 0079). */
+  storeReleaseStatus: z.enum(["running", "paused-hole"]).nullable().optional(),
+  /** Compact ambient badge label for active Store release (e.g. `Releasing · Ph 3–6`). */
+  storeReleaseBadge: z.string().nullable().optional(),
 });
 export type ProjectDirectoryEntry = z.infer<typeof ProjectDirectoryEntrySchema>;
 
@@ -827,13 +911,25 @@ export const OverviewProjectEntrySchema = z.object({
   gateQueueStatus: z.enum(["running", "queued"]).nullable(),
   gateQueuePosition: z.number().int().min(1).nullable(),
   ledgerError: z.string().nullable().optional(),
+  activity: ProjectActivityViewSchema.nullable().optional(),
 });
 export type OverviewProjectEntry = z.infer<typeof OverviewProjectEntrySchema>;
+
+export const OverviewStoreReleaseEntrySchema = z.object({
+  projectSlug: z.string(),
+  projectName: z.string(),
+  projectRoot: z.string(),
+  workspaceId: z.string().nullable(),
+  run: StoreReleaseRunSummarySchema,
+  activeHole: StoreReleaseHoleSummarySchema.nullable(),
+});
+export type OverviewStoreReleaseEntry = z.infer<typeof OverviewStoreReleaseEntrySchema>;
 
 export const FactoryOverviewViewSchema = z.object({
   generatedAt: z.string(),
   daemonError: z.string().nullable(),
   gateQueue: GateQueueViewSchema,
+  activeStoreReleases: z.array(OverviewStoreReleaseEntrySchema).optional(),
   projects: z.array(OverviewProjectEntrySchema),
 });
 export type FactoryOverviewView = z.infer<typeof FactoryOverviewViewSchema>;
@@ -999,39 +1095,6 @@ export const StoreReleaseRunnerStatusSchema = z.object({
   binPath: z.string().nullable(),
 });
 export type StoreReleaseRunnerStatus = z.infer<typeof StoreReleaseRunnerStatusSchema>;
-
-export const StoreReleaseHoleSummarySchema = z.object({
-  runId: z.string(),
-  kind: z.string(),
-  phase: z.string(),
-  pausedAt: z.string(),
-  defaultResolution: z.unknown().optional(),
-  resolutionSpec: z.unknown().optional(),
-});
-export type StoreReleaseHoleSummary = z.infer<typeof StoreReleaseHoleSummarySchema>;
-
-export const StoreReleaseFailureSummarySchema = z.object({
-  failureClass: z.enum(["app-repo", "tool-bug", "account-policy"]),
-  platform: z.enum(["android", "ios"]).optional(),
-  phase: z.string().optional(),
-  code: z.string(),
-  message: z.string(),
-  upstreamIssuePath: z.string().optional(),
-});
-export type StoreReleaseFailureSummary = z.infer<typeof StoreReleaseFailureSummarySchema>;
-
-export const StoreReleaseRunSummarySchema = z.object({
-  id: z.string(),
-  playbook: z.string(),
-  status: z.string(),
-  platforms: z.array(z.string()),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-  completedAt: z.string().nullable(),
-  error: z.string().nullable(),
-  failure: StoreReleaseFailureSummarySchema.nullable(),
-});
-export type StoreReleaseRunSummary = z.infer<typeof StoreReleaseRunSummarySchema>;
 
 export const StoreReleaseViewSchema = z.object({
   project: z.string(),

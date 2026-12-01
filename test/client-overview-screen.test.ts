@@ -1104,3 +1104,95 @@ test("FactoryOverviewView exposes desktop-only Settings button in header and hid
   }
 });
 
+test("FactoryOverviewView renders conditional Store releases card and per-project activity line (ADR 0079)", async () => {
+  const { FactoryOverviewView } = await loadOverviewModule("plugin/client/factory/overview-screen.tsx");
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+
+  // Hidden when activeStoreReleases is empty
+  const quietHtml = renderToStaticMarkup(
+    createElement(FactoryOverviewView, {
+      theme: testTheme as never,
+      view: makeOverviewFixture(),
+      mobile: false,
+    }),
+  );
+  assert.doesNotMatch(quietHtml, /factory-overview-store-releases/);
+
+  // Rendered with stepper + GH Actions link + project activity line when active
+  const base = makeOverviewFixture();
+  const activeHtml = renderToStaticMarkup(
+    createElement(FactoryOverviewView, {
+      theme: testTheme as never,
+      mobile: false,
+      now: Date.parse("2026-12-01T14:40:00.000Z"),
+      onOpenWorkspace: () => {},
+      onOpenUrl: () => {},
+      view: {
+        ...base,
+        activeStoreReleases: [
+          {
+            projectSlug: "alpha",
+            projectName: "Alpha",
+            projectRoot: "/repo/alpha",
+            workspaceId: "ws-alpha",
+            activeHole: null,
+            run: {
+              id: "rel-alpha-1",
+              playbook: "stage-release",
+              status: "running",
+              platforms: ["android", "ios"],
+              createdAt: "2026-12-01T14:27:00.000Z",
+              updatedAt: "2026-12-01T14:38:00.000Z",
+              completedAt: null,
+              error: null,
+              failure: null,
+              executionTarget: "github-actions",
+              versionName: "1.2.0",
+              phases: [
+                { id: "phase-1-discovery", label: "Discovery", state: "green", startedAt: null, finishedAt: null, durationMs: 4000 },
+                {
+                  id: "phase-3-e2e-and-screenshots",
+                  label: "E2E",
+                  state: "waiting-async",
+                  startedAt: null,
+                  finishedAt: null,
+                  durationMs: null,
+                  remoteDispatch: {
+                    status: "in_progress",
+                    ghRunUrl: "https://github.com/org/hub/actions/runs/99",
+                    fromPhase: "phase-3-e2e-and-screenshots",
+                    toPhase: "phase-6-upload-and-staging",
+                  },
+                },
+                { id: "phase-6-upload-and-staging", label: "Upload", state: "pending", startedAt: null, finishedAt: null, durationMs: null },
+              ],
+            },
+          },
+        ],
+        projects: [
+          {
+            ...base.projects[0]!,
+            activity: {
+              kind: "store-release",
+              headline: "Staging v1.2.0 (Android, iOS) · Ph 2–3 · GH Actions",
+              detail: "Running on GitHub Actions",
+              tone: "normal",
+              sinceAt: "2026-12-01T14:27:00.000Z",
+              updatedAt: "2026-12-01T14:38:00.000Z",
+              badgeLabel: "Releasing · Ph 2–3",
+              storeReleaseRun: null,
+              storeReleaseHole: null,
+            },
+          },
+        ],
+      },
+    }),
+  );
+  assert.match(activeHtml, /factory-overview-store-releases/);
+  assert.match(activeHtml, /factory-overview-store-release-alpha/);
+  assert.match(activeHtml, /GitHub Actions ↗/);
+  assert.match(activeHtml, /factory-overview-project-activity-alpha/);
+  assert.match(activeHtml, /Staging v1\.2\.0/);
+});
+

@@ -2808,6 +2808,7 @@ function detectMobilePlatforms(projectRoot) {
   if (hasIosProjectMarkers(projectRoot)) detected.add("ios");
   return ["android", "ios", "expo"].filter((platform) => detected.has(platform));
 }
+var DEFAULT_STORE_RELEASE_STALE_MS = 90 * 60 * 1e3;
 
 // src/store-release-capability.ts
 function resolveStoreReleaseCapability(input = {}) {

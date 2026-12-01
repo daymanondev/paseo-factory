@@ -250,7 +250,7 @@ export function startSeatDirectory(client: PluginClientContext, editorRequests?:
       if (!reply.ok) { warn("directory poll", reply.error); return; }
       if (reply.daemonError) { warn("directory poll", reply.daemonError); return; }
       try { projectStore.setProjects(reply.projects); } catch (error) { warn("workspace badge", error); }
-      try { sidebarOverviewBadgeStore.setSummary(reply.projects, reply.gateQueue ?? null); } catch (error) { warn("sidebar overview badge", error); }
+      try { sidebarOverviewBadgeStore.setSummary(reply.projects, reply.gateQueue ?? null, reply.storeReleases ?? null); } catch (error) { warn("sidebar overview badge", error); }
       try {
         reconcileDirectory(
           headers,

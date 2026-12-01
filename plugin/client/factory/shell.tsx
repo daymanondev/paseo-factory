@@ -255,6 +255,7 @@ export function FactoryShell({
             ? QUIET_MS
             : pollEvery(
                 (view?.kpis.running ?? 0) + (view?.kpis.needsHuman ?? 0) > 0 ||
+                  view?.panel.activity?.kind === "store-release" ||
                   (view?.panel.handoffs ?? []).some(handoff => handoff.state !== "done") ||
                   (view?.vault.historyImports ?? []).some((item) => item.status === "pending" || item.status === "staged"),
               ),
@@ -1172,6 +1173,7 @@ export function FactoryShell({
             gateQueueCancelError={gateQueueCancelError}
             {...(mobile || openReleaseLab === undefined ? {} : { onOpenReleaseLab: openReleaseLab })}
             {...(mobile || openSettings === undefined ? {} : { onOpenSettings: (target) => openSettings(target) })}
+            onOpenUrl={(url) => { void openExternalUrl(url); }}
             onTabChange={setPanelTab}
             skillPacks={view.skillHub?.projectPacks ?? []}
             skillPacksExplicit={view.skillHub?.skillPacksExplicit === true}

@@ -4377,3 +4377,94 @@ test("ProjectPanel header exposes desktop Settings button, StoreReleaseCard show
     dom.window.close();
   }
 });
+
+test("Team tab NowRunningSection & StoreReleaseCard stepper render live progress on desktop and read-only on mobile (ADR 0079)", async () => {
+  const runningStoreRun = {
+    id: "rel-live-1",
+    playbook: "stage-release",
+    status: "running",
+    platforms: ["android", "ios"],
+    createdAt: new Date(Date.now() - 860_000).toISOString(),
+    updatedAt: new Date(Date.now() - 60_000).toISOString(),
+    completedAt: null,
+    error: null,
+    failure: null,
+    executionTarget: "github-actions" as const,
+    versionName: "1.2.0",
+    buildNumber: 8,
+    versionCode: 6,
+    phases: [
+      { id: "phase-1-discovery", label: "Discovery", state: "green", startedAt: null, finishedAt: null, durationMs: 4000 },
+      {
+        id: "phase-3-e2e-and-screenshots",
+        label: "E2E",
+        state: "waiting-async",
+        startedAt: null,
+        finishedAt: null,
+        durationMs: null,
+        remoteDispatch: {
+          status: "in_progress",
+          ghRunUrl: "https://github.com/org/hub/actions/runs/42",
+          fromPhase: "phase-3-e2e-and-screenshots",
+          toPhase: "phase-6-upload-and-staging",
+        },
+      },
+      { id: "phase-6-upload-and-staging", label: "Upload", state: "pending", startedAt: null, finishedAt: null, durationMs: null },
+    ],
+  };
+
+  const panelWithRelease = makePanel({
+    activity: {
+      kind: "store-release",
+      headline: "Staging v1.2.0 (Android, iOS) · Ph 2–3 · GH Actions",
+      detail: "Running on GitHub Actions",
+      tone: "normal",
+      sinceAt: runningStoreRun.createdAt,
+      updatedAt: runningStoreRun.updatedAt,
+      badgeLabel: "Releasing · Ph 2–3",
+      storeReleaseRun: runningStoreRun,
+      storeReleaseHole: null,
+    },
+  });
+
+  // 1. Default Team tab shows NowRunningSection + stepper on Desktop
+  const teamDesktopHtml = await render(panelWithRelease, {
+    mobile: false,
+    onOpenReleaseLab: () => {},
+  });
+  assert.ok(hasHook(teamDesktopHtml, "factory-panel-now-running"));
+  assert.ok(hasHook(teamDesktopHtml, "factory-panel-now-running-stepper"));
+  assert.match(elementOf(teamDesktopHtml, "factory-panel-now-running"), /Running on GitHub Actions/);
+  assert.ok(hasHook(teamDesktopHtml, "factory-panel-now-running-stepper-release-lab"));
+
+  // 2. StoreReleaseCard auto-expands when status === "running" and keeps zero <button> on mobile
+  const projectMobileHtml = await render(panelWithRelease, {
+    mobile: true,
+    initialUi: { tab: "project" },
+    storeRelease: makeStoreRelease({
+      isMobile: true,
+      mode: "auto-staging",
+      platforms: ["android", "ios"],
+      lastRun: runningStoreRun,
+    }),
+  });
+  assert.ok(hasHook(projectMobileHtml, "factory-panel-store-release-mode"), "running Store release auto-expands card");
+  assert.ok(hasHook(projectMobileHtml, "factory-panel-store-release-stepper"));
+  assert.doesNotMatch(elementOf(projectMobileHtml, "factory-panel-store-release"), /<button/, "mobile StoreReleaseCard keeps zero buttons");
+
+  // 3. Idle panel renders compact 1-line Last activity
+  const idleHtml = await render(
+    makePanel({
+      activity: {
+        kind: "idle",
+        headline: "GP-V12 landed — Fix iOS E2E",
+        detail: null,
+        tone: "normal",
+        sinceAt: new Date(Date.now() - 300_000).toISOString(),
+        updatedAt: new Date(Date.now() - 300_000).toISOString(),
+      },
+    }),
+  );
+  assert.ok(hasHook(idleHtml, "factory-panel-last-activity"));
+  assert.match(elementOf(idleHtml, "factory-panel-last-activity"), /GP-V12 landed/);
+});

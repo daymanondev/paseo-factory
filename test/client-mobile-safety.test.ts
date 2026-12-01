@@ -2139,3 +2139,66 @@ test("Wave 3b: iOS and Android render Needs-you Setup Proposal read-only with ze
     }
   }
 });
+
+test("NowRunningSection and StoreReleaseStepper mount cleanly on RN-like mobile window without DOM APIs", async () => {
+  const { ProjectPanel } = await load("plugin/client/factory/project-panel.tsx");
+  const { createElement } = await import("react");
+  const theme = { colors: { surface0: "#fff", surface1: "#f5f5f5", surface2: "#eee", foreground: "#111", foregroundMuted: "#555", accent: "#35a", border: "#ccc", statusSuccess: "#272", statusWarning: "#860", statusDanger: "#a33" } };
+  const seatDefaults = { lane: { provider: "pi", model: "glm-5.3", scope: "machine" }, pendingLane: null, markTokens: 128000, allowedActions: ["switch-model"] };
+  const now = Date.now();
+  const panel = {
+    handoffs: [], profile: { active: null, list: [], modified: false }, defaultWorker: null,
+    isProject: true,
+    name: "goal-partner",
+    summary: "Store release running (Ph 3–6 · GH Actions) · nothing needs you",
+    needsYou: [],
+    activity: {
+      kind: "store-release",
+      headline: "Staging v1.2.0 (Android, iOS) · Ph 3–6 · GH Actions",
+      detail: "Running on GitHub Actions",
+      tone: "normal",
+      sinceAt: new Date(now - 120_000).toISOString(),
+      updatedAt: new Date(now - 30_000).toISOString(),
+      storeReleaseRun: {
+        id: "rel-rn-1",
+        playbook: "stage-release",
+        status: "running",
+        platforms: ["android", "ios"],
+        createdAt: new Date(now - 120_000).toISOString(),
+        updatedAt: new Date(now - 30_000).toISOString(),
+        completedAt: null,
+        error: null,
+        failure: null,
+        executionTarget: "github-actions",
+        versionName: "1.2.0",
+        phases: [
+          { id: "phase-1-discovery", label: "Discovery", state: "green", startedAt: null, finishedAt: null, durationMs: 3000 },
+          { id: "phase-3-e2e-and-screenshots", label: "E2E", state: "waiting-async", startedAt: null, finishedAt: null, durationMs: null },
+        ],
+      },
+      storeReleaseHole: null,
+    },
+    seats: {
+      supervisor: { ...seatDefaults, role: "supervisor", vacant: false, agentId: "sup-1", statusLabel: "idle", tone: "normal", model: "glm-5.3", hint: null, context: null, handoff: null },
+      lead: { ...seatDefaults, role: "lead", vacant: false, agentId: "lead-1", statusLabel: "idle", tone: "normal", model: "glm-5.3", hint: null, context: null, handoff: null },
+      peers: [],
+      supervisorCandidates: [],
+    },
+    openDesign: null,
+    onboarding: null,
+  };
+  const html = await mountUnderNativeWindow(async (createRoot, container, act) => {
+    const root = createRoot(container);
+    goNative();
+    await act(() => root.render(createElement(ProjectPanel, {
+      theme, panel, mobile: true, now, daemonError: null,
+      actions: { openAgent() {}, installPrerequisites() {}, handoffStart() {}, handoffReplaceNow() {}, handoffCancel() {}, handoffRetry() {}, viewHandover() {}, startSupervisor() {}, syncOpenDesign() {}, adoptSupervisor() {}, busy: false },
+    })));
+    const markup = container.innerHTML;
+    await act(() => root.unmount());
+    return markup;
+  });
+  assert.match(html, /data-testid="factory-panel-now-running"/);
+  assert.match(html, /data-testid="factory-panel-now-running-stepper"/);
+  assert.match(html, /Discovery/);
+});

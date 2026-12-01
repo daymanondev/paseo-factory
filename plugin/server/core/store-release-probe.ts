@@ -39,6 +39,26 @@ export interface StoreReleaseRunnerFailure extends Omit<StoreReleaseFailureInfo,
   hint?: string;
 }
 
+export interface StoreReleasePhaseRemoteInfo {
+  status: string;
+  ghRunId?: string;
+  ghRunUrl?: string;
+  fromPhase?: string;
+  toPhase?: string;
+  conclusion?: string | null;
+  dispatchedAt?: string;
+}
+
+export interface StoreReleasePhaseInfo {
+  id: string;
+  label: string;
+  state: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  durationMs: number | null;
+  remoteDispatch?: StoreReleasePhaseRemoteInfo | null;
+}
+
 export interface StoreReleaseRunInfo {
   id: string;
   playbook: string;
@@ -49,6 +69,12 @@ export interface StoreReleaseRunInfo {
   completedAt: string | null;
   error: string | null;
   failure: StoreReleaseFailureInfo | null;
+  executionTarget?: "local" | "github-actions";
+  versionName?: string;
+  buildNumber?: number;
+  versionCode?: number;
+  phases?: StoreReleasePhaseInfo[];
+  stale?: boolean;
 }
 
 export interface ReleaseLabInstallDiscovery {
@@ -484,6 +510,123 @@ export function discoverReleaseLabInstall(
   return { installed: false, enabled: false, status: "not_installed", path: null, binPath: null, skillRoot: null };
 }
 
+const STORE_RELEASE_PHASE_LABELS: Readonly<Record<string, string>> = {
+  "phase-1-discovery": "Discovery",
+  "phase-2-day0-and-signing": "Signing",
+  "phase-3-e2e-and-screenshots": "E2E",
+  "phase-4-iap-and-metadata-sync": "Metadata",
+  "phase-5-release-build": "Build",
+  "phase-6-upload-and-staging": "Upload",
+  "phase-7-final-release-gate": "Final Gate",
+};
+
+export const DEFAULT_STORE_RELEASE_STALE_MS = 90 * 60 * 1000;
+
+/** Formats a release-lab phase id (e.g. `phase-3-e2e-and-screenshots`) into a compact label. */
+export function formatStoreReleasePhaseLabel(id: string): string {
+  const mapped = STORE_RELEASE_PHASE_LABELS[id];
+  if (mapped !== undefined) return mapped;
+  const stripped = id.replace(/^phase-\d+-/i, "").replace(/[-_]+/g, " ").trim();
+  if (stripped === "") return id;
+  return stripped.charAt(0).toUpperCase() + stripped.slice(1);
+}
+
+function parseRemoteDispatch(raw: unknown): StoreReleasePhaseRemoteInfo | null {
+  if (!isPlainRecord(raw) || typeof raw.status !== "string" || raw.status.trim() === "") return null;
+  const dispatchedAt = toIsoTimestamp(raw.dispatchedAt);
+  return {
+    status: raw.status.trim(),
+    ...(typeof raw.ghRunId === "string" && raw.ghRunId.trim() !== "" ? { ghRunId: raw.ghRunId.trim() } : {}),
+    ...(typeof raw.ghRunUrl === "string" && raw.ghRunUrl.trim() !== "" ? { ghRunUrl: raw.ghRunUrl.trim() } : {}),
+    ...(typeof raw.fromPhase === "string" && raw.fromPhase.trim() !== "" ? { fromPhase: raw.fromPhase.trim() } : {}),
+    ...(typeof raw.toPhase === "string" && raw.toPhase.trim() !== "" ? { toPhase: raw.toPhase.trim() } : {}),
+    ...(raw.conclusion === null || typeof raw.conclusion === "string" ? { conclusion: raw.conclusion } : {}),
+    ...(dispatchedAt !== null ? { dispatchedAt } : {}),
+  };
+}
+
+function parsePhaseInfo(raw: unknown): StoreReleasePhaseInfo | null {
+  if (!isPlainRecord(raw)) return null;
+  const id = typeof raw.id === "string" && raw.id.trim() !== "" ? raw.id.trim() : null;
+  const state = typeof raw.state === "string" && raw.state.trim() !== "" ? raw.state.trim() : null;
+  if (id === null || state === null) return null;
+
+  let startedMs: number | null = null;
+  let finishedMs: number | null = null;
+  if (Array.isArray(raw.history)) {
+    for (const entry of raw.history) {
+      if (!isPlainRecord(entry) || typeof entry.state !== "string") continue;
+      const atMs = parseTimestampMs(entry.at);
+      if (atMs === null) continue;
+      if ((entry.state === "running" || entry.state === "waiting-async") && startedMs === null) {
+        startedMs = atMs;
+      }
+      if (entry.state === "green" || entry.state === "red" || entry.state === "skipped" || entry.state === "failed") {
+        finishedMs = atMs;
+      }
+    }
+  }
+
+  const startedAt = startedMs !== null ? new Date(startedMs).toISOString() : null;
+  const finishedAt = finishedMs !== null ? new Date(finishedMs).toISOString() : null;
+  const durationMs = startedMs !== null && finishedMs !== null && finishedMs >= startedMs ? finishedMs - startedMs : null;
+  const remoteDispatch = parseRemoteDispatch(raw.remoteDispatch);
+
+  return {
+    id,
+    label: formatStoreReleasePhaseLabel(id),
+    state,
+    startedAt,
+    finishedAt,
+    durationMs,
+    ...(remoteDispatch !== null ? { remoteDispatch } : {}),
+  };
+}
+
+function extractRunMetadata(record: Record<string, unknown>): {
+  executionTarget?: "local" | "github-actions";
+  versionName?: string;
+  buildNumber?: number;
+  versionCode?: number;
+  phases?: StoreReleasePhaseInfo[];
+} {
+  const executionTarget =
+    record.executionTarget === "github-actions" || record.executionTarget === "local"
+      ? record.executionTarget
+      : undefined;
+
+  let versionName: string | undefined;
+  let buildNumber: number | undefined;
+  let versionCode: number | undefined;
+  const phases: StoreReleasePhaseInfo[] = [];
+
+  if (Array.isArray(record.phases)) {
+    for (const rawPhase of record.phases) {
+      const parsed = parsePhaseInfo(rawPhase);
+      if (parsed !== null) phases.push(parsed);
+      if (!isPlainRecord(rawPhase) || !isPlainRecord(rawPhase.output)) continue;
+      const out = rawPhase.output;
+      if (versionName === undefined && typeof out.versionName === "string" && out.versionName.trim() !== "") {
+        versionName = out.versionName.trim();
+      }
+      if (buildNumber === undefined && typeof out.nextBuildNumber === "number" && Number.isFinite(out.nextBuildNumber)) {
+        buildNumber = Math.trunc(out.nextBuildNumber);
+      }
+      if (versionCode === undefined && typeof out.nextVersionCode === "number" && Number.isFinite(out.nextVersionCode)) {
+        versionCode = Math.trunc(out.nextVersionCode);
+      }
+    }
+  }
+
+  return {
+    ...(executionTarget !== undefined ? { executionTarget } : {}),
+    ...(versionName !== undefined ? { versionName } : {}),
+    ...(buildNumber !== undefined ? { buildNumber } : {}),
+    ...(versionCode !== undefined ? { versionCode } : {}),
+    ...(phases.length > 0 ? { phases } : {}),
+  };
+}
+
 /**
  * Reads `<paseoHome>/release-lab/runs/*.json` and returns the latest matching
  * run summary and active `Hole` summary for `project`.
@@ -541,6 +684,7 @@ export function readLatestStoreReleaseRun(
         completedAt: completedAtIso,
         error: typeof record.error === "string" && record.error.trim() !== "" ? record.error : null,
         failure: parseStoreReleaseFailure(record.failure),
+        ...extractRunMetadata(record),
       },
       activeHole: extractActiveHole(id, record, updatedAtIso),
     });
@@ -555,4 +699,123 @@ export function readLatestStoreReleaseRun(
 
   const latest = candidates[0]!;
   return { lastRun: latest.lastRun, activeHole: latest.activeHole };
+}
+
+export interface ReconcileStoreReleaseLedgerEvent {
+  event: string;
+  ts?: string;
+  runId?: string;
+  detail?: string;
+  code?: string;
+  failureClass?: string;
+}
+
+/**
+ * Cross-checks a `release-lab` run record against the Project's `Ledger`, live
+ * in-process runner tracking, and a 90m stale threshold so crashed, timed-out,
+ * or interrupted runs never render indefinitely as `"running"` while keeping
+ * `paused-hole` durable across restarts (ADR 0079).
+ */
+export function reconcileStoreReleaseRunStatus(params: {
+  lastRun: StoreReleaseRunInfo | null;
+  activeHole: StoreReleaseHoleInfo | null;
+  ledgerEvents: readonly ReconcileStoreReleaseLedgerEvent[];
+  isLiveInProcess: boolean;
+  now: number;
+  staleThresholdMs?: number;
+}): { lastRun: StoreReleaseRunInfo | null; activeHole: StoreReleaseHoleInfo | null } {
+  const { lastRun, activeHole, ledgerEvents, isLiveInProcess, now } = params;
+  if (lastRun === null) return { lastRun: null, activeHole: null };
+  if (lastRun.status !== "running" && lastRun.status !== "paused-hole") {
+    return { lastRun, activeHole };
+  }
+
+  const resetIdx = ledgerEvents.findLastIndex((e) => e.event === "project_reset");
+  const activeEvents = ledgerEvents.slice(resetIdx + 1);
+  const createdMs = parseTimestampMs(lastRun.createdAt) ?? 0;
+  const pausedOrUpdatedMs =
+    (activeHole !== null ? parseTimestampMs(activeHole.pausedAt) : null) ??
+    parseTimestampMs(lastRun.updatedAt) ??
+    createdMs;
+
+  if (lastRun.status === "paused-hole") {
+    for (let i = activeEvents.length - 1; i >= 0; i--) {
+      const evt = activeEvents[i]!;
+      if (evt.event !== "store_release_completed" && evt.event !== "store_release_failed") continue;
+      const evtMs = parseTimestampMs(evt.ts) ?? 0;
+      const matchesRun = evt.runId === lastRun.id;
+      const afterPause = evtMs > pausedOrUpdatedMs;
+      if (!matchesRun && !afterPause) continue;
+      if (matchesRun || afterPause) {
+        const nextStatus = evt.event === "store_release_completed" ? "completed" : "failed";
+        const nextError =
+          nextStatus === "failed" ? (lastRun.error ?? evt.detail ?? evt.code ?? "Store release failed") : null;
+        return {
+          lastRun: {
+            ...lastRun,
+            status: nextStatus,
+            completedAt: lastRun.completedAt ?? evt.ts ?? new Date(now).toISOString(),
+            error: nextError,
+          },
+          activeHole: null,
+        };
+      }
+    }
+    return { lastRun, activeHole };
+  }
+
+  // `lastRun.status === "running"`
+  let terminalMatch: ReconcileStoreReleaseLedgerEvent | null = null;
+  let sawLaterStart = false;
+  for (let i = activeEvents.length - 1; i >= 0; i--) {
+    const evt = activeEvents[i]!;
+    if (evt.event === "store_release_started") {
+      const evtMs = parseTimestampMs(evt.ts) ?? 0;
+      if (evtMs > createdMs + 5_000) sawLaterStart = true;
+      continue;
+    }
+    if (evt.event !== "store_release_completed" && evt.event !== "store_release_failed") continue;
+    const evtMs = parseTimestampMs(evt.ts) ?? 0;
+    if (evt.runId === lastRun.id) {
+      terminalMatch = evt;
+      break;
+    }
+    if (!sawLaterStart && evtMs >= createdMs) {
+      terminalMatch = evt;
+      break;
+    }
+  }
+
+  if (terminalMatch !== null) {
+    const nextStatus = terminalMatch.event === "store_release_completed" ? "completed" : "failed";
+    const nextError =
+      nextStatus === "failed"
+        ? (lastRun.error ?? terminalMatch.detail ?? terminalMatch.code ?? "Store release failed")
+        : null;
+    return {
+      lastRun: {
+        ...lastRun,
+        status: nextStatus,
+        completedAt: lastRun.completedAt ?? terminalMatch.ts ?? new Date(now).toISOString(),
+        error: nextError,
+      },
+      activeHole: null,
+    };
+  }
+
+  const threshold = params.staleThresholdMs ?? DEFAULT_STORE_RELEASE_STALE_MS;
+  const refMs = parseTimestampMs(lastRun.updatedAt) ?? createdMs;
+  if (!isLiveInProcess && now - refMs > threshold) {
+    return {
+      lastRun: {
+        ...lastRun,
+        status: "interrupted",
+        stale: true,
+        error: lastRun.error ?? "Store release runner is no longer active.",
+      },
+      activeHole: null,
+    };
+  }
+
+  return { lastRun, activeHole };
 }

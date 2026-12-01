@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-01
+
+**Project activity & live Store release progress: deterministic server-side `Project activity` fold, reconciled `Store release` phase stepper with GitHub Actions range tracking, live `<paseoHome>/release-lab/runs/` `StateHub` push, `paused-hole` promotion into `Needs you`, `Team` tab `Now running` card, conditional `Factory overview` `Store releases` strip, and `Releasing` sidebar badges across Desktop and read-only Mobile (ADR 0079).**
+
+### Added
+
+- **Store Release Phase Probe, Reconciliation & Live Push (`src/store-release-probe.ts`, `plugin/server/store-release.ts`, `plugin/index.server.ts`, `test/store-release-progress.test.ts`):** Extended `readLatestStoreReleaseRun` to parse `phases[]`, `executionTarget`, `versionName`/`buildNumber`/`versionCode`, and `remoteDispatch` (`ghRunUrl`, `fromPhase`, `toPhase`, `status`). Added `reconcileStoreReleaseRunStatus` cross-checking `Ledger` terminal events, in-process `hasActiveStoreReleaseForProject`, and a 90-minute stale threshold (`interrupted` / `stale: true`) while keeping `paused-hole` durable. Added a lazy `<paseoHome>/release-lab/runs/` watcher and `onStoreReleaseActivityChange` listener emitting scoped `StateHub` updates.
+- **Deterministic `Project activity` Fold & `Needs you` Promotion (`plugin/shared/view.ts`, `plugin/shared/rpc.ts`, `plugin/server/panel.ts`, `plugin/server/view.ts`, `plugin/server/surface-rpc.ts`):** Added `foldProjectActivity` projecting active `Store release`, active `Serial Wave` (`Task` + `1. Bounded Outcome` + `Gate`/`Peer`), active `directive`, or quiet `Last activity` milestone with zero extra LLM tokens. Promoted active `paused-hole` into `Needs you` (`store-release-hole`) and updated `panel.summary` to reflect live `Store release` progress instead of `"Lead idle"`.
+- **Three-Tier Live Progress UI (`store-release-progress.tsx`, `store-release-card.tsx`, `project-panel.tsx`, `shell.tsx`, `overview-screen.tsx`, `directory.ts`, `directory.tsx`, `entries.tsx`):** Added shared read-only `StoreReleaseStepper` (with honest `Running on GitHub Actions (Phases 3–6)` grouping, live elapsed duration, `GitHub Actions ↗`, and `Release Lab` buttons), adaptive `Now running` / `Last activity` block at the top of the `Team` tab, auto-expand on `running` in `StoreReleaseCard` (keeping zero `<button>` elements on Mobile), conditional `Store releases` strip + 1-line `Project activity` per Project row on `Factory overview`, and `Releasing` ambient sidebar badge priority (`Needs you` > `Handing off` > `Releasing` > `Gate`).
+
+### Documentation
+
+- **ADR 0079 & `CONTEXT.md`:** Added `docs/adr/0079-project-activity-and-live-store-release-progress.md` (amending ADR 0056, ADR 0066, and ADR 0068) and updated `CONTEXT.md` with **Project activity**, **Store release** phase stepper/reconciliation, and **Factory overview** updates.
+
 ## [0.32.0] - 2026-12-01
 
 **Store release remote branch sync: conditional server-side fast-forward push in `lead_store_release` for `Execution target = github-actions`, immutable `v*` tags, synchronous fail-closed sync errors, and additive `syncedBranch`/`syncedCommit` Ledger audit fields (ADR 0078).**

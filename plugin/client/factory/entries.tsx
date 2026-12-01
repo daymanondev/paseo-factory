@@ -75,7 +75,7 @@ export function FactoryOverviewSidebarItem({
           theme={theme}
           label={summary.label}
           colour={summary.tone === "ok" ? palette.ok : palette.wait}
-          dot={summary.runningCount > 0}
+          dot={summary.runningCount > 0 || (summary.storeReleaseRunningCount ?? 0) > 0}
         />
       </View>
     );

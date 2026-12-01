@@ -19,6 +19,7 @@ import type {
 } from "../../shared/view.ts";
 import { AlertRow, Btn, Card, SegmentedControl, ToneBadge, formatRelativeAgo } from "../kit/pill.tsx";
 import { SPACING, factoryPalette, text } from "../kit/theme.ts";
+import { StoreReleaseStepper, storeReleaseRunStatusColour } from "./store-release-progress.tsx";
 
 export const STORE_RELEASE_MODES: readonly StoreReleaseMode[] = ["off", "on-request", "auto-staging"];
 
@@ -68,13 +69,6 @@ function modeColour(palette: FactoryPalette, mode: StoreReleaseMode): string {
   return palette.idle;
 }
 
-function runStatusColour(palette: FactoryPalette, status: string): string {
-  if (status === "completed") return palette.ok;
-  if (status === "failed") return palette.bad;
-  if (status === "paused-hole" || status === "running") return palette.wait;
-  return palette.idle;
-}
-
 function formatRunHeadline(run: StoreReleaseRunSummary, now: number): string {
   const platforms = run.platforms.length > 0 ? run.platforms.map((p) => PLATFORM_LABELS[p as StoreReleasePlatform] ?? p).join(", ") : "none";
   const when = formatRelativeAgo(run.completedAt ?? run.updatedAt, now);
@@ -113,14 +107,20 @@ function LatestRunDetail({
   theme,
   palette,
   lastRun,
+  activeHole = null,
   now,
+  mobile = false,
   inlinePrefix,
+  onOpenUrl,
 }: {
   theme: PluginTheme;
   palette: FactoryPalette;
   lastRun: StoreReleaseRunSummary | null;
+  activeHole?: StoreReleaseView["activeHole"];
   now: number;
+  mobile?: boolean;
   inlinePrefix?: string;
+  onOpenUrl?: (url: string) => void;
 }) {
   const failureText =
     lastRun?.failure !== null && lastRun?.failure !== undefined
@@ -128,7 +128,7 @@ function LatestRunDetail({
       : lastRun?.error ?? null;
   const upstreamPath = lastRun?.failure?.upstreamIssuePath;
   return (
-    <View style={{ gap: SPACING[0.5] }}>
+    <View style={{ gap: SPACING[1] }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: SPACING[1.5] }}>
         {inlinePrefix !== undefined ? <Text style={text(theme, "label")}>{inlinePrefix}</Text> : null}
         {lastRun === null ? (
@@ -138,7 +138,7 @@ function LatestRunDetail({
             <ToneBadge
               theme={theme}
               label={lastRun.status}
-              colour={runStatusColour(palette, lastRun.status)}
+              colour={storeReleaseRunStatusColour(palette, lastRun.status)}
               dot={lastRun.status !== "pending"}
             />
             <Text style={{ ...text(theme, "meta"), color: theme.colors.foreground }}>
@@ -147,6 +147,19 @@ function LatestRunDetail({
           </>
         )}
       </View>
+      {lastRun !== null && (lastRun.phases?.length ?? 0) > 0 ? (
+        <StoreReleaseStepper
+          theme={theme}
+          run={lastRun}
+          activeHole={activeHole}
+          now={now}
+          compact
+          mobile={mobile}
+          allowButtons={!mobile}
+          testID="factory-panel-store-release-stepper"
+          {...(onOpenUrl === undefined ? {} : { onOpenUrl })}
+        />
+      ) : null}
       {failureText !== null ? (
         <Text style={{ ...text(theme, "meta"), color: palette.bad }}>{failureText}</Text>
       ) : null}
@@ -169,6 +182,7 @@ export function StoreReleaseCard({
   onOpenReleaseLab,
   onOpenSettings,
   onOpenVault,
+  onOpenUrl,
 }: {
   theme: PluginTheme;
   storeRelease: StoreReleaseView;
@@ -181,6 +195,7 @@ export function StoreReleaseCard({
   onOpenReleaseLab?: () => void;
   onOpenSettings?: () => void;
   onOpenVault?: () => void;
+  onOpenUrl?: (url: string) => void;
 }) {
   const palette = factoryPalette(theme);
   const openVault = onOpenVault ?? onOpenSettings;
@@ -189,11 +204,13 @@ export function StoreReleaseCard({
   const attentionKey =
     storeRelease.activeHole !== null
       ? `hole:${storeRelease.activeHole.runId}:${storeRelease.activeHole.pausedAt}`
-      : storeRelease.lastRun?.status === "failed"
-        ? `fail:${storeRelease.lastRun.id}`
-        : needsVaultWarning
-          ? `vault:${missingKeys.join(",")}`
-          : "";
+      : storeRelease.lastRun?.status === "running"
+        ? `run:${storeRelease.lastRun.id}`
+        : storeRelease.lastRun?.status === "failed"
+          ? `fail:${storeRelease.lastRun.id}`
+          : needsVaultWarning
+            ? `vault:${missingKeys.join(",")}`
+            : "";
 
   const [expanded, setExpanded] = useState(attentionKey !== "");
   const prevProjectRootRef = useRef(storeRelease.projectRoot);
@@ -361,8 +378,11 @@ export function StoreReleaseCard({
               theme={theme}
               palette={palette}
               lastRun={storeRelease.lastRun}
+              activeHole={storeRelease.activeHole}
               now={now}
+              mobile={mobile}
               inlinePrefix="Latest run"
+              {...(onOpenUrl === undefined ? {} : { onOpenUrl })}
             />
           </View>
         </View>
@@ -527,7 +547,10 @@ export function StoreReleaseCard({
                 theme={theme}
                 palette={palette}
                 lastRun={storeRelease.lastRun}
+                activeHole={storeRelease.activeHole}
                 now={now}
+                mobile={mobile}
+                {...(onOpenUrl === undefined ? {} : { onOpenUrl })}
               />
             </StoreReleaseRow>
           ) : null}

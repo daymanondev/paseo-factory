@@ -11,12 +11,13 @@ import type { HandoffProgress } from "../shared/handoff.ts";
  */
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import type { AgentView, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelUsageWindow, PanelView, PanelProfile, ScopedLaneRef, SeatAllowedAction, ProjectView, TaskView } from "../shared/view.ts";
+import type { AgentView, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelUsageWindow, PanelView, PanelProfile, ProjectActivityView, ScopedLaneRef, SeatAllowedAction, ProjectView, TaskView } from "../shared/view.ts";
 import { foldProjectUsageSummary, type ModelUsageRow, type ProjectUsageFile, type UsageBuckets } from "./core/usage-status.ts";
-import { MAX_ATTEMPTS } from "./core/events.ts";
+import { MAX_ATTEMPTS, type LedgerEvent } from "./core/events.ts";
 import { classifySetupActionScope, formatSetupActionLabel, isSetupActionMachineWide, type SetupProposalRecord } from "./core/factory-setup.ts";
 import { openDesignBundleReady, readOpenDesignLink } from "./core/open-design/open-design-link-state.ts";
 import { readProjectSettings } from "./core/project-settings.ts";
+import { formatStoreReleasePhaseLabel, type StoreReleaseHoleInfo, type StoreReleaseRunInfo } from "./core/store-release-probe.ts";
 import { HANDOFF_EXTRACTION_MAX_SENDS, HANDOFF_EXTRACTION_TIMEOUT_MS, handoffMarkTokens } from "./handoff-limits.ts";
 
 /**
@@ -84,6 +85,10 @@ export interface PanelInput {
   profile?: PanelProfile;
   gateQueue?: readonly PanelGateQueueEntry[];
   setupProposal?: SetupProposalRecord | null;
+  storeRelease?: { lastRun: StoreReleaseRunInfo | null; activeHole: StoreReleaseHoleInfo | null } | null;
+  latestDirective?: { text: string; ts: string; resolvedByReport: boolean } | null;
+  lastRelease?: { version: string; tag: string; ts: string } | null;
+  ledgerEvents?: readonly LedgerEvent[];
   now: number;
 }
 
@@ -337,6 +342,22 @@ function needsYou(input: PanelInput): PanelNeedsYouItem[] {
       },
     });
   }
+  if (input.storeRelease?.activeHole != null) {
+    const hole = input.storeRelease.activeHole;
+    const holeAction: PanelAction =
+      input.supervisor !== null
+        ? openSeatAction("supervisor", input.supervisor)
+        : input.lead !== null
+          ? openSeatAction("lead", input.lead)
+          : { kind: "open-release-lab", label: "Open Release Lab" };
+    items.push({
+      key: `store-release-hole:${hole.runId}`,
+      kind: "store-release-hole",
+      title: `Store release paused · ${hole.kind}`,
+      detail: `Phase ${hole.phase} · Run ${hole.runId}`,
+      action: holeAction,
+    });
+  }
   for (const task of input.tasks) {
     if (task.status !== "needs-human") continue;
     items.push({ key: `needs-human:${task.task}`, kind: "needs-human", title: `${task.task} needs your decision`, detail: task.needsHumanReason === null ? null : (NEEDS_HUMAN_GLOSS[task.needsHumanReason] ?? task.needsHumanReason), action: deciderAction });
@@ -416,16 +437,363 @@ function openDesignOf(probe: PanelOpenDesignProbe | null): PanelOpenDesign | nul
   return { state: "linked", projectName: probe.link.projectName, syncedAt: probe.link.syncedAt, detail: null };
 }
 
-function summaryOf(input: PanelInput, attention: number, peers: number): string {
+function cleanActivityLine(raw: string | null | undefined, maxLen = 110): string | null {
+  if (typeof raw !== "string") return null;
+  const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  for (const line of lines) {
+    const cleaned = line
+      .replace(/^#+\s*/, "")
+      .replace(/^[-*]\s+/, "")
+      .replace(/`/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (cleaned === "" || /^1\.\s*Bounded Outcome$/i.test(cleaned)) continue;
+    return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1).trimEnd()}…` : cleaned;
+  }
+  return null;
+}
+
+function extractBoundedOutcomeHeadline(description: string | null | undefined): string | null {
+  if (typeof description !== "string" || description.trim() === "") return null;
+  const match = /(?:^|\n)#{1,3}\s*1\.\s*Bounded Outcome[^\n]*\n+([^\n#]+)/i.exec(description);
+  if (match?.[1]) {
+    const cleaned = cleanActivityLine(match[1]);
+    if (cleaned !== null) return cleaned;
+  }
+  return cleanActivityLine(description);
+}
+
+const STORE_PLATFORM_LABEL: Readonly<Record<string, string>> = {
+  android: "Android",
+  ios: "iOS",
+  expo: "Expo",
+};
+
+function formatStoreReleaseTitle(run: StoreReleaseRunInfo): string {
+  const act = run.playbook === "submit-production" ? "Production" : "Staging";
+  const ver = run.versionName ? ` v${run.versionName}` : "";
+  const platforms =
+    run.platforms.length > 0
+      ? ` (${run.platforms.map((p) => STORE_PLATFORM_LABEL[p] ?? p).join(", ")})`
+      : "";
+  return `${act}${ver}${platforms}`;
+}
+
+export function summarizeStoreReleasePhase(run: StoreReleaseRunInfo): {
+  phaseTag: string;
+  badgeLabel: string;
+  detail: string | null;
+} {
+  const phases = (run.phases ?? []).filter((phase) => phase.state !== "skipped");
+  const total = phases.length;
+  const remoteIdx = phases.findIndex(
+    (phase) => phase.state === "waiting-async" && phase.remoteDispatch != null,
+  );
+  if (remoteIdx !== -1) {
+    const remote = phases[remoteIdx]!.remoteDispatch!;
+    const fromIdx = remote.fromPhase ? phases.findIndex((p) => p.id === remote.fromPhase) : remoteIdx;
+    const toIdx = remote.toPhase ? phases.findIndex((p) => p.id === remote.toPhase) : remoteIdx;
+    const startNum = (fromIdx >= 0 ? fromIdx : remoteIdx) + 1;
+    const endNum = (toIdx >= 0 ? toIdx : startNum - 1) + 1;
+    const rangeTag = endNum > startNum ? `Ph ${startNum}–${endNum}` : `Ph ${startNum}/${total}`;
+    const fromLabel = fromIdx >= 0 ? phases[fromIdx]!.label : formatStoreReleasePhaseLabel(remote.fromPhase ?? "");
+    const toLabel = toIdx >= 0 ? phases[toIdx]!.label : formatStoreReleasePhaseLabel(remote.toPhase ?? "");
+    return {
+      phaseTag: `${rangeTag} · GH Actions`,
+      badgeLabel: `Releasing · ${rangeTag}`,
+      detail:
+        endNum > startNum
+          ? `Running on GitHub Actions (${fromLabel} → ${toLabel})`
+          : `Running on GitHub Actions (${fromLabel})`,
+    };
+  }
+  const holeIdx = phases.findIndex((phase) => phase.state === "paused-hole");
+  if (holeIdx !== -1) {
+    const label = phases[holeIdx]!.label;
+    return {
+      phaseTag: `Hole · ${label}`,
+      badgeLabel: "Release · Hole",
+      detail: `Paused at ${label}`,
+    };
+  }
+  const activeIdx = phases.findIndex(
+    (phase) => phase.state === "running" || phase.state === "waiting-async",
+  );
+  if (activeIdx !== -1) {
+    const label = phases[activeIdx]!.label;
+    const num = activeIdx + 1;
+    return {
+      phaseTag: `Ph ${num}/${total} · ${label}`,
+      badgeLabel: `Releasing · Ph ${num}/${total}`,
+      detail: `Phase ${num}/${total}: ${label}`,
+    };
+  }
+  return {
+    phaseTag: run.playbook,
+    badgeLabel: run.status === "paused-hole" ? "Release · Hole" : "Releasing",
+    detail: run.executionTarget === "github-actions" ? "Running on GitHub Actions" : null,
+  };
+}
+
+function latestReleaseMilestone(
+  input: PanelInput,
+): { version: string; tag: string; ts: string } | null {
+  if (input.lastRelease != null) return input.lastRelease;
+  const events = input.ledgerEvents ?? [];
+  const resetIdx = events.findLastIndex((e) => (e as { event: string }).event === "project_reset");
+  const active = events.slice(resetIdx + 1);
+  for (let i = active.length - 1; i >= 0; i--) {
+    const evt = active[i]!;
+    if (evt.event === "release_published") {
+      return { version: evt.version, tag: evt.tag, ts: evt.ts };
+    }
+  }
+  return null;
+}
+
+function latestAcceptedMilestone(
+  input: PanelInput,
+): { task: string; ts: string; headline: string | null } | null {
+  const events = input.ledgerEvents ?? [];
+  if (events.length > 0) {
+    const resetIdx = events.findLastIndex((e) => (e as { event: string }).event === "project_reset");
+    const active = events.slice(resetIdx + 1);
+    for (let i = active.length - 1; i >= 0; i--) {
+      const evt = active[i]!;
+      if (evt.event === "attempt_accepted") {
+        const taskView = input.tasks.find((t) => t.task === evt.task);
+        return {
+          task: evt.task,
+          ts: evt.ts,
+          headline: extractBoundedOutcomeHeadline(taskView?.description),
+        };
+      }
+    }
+  }
+  let best: { task: string; ts: string; headline: string | null; ms: number } | null = null;
+  for (const task of input.tasks) {
+    if (task.status !== "accepted") continue;
+    const latestTs = task.attempts.reduce<string | null>((acc, att) => att.verdictAt ?? att.claimedAt ?? acc, null);
+    if (latestTs === null) continue;
+    const ms = Date.parse(latestTs);
+    if (!Number.isFinite(ms)) continue;
+    if (best === null || ms > best.ms) {
+      best = { task: task.task, ts: latestTs, headline: extractBoundedOutcomeHeadline(task.description), ms };
+    }
+  }
+  return best === null ? null : { task: best.task, ts: best.ts, headline: best.headline };
+}
+
+function parseIsoMsSafe(iso: string | null | undefined): number {
+  if (typeof iso !== "string" || iso.trim() === "") return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+/** Projects one deterministic single-focus `Project activity` summary (ADR 0079). */
+export function foldProjectActivity(
+  input: PanelInput,
+  peers: readonly PanelPeerRow[],
+): ProjectActivityView | null {
+  const run = input.storeRelease?.lastRun ?? null;
+  const hole = input.storeRelease?.activeHole ?? null;
+
+  // 1. Active Store release (`running` or `paused-hole`)
+  if (run !== null && (run.status === "running" || run.status === "paused-hole")) {
+    const { phaseTag, badgeLabel, detail } = summarizeStoreReleasePhase(run);
+    const title = formatStoreReleaseTitle(run);
+    return {
+      kind: "store-release",
+      headline: `${title} · ${phaseTag}`,
+      detail: hole !== null ? `Paused at ${hole.phase} (${hole.kind})` : detail,
+      tone: run.status === "paused-hole" ? "waiting" : "normal",
+      sinceAt: run.createdAt,
+      updatedAt: run.updatedAt,
+      badgeLabel,
+      storeReleaseRun: run,
+      storeReleaseHole: hole,
+    };
+  }
+
+  // 2. Active Serial Wave (open Peer or active/queued Gate)
+  const queueEntries = input.gateQueue ?? [];
+  const primaryPeer =
+    peers.find((p) => p.gateQueue?.status === "running") ??
+    peers.find((p) => p.statusLabel === "working" || p.statusLabel === "starting") ??
+    peers[0];
+  const primaryQueue =
+    queueEntries.find((q) => q.status === "running") ?? queueEntries[0];
+
+  if (primaryPeer !== undefined || primaryQueue !== undefined) {
+    const taskId = primaryPeer?.task ?? primaryQueue!.task;
+    const taskView = input.tasks.find((t) => t.task === taskId);
+    const outcome = extractBoundedOutcomeHeadline(taskView?.description);
+    const gate = primaryPeer?.gateQueue ?? primaryQueue ?? null;
+    const detail =
+      gate !== null
+        ? gate.status === "running"
+          ? `Gate running · Attempt ${gate.attempt}`
+          : gate.paused
+            ? `Gate paused (#${gate.position})`
+            : `Gate queued (#${gate.position})`
+        : primaryPeer !== undefined
+          ? `Peer ${primaryPeer.statusLabel}${taskView?.currentAttempt ? ` · Attempt ${taskView.currentAttempt}` : ""}`
+          : null;
+    const openAttempt = taskView?.attempts.find((att) => att.open);
+    const sinceAt = gate?.startedAt ?? gate?.queuedAt ?? openAttempt?.claimedAt ?? null;
+    return {
+      kind: "wave",
+      headline: outcome !== null ? `${taskId} — ${outcome}` : taskId,
+      detail,
+      tone: gate?.paused || primaryPeer?.tone === "waiting" ? "waiting" : primaryPeer?.tone === "error" ? "error" : "normal",
+      sinceAt,
+      updatedAt: sinceAt,
+      badgeLabel: gate?.status === "running" ? "Gate running" : null,
+      storeReleaseRun: null,
+      storeReleaseHole: null,
+    };
+  }
+
+  // 3. Active directive (Lead working/starting or holding queued mail)
+  const directive = input.latestDirective ?? null;
+  const leadActive =
+    input.lead !== null &&
+    (input.lead.status === "running" ||
+      input.lead.status === "initializing" ||
+      (input.lead.queuedMailCount ?? 0) > 0);
+  if (directive !== null && !directive.resolvedByReport && leadActive) {
+    const title = cleanActivityLine(directive.text) ?? "Directive in progress";
+    const detail =
+      input.lead?.status === "running"
+        ? "Lead working"
+        : input.lead?.status === "initializing"
+          ? "Lead starting"
+          : "Queued for Lead";
+    return {
+      kind: "directive",
+      headline: title,
+      detail,
+      tone: "normal",
+      sinceAt: directive.ts,
+      updatedAt: directive.ts,
+      badgeLabel: null,
+      storeReleaseRun: null,
+      storeReleaseHole: null,
+    };
+  }
+
+  // 4. Idle — pick the newest milestone
+  type MilestoneCandidate = {
+    ms: number;
+    ts: string;
+    headline: string;
+    detail: string | null;
+    tone: PanelTone;
+    storeReleaseRun: StoreReleaseRunInfo | null;
+  };
+  const candidates: MilestoneCandidate[] = [];
+
+  if (run !== null) {
+    const ts = run.completedAt ?? run.updatedAt;
+    const title = formatStoreReleaseTitle(run);
+    const failedPhase = run.phases?.find((p) => p.state === "red" || p.state === "failed");
+    const label =
+      run.status === "completed"
+        ? `${title} completed`
+        : run.status === "interrupted"
+          ? `${title} interrupted`
+          : `${title} failed${failedPhase ? ` at ${failedPhase.label}` : ""}`;
+    candidates.push({
+      ms: parseIsoMsSafe(ts),
+      ts,
+      headline: label,
+      detail: run.error,
+      tone: run.status === "failed" ? "error" : run.status === "interrupted" ? "waiting" : "normal",
+      storeReleaseRun: run,
+    });
+  }
+
+  const releaseMilestone = latestReleaseMilestone(input);
+  if (releaseMilestone !== null) {
+    candidates.push({
+      ms: parseIsoMsSafe(releaseMilestone.ts),
+      ts: releaseMilestone.ts,
+      headline: `Released ${releaseMilestone.tag}`,
+      detail: null,
+      tone: "normal",
+      storeReleaseRun: null,
+    });
+  }
+
+  const acceptedMilestone = latestAcceptedMilestone(input);
+  if (acceptedMilestone !== null) {
+    candidates.push({
+      ms: parseIsoMsSafe(acceptedMilestone.ts),
+      ts: acceptedMilestone.ts,
+      headline:
+        acceptedMilestone.headline !== null
+          ? `${acceptedMilestone.task} landed — ${acceptedMilestone.headline}`
+          : `${acceptedMilestone.task} landed`,
+      detail: null,
+      tone: "normal",
+      storeReleaseRun: null,
+    });
+  }
+
+  if (directive !== null) {
+    const title = cleanActivityLine(directive.text);
+    if (title !== null) {
+      candidates.push({
+        ms: parseIsoMsSafe(directive.ts),
+        ts: directive.ts,
+        headline: title,
+        detail: null,
+        tone: "normal",
+        storeReleaseRun: null,
+      });
+    }
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.ms - a.ms);
+  const newest = candidates[0]!;
+  return {
+    kind: "idle",
+    headline: newest.headline,
+    detail: newest.detail,
+    tone: newest.tone,
+    sinceAt: newest.ts,
+    updatedAt: newest.ts,
+    badgeLabel: null,
+    storeReleaseRun: newest.storeReleaseRun,
+    storeReleaseHole: null,
+  };
+}
+
+function summaryOf(
+  input: PanelInput,
+  attention: number,
+  peers: number,
+  activity: ProjectActivityView | null,
+): string {
   const parts: string[] = [];
   if (input.supervisor === null) parts.push("No Supervisor");
-  const lead = input.lead;
-  if (lead === null) parts.push("No Lead");
-  else if (lead.rotationState === "handing_over") parts.push("Lead handing over");
-  else if (lead.rotationState === "rotation_pending") parts.push("Lead handoff pending");
-  else if (lead.status === "error") parts.push("Lead errored");
-  else if (lead.status === "running") parts.push("Lead working");
-  else parts.push("Lead idle");
+  if (activity?.kind === "store-release" && activity.storeReleaseRun != null) {
+    if (activity.storeReleaseHole !== null && activity.storeReleaseHole !== undefined) {
+      parts.push(`Store release paused (${activity.storeReleaseHole.kind})`);
+    } else {
+      const { phaseTag } = summarizeStoreReleasePhase(activity.storeReleaseRun);
+      parts.push(`Store release running (${phaseTag})`);
+    }
+  } else {
+    const lead = input.lead;
+    if (lead === null) parts.push("No Lead");
+    else if (lead.rotationState === "handing_over") parts.push("Lead handing over");
+    else if (lead.rotationState === "rotation_pending") parts.push("Lead handoff pending");
+    else if (lead.status === "error") parts.push("Lead errored");
+    else if (lead.status === "running") parts.push("Lead working");
+    else parts.push("Lead idle");
+  }
   if (peers > 0) parts.push(`${peers} ${peers === 1 ? "Peer" : "Peers"}`);
   parts.push(attention > 0 ? `${attention} ${attention === 1 ? "needs" : "need"} you` : "nothing needs you");
   return parts.join(" · ");
@@ -541,6 +909,7 @@ export function foldPanel(input: PanelInput): PanelView {
   }
   const peers = peerRows(input);
   const items = needsYou(input);
+  const activity = foldProjectActivity(input, peers);
   return {
     profile: input.profile ?? { active: null, list: [], modified: false },
     defaultWorker: { role: "worker", title: "Default worker", lane: input.seatLanes?.worker ?? fallbackLane },
@@ -548,7 +917,7 @@ export function foldPanel(input: PanelInput): PanelView {
     usage: usageOf(input.usage, input.now),
     isProject: true,
     name: input.project.name ?? input.project.slug,
-    summary: summaryOf(input, items.length, peers.length),
+    summary: summaryOf(input, items.length, peers.length, activity),
     needsYou: items,
     seats: {
       supervisor: seatRow("supervisor", input.supervisor, input),
@@ -559,5 +928,6 @@ export function foldPanel(input: PanelInput): PanelView {
     openDesign: openDesignOf(input.openDesign),
     onboarding: null,
     ...(input.gateQueue === undefined ? {} : { gateQueue: [...input.gateQueue] }),
+    ...(activity !== null ? { activity } : {}),
   };
 }

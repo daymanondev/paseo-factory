@@ -11,11 +11,12 @@ import { createContext, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { TextStyle } from "react-native";
-import type { GitHubPublishPreflightView, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelView, Lanes, ReleaseSettingsView, StoreReleaseView } from "../../shared/view.ts";
+import type { GitHubPublishPreflightView, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelView, ProjectActivityView, Lanes, ReleaseSettingsView, StoreReleaseView } from "../../shared/view.ts";
 import { GitHubReleaseCard } from "./github-release-card.tsx";
 import type { GitHubReleaseActions, ReleaseCardFeedback } from "./github-release-card.tsx";
 import { StoreReleaseCard } from "./store-release-card.tsx";
 import type { StoreReleaseActions, StoreReleaseCardFeedback } from "./store-release-card.tsx";
+import { StoreReleaseStepper, formatElapsedDuration, storeReleaseRunStatusColour } from "./store-release-progress.tsx";
 import { AlertRow, Btn, Card, RoleName, SegmentedControl, ToneBadge } from "../kit/pill.tsx";
 import { Tabs } from "../kit/tabs.tsx";
 import { RADIUS, SPACING, dispositionColour, factoryPalette, hoveredOf, statusBadgeColour, text, thinkingColour, tint } from "../kit/theme.ts";
@@ -101,6 +102,7 @@ const COL = { name: 150, status: 164, context: 170 } as const;
 const NEEDS_YOU_TONE: Record<PanelNeedsYouItem["kind"], "wait" | "bad"> = {
   "setup-proposal": "wait",
   "needs-human": "wait",
+  "store-release-hole": "wait",
   "attempt-ceiling": "bad",
   "seat-stuck": "bad",
   "no-supervisor": "bad",
@@ -119,11 +121,12 @@ function needsYouTone(item: PanelNeedsYouItem): "wait" | "bad" {
 }
 
 /** What mobile says in place of a desktop-only act — a settings write, a seat start, a design sync or a setup approval cannot finish on a phone. */
-const DESKTOP_ONLY_HINT: Record<"install-prerequisites" | "start-supervisor" | "sync-open-design" | "setup-proposal", string> = {
+const DESKTOP_ONLY_HINT: Record<"install-prerequisites" | "start-supervisor" | "sync-open-design" | "setup-proposal" | "open-release-lab", string> = {
   "install-prerequisites": "Install them on Paseo Desktop.",
   "start-supervisor": "Start the Supervisor on Paseo Desktop.",
   "sync-open-design": "Sync the design again on Paseo Desktop.",
   "setup-proposal": "Approve on Paseo Desktop.",
+  "open-release-lab": "Open Release Lab on Paseo Desktop.",
 };
 
 function toneColour(tone: PanelTone): Colour | undefined {
@@ -234,7 +237,7 @@ function SetupProposalCard({ theme, item, mobile, wide, actions }: { theme: Plug
   );
 }
 
-function NeedsYouRow({ theme, item, mobile, wide, actions }: { theme: PluginTheme; item: PanelNeedsYouItem; mobile: boolean; wide: boolean; actions: ProjectPanelActions }) {
+function NeedsYouRow({ theme, item, mobile, wide, actions, onOpenReleaseLab }: { theme: PluginTheme; item: PanelNeedsYouItem; mobile: boolean; wide: boolean; actions: ProjectPanelActions; onOpenReleaseLab?: (() => void) | undefined }) {
   if (item.kind === "setup-proposal") {
     return <SetupProposalCard theme={theme} item={item} mobile={mobile} wide={wide} actions={actions} />;
   }
@@ -243,12 +246,19 @@ function NeedsYouRow({ theme, item, mobile, wide, actions }: { theme: PluginThem
   const buttonId = `factory-panel-needs-you-action-${item.key}`;
   // The item's one action is its primary; mobile swaps a desktop-only act for a hint.
   const primary = (onPress: () => void, gateOnBusy = true) => <Btn theme={theme} small variant="primary" testID={buttonId} label={action.label} disabled={gateOnBusy && actions.busy} onPress={onPress} />;
+  const openLabSecondary =
+    item.kind === "store-release-hole" && !mobile && onOpenReleaseLab !== undefined && action.kind === "open-agent"
+      ? <Btn theme={theme} small variant="secondary" icon="Rocket" testID={`factory-panel-needs-you-lab-${item.key}`} label="Release Lab" onPress={onOpenReleaseLab} />
+      : null;
   const control =
-    action.kind === "open-agent" ? primary(() => actions.openAgent(action.agentId), false)
+    action.kind === "open-agent" ? (
+      openLabSecondary !== null ? <>{primary(() => actions.openAgent(action.agentId), false)}{openLabSecondary}</> : primary(() => actions.openAgent(action.agentId), false)
+    )
     : action.kind === "handoff-supervisor" ? primary(() => actions.handoffStart("supervisor"))
     : action.kind === "retry-handoff" ? (mobile ? <Text style={text(theme, "meta")}>Try again on Paseo Desktop, or use Replace now below.</Text> : primary(() => actions.handoffRetry(action.seat)))
     : action.kind === "setup-proposal" ? null
     : mobile ? <Text testID={`factory-panel-needs-you-hint-${item.key}`} style={text(theme, "meta")}>{DESKTOP_ONLY_HINT[action.kind]}</Text>
+    : action.kind === "open-release-lab" ? (onOpenReleaseLab === undefined ? null : primary(onOpenReleaseLab, false))
     : action.kind === "install-prerequisites" ? primary(actions.installPrerequisites)
     : action.kind === "start-supervisor" ? primary(() => actions.startSupervisor())
     : primary(actions.syncOpenDesign);
@@ -265,13 +275,119 @@ function withoutShownHandoffFailures(items: PanelNeedsYouItem[], handoffs: Panel
 }
 
 /** No section title: the tone bars say enough; the wrapper keeps its hook. */
-function NeedsYou({ theme, items, mobile, wide, actions }: { theme: PluginTheme; items: PanelNeedsYouItem[]; mobile: boolean; wide: boolean; actions: ProjectPanelActions }) {
+function NeedsYou({ theme, items, mobile, wide, actions, onOpenReleaseLab }: { theme: PluginTheme; items: PanelNeedsYouItem[]; mobile: boolean; wide: boolean; actions: ProjectPanelActions; onOpenReleaseLab?: (() => void) | undefined }) {
   if (items.length === 0) return null;
   return (
     <View testID="factory-panel-needs-you" style={{ gap: SPACING[1.5] }}>
       {items.map((item) => (
-        <NeedsYouRow key={item.key} theme={theme} item={item} mobile={mobile} wide={wide} actions={actions} />
+        <NeedsYouRow key={item.key} theme={theme} item={item} mobile={mobile} wide={wide} actions={actions} onOpenReleaseLab={onOpenReleaseLab} />
       ))}
+    </View>
+  );
+}
+
+/** Adaptive single-focus Project activity block at the top of the Team tab (ADR 0079). */
+function NowRunningSection({
+  theme,
+  activity,
+  now,
+  mobile,
+  onOpenReleaseLab,
+  onOpenUrl,
+}: {
+  theme: PluginTheme;
+  activity: ProjectActivityView | null | undefined;
+  now: number;
+  mobile: boolean;
+  onOpenReleaseLab?: (() => void) | undefined;
+  onOpenUrl?: ((url: string) => void) | undefined;
+}) {
+  if (activity == null) return null;
+  const palette = factoryPalette(theme);
+
+  if (activity.kind === "store-release" && activity.storeReleaseRun != null) {
+    const run = activity.storeReleaseRun;
+    return (
+      <Card theme={theme} testID="factory-panel-now-running" gap={SPACING[1.5]}>
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: SPACING[1.5] }}>
+          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5], flex: 1, minWidth: 180 }}>
+            <Icon name="Rocket" size={14} color={palette.lead} />
+            <Text style={{ ...text(theme, "badge"), textTransform: "uppercase" }}>Store release</Text>
+            <ToneBadge
+              theme={theme}
+              label={run.status}
+              colour={storeReleaseRunStatusColour(palette, run.status)}
+              dot={run.status === "running" || run.status === "paused-hole"}
+            />
+            <Text style={text(theme, "rowTitle")} numberOfLines={1}>
+              {activity.headline}
+            </Text>
+          </View>
+        </View>
+        <StoreReleaseStepper
+          theme={theme}
+          run={run}
+          activeHole={activity.storeReleaseHole ?? null}
+          now={now}
+          mobile={mobile}
+          allowButtons
+          testID="factory-panel-now-running-stepper"
+          {...(onOpenUrl === undefined ? {} : { onOpenUrl })}
+          {...(onOpenReleaseLab === undefined ? {} : { onOpenReleaseLab })}
+        />
+      </Card>
+    );
+  }
+
+  if (activity.kind === "wave" || activity.kind === "directive") {
+    const sinceMs = activity.sinceAt !== null ? Date.parse(activity.sinceAt) : Number.NaN;
+    const elapsed = Number.isFinite(sinceMs) ? formatElapsedDuration(Math.max(0, now - sinceMs)) : null;
+    const badgeLabel = activity.badgeLabel ?? (activity.kind === "wave" ? "Active wave" : "Directive");
+    const badgeColour =
+      activity.tone === "error" ? palette.bad : activity.tone === "waiting" ? palette.wait : palette.ok;
+    return (
+      <Card theme={theme} testID="factory-panel-now-running" gap={SPACING[1]}>
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
+          <ToneBadge theme={theme} label={badgeLabel} colour={badgeColour} dot />
+          <Text style={{ ...text(theme, "rowTitle"), flex: 1, minWidth: 160 }} numberOfLines={2}>
+            {activity.headline}
+          </Text>
+          {elapsed !== null ? (
+            <Text style={{ ...text(theme, "code", "foregroundMuted"), fontVariant: ["tabular-nums"] }}>
+              {elapsed}
+            </Text>
+          ) : null}
+        </View>
+        {activity.detail !== null ? (
+          <Text style={text(theme, "meta")}>{activity.detail}</Text>
+        ) : null}
+      </Card>
+    );
+  }
+
+  // `idle`: quiet 1-line milestone
+  const milestoneTone = toneColour(activity.tone);
+  return (
+    <View
+      testID="factory-panel-last-activity"
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        flexWrap: "wrap",
+        gap: SPACING[1.5],
+        paddingVertical: SPACING[1.5],
+        paddingHorizontal: SPACING[2],
+        borderRadius: RADIUS.md,
+        backgroundColor: theme.colors.surface1,
+      }}
+    >
+      <Text style={{ ...text(theme, "badge"), textTransform: "uppercase" }}>Last activity</Text>
+      <Text style={{ ...text(theme, "meta", milestoneTone), flex: 1, minWidth: 160 }} numberOfLines={1}>
+        {activity.headline}
+      </Text>
+      {activity.sinceAt !== null ? (
+        <Text style={text(theme, "meta")}>{agoOf(activity.sinceAt, now)}</Text>
+      ) : null}
     </View>
   );
 }
@@ -1702,6 +1818,7 @@ export function ProjectPanel({
   gateQueueCancelError = null,
   onOpenReleaseLab,
   onOpenSettings,
+  onOpenUrl,
   onTabChange,
 }: {
   /** The header's version + update control (ticket 11), mounted by the Shell; omitted, no control. */
@@ -1720,6 +1837,7 @@ export function ProjectPanel({
   gateQueueCancelError?: GateQueueCancelError | null;
   onOpenReleaseLab?: () => void;
   onOpenSettings?: (target?: SettingsOpenInput) => void;
+  onOpenUrl?: (url: string) => void;
   onTabChange?: (tab: ProjectPanelTab) => void;
   modelView?: LanePickerView;
   editorRequest?: SeatEditorRequest;
@@ -1762,8 +1880,18 @@ export function ProjectPanel({
   const wide = width >= WIDE;
   const boundary = (section: string, children: ReactNode) => <FactoryTabErrorBoundary theme={theme} section={section}>{children}</FactoryTabErrorBoundary>;
   const needsYouItems = withoutShownHandoffFailures(panel.needsYou, panel.handoffs);
-  const needsYou = <NeedsYou theme={theme} items={needsYouItems} mobile={mobile} wide={wide} actions={actions} />;
+  const needsYou = <NeedsYou theme={theme} items={needsYouItems} mobile={mobile} wide={wide} actions={actions} onOpenReleaseLab={onOpenReleaseLab} />;
   const handoff = <HandoffBlock theme={theme} handoffs={panel.handoffs} mobile={mobile} wide={wide} actions={actions} />;
+  const nowRunning = (
+    <NowRunningSection
+      theme={theme}
+      activity={panel.activity}
+      now={now}
+      mobile={mobile}
+      onOpenReleaseLab={onOpenReleaseLab}
+      onOpenUrl={onOpenUrl}
+    />
+  );
   const seats =
     panel.seats === null ? null : (
       <Seats
@@ -1818,9 +1946,12 @@ export function ProjectPanel({
             }}
             testID="factory-tab"
           />
-          <View testID={`factory-tab-body-${tab}`} style={tab === "project" ? { gap: SPACING[3] } : undefined}>
+          <View testID={`factory-tab-body-${tab}`} style={tab === "project" ? { gap: SPACING[3] } : tab === "team" ? { gap: SPACING[2] } : undefined}>
             {tab === "team" ? (
-              boundary("Seats", seats)
+              <>
+                {boundary("Now running", nowRunning)}
+                {boundary("Seats", seats)}
+              </>
             ) : tab === "models" ? (
               boundary("Models", models)
             ) : (
@@ -1840,7 +1971,7 @@ export function ProjectPanel({
                   </>
                 )}
                 {release === null ? null : boundary("GitHub & Release", <GitHubReleaseCard theme={theme} release={release} publishPreflight={publishPreflight} mobile={mobile} wide={wide} now={now} busy={releaseBusy} feedback={releaseFeedback} copiedLogin={releaseCopiedLogin} {...(releaseActions === undefined ? {} : { actions: releaseActions })} />)}
-                {storeRelease === null ? null : boundary("Store Release", <StoreReleaseCard theme={theme} storeRelease={storeRelease} mobile={mobile} wide={wide} now={now} busy={storeReleaseBusy} feedback={storeReleaseFeedback} {...(storeReleaseActions === undefined ? {} : { actions: storeReleaseActions })} {...(onOpenReleaseLab === undefined ? {} : { onOpenReleaseLab })} {...(onOpenSettings === undefined ? {} : { onOpenSettings: () => onOpenSettings({ section: "vault", ...(storeRelease.vault.appKey !== undefined ? { appKey: storeRelease.vault.appKey } : {}), projectRoot: storeRelease.projectRoot, openImport: true }) })} />)}
+                {storeRelease === null ? null : boundary("Store Release", <StoreReleaseCard theme={theme} storeRelease={storeRelease} mobile={mobile} wide={wide} now={now} busy={storeReleaseBusy} feedback={storeReleaseFeedback} {...(storeReleaseActions === undefined ? {} : { actions: storeReleaseActions })} {...(onOpenReleaseLab === undefined ? {} : { onOpenReleaseLab })} {...(onOpenUrl === undefined ? {} : { onOpenUrl })} {...(onOpenSettings === undefined ? {} : { onOpenSettings: () => onOpenSettings({ section: "vault", ...(storeRelease.vault.appKey !== undefined ? { appKey: storeRelease.vault.appKey } : {}), projectRoot: storeRelease.projectRoot, openImport: true }) })} />)}
               </>
             )}
           </View>

@@ -170,11 +170,17 @@ const NON_FF_ERROR_PATTERN =
 const UNSAFE_PROJECT_SLUGS = new Set(["__proto__", "constructor", "prototype"]);
 
 let activeStoreReleaseCount = 0;
+const activeStoreReleaseCountBySlug = new Map<string, number>();
 const activeStoreReleaseListeners = new Set<() => void>();
 
 /** Returns whether any asynchronous Store release execution (`stage`, `submit`, `resume`) is active. */
 export function hasActiveStoreReleases(): boolean {
   return activeStoreReleaseCount > 0;
+}
+
+/** Returns whether an asynchronous Store release execution is active in-process for `projectSlug`. */
+export function hasActiveStoreReleaseForProject(projectSlug: string): boolean {
+  return (activeStoreReleaseCountBySlug.get(projectSlug) ?? 0) > 0;
 }
 
 /** Subscribes to changes in the active asynchronous Store release count. */
@@ -1512,6 +1518,10 @@ export async function storeReleaseProject(input: StoreReleaseInput): Promise<Sto
 
   const runStartedAt = Date.now();
   activeStoreReleaseCount += 1;
+  activeStoreReleaseCountBySlug.set(
+    input.projectSlug,
+    (activeStoreReleaseCountBySlug.get(input.projectSlug) ?? 0) + 1,
+  );
   notifyStoreReleaseActivity();
   const settled: Promise<StoreReleaseSettledPause | undefined> = settleStoreReleaseRun({
     input,
@@ -1533,6 +1543,9 @@ export async function storeReleaseProject(input: StoreReleaseInput): Promise<Sto
     })
     .finally(() => {
       activeStoreReleaseCount = Math.max(0, activeStoreReleaseCount - 1);
+      const remaining = (activeStoreReleaseCountBySlug.get(input.projectSlug) ?? 0) - 1;
+      if (remaining > 0) activeStoreReleaseCountBySlug.set(input.projectSlug, remaining);
+      else activeStoreReleaseCountBySlug.delete(input.projectSlug);
       notifyStoreReleaseActivity();
     });
 

@@ -177,6 +177,10 @@ export const seatsDirectory = defineRpc({
         runningCount: z.number().int().nonnegative(),
         queuedCount: z.number().int().nonnegative(),
       }).optional(),
+      storeReleases: z.object({
+        runningCount: z.number().int().nonnegative(),
+        pausedHoleCount: z.number().int().nonnegative(),
+      }).optional(),
       daemonError: z.string().nullable(),
     }),
     Failure,

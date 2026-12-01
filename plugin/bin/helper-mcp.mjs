@@ -826,6 +826,9 @@ function readOpenDesignLink(root) {
   return parseOpenDesignLink(value);
 }
 
+// src/store-release-probe.ts
+var DEFAULT_STORE_RELEASE_STALE_MS = 90 * 60 * 1e3;
+
 // src/companion-tools.ts
 var EXPO_STABLE_SKILLS = ["eas-app-stores", "eas-hosting", "eas-observe", "eas-simulator", "eas-update", "eas-update-insights", "eas-workflows", "expo-animation", "expo-app-clip", "expo-brownfield", "expo-data-fetching", "expo-design-system", "expo-dev-client", "expo-dom", "expo-examples", "expo-module", "expo-native-ui", "expo-overview", "expo-project-structure", "expo-router", "expo-ui", "expo-upgrade", "expo-web-to-native"];
 var EXPO_EXPERIMENTAL_SKILLS = ["expo-migrate-module"];

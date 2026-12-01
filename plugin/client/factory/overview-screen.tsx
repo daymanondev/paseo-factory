@@ -19,7 +19,7 @@ import type {
   PluginOpenScreenInput,
   PluginScreenProps,
 } from "@getpaseo/plugin/client";
-import { useRpc } from "@getpaseo/plugin/client";
+import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Icon, Loading, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -31,11 +31,13 @@ import type {
   GateQueueView,
   OverviewLatestGate,
   OverviewProjectEntry,
+  OverviewStoreReleaseEntry,
 } from "../../shared/view.ts";
 import { sidebarOverviewBadgeStore } from "../kit/directory.ts";
 import { Btn, Card, Pill, RoleName, ToneBadge, formatRelativeAgo } from "../kit/pill.tsx";
 import { BUSY_MS, QUIET_MS, useNow, usePoll } from "../kit/poll.ts";
 import { isSubscriptionLive, useClientSubscription } from "../kit/subscription.ts";
+import { StoreReleaseStepper, storeReleaseRunStatusColour } from "./store-release-progress.tsx";
 import {
   RADIUS,
   SPACING,
@@ -261,6 +263,15 @@ function OverviewProjectRow({
           {project.handoffActive ? (
             <ToneBadge theme={theme} label="Handing off" colour={palette.move} dot />
           ) : null}
+          {project.activity?.kind === "store-release" && project.activity.storeReleaseHole == null ? (
+            <ToneBadge
+              theme={theme}
+              testID={`factory-overview-project-releasing-${project.slug}`}
+              label={project.activity.badgeLabel ?? "Releasing"}
+              colour={palette.lead}
+              dot
+            />
+          ) : null}
           {latest !== null ? (
             <ToneBadge theme={theme} label={latest.label} colour={latest.colour} dot={latest.dot} />
           ) : null}
@@ -310,6 +321,18 @@ function OverviewProjectRow({
           </View>
         )}
       </View>
+
+      {project.activity != null ? (
+        <Text
+          testID={`factory-overview-project-activity-${project.slug}`}
+          style={{
+            ...text(theme, "meta", project.activity.tone === "error" ? "statusDanger" : project.activity.tone === "waiting" ? "statusWarning" : undefined),
+          }}
+          numberOfLines={1}
+        >
+          {`${project.activity.kind === "idle" ? "Last: " : ""}${project.activity.headline}${project.activity.sinceAt !== null ? ` · ${formatRelativeAgo(project.activity.sinceAt, now)}` : ""}`}
+        </Text>
+      ) : null}
 
       {project.ledgerError ? (
         <Text style={{ ...text(theme, "label"), color: palette.bad }}>
@@ -377,6 +400,7 @@ export function FactoryOverviewView({
   onInspectLog,
   onOpenAgent,
   onOpenWorkspace,
+  onOpenUrl,
   onTogglePause,
   pausePending = false,
   onCancelQueueItem,
@@ -397,6 +421,7 @@ export function FactoryOverviewView({
   onInspectLog?: (entry: GateQueueEntryView) => void;
   onOpenAgent?: (agentId: string) => void;
   onOpenWorkspace?: (workspaceId: string) => void;
+  onOpenUrl?: (url: string) => void;
   onTogglePause?: () => void;
   pausePending?: boolean;
   onCancelQueueItem?: (id: string) => void;
@@ -441,6 +466,7 @@ export function FactoryOverviewView({
   };
 
   const gateQueue = view?.gateQueue;
+  const activeStoreReleases: readonly OverviewStoreReleaseEntry[] = view?.activeStoreReleases ?? [];
   const projects = view?.projects ?? [];
   const runningCount = gateQueue?.running.length ?? 0;
   const queuedCount = gateQueue?.queued.length ?? 0;
@@ -602,6 +628,76 @@ export function FactoryOverviewView({
               )}
             </View>
           </Card>
+
+          {activeStoreReleases.length > 0 ? (
+            <Card theme={theme}>
+              <View testID="factory-overview-store-releases" style={{ gap: SPACING[2.5] }}>
+                <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
+                  <Icon name="Rocket" size={15} color={palette.lead} />
+                  <Text style={text(theme, "section")}>Store releases</Text>
+                  <ToneBadge theme={theme} label={`${activeStoreReleases.length} active`} colour={palette.lead} dot />
+                </View>
+                <View style={{ gap: SPACING[1.5] }}>
+                  {activeStoreReleases.map((entry) => (
+                    <View
+                      key={`${entry.projectSlug}-${entry.run.id}`}
+                      testID={`factory-overview-store-release-${entry.projectSlug}`}
+                      style={{
+                        gap: SPACING[1.5],
+                        paddingHorizontal: SPACING[2.5],
+                        paddingVertical: SPACING[2],
+                        borderRadius: RADIUS.md,
+                        borderWidth: 1,
+                        borderColor: entry.run.status === "paused-hole" ? tint(palette.wait, "66") : tint(palette.lead, "55"),
+                        backgroundColor: entry.run.status === "paused-hole" ? tint(palette.wait, "10") : theme.colors.surface0,
+                      }}
+                    >
+                      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: SPACING[1.5] }}>
+                        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5], flex: 1, minWidth: 180 }}>
+                          <ToneBadge
+                            theme={theme}
+                            label={entry.run.status}
+                            colour={storeReleaseRunStatusColour(palette, entry.run.status)}
+                            dot
+                          />
+                          <Text style={text(theme, "rowTitle")} numberOfLines={1}>
+                            {entry.projectName}
+                          </Text>
+                          <Text style={text(theme, "code")} numberOfLines={1}>
+                            {entry.run.playbook}
+                          </Text>
+                          {entry.run.platforms.length > 0 ? (
+                            <Pill theme={theme} label={entry.run.platforms.join(", ")} />
+                          ) : null}
+                        </View>
+                        {entry.workspaceId !== null && onOpenWorkspace !== undefined ? (
+                          <Btn
+                            theme={theme}
+                            small
+                            variant="secondary"
+                            testID={`factory-overview-store-release-open-${entry.projectSlug}`}
+                            label="Open Project"
+                            onPress={() => onOpenWorkspace(entry.workspaceId!)}
+                          />
+                        ) : null}
+                      </View>
+                      <StoreReleaseStepper
+                        theme={theme}
+                        run={entry.run}
+                        activeHole={entry.activeHole}
+                        now={now}
+                        compact
+                        mobile={mobile}
+                        allowButtons
+                        testID={`factory-overview-store-release-stepper-${entry.projectSlug}`}
+                        {...(onOpenUrl === undefined ? {} : { onOpenUrl })}
+                      />
+                    </View>
+                  ))}
+                </View>
+              </View>
+            </Card>
+          ) : null}
 
           <Card theme={theme}>
             <View testID="factory-overview-projects-list" style={{ gap: SPACING[2.5] }}>
@@ -789,6 +885,7 @@ export function OverviewScreen({
       subscriptionLive
         ? QUIET_MS
         : (view?.gateQueue.running.length ?? 0) + (view?.gateQueue.queued.length ?? 0) > 0 ||
+            (view?.activeStoreReleases?.length ?? 0) > 0 ||
             (view?.projects.some((project) => project.needsYouCount > 0) ?? false)
           ? BUSY_MS
           : QUIET_MS,
@@ -822,22 +919,38 @@ export function OverviewScreen({
   useEffect(() => {
     if (mobile || view === null) return;
     const current = view;
+    const storeRunning = (current.activeStoreReleases ?? []).filter((r) => r.run.status === "running").length;
+    const storePausedHole = (current.activeStoreReleases ?? []).filter((r) => r.run.status === "paused-hole").length;
     sidebarOverviewBadgeStore.setSummary(
-      current.projects.map((project) => ({
-        slug: project.slug,
-        root: project.root,
-        workspaceId: project.workspaceId,
-        needsYouCount: project.needsYouCount,
-        handoffActive: project.handoffActive,
-        gateQueueStatus: project.gateQueueStatus,
-        gateQueuePosition: project.gateQueuePosition,
-        gateQueuePaused: current.gateQueue.paused,
-      })),
+      current.projects.map((project) => {
+        const srStatus =
+          project.activity?.kind === "store-release"
+            ? project.activity.storeReleaseHole != null
+              ? ("paused-hole" as const)
+              : ("running" as const)
+            : null;
+        return {
+          slug: project.slug,
+          root: project.root,
+          workspaceId: project.workspaceId,
+          needsYouCount: project.needsYouCount,
+          handoffActive: project.handoffActive,
+          gateQueueStatus: project.gateQueueStatus,
+          gateQueuePosition: project.gateQueuePosition,
+          gateQueuePaused: current.gateQueue.paused,
+          storeReleaseStatus: srStatus,
+          storeReleaseBadge: srStatus !== null ? (project.activity?.badgeLabel ?? null) : null,
+        };
+      }),
       {
         paused: current.gateQueue.paused,
         concurrency: current.gateQueue.concurrency,
         runningCount: current.gateQueue.running.length,
         queuedCount: current.gateQueue.queued.length,
+      },
+      {
+        runningCount: storeRunning,
+        pausedHoleCount: storePausedHole,
       },
     );
   }, [mobile, view]);
@@ -928,6 +1041,7 @@ export function OverviewScreen({
           });
         }}
         onOpenWorkspace={openWorkspacePanel}
+        onOpenUrl={(url) => { void openExternalUrl(url); }}
       />
     </ScrollView>
   );

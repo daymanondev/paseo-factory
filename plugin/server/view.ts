@@ -567,7 +567,14 @@ export function foldView(input: {
 }): FactoryViewFold {
   const tasks = enrichTaskUsage(foldTasks(input.events), input.usage);
   return {
-    panel: foldPanel({ ...input.panel, tasks, agents: input.daemon.agents, supervisor: input.daemon.supervisor, lead: input.daemon.lead }),
+    panel: foldPanel({
+      ...input.panel,
+      ...(input.panel.ledgerEvents === undefined ? { ledgerEvents: input.events } : {}),
+      tasks,
+      agents: input.daemon.agents,
+      supervisor: input.daemon.supervisor,
+      lead: input.daemon.lead,
+    }),
     version: FACTORY_VIEW_VERSION,
     stateDir: input.stateDir,
     generatedAt: input.generatedAt,

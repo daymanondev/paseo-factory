@@ -3,7 +3,7 @@ import { recentSeatModels } from "./seat-model-history.ts";
 import { readPeerHandover } from "./peer-handoff.ts";
 import { parseHandoffFile } from "./handoff-text.ts";
 import { readHandoffProgress, laneRef } from "./handoff-progress.ts";
-import type { GateQueueAheadEntryView, GateQueueEntryView, GateQueueView, LastReleaseView, OverviewLatestGate, OverviewProjectEntry, PanelGateQueueEntry, PanelView, ReleaseOriginView, ReleaseSettingsView, ScopedLaneRef, StoreReleaseRunnerStatus, StoreReleaseView, TaskView } from "../shared/view.ts";
+import type { GateQueueAheadEntryView, GateQueueEntryView, GateQueueView, LastReleaseView, OverviewLatestGate, OverviewProjectEntry, OverviewStoreReleaseEntry, PanelGateQueueEntry, PanelView, ReleaseOriginView, ReleaseSettingsView, ScopedLaneRef, StoreReleaseRunnerStatus, StoreReleaseView, TaskView } from "../shared/view.ts";
 import type { HandoffProgress, HandoffAction, HandoffRequest, HandoffReply } from "../shared/handoff.ts";
 import { clearReleaseRequest, clearStoreReleaseRequest, readProjectSettings, readReleaseRequest, readReleaseSettings, readStoreReleaseRequest, readStoreReleaseSettings, setProjectReleaseSettings, setProjectSkillPacks, setProjectStoreReleaseSettings, resetProjectSkillPacks } from "./core/project-settings.ts";
 import { appendSetupAudit, classifySetupActionScope, clearSetupAudit, clearSetupProposal, formatSetupActionLabel, recoverInterruptedSetupProposal, writeSetupProposal } from "./core/factory-setup.ts";
@@ -12,9 +12,9 @@ import { SUPERVISOR_STORE_RELEASE_BOUNDARY } from "./core/roles-contract.ts";
 import { applySetupProposalSteps } from "./factory-setup-runner.ts";
 import type { FactorySetupRunnerDeps } from "./factory-setup-runner.ts";
 import type { ProjectReleaseMode, ProjectStoreReleaseMode } from "./core/project-settings.ts";
-import { detectMobilePlatforms, readLatestStoreReleaseRun } from "./core/store-release-probe.ts";
+import { detectMobilePlatforms, readLatestStoreReleaseRun, reconcileStoreReleaseRunStatus } from "./core/store-release-probe.ts";
 import { resolveStoreReleaseCapability } from "./core/store-release-capability.ts";
-import { resolveReleaseLabWithDaemon } from "./store-release.ts";
+import { hasActiveStoreReleaseForProject, resolveReleaseLabWithDaemon } from "./store-release.ts";
 import { linkedPreviewBundle } from "./core/open-design/preview-bundle.ts";
 import { serveLinkedPreview } from "./core/open-design/preview-server.ts";
 import { discoverOpenDesignProjects, exportOpenDesignProject, syncOpenDesignLink, readOpenDesignLink, unlinkOpenDesign, prepareOpenDesignDispatch } from "./core/open-design/open-design-link.ts";
@@ -1181,6 +1181,71 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     };
   };
 
+  const readReconciledStoreReleaseForProject = (
+    project: { slug: string; root: string },
+    events: readonly LedgerEvent[],
+    now = Date.now(),
+  ) => {
+    const raw = readLatestStoreReleaseRun(deps.home, project);
+    return reconcileStoreReleaseRunStatus({
+      lastRun: raw.lastRun,
+      activeHole: raw.activeHole,
+      ledgerEvents: events,
+      isLiveInProcess: hasActiveStoreReleaseForProject(project.slug),
+      now,
+    });
+  };
+
+  const readLatestDirectiveForProject = (
+    slug: string,
+  ): { text: string; ts: string; resolvedByReport: boolean } | null => {
+    try {
+      const filePath = join(projectStateDir(deps.stateDir, slug), "mailbox.jsonl");
+      if (!existsSync(filePath)) return null;
+      const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
+      let latestDirective: { text: string; ts: string; idx: number } | null = null;
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const line = lines[i]?.trim();
+        if (!line) continue;
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(line) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        if (
+          parsed.type === "mail_queued" &&
+          parsed.kind === "directive" &&
+          parsed.to !== "supervisor" &&
+          typeof parsed.text === "string" &&
+          typeof parsed.ts === "string"
+        ) {
+          latestDirective = { text: parsed.text, ts: parsed.ts, idx: i };
+          break;
+        }
+      }
+      if (latestDirective === null) return null;
+      let resolvedByReport = false;
+      for (let i = latestDirective.idx + 1; i < lines.length; i++) {
+        const line = lines[i]?.trim();
+        if (!line) continue;
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(line) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        if (parsed.type === "mail_queued" && parsed.to === "supervisor" && parsed.from === "lead") {
+          resolvedByReport = true;
+          break;
+        }
+      }
+      return { text: latestDirective.text, ts: latestDirective.ts, resolvedByReport };
+    } catch {
+      return null;
+    }
+  };
+
   const readStoreReleaseViewForProject = async (project: { slug: string; root: string }): Promise<StoreReleaseView> => {
     const stored = readStoreReleaseSettings(deps.stateDir, project.slug);
     const pending = readStoreReleaseRequest(deps.stateDir, project.slug);
@@ -1200,7 +1265,13 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       }
     }
     const runner = await resolveStoreReleaseRunnerStatus();
-    const { lastRun, activeHole } = readLatestStoreReleaseRun(deps.home, project);
+    let projectEvents: readonly LedgerEvent[] = [];
+    try {
+      projectEvents = factoryForSlug(project.slug).ledger.events;
+    } catch {
+      projectEvents = [];
+    }
+    const { lastRun, activeHole } = readReconciledStoreReleaseForProject(project, projectEvents);
     return {
       project: project.slug,
       projectRoot: project.root,
@@ -3259,6 +3330,9 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     const directoryRows: Parameters<typeof directorySeatOf>[] = [];
     const projects: ProjectDirectoryEntry[] = [];
     const overviewProjects: OverviewProjectEntry[] = [];
+    const activeStoreReleases: OverviewStoreReleaseEntry[] = [];
+    let storeReleaseRunningCount = 0;
+    let storeReleasePausedHoleCount = 0;
     const workspaceBySlug = new Map<string, string | null>();
 
     for (const registration of registrations) {
@@ -3304,6 +3378,19 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       const effective = loadLanes(deps.stateDir, registration.slug);
       const effectiveLanes = effective.ok ? normalizeLanesWithProviders(effective.lanes, providers) : undefined;
       const profiles = effectiveLanes !== undefined ? laneProfilesGather(registration.slug, effectiveLanes, providers) : { profiles: [], activeProfileId: null, activeProfileModified: false, hasProjectLaneOverride: false };
+      const projectQueueItems = orderedQueueEntries.filter((entry) => {
+        const raw = rawQueueById.get(entry.id);
+        return raw !== undefined && gateItemBelongsToProject(deps.stateDir, registration.slug, registration.root, raw);
+      });
+      const headQueueItem = projectQueueItems.find((entry) => entry.status === "running") ?? projectQueueItems[0];
+      const gateQueueStatus = headQueueItem?.status ?? null;
+      const gateQueuePosition = headQueueItem?.position ?? null;
+      const storeReleaseState = readReconciledStoreReleaseForProject(
+        { slug: registration.slug, root: registration.root },
+        events,
+        now,
+      );
+      const latestDirective = readLatestDirectiveForProject(registration.slug);
       const panel = foldPanel({
         ...(effectiveLanes !== undefined ? handoffPanelFacts(registration.slug, tasks, effectiveLanes) : {}),
         ...(effectiveLanes !== undefined ? { seatLanes: seatLanesOf(registration.slug, effectiveLanes) } : {}),
@@ -3323,18 +3410,34 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         heldSupervisorMailCount,
         supervisorCandidates: [],
         setupProposal: readRecoveredSetupProposal(registration.slug),
+        gateQueue: panelGateQueueEntries(queueSnap, registration.slug, registration.root, regBySlug),
+        storeRelease: storeReleaseState,
+        latestDirective,
+        ledgerEvents: events,
         now,
       });
       const workspaceId = registration.workspaceId ?? supervisorRaw?.workspaceId ?? leadRaw?.workspaceId ?? null;
       workspaceBySlug.set(registration.slug, workspaceId);
 
-      const projectQueueItems = orderedQueueEntries.filter((entry) => {
-        const raw = rawQueueById.get(entry.id);
-        return raw !== undefined && gateItemBelongsToProject(deps.stateDir, registration.slug, registration.root, raw);
-      });
-      const headQueueItem = projectQueueItems.find((entry) => entry.status === "running") ?? projectQueueItems[0];
-      const gateQueueStatus = headQueueItem?.status ?? null;
-      const gateQueuePosition = headQueueItem?.position ?? null;
+      const activeRun = storeReleaseState.lastRun;
+      const storeReleaseStatus: "running" | "paused-hole" | null =
+        activeRun !== null && activeRun.status === "paused-hole"
+          ? "paused-hole"
+          : activeRun !== null && activeRun.status === "running"
+            ? "running"
+            : null;
+      if (storeReleaseStatus === "running") storeReleaseRunningCount += 1;
+      if (storeReleaseStatus === "paused-hole") storeReleasePausedHoleCount += 1;
+      if (storeReleaseStatus !== null && activeRun !== null) {
+        activeStoreReleases.push({
+          projectSlug: registration.slug,
+          projectName: projectDisplayName(registration.slug, registration),
+          projectRoot: registration.root,
+          workspaceId,
+          run: activeRun,
+          activeHole: storeReleaseState.activeHole,
+        });
+      }
 
       const seatRows = [panel.seats!.supervisor, panel.seats!.lead, ...panel.seats!.peers];
       const handoffActive = panel.handoffs.some(
@@ -3358,6 +3461,9 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         gateQueueStatus,
         gateQueuePosition,
         gateQueuePaused: queueSnap.paused,
+        storeReleaseStatus,
+        storeReleaseBadge:
+          storeReleaseStatus !== null ? (panel.activity?.badgeLabel ?? null) : null,
       });
 
       const overviewPeers = panel.seats!.peers.map((peer) => ({
@@ -3391,6 +3497,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         gateQueueStatus,
         gateQueuePosition,
         ...(ledgerError === null ? {} : { ledgerError }),
+        ...(panel.activity !== undefined ? { activity: panel.activity } : {}),
       });
 
       if (supervisorRaw !== undefined) directoryRows.push([registration, supervisorRaw, panel.seats!.supervisor, profiles]);
@@ -3409,10 +3516,15 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         runningCount: queueSnap.running.length,
         queuedCount: queueSnap.queued.length,
       },
+      storeReleaseSummary: {
+        runningCount: storeReleaseRunningCount,
+        pausedHoleCount: storeReleasePausedHoleCount,
+      },
       overview: {
         generatedAt: new Date(now).toISOString(),
         daemonError,
         gateQueue: gateQueueView,
+        ...(activeStoreReleases.length > 0 ? { activeStoreReleases } : {}),
         projects: overviewProjects,
       },
     };
@@ -3792,6 +3904,19 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         enrichedProject !== null && panelRegistration !== undefined
           ? panelGateQueueEntries(currentGateQueueSnapshot(), enrichedProject.slug, enrichedProject.root, panelRegistrations)
           : undefined;
+      const panelNow = Date.now();
+      const panelStoreRelease =
+        enrichedProject !== null && panelRegistration !== undefined
+          ? readReconciledStoreReleaseForProject(
+              { slug: enrichedProject.slug, root: enrichedProject.root },
+              events,
+              panelNow,
+            )
+          : null;
+      const panelLatestDirective =
+        enrichedProject !== null && panelRegistration !== undefined
+          ? readLatestDirectiveForProject(enrichedProject.slug)
+          : null;
       const view = foldView({
         stateDir: deps.stateDir,
         generatedAt: new Date().toISOString(),
@@ -3828,7 +3953,9 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           supervisorCandidates,
           setupProposal: enrichedProject === null ? null : readRecoveredSetupProposal(enrichedProject.slug),
           ...(panelGateQueue === undefined ? {} : { gateQueue: panelGateQueue }),
-          now: Date.now(),
+          ...(panelStoreRelease !== null ? { storeRelease: panelStoreRelease } : {}),
+          ...(panelLatestDirective !== null ? { latestDirective: panelLatestDirective } : {}),
+          now: panelNow,
         },
       });
       // v0.0.38 (ADR 0026 §5): the Lane profile half — the gatherer-owned
@@ -3863,6 +3990,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         seats: gathered.seats,
         projects: gathered.projects,
         gateQueue: gathered.gateQueueSummary,
+        storeReleases: gathered.storeReleaseSummary,
         daemonError: gathered.daemonError,
       };
     },

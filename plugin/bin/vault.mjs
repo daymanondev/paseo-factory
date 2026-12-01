@@ -2841,6 +2841,9 @@ function readOpenDesignLink(root) {
   return parseOpenDesignLink(value);
 }
 
+// src/store-release-probe.ts
+var DEFAULT_STORE_RELEASE_STALE_MS = 90 * 60 * 1e3;
+
 // src/companion-tools.ts
 function providerSkillDirectories(userHome) {
   return Object.fromEntries([

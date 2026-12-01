@@ -49,8 +49,9 @@ import { migrateLegacyExecutionState } from "./server/core/project-settings.ts";
 // migrateLegacyRootState(stateDir, { projects: Array<{ slug, gitRoot? }> }).
 import { migrateLegacyRootState } from "./server/core/ledger-migration.ts";
 import { hasActiveStoreReleases, onStoreReleaseActivityChange } from "./server/store-release.ts";
+import { readJsonObject } from "./server/core/store-release-probe.ts";
 
-const SHELL_VERSION = "0.32.0";
+const SHELL_VERSION = "0.33.0";
 
 const log = (message: string) => console.log(`[${PLUGIN_ID}] ${message}`);
 
@@ -649,6 +650,53 @@ export default function contribute(server: PluginServerContext) {
     }
   };
   const stateWatcher = startStateDirWatcher();
+  let releaseLabRunsWatcher: FSWatcher | undefined;
+  let releaseLabWatchingRunsDir = false;
+  const ensureReleaseLabRunsWatcher = (): void => {
+    if (stopped) return;
+    const runsDir = join(home, "release-lab", "runs");
+    const labDir = join(home, "release-lab");
+    if (releaseLabRunsWatcher !== undefined) {
+      if (releaseLabWatchingRunsDir || !existsSync(runsDir)) return;
+      try { releaseLabRunsWatcher.close(); } catch {}
+      releaseLabRunsWatcher = undefined;
+    }
+    const targetDir = existsSync(runsDir) ? runsDir : existsSync(labDir) ? labDir : null;
+    if (targetDir === null) return;
+    releaseLabWatchingRunsDir = targetDir === runsDir;
+    const onRunFsEvent = (_event: string, file: string | Buffer | null): void => {
+      if (stopped) return;
+      if (!releaseLabWatchingRunsDir && existsSync(runsDir)) {
+        ensureReleaseLabRunsWatcher();
+      }
+      const name = file === null ? "" : String(file).replace(/\\/g, "/");
+      if (name !== "" && (/(?:\.lock|\.tmp)$/.test(name) || (!name.endsWith(".json") && name !== "runs"))) return;
+      let target: { projectSlug?: string; projectRoot?: string } | undefined;
+      if (name.endsWith(".json")) {
+        const record = readJsonObject(join(runsDir, name.replace(/^runs\//, "")));
+        if (record !== null) {
+          const slug = typeof record.projectSlug === "string" && record.projectSlug.trim() !== "" ? record.projectSlug.trim() : undefined;
+          const root = typeof record.projectRoot === "string" && record.projectRoot.trim() !== "" ? record.projectRoot.trim() : undefined;
+          if (slug !== undefined || root !== undefined) {
+            target = { ...(slug !== undefined ? { projectSlug: slug } : {}), ...(root !== undefined ? { projectRoot: root } : {}) };
+          }
+        }
+      }
+      stateHub.emit("store-release.fs", target);
+    };
+    try {
+      releaseLabRunsWatcher = watch(targetDir, { persistent: false }, onRunFsEvent);
+      releaseLabRunsWatcher.on("error", (error) => log(`state-hub: release-lab watch error — ${String(error)}`));
+    } catch (error) {
+      log(`state-hub: release-lab watch unavailable — ${String(error)}`);
+      releaseLabRunsWatcher = undefined;
+    }
+  };
+  ensureReleaseLabRunsWatcher();
+  const offStoreReleaseStateHub = onStoreReleaseActivityChange(() => {
+    ensureReleaseLabRunsWatcher();
+    stateHub.emit("store-release.activity");
+  });
   let mailRecovered = false;
   let gateQueueRecovered = false;
   let gateQueueRecoveryPromise: Promise<void> | undefined;
@@ -1032,6 +1080,8 @@ export default function contribute(server: PluginServerContext) {
     stopped = true;
     notifyPaseoWaiters();
     offHandoffProgress();
+    offStoreReleaseStateHub();
+    releaseLabRunsWatcher?.close();
     stateWatcher?.close();
     stateHub.stop();
     sleepMonitor.stop();

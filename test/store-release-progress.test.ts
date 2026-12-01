@@ -1,0 +1,396 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  DEFAULT_STORE_RELEASE_STALE_MS,
+  formatStoreReleasePhaseLabel,
+  readLatestStoreReleaseRun,
+  reconcileStoreReleaseRunStatus,
+} from "../plugin/server/core/store-release-probe.ts";
+import { foldPanel, type PanelInput } from "../plugin/server/panel.ts";
+import type { TaskView } from "../plugin/shared/view.ts";
+
+function basePanelInput(overrides: Partial<PanelInput> = {}): PanelInput {
+  return {
+    project: { slug: "goal-partner-f17f4d", root: "/repo/goal-partner", name: "goal-partner" },
+    registered: true,
+    folder: "/repo/goal-partner",
+    git: { gitRepo: true, hasCommits: true },
+    tasks: [],
+    agents: [],
+    supervisor: {
+      id: "sup-1",
+      title: "Supervisor",
+      status: "idle",
+      provider: "pi",
+      model: "glm-5.3",
+      seat: "supervisor",
+      task: null,
+      requiresAttention: false,
+      cwd: "/repo/goal-partner",
+    },
+    lead: {
+      id: "lead-1",
+      title: "Lead",
+      status: "idle",
+      provider: "pi",
+      model: "glm-5.3",
+      seat: "lead",
+      task: null,
+      requiresAttention: false,
+      cwd: "/repo/goal-partner",
+    },
+    missingPrerequisites: [],
+    openDesign: null,
+    rotationState: null,
+    handoffRequestedAt: null,
+    heldSupervisorMailCount: 0,
+    supervisorCandidates: [],
+    now: Date.parse("2026-12-01T15:00:00.000Z"),
+    ...overrides,
+  };
+}
+
+test("readLatestStoreReleaseRun parses phases, executionTarget, version metadata, and remoteDispatch", () => {
+  const home = mkdtempSync(join(tmpdir(), "sr-probe-"));
+  const repoDir = join(home, "goal-partner");
+  const runsDir = join(home, "release-lab", "runs");
+  mkdirSync(repoDir, { recursive: true });
+  mkdirSync(runsDir, { recursive: true });
+
+  const runRecord = {
+    id: "rel-gh-1",
+    playbook: "stage-release",
+    projectSlug: "goal-partner-f17f4d",
+    projectRoot: repoDir,
+    platforms: ["android", "ios"],
+    executionTarget: "github-actions",
+    status: "running",
+    createdAt: "2026-12-01T14:27:05.000Z",
+    updatedAt: "2026-12-01T14:27:18.000Z",
+    phases: [
+      {
+        id: "phase-1-discovery",
+        state: "green",
+        history: [
+          { state: "running", at: "2026-12-01T14:27:05.000Z" },
+          { state: "green", at: "2026-12-01T14:27:09.000Z" },
+        ],
+        output: { versionName: "1.2.0" },
+      },
+      {
+        id: "phase-2-day0-and-signing",
+        state: "green",
+        history: [
+          { state: "running", at: "2026-12-01T14:27:09.000Z" },
+          { state: "green", at: "2026-12-01T14:27:13.000Z" },
+        ],
+        output: { nextBuildNumber: 8, nextVersionCode: 6 },
+      },
+      {
+        id: "phase-3-e2e-and-screenshots",
+        state: "waiting-async",
+        history: [
+          { state: "running", at: "2026-12-01T14:27:13.000Z" },
+          { state: "waiting-async", at: "2026-12-01T14:27:18.000Z" },
+        ],
+        remoteDispatch: {
+          status: "in_progress",
+          ghRunId: "46667557761",
+          ghRunUrl: "https://github.com/daymanondev/release-lab-hub/actions/runs/46667557761",
+          fromPhase: "phase-3-e2e-and-screenshots",
+          toPhase: "phase-6-upload-and-staging",
+          dispatchedAt: "2026-12-01T14:27:18.000Z",
+          conclusion: null,
+        },
+      },
+      { id: "phase-4-iap-and-metadata-sync", state: "pending" },
+      { id: "phase-5-release-build", state: "pending" },
+      { id: "phase-6-upload-and-staging", state: "pending" },
+      { id: "phase-7-final-release-gate", state: "skipped" },
+    ],
+  };
+
+  try {
+    writeFileSync(join(runsDir, "rel-gh-1.json"), JSON.stringify(runRecord), "utf8");
+    const { lastRun, activeHole } = readLatestStoreReleaseRun(home, {
+      slug: "goal-partner-f17f4d",
+      root: repoDir,
+    });
+    assert.ok(lastRun);
+    assert.equal(activeHole, null);
+    assert.equal(lastRun.executionTarget, "github-actions");
+    assert.equal(lastRun.versionName, "1.2.0");
+    assert.equal(lastRun.buildNumber, 8);
+    assert.equal(lastRun.versionCode, 6);
+    assert.equal(lastRun.phases?.length, 7);
+    assert.equal(lastRun.phases?.[0]?.label, "Discovery");
+    assert.equal(lastRun.phases?.[0]?.durationMs, 4000);
+    assert.equal(lastRun.phases?.[2]?.label, "E2E");
+    assert.equal(
+      lastRun.phases?.[2]?.remoteDispatch?.ghRunUrl,
+      "https://github.com/daymanondev/release-lab-hub/actions/runs/46667557761",
+    );
+    assert.equal(formatStoreReleasePhaseLabel("phase-9-custom-step"), "Custom step");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("reconcileStoreReleaseRunStatus overrides stuck running files from Ledger, marks >90m stale runs interrupted, and keeps paused-hole durable", () => {
+  const baseRun = {
+    id: "rel-1",
+    playbook: "stage-release",
+    status: "running",
+    platforms: ["android", "ios"],
+    createdAt: "2026-12-01T12:00:00.000Z",
+    updatedAt: "2026-12-01T12:05:00.000Z",
+    completedAt: null,
+    error: null,
+    failure: null,
+  };
+
+  // 1. Ledger failure overrides stale running file
+  const fromLedgerFail = reconcileStoreReleaseRunStatus({
+    lastRun: baseRun,
+    activeHole: null,
+    ledgerEvents: [
+      { event: "store_release_started", runId: "store-1", ts: "2026-12-01T12:00:00.000Z" },
+      {
+        event: "store_release_failed",
+        runId: "rel-1",
+        ts: "2026-12-01T12:12:00.000Z",
+        detail: "runner timed out",
+        code: "runner-timed-out",
+      },
+    ],
+    isLiveInProcess: false,
+    now: Date.parse("2026-12-01T12:15:00.000Z"),
+  });
+  assert.equal(fromLedgerFail.lastRun?.status, "failed");
+  assert.equal(fromLedgerFail.lastRun?.error, "runner timed out");
+
+  // 2. Untracked run older than 90m becomes interrupted (stale: true)
+  const stale = reconcileStoreReleaseRunStatus({
+    lastRun: baseRun,
+    activeHole: null,
+    ledgerEvents: [],
+    isLiveInProcess: false,
+    now: Date.parse("2026-12-01T12:05:00.000Z") + DEFAULT_STORE_RELEASE_STALE_MS + 1000,
+  });
+  assert.equal(stale.lastRun?.status, "interrupted");
+  assert.equal(stale.lastRun?.stale, true);
+
+  // 3. In-process live run stays running even past 90m
+  const livePast90 = reconcileStoreReleaseRunStatus({
+    lastRun: baseRun,
+    activeHole: null,
+    ledgerEvents: [],
+    isLiveInProcess: true,
+    now: Date.parse("2026-12-01T12:05:00.000Z") + DEFAULT_STORE_RELEASE_STALE_MS + 60_000,
+  });
+  assert.equal(livePast90.lastRun?.status, "running");
+
+  // 4. paused-hole never expires by clock
+  const holeRun = { ...baseRun, status: "paused-hole" };
+  const hole = {
+    runId: "rel-1",
+    kind: "day0-store-init",
+    phase: "phase-2-day0-and-signing",
+    pausedAt: "2026-12-01T12:05:00.000Z",
+  };
+  const durableHole = reconcileStoreReleaseRunStatus({
+    lastRun: holeRun,
+    activeHole: hole,
+    ledgerEvents: [],
+    isLiveInProcess: false,
+    now: Date.parse("2026-12-05T12:05:00.000Z"),
+  });
+  assert.equal(durableHole.lastRun?.status, "paused-hole");
+  assert.equal(durableHole.activeHole?.runId, "rel-1");
+});
+
+test("foldPanel projects Project activity across store-release, wave, directive, idle and promotes paused-hole into Needs you", () => {
+  // 1. Active GitHub Actions Store release replaces "Lead idle" summary
+  const ghPanel = foldPanel(
+    basePanelInput({
+      storeRelease: {
+        activeHole: null,
+        lastRun: {
+          id: "rel-gh",
+          playbook: "stage-release",
+          status: "running",
+          platforms: ["android", "ios"],
+          createdAt: "2026-12-01T14:27:00.000Z",
+          updatedAt: "2026-12-01T14:27:18.000Z",
+          completedAt: null,
+          error: null,
+          failure: null,
+          executionTarget: "github-actions",
+          versionName: "1.2.0",
+          phases: [
+            { id: "phase-1-discovery", label: "Discovery", state: "green", startedAt: null, finishedAt: null, durationMs: 4000 },
+            { id: "phase-2-day0-and-signing", label: "Signing", state: "green", startedAt: null, finishedAt: null, durationMs: 4000 },
+            {
+              id: "phase-3-e2e-and-screenshots",
+              label: "E2E",
+              state: "waiting-async",
+              startedAt: null,
+              finishedAt: null,
+              durationMs: null,
+              remoteDispatch: {
+                status: "in_progress",
+                ghRunUrl: "https://github.com/org/hub/actions/runs/1",
+                fromPhase: "phase-3-e2e-and-screenshots",
+                toPhase: "phase-6-upload-and-staging",
+              },
+            },
+            { id: "phase-4-iap-and-metadata-sync", label: "Metadata", state: "pending", startedAt: null, finishedAt: null, durationMs: null },
+            { id: "phase-5-release-build", label: "Build", state: "pending", startedAt: null, finishedAt: null, durationMs: null },
+            { id: "phase-6-upload-and-staging", label: "Upload", state: "pending", startedAt: null, finishedAt: null, durationMs: null },
+            { id: "phase-7-final-release-gate", label: "Final Gate", state: "skipped", startedAt: null, finishedAt: null, durationMs: null },
+          ],
+        },
+      },
+    }),
+  );
+  assert.equal(ghPanel.activity?.kind, "store-release");
+  assert.equal(ghPanel.activity?.badgeLabel, "Releasing · Ph 3–6");
+  assert.match(ghPanel.summary, /^Store release running \(Ph 3–6 · GH Actions\) · nothing needs you$/);
+
+  // 2. paused-hole promotes into Needs you
+  const holePanel = foldPanel(
+    basePanelInput({
+      storeRelease: {
+        lastRun: {
+          id: "rel-hole",
+          playbook: "stage-release",
+          status: "paused-hole",
+          platforms: ["ios"],
+          createdAt: "2026-12-01T14:00:00.000Z",
+          updatedAt: "2026-12-01T14:05:00.000Z",
+          completedAt: null,
+          error: null,
+          failure: null,
+        },
+        activeHole: {
+          runId: "rel-hole",
+          kind: "final-release-approval",
+          phase: "phase-7-final-release-gate",
+          pausedAt: "2026-12-01T14:05:00.000Z",
+        },
+      },
+    }),
+  );
+  assert.ok(holePanel.needsYou.some((n) => n.kind === "store-release-hole"));
+  assert.match(holePanel.summary, /Store release paused \(final-release-approval\)/);
+
+  // 3. Active Serial Wave extracts Bounded Outcome headline
+  const waveTask: TaskView = {
+    task: "T-08",
+    workspace: "/repo/goal-partner",
+    description: "## 1. Bounded Outcome\nFix iOS filter rail E2E selector\n## 2. Contract Boundary",
+    status: "running",
+    accepted: false,
+    acceptedBy: null,
+    lane: "pi/glm",
+    costState: "none",
+    costUsd: null,
+    needsHumanReason: null,
+    disposition: "engineer",
+    choke: { allowed: 0, denied: 0, blocked: 0 },
+    attempts: [
+      {
+        n: 1,
+        verdict: null,
+        open: true,
+        exit: null,
+        note: null,
+        sha: null,
+        respawned: false,
+        gateLog: null,
+        report: null,
+        claimedAt: "2026-12-01T14:40:00.000Z",
+        verdictAt: null,
+        watch: null,
+        eye: null,
+      },
+    ],
+    lastSeq: 10,
+  };
+  const wavePanel = foldPanel(
+    basePanelInput({
+      tasks: [waveTask],
+      agents: [
+        {
+          id: "peer-1",
+          title: "Peer",
+          status: "running",
+          provider: "pi",
+          model: "glm-5.3",
+          seat: "agent",
+          task: "T-08",
+          requiresAttention: false,
+          cwd: "/wt/T-08",
+        },
+      ],
+    }),
+  );
+  assert.equal(wavePanel.activity?.kind, "wave");
+  assert.equal(wavePanel.activity?.headline, "T-08 — Fix iOS filter rail E2E selector");
+  assert.equal(wavePanel.summary, "Lead idle · 1 Peer · nothing needs you");
+
+  // 4. Active directive while Lead working
+  const dirPanel = foldPanel(
+    basePanelInput({
+      lead: {
+        id: "lead-1",
+        title: "Lead",
+        status: "running",
+        provider: "pi",
+        model: "glm-5.3",
+        seat: "lead",
+        task: null,
+        requiresAttention: false,
+        cwd: "/repo/goal-partner",
+      },
+      latestDirective: {
+        text: "Ship v1.2.0 release prep and store staging",
+        ts: "2026-12-01T14:50:00.000Z",
+        resolvedByReport: false,
+      },
+    }),
+  );
+  assert.equal(dirPanel.activity?.kind, "directive");
+  assert.equal(dirPanel.activity?.headline, "Ship v1.2.0 release prep and store staging");
+  assert.equal(dirPanel.activity?.detail, "Lead working");
+
+  // 5. Idle picks latest milestone (e.g. failed Store release)
+  const idleFailPanel = foldPanel(
+    basePanelInput({
+      storeRelease: {
+        activeHole: null,
+        lastRun: {
+          id: "rel-fail",
+          playbook: "stage-release",
+          status: "failed",
+          platforms: ["android"],
+          createdAt: "2026-12-01T14:00:00.000Z",
+          updatedAt: "2026-12-01T14:30:00.000Z",
+          completedAt: "2026-12-01T14:30:00.000Z",
+          error: "e2e android failed",
+          failure: null,
+          phases: [
+            { id: "phase-3-e2e-and-screenshots", label: "E2E", state: "red", startedAt: null, finishedAt: null, durationMs: null },
+          ],
+        },
+      },
+    }),
+  );
+  assert.equal(idleFailPanel.activity?.kind, "idle");
+  assert.equal(idleFailPanel.activity?.tone, "error");
+  assert.match(idleFailPanel.activity?.headline ?? "", /Staging \(Android\) failed at E2E/);
+  assert.equal(idleFailPanel.needsYou.length, 0, "failed store release stays out of Needs you");
+});

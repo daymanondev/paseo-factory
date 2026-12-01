@@ -27,11 +27,18 @@ export interface DirectoryGateQueueSummary {
   readonly queuedCount: number;
 }
 
+/** Machine-wide Store release summary emitted by `factory.seats.directory`. */
+export interface DirectoryStoreReleaseSummary {
+  readonly runningCount: number;
+  readonly pausedHoleCount?: number;
+}
+
 /** Zero-RN descriptor for the global `Factory` sidebar header row's trailing badge. */
 export interface SidebarOverviewBadgePlan {
   readonly needsYouCount: number;
   readonly runningCount: number;
   readonly queuedCount: number;
+  readonly storeReleaseRunningCount?: number;
   readonly paused: boolean;
   readonly label: string;
   readonly tone: "wait" | "ok";
@@ -39,19 +46,23 @@ export interface SidebarOverviewBadgePlan {
 
 /**
  * Computes the compact trailing badge descriptor for the desktop `Factory`
- * sidebar header entry, or `null` when no Project needs attention and no Gate
- * is running or queued.
+ * sidebar header entry, or `null` when no Project needs attention, no Gate
+ * is running or queued, and no Store release is running.
  */
 export function sidebarOverviewBadgePlan(
   projects: readonly ProjectDirectoryEntry[],
   gateQueue?: DirectoryGateQueueSummary | null,
+  storeReleases?: DirectoryStoreReleaseSummary | null,
 ): SidebarOverviewBadgePlan | null {
   const needsYouCount = projects.reduce((sum, project) => sum + (project.needsYouCount > 0 ? project.needsYouCount : 0), 0);
   const runningCount = gateQueue?.runningCount ?? projects.filter((project) => project.gateQueueStatus === "running").length;
   const queuedCount = gateQueue?.queuedCount ?? projects.filter((project) => project.gateQueueStatus === "queued").length;
   const paused = gateQueue?.paused ?? projects.some((project) => project.gateQueuePaused === true);
+  const storeReleaseRunningCount =
+    storeReleases?.runningCount ??
+    projects.filter((project) => project.storeReleaseStatus === "running").length;
 
-  if (needsYouCount === 0 && runningCount === 0 && queuedCount === 0) return null;
+  if (needsYouCount === 0 && runningCount === 0 && queuedCount === 0 && storeReleaseRunningCount === 0) return null;
 
   const gateText =
     runningCount > 0
@@ -64,20 +75,27 @@ export function sidebarOverviewBadgePlan(
           : `${queuedCount} queued`
         : "";
 
-  const label =
-    needsYouCount > 0 && gateText !== ""
-      ? `Needs you · ${needsYouCount} · ${gateText}`
-      : needsYouCount > 0
-        ? `Needs you · ${needsYouCount}`
-        : gateText;
+  const releaseText =
+    storeReleaseRunningCount > 0
+      ? storeReleaseRunningCount > 1
+        ? `Releasing · ${storeReleaseRunningCount}`
+        : "Releasing"
+      : "";
+
+  const parts: string[] = [];
+  if (needsYouCount > 0) parts.push(`Needs you · ${needsYouCount}`);
+  if (gateText !== "") parts.push(gateText);
+  if (releaseText !== "") parts.push(releaseText);
+  const label = parts.join(" · ");
 
   return {
     needsYouCount,
     runningCount,
     queuedCount,
+    ...(storeReleaseRunningCount > 0 ? { storeReleaseRunningCount } : {}),
     paused,
     label,
-    tone: needsYouCount > 0 || runningCount === 0 ? "wait" : "ok",
+    tone: needsYouCount > 0 || (runningCount === 0 && storeReleaseRunningCount === 0) ? "wait" : "ok",
   };
 }
 
@@ -98,8 +116,12 @@ function createSidebarOverviewBadgeStore() {
     getSnapshot(): SidebarOverviewBadgePlan | null {
       return badge;
     },
-    setSummary(projects: readonly ProjectDirectoryEntry[], gateQueue?: DirectoryGateQueueSummary | null): void {
-      const next = sidebarOverviewBadgePlan(projects, gateQueue);
+    setSummary(
+      projects: readonly ProjectDirectoryEntry[],
+      gateQueue?: DirectoryGateQueueSummary | null,
+      storeReleases?: DirectoryStoreReleaseSummary | null,
+    ): void {
+      const next = sidebarOverviewBadgePlan(projects, gateQueue, storeReleases);
       const nextFingerprint = JSON.stringify(next);
       if (nextFingerprint === fingerprint) return;
       badge = next;
@@ -149,6 +171,15 @@ export function workspaceRowBadgePlan(
       tone: "info",
       icon: "RefreshCw",
       accessibilityLabel: "Factory: Handing off",
+    };
+  }
+  if (project.storeReleaseStatus === "running") {
+    const label = project.storeReleaseBadge ?? "Releasing";
+    return {
+      label,
+      tone: "info",
+      icon: "Rocket",
+      accessibilityLabel: `Factory: ${label}`,
     };
   }
   if (project.gateQueueStatus === "running") {
