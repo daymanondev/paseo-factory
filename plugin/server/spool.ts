@@ -3988,13 +3988,19 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
           data: res,
         };
       }
+      const syncNote =
+        res.syncedBranch && res.syncedCommit
+          ? ` · Synced ${res.syncedCommit.slice(0, 7)} -> origin/${res.syncedBranch}`
+          : "";
       return {
         id: request.id,
         ok: true,
         started: true,
         action: res.action,
         runId: res.runId,
-        summary: `Store release ${res.action} started (runId=${res.runId}, mode=${res.mode}, platforms=${res.platforms.join(",") || "default"})`,
+        ...(res.syncedBranch !== undefined ? { syncedBranch: res.syncedBranch } : {}),
+        ...(res.syncedCommit !== undefined ? { syncedCommit: res.syncedCommit } : {}),
+        summary: `Store release ${res.action} started (runId=${res.runId}, mode=${res.mode}, platforms=${res.platforms.join(",") || "default"})${syncNote}`,
       };
     }
     if (request.kind === "store-notebook-write") {

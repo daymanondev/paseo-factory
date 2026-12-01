@@ -122,6 +122,8 @@ export type StoreReleaseResult =
       mode: StoreReleaseMode;
       platforms: StoreReleasePlatformTarget[];
       runner: { binPath: string };
+      syncedBranch?: string;
+      syncedCommit?: string;
       /** Background completion handle (awaited by tests; fire-and-forget from Spool). */
       settled: Promise<StoreReleaseSettledPause | undefined>;
     }
@@ -163,6 +165,9 @@ export const DEFAULT_RUNNER_GRACE_MS = 5_000;
 const DEFAULT_RUNNER_MAX_BUFFER = 8 * 1024 * 1024;
 const RUN_START_WINDOW_TOLERANCE_MS = 5_000;
 const POST_SIGKILL_SETTLE_TIMEOUT_MS = 2_000;
+const NON_FF_ERROR_PATTERN =
+  /non-fast-forward|fetch first|tip of your current branch is behind|remote contains work that you do not have/i;
+const UNSAFE_PROJECT_SLUGS = new Set(["__proto__", "constructor", "prototype"]);
 
 let activeStoreReleaseCount = 0;
 const activeStoreReleaseListeners = new Set<() => void>();
@@ -518,9 +523,95 @@ interface ValidatedStoreReleaseContext {
   effectiveResolution: unknown;
   isFinalApprovalResume: boolean;
   runHolePlaybook: string | null;
+  syncedRemote?: { branch: string; commit: string };
 }
 
 const failStoreRelease = (code: string, message: string): StoreReleaseResult => ({ ok: false, code, message });
+
+function readReleaseLabExecutionTarget(paseoHome: string, projectSlug: string): "local" | "github-actions" {
+  const slug = projectSlug.trim();
+  if (slug === "" || UNSAFE_PROJECT_SLUGS.has(slug)) return "local";
+  const settings = readJsonObject(join(paseoHome, "release-lab", "settings.json"));
+  if (settings === null) return "local";
+  if (settings.version !== undefined && settings.version !== 1) return "local";
+  if (!isPlainRecord(settings.projects) || !Object.hasOwn(settings.projects, slug)) return "local";
+  const entry = settings.projects[slug];
+  return isPlainRecord(entry) && entry.executionTarget === "github-actions" ? "github-actions" : "local";
+}
+
+async function runGitCli(
+  runner: VaultRunner,
+  args: readonly string[],
+  cwd: string,
+): Promise<{ ok: true; stdout: string } | { ok: false; message: string }> {
+  try {
+    const out = await runner({ command: "git", args, cwd });
+    return { ok: true, stdout: out.toString("utf8") };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
+ * Fast-forward pushes `HEAD` to `origin/<branch>` before `release-lab` runs when
+ * `Execution target = github-actions` and `HEAD` is not yet reachable on `origin/*`.
+ */
+async function syncBranchForRemoteStoreRelease(input: {
+  projectRoot: string;
+  branch: string;
+  commit: string;
+  runner: VaultRunner;
+}): Promise<{ ok: true; synced?: { branch: string; commit: string } } | { ok: false; code: string; message: string }> {
+  const originRes = await runGitCli(input.runner, ["remote", "get-url", "origin"], input.projectRoot);
+  if (!originRes.ok || originRes.stdout.trim() === "") {
+    return {
+      ok: false,
+      code: "store-release-origin-missing",
+      message:
+        "git remote 'origin' is not configured — publish or configure origin before running Store release with Execution target github-actions; halt and report to Supervisor/Owner (do not dispatch a Peer repair wave).",
+    };
+  }
+
+  const fetchRes = await runGitCli(input.runner, ["fetch", "--no-tags", "--quiet", "origin"], input.projectRoot);
+  if (!fetchRes.ok) {
+    return {
+      ok: false,
+      code: "store-release-fetch-failed",
+      message: `Failed to fetch origin before remote Store release: ${fetchRes.message} — verify git credentials/network and report to Supervisor/Owner (do not dispatch a Peer repair wave).`,
+    };
+  }
+
+  const containsRes = await runGitCli(
+    input.runner,
+    ["branch", "-r", "--list", "origin/*", "--contains", input.commit],
+    input.projectRoot,
+  );
+  if (containsRes.ok && containsRes.stdout.trim() !== "") {
+    return { ok: true };
+  }
+
+  const pushRes = await runGitCli(
+    input.runner,
+    ["push", "origin", `HEAD:refs/heads/${input.branch}`],
+    input.projectRoot,
+  );
+  if (!pushRes.ok) {
+    if (NON_FF_ERROR_PATTERN.test(pushRes.message)) {
+      return {
+        ok: false,
+        code: "store-release-push-not-fast-forward",
+        message: `Failed to fast-forward push ${input.commit.slice(0, 7)} to origin/${input.branch}: ${pushRes.message} — remote branch has diverged; halt and report to Supervisor/Owner (never force-push or dispatch a Peer repair wave).`,
+      };
+    }
+    return {
+      ok: false,
+      code: "store-release-push-rejected",
+      message: `Failed to push ${input.commit.slice(0, 7)} to origin/${input.branch}: ${pushRes.message} — check remote permissions or branch protection and report to Supervisor/Owner (do not dispatch a Peer repair wave).`,
+    };
+  }
+
+  return { ok: true, synced: { branch: input.branch, commit: input.commit } };
+}
 
 async function validateStoreReleasePreconditions(
   input: StoreReleaseInput,
@@ -618,6 +709,7 @@ async function validateStoreReleasePreconditions(
   }
 
   // 3. Repo integrity gate (for stage and submit; relaxed for read-only probe and resume)
+  let syncedRemote: { branch: string; commit: string } | undefined;
   if (input.action === "stage" || input.action === "submit") {
     const integrity = await checkRepoReleaseIntegrity({
       factory: input.factory,
@@ -626,6 +718,18 @@ async function validateStoreReleasePreconditions(
     });
     if (!integrity.ok) {
       return { ok: false, result: failStoreRelease(integrity.code, integrity.message) };
+    }
+    if (readReleaseLabExecutionTarget(input.paseoHome, input.projectSlug) === "github-actions") {
+      const syncRes = await syncBranchForRemoteStoreRelease({
+        projectRoot: input.projectRoot,
+        branch: integrity.branch,
+        commit: integrity.commit,
+        runner: vaultRunner,
+      });
+      if (!syncRes.ok) {
+        return { ok: false, result: failStoreRelease(syncRes.code, syncRes.message) };
+      }
+      syncedRemote = syncRes.synced;
     }
   }
 
@@ -641,6 +745,7 @@ async function validateStoreReleasePreconditions(
       effectiveResolution,
       isFinalApprovalResume,
       runHolePlaybook: runHoleInfo.playbook,
+      ...(syncedRemote !== undefined ? { syncedRemote } : {}),
     },
   };
 }
@@ -1400,6 +1505,9 @@ export async function storeReleaseProject(input: StoreReleaseInput): Promise<Sto
     action,
     platforms: ctx.effectivePlatforms,
     mode: ctx.mode,
+    ...(ctx.syncedRemote !== undefined
+      ? { syncedBranch: ctx.syncedRemote.branch, syncedCommit: ctx.syncedRemote.commit }
+      : {}),
   });
 
   const runStartedAt = Date.now();
@@ -1436,6 +1544,9 @@ export async function storeReleaseProject(input: StoreReleaseInput): Promise<Sto
     mode: ctx.mode,
     platforms: ctx.effectivePlatforms,
     runner: { binPath: ctx.runnerBin.binPath },
+    ...(ctx.syncedRemote !== undefined
+      ? { syncedBranch: ctx.syncedRemote.branch, syncedCommit: ctx.syncedRemote.commit }
+      : {}),
     settled,
   };
 }

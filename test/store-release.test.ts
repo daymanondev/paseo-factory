@@ -16,6 +16,11 @@ import { saveVaultConfig } from "../plugin/server/core/vault-config.ts";
 import { releaseProject } from "../plugin/server/release.ts";
 import { handleSpoolRequest } from "../plugin/server/spool.ts";
 import {
+  builtinVaultRunner,
+  type VaultRunner,
+  type VaultRunnerCall,
+} from "../plugin/server/core/vault-transport.ts";
+import {
   builtinStoreReleaseRunner,
   DEFAULT_RUNNER_GRACE_MS,
   DEFAULT_RUNNER_TIMEOUT_MS,
@@ -2107,4 +2112,474 @@ test("storeReleaseRead projects per-app Android keystore state and vaultInspectP
   if (readVaulted.ok) {
     assert.equal(readVaulted.settings.vault.androidKeystore, "vault");
   }
+});
+
+async function landAcceptedCommit(
+  factory: ReturnType<typeof createFactory>,
+  repoDir: string,
+  task: string,
+  fileName: string,
+  content: string,
+): Promise<string> {
+  writeFileSync(join(repoDir, fileName), content);
+  gitCommitAll(repoDir);
+  const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+  factory.setContract({ task, workspace: repoDir, gate: "true", artifact: fileName });
+  factory.ledger.append({ event: "claim_reported", task, attempt: 1, sha });
+  factory.ledger.append({ event: "gate_started", task, attempt: 1, cmd: "true" });
+  factory.ledger.append({ event: "gate_finished", task, attempt: 1, exit: 0, verdict: "green", note: "ok", sha });
+  factory.ledger.append({ event: "report_written", task, attempt: 1, path: `report-${task}-1.md` });
+  await factory.accept({ task, attempt: 1, accepted_by: "lead" });
+  return sha;
+}
+
+function writeReleaseLabTargetSettings(paseoHome: string, projectSlug: string, target: "local" | "github-actions"): void {
+  const dir = join(paseoHome, "release-lab");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "settings.json"),
+    JSON.stringify({ version: 1, projects: { [projectSlug]: { executionTarget: target } } }, null, 2),
+  );
+}
+
+test("Store release remote sync fast-forward pushes unpushed repair commits under github-actions without touching tags (ADR 0078)", async (t) => {
+  const dir = makeTempDir("store-release-remote-sync-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const repoDir = makeMobileRepo(dir, ["android", "ios"]);
+  const bareOrigin = join(dir, "origin.git");
+  execFileSync("git", ["init", "--bare", bareOrigin]);
+  execFileSync("git", ["remote", "add", "origin", bareOrigin], { cwd: repoDir });
+  const branch = execFileSync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+
+  const project = ensureProjectRegistered(stateDir, repoDir);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+
+  installFakeRunnerPlugin(paseoHome);
+  const pluginDir = join(paseoHome, "plugins", "factory-release-lab", "ver-001", "plugin");
+  const listPlugins = async () => ({
+    ok: true as const,
+    plugins: [{ id: "factory-release-lab", path: pluginDir, enabled: true, status: "running" as const }],
+  });
+  writeVaultStoreEnv(paseoHome, {
+    ASC_KEY_PATH: "/tmp/asc.p8",
+    ASC_KEY_ID: "KEY123",
+    ASC_ISSUER: "ISSUER456",
+    APPLE_TEAM_ID: "TEAM789",
+    GPLAY_KEY_PATH: "/tmp/gplay.json",
+  });
+
+  // Seed c1, tag v1.2.0, and push both branch + tag to bare origin
+  const c1 = await landAcceptedCommit(factory, repoDir, "T-1", "README.md", "# Mobile App v1.2.0\n");
+  execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@local", "tag", "-a", "v1.2.0", "-m", "v1.2.0"], {
+    cwd: repoDir,
+  });
+  execFileSync("git", ["push", "-u", "origin", branch], { cwd: repoDir });
+  execFileSync("git", ["push", "origin", "v1.2.0"], { cwd: repoDir });
+
+  // Land unpushed repair commit c2 ahead of v1.2.0; Release mode stays off/unset
+  const c2 = await landAcceptedCommit(factory, repoDir, "T-2", "e2e-fix.txt", "fixed\n");
+  assert.notEqual(c2, c1);
+  writeReleaseLabTargetSettings(paseoHome, project.slug, "github-actions");
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "on-request" });
+  setStoreReleaseRequest(stateDir, project.slug, { target: "staging", platforms: ["ios"] });
+
+  let runnerCalls = 0;
+  const stageRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    platforms: ["ios"],
+    runner: async () => {
+      runnerCalls += 1;
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({ id: "run-sync-1", status: "completed", platforms: ["ios"], phases: [] }),
+        stderr: "",
+      };
+    },
+    listPlugins,
+  });
+  assert.equal(stageRes.ok, true);
+  if (stageRes.ok && stageRes.action !== "probe") {
+    assert.equal(stageRes.syncedBranch, branch);
+    assert.equal(stageRes.syncedCommit, c2);
+    await stageRes.settled;
+  }
+  assert.equal(runnerCalls, 1);
+
+  const remoteHead = execFileSync("git", ["rev-parse", `refs/heads/${branch}`], { cwd: bareOrigin, encoding: "utf8" }).trim();
+  const remoteTagTarget = execFileSync("git", ["rev-list", "-n", "1", "v1.2.0"], { cwd: bareOrigin, encoding: "utf8" }).trim();
+  const localTagTarget = execFileSync("git", ["rev-list", "-n", "1", "v1.2.0"], { cwd: repoDir, encoding: "utf8" }).trim();
+  assert.equal(remoteHead, c2);
+  assert.equal(remoteTagTarget, c1, "existing tag on origin must stay immutable");
+  assert.equal(localTagTarget, c1, "existing local tag must stay immutable");
+
+  const startedEvt = factory.ledger.events.find((e) => e.event === "store_release_started" && e.syncedCommit === c2);
+  assert.ok(startedEvt && startedEvt.event === "store_release_started");
+  assert.equal(startedEvt.syncedBranch, branch);
+
+  // Already-pushed HEAD -> no-op (no git push, no syncedBranch/syncedCommit)
+  const vaultCalls: VaultRunnerCall[] = [];
+  const spyRunner: VaultRunner = async (call) => {
+    vaultCalls.push(call);
+    return builtinVaultRunner(call);
+  };
+  setStoreReleaseRequest(stateDir, project.slug, { target: "staging", platforms: ["ios"] });
+  const noopRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    platforms: ["ios"],
+    vaultRunner: spyRunner,
+    runner: async () => {
+      runnerCalls += 1;
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({ id: "run-sync-2", status: "completed", platforms: ["ios"], phases: [] }),
+        stderr: "",
+      };
+    },
+    listPlugins,
+  });
+  assert.equal(noopRes.ok, true);
+  if (noopRes.ok && noopRes.action !== "probe") {
+    assert.equal(noopRes.syncedBranch, undefined);
+    assert.equal(noopRes.syncedCommit, undefined);
+    await noopRes.settled;
+  }
+  assert.equal(runnerCalls, 2);
+  assert.equal(vaultCalls.some((c) => c.command === "git" && c.args[0] === "push"), false);
+
+  // submit under github-actions with unpushed commit + production request -> fast-forward pushes
+  const c3 = await landAcceptedCommit(factory, repoDir, "T-3", "prod-prep.txt", "ready\n");
+  setStoreReleaseRequest(stateDir, project.slug, { target: "production", platforms: ["ios"] });
+  const submitRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "submit",
+    platforms: ["ios"],
+    runner: async () => {
+      runnerCalls += 1;
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({ id: "run-sync-3", status: "completed", platforms: ["ios"], phases: [] }),
+        stderr: "",
+      };
+    },
+    listPlugins,
+  });
+  assert.equal(submitRes.ok, true);
+  if (submitRes.ok && submitRes.action !== "probe") {
+    assert.equal(submitRes.syncedBranch, branch);
+    assert.equal(submitRes.syncedCommit, c3);
+    await submitRes.settled;
+  }
+  const remoteAfterSubmit = execFileSync("git", ["rev-parse", `refs/heads/${branch}`], { cwd: bareOrigin, encoding: "utf8" }).trim();
+  assert.equal(remoteAfterSubmit, c3);
+
+  // Verify Spool response surfaces Synced <sha7> -> origin/<branch> and syncedBranch/syncedCommit
+  const c4 = await landAcceptedCommit(factory, repoDir, "T-4", "e2e-fix-2.txt", "fixed2\n");
+  setStoreReleaseRequest(stateDir, project.slug, { target: "staging", platforms: ["ios"] });
+  factory.history.stop();
+  const registry = createFactoryRegistry({ stateDir });
+  t.after(() => registry.stop());
+  const spoolRes = await handleSpoolRequest(
+    registry.root,
+    { id: "sr-sync-1", kind: "store-release", action: "stage", platforms: ["ios"], workspace: repoDir, projectSlug: project.slug, seat: "lead" },
+    {
+      home: paseoHome,
+      listPlugins,
+      storeReleaseRunner: async () => ({
+        exitCode: 0,
+        stdout: JSON.stringify({ id: "run-sync-4", status: "completed", platforms: ["ios"], phases: [] }),
+        stderr: "",
+      }),
+    },
+    registry,
+  );
+  assert.equal(spoolRes.ok, true);
+  if (spoolRes.ok) {
+    assert.equal((spoolRes as { syncedBranch?: string }).syncedBranch, branch);
+    assert.equal((spoolRes as { syncedCommit?: string }).syncedCommit, c4);
+    assert.match(String(spoolRes.summary), new RegExp(`Synced ${c4.slice(0, 7)} -> origin/${branch}`));
+  }
+
+  // Wait briefly for fire-and-forget spool settlement before test cleanup
+  await new Promise((r) => setTimeout(r, 50));
+});
+
+test("Store release remote sync skips local target, malformed settings, probe, and resume", async (t) => {
+  const dir = makeTempDir("store-release-sync-skip-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const repoDir = makeMobileRepo(dir, ["ios"]);
+  const bareOrigin = join(dir, "origin.git");
+  execFileSync("git", ["init", "--bare", bareOrigin]);
+  execFileSync("git", ["remote", "add", "origin", bareOrigin], { cwd: repoDir });
+  const branch = execFileSync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+  execFileSync("git", ["push", "-u", "origin", branch], { cwd: repoDir });
+  const pushedSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+
+  const project = ensureProjectRegistered(stateDir, repoDir);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+
+  installFakeRunnerPlugin(paseoHome);
+  const pluginDir = join(paseoHome, "plugins", "factory-release-lab", "ver-001", "plugin");
+  const listPlugins = async () => ({
+    ok: true as const,
+    plugins: [{ id: "factory-release-lab", path: pluginDir, enabled: true, status: "running" as const }],
+  });
+  writeVaultStoreEnv(paseoHome, {
+    ASC_KEY_PATH: "/tmp/asc.p8",
+    ASC_KEY_ID: "KEY123",
+    ASC_ISSUER: "ISSUER456",
+    APPLE_TEAM_ID: "TEAM789",
+  });
+  await landAcceptedCommit(factory, repoDir, "T-1", "local-only.txt", "unpushed\n");
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "auto-staging" });
+
+  const gitNetCalls: string[] = [];
+  const spyRunner: VaultRunner = async (call) => {
+    if (call.command === "git" && (call.args[0] === "fetch" || call.args[0] === "push")) {
+      gitNetCalls.push(call.args[0]!);
+    }
+    return builtinVaultRunner(call);
+  };
+
+  // 1. Missing settings.json -> never fetch/push
+  const missingSettingsRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    vaultRunner: spyRunner,
+    runner: async () => ({ exitCode: 0, stdout: JSON.stringify({ id: "r1", status: "completed", platforms: ["ios"] }), stderr: "" }),
+    listPlugins,
+  });
+  assert.equal(missingSettingsRes.ok, true);
+  if (missingSettingsRes.ok && missingSettingsRes.action !== "probe") {
+    assert.equal(missingSettingsRes.syncedBranch, undefined);
+    assert.equal(missingSettingsRes.syncedCommit, undefined);
+    await missingSettingsRes.settled;
+  }
+
+  // 2. Malformed settings.json -> never fetch/push
+  mkdirSync(join(paseoHome, "release-lab"), { recursive: true });
+  writeFileSync(join(paseoHome, "release-lab", "settings.json"), "{not-json");
+  const badSettingsRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    vaultRunner: spyRunner,
+    runner: async () => ({ exitCode: 0, stdout: JSON.stringify({ id: "r2", status: "completed", platforms: ["ios"] }), stderr: "" }),
+    listPlugins,
+  });
+  assert.equal(badSettingsRes.ok, true);
+  if (badSettingsRes.ok && badSettingsRes.action !== "probe") await badSettingsRes.settled;
+
+  // 3. Explicit local target -> never fetch/push
+  writeReleaseLabTargetSettings(paseoHome, project.slug, "local");
+  const localRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    vaultRunner: spyRunner,
+    runner: async () => ({ exitCode: 0, stdout: JSON.stringify({ id: "r3", status: "completed", platforms: ["ios"] }), stderr: "" }),
+    listPlugins,
+  });
+  assert.equal(localRes.ok, true);
+  if (localRes.ok && localRes.action !== "probe") await localRes.settled;
+  assert.deepEqual(gitNetCalls, []);
+
+  // 4. github-actions with probe & resume -> never fetch/push
+  writeReleaseLabTargetSettings(paseoHome, project.slug, "github-actions");
+  const probeRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "probe",
+    vaultRunner: spyRunner,
+    runner: async () => ({ exitCode: 0, stdout: JSON.stringify({ ok: true, platforms: ["ios"] }), stderr: "" }),
+    listPlugins,
+  });
+  assert.equal(probeRes.ok, true);
+
+  const resumeRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "resume",
+    runId: "run-paused-1",
+    resolution: { ok: true },
+    vaultRunner: spyRunner,
+    runner: async () => ({ exitCode: 0, stdout: JSON.stringify({ id: "run-paused-1", status: "completed", platforms: ["ios"] }), stderr: "" }),
+    listPlugins,
+  });
+  assert.equal(resumeRes.ok, true);
+  if (resumeRes.ok && resumeRes.action !== "probe") await resumeRes.settled;
+
+  assert.deepEqual(gitNetCalls, []);
+  const remoteHead = execFileSync("git", ["rev-parse", `refs/heads/${branch}`], { cwd: bareOrigin, encoding: "utf8" }).trim();
+  assert.equal(remoteHead, pushedSha);
+});
+
+test("Store release remote sync fails closed synchronously on origin-missing, fetch-failed, non-fast-forward, and push-rejected", async (t) => {
+  const dir = makeTempDir("store-release-sync-fail-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const repoDir = makeMobileRepo(dir, ["ios"]);
+
+  const project = ensureProjectRegistered(stateDir, repoDir);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+
+  installFakeRunnerPlugin(paseoHome);
+  const pluginDir = join(paseoHome, "plugins", "factory-release-lab", "ver-001", "plugin");
+  const listPlugins = async () => ({
+    ok: true as const,
+    plugins: [{ id: "factory-release-lab", path: pluginDir, enabled: true, status: "running" as const }],
+  });
+  writeVaultStoreEnv(paseoHome, {
+    ASC_KEY_PATH: "/tmp/asc.p8",
+    ASC_KEY_ID: "KEY123",
+    ASC_ISSUER: "ISSUER456",
+    APPLE_TEAM_ID: "TEAM789",
+  });
+  writeReleaseLabTargetSettings(paseoHome, project.slug, "github-actions");
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "on-request" });
+  await landAcceptedCommit(factory, repoDir, "T-1", "init.txt", "v1\n");
+
+  let runnerCalls = 0;
+  const fakeRunner = async () => {
+    runnerCalls += 1;
+    return { exitCode: 0, stdout: "{}", stderr: "" };
+  };
+
+  // 1. Missing origin -> store-release-origin-missing
+  setStoreReleaseRequest(stateDir, project.slug, { target: "staging", platforms: ["ios"] });
+  const noOriginRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    runner: fakeRunner,
+    listPlugins,
+  });
+  assert.equal(noOriginRes.ok, false);
+  if (!noOriginRes.ok) assert.equal(noOriginRes.code, "store-release-origin-missing");
+  assert.equal(runnerCalls, 0);
+  assert.equal(factory.ledger.events.some((e) => e.event === "store_release_started"), false);
+  assert.ok(readStoreReleaseRequest(stateDir, project.slug), "pending request must stay intact on sync precondition failure");
+
+  // Add bare origin + push initial commit
+  const bareOrigin = join(dir, "origin.git");
+  execFileSync("git", ["init", "--bare", bareOrigin]);
+  execFileSync("git", ["remote", "add", "origin", bareOrigin], { cwd: repoDir });
+  const branch = execFileSync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+  execFileSync("git", ["push", "-u", "origin", branch], { cwd: repoDir });
+
+  // Diverge remote via a second clone so local branch becomes non-fast-forward
+  const otherClone = join(dir, "other-clone");
+  execFileSync("git", ["clone", bareOrigin, otherClone]);
+  writeFileSync(join(otherClone, "remote-only.txt"), "ahead\n");
+  gitCommitAll(otherClone);
+  execFileSync("git", ["push", "origin", branch], { cwd: otherClone });
+
+  // Land a local unpushed commit
+  await landAcceptedCommit(factory, repoDir, "T-2", "local-only.txt", "diverged\n");
+
+  // 2. git fetch fails -> store-release-fetch-failed
+  const fetchFailRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    vaultRunner: async (call) => {
+      if (call.command === "git" && call.args[0] === "fetch") {
+        throw new Error("fatal: could not read Username");
+      }
+      return builtinVaultRunner(call);
+    },
+    runner: fakeRunner,
+    listPlugins,
+  });
+  assert.equal(fetchFailRes.ok, false);
+  if (!fetchFailRes.ok) assert.equal(fetchFailRes.code, "store-release-fetch-failed");
+  assert.equal(runnerCalls, 0);
+  assert.equal(factory.ledger.events.some((e) => e.event === "store_release_started"), false);
+  assert.ok(readStoreReleaseRequest(stateDir, project.slug));
+
+  // 3. Real non-fast-forward against bare origin -> store-release-push-not-fast-forward
+  const nonFfRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    runner: fakeRunner,
+    listPlugins,
+  });
+  assert.equal(nonFfRes.ok, false);
+  if (!nonFfRes.ok) assert.equal(nonFfRes.code, "store-release-push-not-fast-forward");
+  assert.equal(runnerCalls, 0);
+  assert.equal(factory.ledger.events.some((e) => e.event === "store_release_started"), false);
+  assert.ok(readStoreReleaseRequest(stateDir, project.slug));
+
+  // 4. Generic push rejection (e.g., branch protection) -> store-release-push-rejected
+  const pushRejectedRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    vaultRunner: async (call) => {
+      if (call.command === "git" && call.args[0] === "push") {
+        throw new Error("remote: error: GH006: Protected branch update failed");
+      }
+      return builtinVaultRunner(call);
+    },
+    runner: fakeRunner,
+    listPlugins,
+  });
+  assert.equal(pushRejectedRes.ok, false);
+  if (!pushRejectedRes.ok) assert.equal(pushRejectedRes.code, "store-release-push-rejected");
+  assert.equal(runnerCalls, 0);
+  assert.equal(factory.ledger.events.some((e) => e.event === "store_release_started"), false);
+  assert.ok(readStoreReleaseRequest(stateDir, project.slug));
 });

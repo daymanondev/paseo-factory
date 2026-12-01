@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-01
+
+**Store release remote branch sync: conditional server-side fast-forward push in `lead_store_release` for `Execution target = github-actions`, immutable `v*` tags, synchronous fail-closed sync errors, and additive `syncedBranch`/`syncedCommit` Ledger audit fields (ADR 0078).**
+
+### Added
+
+- **Store Release Remote Branch Sync (`plugin/server/store-release.ts`, `plugin/server/spool.ts`, `test/store-release.test.ts`):** When `lead_store_release` runs `stage` or `submit` on a Project with `Execution target = github-actions` in `<paseoHome>/release-lab/settings.json` and `HEAD` is not yet reachable on `origin/*`, the plugin server fast-forward pushes `HEAD:refs/heads/<checkedOutBranch>` after `checkRepoReleaseIntegrity` (independent of `Release mode`, keeping `release-fence`, `factory-release-lab`, and published `v*` tags untouched; no-op when already pushed; skipped for `probe`, `resume`, and `local`). Sync failures abort synchronously before `store_release_started` with `store-release-origin-missing`, `store-release-fetch-failed`, `store-release-push-not-fast-forward`, or `store-release-push-rejected` while preserving any pending `Store release request`.
+- **Additive Remote Sync Audit Fields (`src/events.ts`, `src/ledger-validation.ts`, `plugin/server/core/`, `test/ledger-integrity.test.ts`):** Added optional `syncedBranch` and `syncedCommit` on `store_release_started` and surfaced `Synced <sha7> -> origin/<branch>` in Spool start summaries.
+
+### Documentation
+
+- **ADR 0078 & `CONTEXT.md`:** Added `docs/adr/0078-store-release-remote-branch-sync.md` (amending ADR 0061 and ADR 0066) and updated `CONTEXT.md` with **Store release remote sync**.
+
 ## [0.31.0] - 2026-12-01
 
 **Spool-routed `Private vault` write-back, per-app Vault inventory & 1-click Project auto-detect import, deduplicated Day-0 keystore sync, and desktop `Settings` / `Vault` header shortcuts with Android `Keystore` status badges (ADR 0077).**

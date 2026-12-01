@@ -287,7 +287,11 @@ function shapeIsValid(evt: LedgerEvent): boolean {
       typeof asRecord.action === "string" &&
       Array.isArray(asRecord.platforms) &&
       asRecord.platforms.every((p) => typeof p === "string") &&
-      typeof asRecord.mode === "string"
+      typeof asRecord.mode === "string" &&
+      (asRecord.syncedBranch === undefined ||
+        (typeof asRecord.syncedBranch === "string" && asRecord.syncedBranch.trim() !== "")) &&
+      (asRecord.syncedCommit === undefined ||
+        (typeof asRecord.syncedCommit === "string" && asRecord.syncedCommit.trim() !== ""))
     );
   }
   if (evt.event === "store_release_paused") {

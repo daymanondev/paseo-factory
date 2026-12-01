@@ -236,7 +236,7 @@ function shapeIsValid(evt) {
     return asRecord.task === void 0 && asRecord.attempt === void 0 && typeof asRecord.version === "string" && typeof asRecord.step === "string" && typeof asRecord.code === "string" && typeof asRecord.detail === "string";
   }
   if (evt.event === "store_release_started") {
-    return asRecord.task === void 0 && asRecord.attempt === void 0 && typeof asRecord.runId === "string" && typeof asRecord.action === "string" && Array.isArray(asRecord.platforms) && asRecord.platforms.every((p) => typeof p === "string") && typeof asRecord.mode === "string";
+    return asRecord.task === void 0 && asRecord.attempt === void 0 && typeof asRecord.runId === "string" && typeof asRecord.action === "string" && Array.isArray(asRecord.platforms) && asRecord.platforms.every((p) => typeof p === "string") && typeof asRecord.mode === "string" && (asRecord.syncedBranch === void 0 || typeof asRecord.syncedBranch === "string" && asRecord.syncedBranch.trim() !== "") && (asRecord.syncedCommit === void 0 || typeof asRecord.syncedCommit === "string" && asRecord.syncedCommit.trim() !== "");
   }
   if (evt.event === "store_release_paused") {
     return asRecord.task === void 0 && asRecord.attempt === void 0 && typeof asRecord.runId === "string" && typeof asRecord.holeKind === "string" && typeof asRecord.phase === "string" && (asRecord.hasConsoleGuide === void 0 || typeof asRecord.hasConsoleGuide === "boolean") && (asRecord.guidePath === void 0 || typeof asRecord.guidePath === "string");

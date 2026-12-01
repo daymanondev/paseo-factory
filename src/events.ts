@@ -853,6 +853,8 @@ export interface StoreReleaseStarted extends EventIdentityMetadata {
   action: StoreReleaseAction;
   platforms: string[];
   mode: StoreReleaseMode;
+  syncedBranch?: string;
+  syncedCommit?: string;
 }
 
 /** Task-less Project-level Store release Hole pause event (ADR 0066). */
