@@ -12,7 +12,7 @@ import { OpenDesignProjectLinkSchema } from "./view.ts";
  */
 import * as paseoPlugin from "@getpaseo/plugin";
 import { z } from "zod";
-import { FactoryOverviewViewSchema, GateQueueViewSchema, GitHubPublishPreflightViewSchema, HelperMcpViewSchema, ImportMaterializationSchema, ImportStatusSchema, FactoryViewSchema, LaneNameSchema, LaneProfileViewSchema, LanesSchema, LanesUpdateSchema, ProjectDirectoryEntrySchema, ProjectViewSchema, ReleaseModeSchema, ReleaseSettingsViewSchema, SeatDirectoryEntrySchema, StoreReleaseModeSchema, StoreReleaseViewSchema, VaultStatusViewSchema } from "./view.ts";
+import { FactoryOverviewViewSchema, GateQueueViewSchema, GitHubPublishPreflightViewSchema, HelperMcpViewSchema, ImportMaterializationSchema, ImportStatusSchema, FactoryViewSchema, LaneNameSchema, LaneProfileViewSchema, LanesSchema, LanesUpdateSchema, ProjectDirectoryEntrySchema, ProjectViewSchema, ReleaseModeSchema, ReleaseSettingsViewSchema, SeatDirectoryEntrySchema, StoreReleaseModeSchema, StoreReleaseViewSchema, VaultProjectInspectSchema, VaultStatusViewSchema } from "./view.ts";
 
 const { defineRpc } = paseoPlugin;
 
@@ -752,6 +752,7 @@ export const vaultImport = defineRpc({
     firebaseProjectId: z.string().optional(),
     googleServicesJsonPath: z.string().optional(),
     googleServiceInfoPlistPath: z.string().optional(),
+    envLocalPath: z.string().optional(),
     storeDefaultsPath: z.string().optional(),
     syncAfterImport: z.boolean().optional(),
   }),
@@ -763,6 +764,21 @@ export const vaultImport = defineRpc({
       importedFiles: z.array(z.string()),
       pushed: z.boolean(),
       summary: z.string(),
+    }),
+    Failure,
+  ]),
+});
+
+export const vaultInspectProjects = defineRpc({
+  name: "factory.vault.inspect_projects",
+  input: z.object({
+    projectRoot: z.string().optional(),
+    project: z.string().optional(),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      projects: z.array(VaultProjectInspectSchema),
     }),
     Failure,
   ]),

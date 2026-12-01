@@ -3093,3 +3093,104 @@ test("prototype-key collision guard rejects __proto__, constructor, and prototyp
     null,
   );
 });
+
+test("readVaultAppSummaries, inspectProjectVaultSecrets, and auto keystore.properties import track per-app readiness without leaking passwords", async (t) => {
+  const { inspectProjectVaultSecrets, readVaultAppSummaries } = await import("../src/vault.ts");
+  const parent = makeProjectParent(t);
+  const home = makeTempDir();
+  disposeDir(t, home);
+  const stateDir = join(home, "plugin-state", "paseo-factory");
+
+  // 1. Fresh Android project with no local keystore -> day0_auto
+  const day0Repo = join(parent, "day0-app");
+  mkdirSync(join(day0Repo, ".store-release"), { recursive: true });
+  mkdirSync(join(day0Repo, "android", "app"), { recursive: true });
+  writeFileSync(join(day0Repo, "README.md"), "day0\n");
+  writeFileSync(join(day0Repo, ".store-release", "manifest.json"), JSON.stringify({ appKey: "day0-app", packageName: "com.example.day0" }));
+  gitCommitAll(day0Repo);
+  const day0Resolved = resolveProject(day0Repo);
+  assert.ok(day0Resolved.ok);
+  writeProjectRegistration(stateDir, day0Resolved.slug, { root: day0Repo });
+
+  const day0Inspect = inspectProjectVaultSecrets(home, day0Repo, day0Resolved.slug);
+  assert.equal(day0Inspect.appKey, "day0-app");
+  assert.equal(day0Inspect.keystorePath, null);
+  assert.equal(day0Inspect.hasKeystorePassword, false);
+  assert.equal(day0Inspect.androidKeystoreState, "day0_auto");
+  assert.equal(day0Inspect.inVault.keystore, false);
+
+  // 2. Local project with keystore + keystore.properties + firebase + .env.local -> local_only
+  const localRepo = join(parent, "local-app");
+  mkdirSync(join(localRepo, ".store-release"), { recursive: true });
+  mkdirSync(join(localRepo, "android", "app"), { recursive: true });
+  mkdirSync(join(localRepo, "ios"), { recursive: true });
+  writeFileSync(join(localRepo, "README.md"), "local\n");
+  writeFileSync(
+    join(localRepo, ".store-release", "manifest.json"),
+    JSON.stringify({ appKey: "local-app", packageName: "com.example.local", bundleId: "com.example.local" }),
+  );
+  gitCommitAll(localRepo);
+  const localResolved = resolveProject(localRepo);
+  assert.ok(localResolved.ok);
+  writeProjectRegistration(stateDir, localResolved.slug, { root: localRepo });
+
+  const ksPath = join(localRepo, "android", "app", "release.keystore");
+  const propsPath = join(localRepo, "android", "keystore.properties");
+  const gsPath = join(localRepo, "android", "app", "google-services.json");
+  const plistPath = join(localRepo, "ios", "GoogleService-Info.plist");
+  const envPath = join(localRepo, ".env.local");
+  writeFileSync(ksPath, randomBytes(64));
+  writeFileSync(propsPath, "storePassword=secret-local-pass\nkeyPassword=secret-key-pass\nkeyAlias=release\n");
+  writeFileSync(gsPath, JSON.stringify({ project_info: { project_id: "fb-local" } }));
+  writeFileSync(plistPath, "<plist><dict><key>GOOGLE_APP_ID</key><string>1:1:ios:1</string></dict></plist>");
+  writeFileSync(envPath, "API_KEY=demo\n");
+
+  const beforeImport = inspectProjectVaultSecrets(home, localRepo, localResolved.slug);
+  assert.equal(beforeImport.appKey, "local-app");
+  assert.equal(beforeImport.keystorePath, join(localResolved.root, "android", "app", "release.keystore"));
+  assert.equal(beforeImport.keystorePropertiesPath, join(localResolved.root, "android", "keystore.properties"));
+  assert.equal(beforeImport.hasKeystorePassword, true);
+  assert.equal(beforeImport.googleServicesJsonPath, join(localResolved.root, "android", "app", "google-services.json"));
+  assert.equal(beforeImport.googleServiceInfoPlistPath, join(localResolved.root, "ios", "GoogleService-Info.plist"));
+  assert.equal(beforeImport.envLocalPath, join(localResolved.root, ".env.local"));
+  assert.equal(beforeImport.androidKeystoreState, "local_only");
+  // Password string must never appear on the inspection result
+  assert.equal(JSON.stringify(beforeImport).includes("secret-local-pass"), false);
+
+  // 3. Importing keystorePath without explicit storePass reads sibling/parent keystore.properties
+  await withVaultEnv(undefined, () =>
+    importVaultSecrets(home, {
+      appKey: "local-app",
+      keystorePath: ksPath,
+      googleServicesJsonPath: gsPath,
+      googleServiceInfoPlistPath: plistPath,
+      envLocalPath: envPath,
+      syncAfterImport: false,
+    }),
+  );
+
+  const signingJson = JSON.parse(readFileSync(join(home, "vault-runtime", "secrets", "apps", "local-app", "signing.json"), "utf8")) as Record<string, string>;
+  assert.equal(signingJson.storePassword, "secret-local-pass");
+  assert.equal(signingJson.keyPassword, "secret-key-pass");
+  assert.equal(signingJson.keyAlias, "release");
+
+  const summaries = readVaultAppSummaries(home);
+  assert.deepEqual(summaries, [
+    {
+      appKey: "local-app",
+      keystore: true,
+      signing: true,
+      googleServices: true,
+      googleServiceInfoPlist: true,
+      envLocal: true,
+      repoBasename: "local-app",
+    },
+  ]);
+
+  const status = readVaultStatus(home);
+  assert.deepEqual(status.apps, summaries);
+
+  const afterImport = inspectProjectVaultSecrets(home, localRepo, localResolved.slug);
+  assert.equal(afterImport.androidKeystoreState, "vault");
+  assert.deepEqual(afterImport.inVault, summaries[0]);
+});

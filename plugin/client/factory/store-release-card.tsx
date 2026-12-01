@@ -168,6 +168,7 @@ export function StoreReleaseCard({
   actions = {},
   onOpenReleaseLab,
   onOpenSettings,
+  onOpenVault,
 }: {
   theme: PluginTheme;
   storeRelease: StoreReleaseView;
@@ -179,8 +180,10 @@ export function StoreReleaseCard({
   actions?: StoreReleaseActions;
   onOpenReleaseLab?: () => void;
   onOpenSettings?: () => void;
+  onOpenVault?: () => void;
 }) {
   const palette = factoryPalette(theme);
+  const openVault = onOpenVault ?? onOpenSettings;
   const missingKeys = missingVaultKeysForPlatforms(storeRelease.platforms, storeRelease.vault);
   const needsVaultWarning = missingKeys.length > 0 && storeRelease.mode !== "off";
   const attentionKey =
@@ -223,10 +226,21 @@ export function StoreReleaseCard({
         ? "factory-release-lab runner CLI unavailable"
         : "Runner ready (factory-release-lab)";
 
-  const vaultChecks: readonly { label: string; ready: boolean }[] = [
-    { label: storeRelease.vault.ascKey ? "ASC .p8 · Ready" : "ASC .p8 · Missing", ready: storeRelease.vault.ascKey },
-    { label: storeRelease.vault.appleTeamId ? "Team ID · Ready" : "Team ID · Missing", ready: storeRelease.vault.appleTeamId },
-    { label: storeRelease.vault.gplayJson ? "GPlay JSON · Ready" : "GPlay JSON · Missing", ready: storeRelease.vault.gplayJson },
+  const needsAndroid = storeRelease.platforms.includes("android") || storeRelease.platforms.includes("expo");
+  const keystoreCheck: { label: string; colour: string; dot: boolean } | null =
+    !needsAndroid || storeRelease.vault.androidKeystore === undefined
+      ? null
+      : storeRelease.vault.androidKeystore === "vault"
+        ? { label: "Keystore · Ready", colour: palette.ok, dot: true }
+        : storeRelease.vault.androidKeystore === "local_only"
+          ? { label: "Keystore · Local only", colour: palette.wait, dot: true }
+          : { label: "Keystore · Auto on Day-0", colour: palette.idle, dot: false };
+
+  const vaultChecks: readonly { label: string; colour: string; dot: boolean }[] = [
+    { label: storeRelease.vault.ascKey ? "ASC .p8 · Ready" : "ASC .p8 · Missing", colour: storeRelease.vault.ascKey ? palette.ok : palette.idle, dot: storeRelease.vault.ascKey },
+    { label: storeRelease.vault.appleTeamId ? "Team ID · Ready" : "Team ID · Missing", colour: storeRelease.vault.appleTeamId ? palette.ok : palette.idle, dot: storeRelease.vault.appleTeamId },
+    { label: storeRelease.vault.gplayJson ? "GPlay JSON · Ready" : "GPlay JSON · Missing", colour: storeRelease.vault.gplayJson ? palette.ok : palette.idle, dot: storeRelease.vault.gplayJson },
+    ...(keystoreCheck === null ? [] : [keystoreCheck]),
   ];
 
   return (
@@ -244,14 +258,27 @@ export function StoreReleaseCard({
             <Text style={text(theme, "meta")}>No mobile platforms detected</Text>
           </View>
           {!mobile ? (
-            <Btn
-              theme={theme}
-              small
-              variant="ghost"
-              testID="factory-panel-store-release-toggle"
-              label={expanded ? "▾ Hide" : "Configure ▾"}
-              onPress={() => setExpanded(!expanded)}
-            />
+            <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
+              {openVault !== undefined ? (
+                <Btn
+                  theme={theme}
+                  small
+                  variant="secondary"
+                  icon="Shield"
+                  testID="factory-panel-store-release-vault-shortcut"
+                  label="Vault"
+                  onPress={openVault}
+                />
+              ) : null}
+              <Btn
+                theme={theme}
+                small
+                variant="ghost"
+                testID="factory-panel-store-release-toggle"
+                label={expanded ? "▾ Hide" : "Configure ▾"}
+                onPress={() => setExpanded(!expanded)}
+              />
+            </View>
           ) : null}
         </View>
       ) : (
@@ -280,6 +307,14 @@ export function StoreReleaseCard({
                 colour={missingKeys.length === 0 ? palette.ok : storeRelease.mode === "off" ? palette.idle : palette.wait}
                 dot={missingKeys.length === 0 || storeRelease.mode !== "off"}
               />
+              {keystoreCheck !== null ? (
+                <ToneBadge
+                  theme={theme}
+                  label={keystoreCheck.label}
+                  colour={keystoreCheck.colour}
+                  dot={keystoreCheck.dot}
+                />
+              ) : null}
               {!expanded && storeRelease.activeHole !== null ? (
                 <ToneBadge theme={theme} label="Active Hole" colour={palette.wait} />
               ) : null}
@@ -289,6 +324,17 @@ export function StoreReleaseCard({
             </View>
             {!mobile ? (
               <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
+                {openVault !== undefined ? (
+                  <Btn
+                    theme={theme}
+                    small
+                    variant="secondary"
+                    icon="Shield"
+                    testID="factory-panel-store-release-vault-shortcut"
+                    label="Vault"
+                    onPress={openVault}
+                  />
+                ) : null}
                 <Btn
                   theme={theme}
                   small
@@ -427,8 +473,8 @@ export function StoreReleaseCard({
                   key={item.label}
                   theme={theme}
                   label={item.label}
-                  colour={item.ready ? palette.ok : palette.idle}
-                  dot={item.ready}
+                  colour={item.colour}
+                  dot={item.dot}
                 />
               ))}
             </View>
@@ -440,7 +486,7 @@ export function StoreReleaseCard({
                 title={`Missing Vault keys for ${platformLabels.join(" / ")}`}
                 wide={wide}
                 actions={
-                  !mobile && onOpenSettings !== undefined ? (
+                  !mobile && openVault !== undefined ? (
                     <Btn
                       theme={theme}
                       small
@@ -448,7 +494,7 @@ export function StoreReleaseCard({
                       icon="Settings"
                       testID="factory-panel-store-release-open-vault-settings"
                       label="Open Vault Settings"
-                      onPress={onOpenSettings}
+                      onPress={openVault}
                     />
                   ) : undefined
                 }

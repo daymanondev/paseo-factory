@@ -2,7 +2,7 @@ import { FactoryError } from "./errors.ts";
 import { LedgerAdmission } from "./history-admission.ts";
 import { vaultStateDir, loadVaultConfig, SHARED_SECRET_FILES, STORE_DEFAULTS_FILE } from "./vault-config.ts";
 import { sealVaultBuffer, resolveVaultPassphrase, unsealVaultBuffer } from "./vault-envelope.ts";
-import { writeRuntimeFile, readJsonFile, collectCandidateProjectRoots, inspectProjectRootFacts, assertSafeVaultAppKey, readVaultManifestAt, applyVaultHydration, parseStoreDefaults, matchManifestAppKey, ensureLocalGitExcludeAndWorktreeInclude, jsonStringField, APP_FILE_TARGETS } from "./vault-materialization.ts";
+import { writeRuntimeFile, readJsonFile, collectCandidateProjectRoots, inspectProjectRootFacts, assertSafeVaultAppKey, readVaultManifestAt, applyVaultHydration, parseStoreDefaults, parseKeystoreProperties, matchManifestAppKey, ensureLocalGitExcludeAndWorktreeInclude, jsonStringField, APP_FILE_TARGETS } from "./vault-materialization.ts";
 import { probeGhAuth } from "./vault-transport.ts";
 import { pullVault, pushVault, syncVault } from "./vault.ts";
 import type { ImportVaultSecretsInput, ImportVaultSecretsResult, SyncVaultResult, WriteBackAndroidKeystoreInput, WriteBackAndroidKeystoreResult } from "./vault.ts";
@@ -152,18 +152,39 @@ export async function importVaultSecrets(
 
       importFile(keystorePath, "Android release keystore", `secrets/apps/${appKey}/release.keystore`);
 
-      if (storePass !== undefined || keyAlias !== undefined) {
+      let effectiveStorePass = storePass;
+      let effectiveKeyPass: string | undefined;
+      let effectiveKeyAlias = keyAlias;
+      if (keystorePath !== undefined && (effectiveStorePass === undefined || effectiveKeyAlias === undefined)) {
+        const expandedKeystore = expandImportPath(keystorePath);
+        const siblingProps = join(dirname(expandedKeystore), "keystore.properties");
+        const parentProps = join(dirname(expandedKeystore), "..", "keystore.properties");
+        const detectedPropsPath = existsSync(siblingProps) ? siblingProps : existsSync(parentProps) ? parentProps : undefined;
+        if (detectedPropsPath !== undefined) {
+          const parsedProps = parseKeystoreProperties(detectedPropsPath);
+          if (effectiveStorePass === undefined && parsedProps.storePassword !== undefined) {
+            effectiveStorePass = parsedProps.storePassword;
+          }
+          if (parsedProps.keyPassword !== undefined) {
+            effectiveKeyPass = parsedProps.keyPassword;
+          }
+          if (effectiveKeyAlias === undefined && parsedProps.keyAlias !== undefined) {
+            effectiveKeyAlias = parsedProps.keyAlias;
+          }
+        }
+      }
+
+      if (effectiveStorePass !== undefined || effectiveKeyPass !== undefined || effectiveKeyAlias !== undefined) {
         const rel = `secrets/apps/${appKey}/signing.json`;
         const prior = readJsonFile(join(runtimeRoot, rel)) ?? {};
+        const keyPassToWrite =
+          effectiveKeyPass ??
+          (typeof prior.keyPassword === "string" && prior.keyPassword !== "" ? prior.keyPassword : effectiveStorePass);
         const merged: Record<string, unknown> = {
           ...prior,
-          ...(storePass !== undefined
-            ? {
-                storePassword: storePass,
-                ...(typeof prior.keyPassword === "string" && prior.keyPassword !== "" ? {} : { keyPassword: storePass }),
-              }
-            : {}),
-          ...(keyAlias !== undefined ? { keyAlias } : {}),
+          ...(effectiveStorePass !== undefined ? { storePassword: effectiveStorePass } : {}),
+          ...(keyPassToWrite !== undefined ? { keyPassword: keyPassToWrite } : {}),
+          ...(effectiveKeyAlias !== undefined ? { keyAlias: effectiveKeyAlias } : {}),
         };
         writeRuntimeFile(paseoHome, rel, Buffer.from(`${JSON.stringify(merged, null, 2)}\n`, "utf8"));
         importedFiles.add(rel);
@@ -239,23 +260,6 @@ export function sealVaultFile(paseoHome: string, sourcePath: string, vaultPath: 
     writeRuntimeFile(paseoHome, vaultPath, serialized);
     return { vaultPath, mode: envelope.mode, source: sourcePath, envelopeBytes: serialized.length };
   });
-}
-
-function parseKeystoreProperties(propsPath: string): { storePassword?: string; keyPassword?: string; keyAlias?: string } {
-  const out: { storePassword?: string; keyPassword?: string; keyAlias?: string } = {};
-  for (const rawLine of readFileSync(propsPath, "utf8").split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (line === "" || line.startsWith("#") || line.startsWith("!")) continue;
-    const eq = line.indexOf("=");
-    if (eq === -1) continue;
-    const key = line.slice(0, eq).trim();
-    const val = line.slice(eq + 1).trim();
-    if (val === "") continue;
-    if (key === "storePassword" || key === "keyPassword" || key === "keyAlias") {
-      out[key] = val;
-    }
-  }
-  return out;
 }
 
 function repoRelativeIfInside(projectRoot: string, candidatePath: string): string | null {

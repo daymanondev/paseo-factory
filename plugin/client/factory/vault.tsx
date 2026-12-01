@@ -9,10 +9,10 @@
  */
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 
-import type { VaultStatusView } from "../../shared/view.ts";
+import type { VaultAppSummaryView, VaultProjectInspectView, VaultStatusView } from "../../shared/view.ts";
 import { Btn, Card, Pill } from "../kit/pill.tsx";
 import { CONTROL_SM, MONO_FONT, RADIUS, SPACING, text, tint } from "../kit/theme.ts";
 import { historyFeedback } from "./vault-feedback.ts";
@@ -52,8 +52,18 @@ export interface VaultImportInput {
   appKey?: string;
   keystorePath?: string;
   storePass?: string;
+  googleServicesJsonPath?: string;
+  googleServiceInfoPlistPath?: string;
+  envLocalPath?: string;
   storeDefaultsPath?: string;
   syncAfterImport?: boolean;
+}
+
+export interface VaultFocusRequest {
+  sequence: number;
+  appKey?: string;
+  projectRoot?: string;
+  openImport?: boolean;
 }
 
 export function readAgo(seconds: number): string {
@@ -110,11 +120,77 @@ export interface VaultSyncBarProps {
   busy: boolean;
   busyAct: string | null;
   vaultNote: VaultNote | null;
+  focusRequest?: VaultFocusRequest | null;
+  onInspectProjects?: () => Promise<VaultProjectInspectView[]>;
   onVaultSync: (input?: VaultSyncInput) => void;
   onVaultImport: (input: VaultImportInput) => void;
   onVaultConfigure: (input: { repo: string; branch: string; passphrase?: string }) => void;
   onVaultHydrate: (repo?: string, ref?: string) => void;
   onRefresh: () => void;
+}
+
+function VaultAppsInventory({ theme, apps }: { theme: PluginTheme; apps: readonly VaultAppSummaryView[] }) {
+  if (apps.length === 0) return null;
+  return (
+    <View
+      testID="vault-apps-list"
+      style={{
+        borderTopWidth: 1,
+        borderTopColor: theme.colors.border,
+        paddingTop: SPACING[2],
+        gap: SPACING[1.5],
+      }}
+    >
+      <Text style={text(theme, "label")}>Apps in Vault</Text>
+      <View style={{ gap: SPACING[1] }}>
+        {apps.map((app) => {
+          const items: ReadonlyArray<{ label: string; present: boolean }> = [
+            { label: "Keystore", present: app.keystore },
+            { label: "Signing", present: app.signing },
+            { label: "Firebase Android", present: app.googleServices },
+            { label: "Firebase iOS", present: app.googleServiceInfoPlist },
+            { label: ".env.local", present: app.envLocal },
+          ];
+          const identity = [app.packageName, app.bundleId].filter((v): v is string => typeof v === "string" && v !== "").join(" · ");
+          return (
+            <View
+              key={app.appKey}
+              testID={`vault-app-row-${app.appKey}`}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: SPACING[1.5],
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                borderRadius: RADIUS.md,
+                backgroundColor: theme.colors.surface0,
+                paddingHorizontal: SPACING[2.5],
+                paddingVertical: SPACING[1.5],
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
+                <Text style={text(theme, "code")}>{app.appKey}</Text>
+                {identity !== "" ? <Text style={text(theme, "meta")}>{identity}</Text> : null}
+              </View>
+              <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1] }}>
+                {items.map((item) => (
+                  <Pill
+                    key={item.label}
+                    theme={theme}
+                    label={`${item.label} ${item.present ? "✓" : "—"}`}
+                    tone={item.present ? "statusSuccess" : "foregroundMuted"}
+                    lit={item.present}
+                  />
+                ))}
+              </View>
+            </View>
+          );
+        })}
+      </View>
+    </View>
+  );
 }
 
 export function VaultSyncBar({
@@ -123,13 +199,15 @@ export function VaultSyncBar({
   busy,
   busyAct,
   vaultNote,
+  focusRequest = null,
+  onInspectProjects,
   onVaultSync,
   onVaultImport,
   onVaultConfigure,
   onVaultHydrate,
   onRefresh,
 }: VaultSyncBarProps) {
-  const [importOpen, setImportOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(focusRequest?.openImport === true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -139,14 +217,84 @@ export function VaultSyncBar({
   const [teamId, setTeamId] = useState("");
   const [gplayKeyPath, setGplayKeyPath] = useState("");
   const [eyeConfigPath, setEyeConfigPath] = useState("");
-  const [appKey, setAppKey] = useState("");
+  const [appKey, setAppKey] = useState(focusRequest?.appKey ?? "");
   const [keystorePath, setKeystorePath] = useState("");
   const [storePass, setStorePass] = useState("");
+  const [googleServicesJsonPath, setGoogleServicesJsonPath] = useState("");
+  const [googleServiceInfoPlistPath, setGoogleServiceInfoPlistPath] = useState("");
+  const [envLocalPath, setEnvLocalPath] = useState("");
   const [storeDefaultsPath, setStoreDefaultsPath] = useState("");
+
+  const [inspectedProjects, setInspectedProjects] = useState<VaultProjectInspectView[]>([]);
+  const [projectsLoading, setProjectsLoading] = useState(false);
+  const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const [projectsError, setProjectsError] = useState<string | null>(null);
+  const [selectedProjectSlug, setSelectedProjectSlug] = useState<string | null>(null);
 
   const [repo, setRepo] = useState(vault.repo ?? vault.suggestedRepo ?? "");
   const [branch, setBranch] = useState(vault.branch || "main");
   const [passphrase, setPassphrase] = useState("");
+
+  const pickDefaultProjectSlug = (list: readonly VaultProjectInspectView[]): string | null => {
+    if (list.length === 0) return null;
+    if (focusRequest?.projectRoot !== undefined) {
+      const byRoot = list.find((p) => p.projectRoot === focusRequest.projectRoot);
+      if (byRoot !== undefined) return byRoot.projectSlug;
+    }
+    if (focusRequest?.appKey !== undefined) {
+      const byApp = list.find((p) => p.appKey === focusRequest.appKey);
+      if (byApp !== undefined) return byApp.projectSlug;
+    }
+    const withFiles = list.find(
+      (p) =>
+        p.keystorePath !== null ||
+        p.googleServicesJsonPath !== null ||
+        p.googleServiceInfoPlistPath !== null ||
+        p.envLocalPath !== null,
+    );
+    return (withFiles ?? list[0]!).projectSlug;
+  };
+
+  const loadProjects = (): void => {
+    if (onInspectProjects === undefined) return;
+    setProjectsLoading(true);
+    setProjectsError(null);
+    void onInspectProjects()
+      .then((list) => {
+        setInspectedProjects(list);
+        setProjectsLoaded(true);
+        setSelectedProjectSlug((prev) =>
+          prev !== null && list.some((p) => p.projectSlug === prev) ? prev : pickDefaultProjectSlug(list),
+        );
+      })
+      .catch((err) => {
+        setProjectsError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        setProjectsLoading(false);
+      });
+  };
+
+  useEffect(() => {
+    if (!focusRequest) return;
+    if (focusRequest.appKey !== undefined && focusRequest.appKey.trim() !== "") {
+      setAppKey(focusRequest.appKey.trim());
+    }
+    if (focusRequest.openImport === true) {
+      setImportOpen(true);
+      setSettingsOpen(false);
+    }
+    if (inspectedProjects.length > 0) {
+      const preferred = pickDefaultProjectSlug(inspectedProjects);
+      if (preferred !== null) setSelectedProjectSlug(preferred);
+    }
+  }, [focusRequest?.sequence]);
+
+  useEffect(() => {
+    if (importOpen && onInspectProjects !== undefined && !projectsLoaded && !projectsLoading) {
+      loadProjects();
+    }
+  }, [importOpen, onInspectProjects, projectsLoaded, projectsLoading]);
 
   const loginCmd = "gh auth login --web -p https";
   const copyLoginCommand = (): void => {
@@ -336,16 +484,153 @@ export function VaultSyncBar({
         </View>
       ) : null}
 
-      {importOpen ? (
+      {(vault.apps ?? []).length > 0 ? <VaultAppsInventory theme={theme} apps={vault.apps ?? []} /> : null}
+
+      {importOpen ? (() => {
+        const selectedProject =
+          inspectedProjects.find((p) => p.projectSlug === selectedProjectSlug) ?? inspectedProjects[0] ?? null;
+        const hasDetectedProjectFiles =
+          selectedProject !== null &&
+          (selectedProject.keystorePath !== null ||
+            selectedProject.googleServicesJsonPath !== null ||
+            selectedProject.googleServiceInfoPlistPath !== null ||
+            selectedProject.envLocalPath !== null);
+        return (
         <View
           style={{
             borderTopWidth: 1,
             borderTopColor: theme.colors.border,
             paddingTop: SPACING[2],
-            gap: SPACING[2],
+            gap: SPACING[2.5],
           }}
         >
-          <Text style={text(theme, "label")}>Import store credentials into Private Vault (`0o600` under `vault-runtime/secrets/`)</Text>
+          {onInspectProjects !== undefined ? (
+            <View
+              testID="vault-import-from-project"
+              style={{
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                borderRadius: RADIUS.md,
+                backgroundColor: theme.colors.surface0,
+                padding: SPACING[2.5],
+                gap: SPACING[2],
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: SPACING[1.5] }}>
+                <Text style={text(theme, "label")}>Import from Registered Project (auto-detect)</Text>
+                <Btn
+                  theme={theme}
+                  small
+                  icon="RefreshCw"
+                  label={projectsLoading ? "Scanning…" : "Rescan Projects"}
+                  tone="foregroundMuted"
+                  disabled={busy || projectsLoading}
+                  onPress={loadProjects}
+                />
+              </View>
+              {projectsError !== null ? <Text style={text(theme, "meta", "statusDanger")}>{projectsError}</Text> : null}
+              {inspectedProjects.length === 0 ? (
+                <Text style={text(theme, "meta")}>
+                  {projectsLoading ? "Scanning registered Projects…" : "No registered Projects found on this machine."}
+                </Text>
+              ) : (
+                <>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: SPACING[1.5] }}>
+                    {inspectedProjects.map((proj) => {
+                      const active = selectedProject?.projectSlug === proj.projectSlug;
+                      return (
+                        <Btn
+                          key={proj.projectSlug}
+                          theme={theme}
+                          small
+                          solid={active}
+                          tone={active ? "accent" : "foregroundMuted"}
+                          testID={`vault-project-pick-${proj.projectSlug}`}
+                          label={proj.appKey}
+                          onPress={() => {
+                            setSelectedProjectSlug(proj.projectSlug);
+                            setAppKey(proj.appKey);
+                          }}
+                        />
+                      );
+                    })}
+                  </View>
+                  {selectedProject !== null ? (
+                    <View testID="vault-project-preview" style={{ gap: SPACING[1.5] }}>
+                      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: SPACING[1] }}>
+                        <Pill
+                          theme={theme}
+                          label={
+                            selectedProject.keystorePath !== null
+                              ? `release.keystore${selectedProject.hasKeystorePassword ? " + password" : ""}${selectedProject.inVault.keystore ? " (in Vault)" : " (new)"}`
+                              : "release.keystore · not found"
+                          }
+                          tone={selectedProject.keystorePath !== null ? "statusSuccess" : "foregroundMuted"}
+                          lit={selectedProject.keystorePath !== null}
+                        />
+                        <Pill
+                          theme={theme}
+                          label={
+                            selectedProject.googleServicesJsonPath !== null
+                              ? `google-services.json${selectedProject.inVault.googleServices ? " (in Vault)" : " (new)"}`
+                              : "google-services.json · —"
+                          }
+                          tone={selectedProject.googleServicesJsonPath !== null ? "statusSuccess" : "foregroundMuted"}
+                          lit={selectedProject.googleServicesJsonPath !== null}
+                        />
+                        <Pill
+                          theme={theme}
+                          label={
+                            selectedProject.googleServiceInfoPlistPath !== null
+                              ? `GoogleService-Info.plist${selectedProject.inVault.googleServiceInfoPlist ? " (in Vault)" : " (new)"}`
+                              : "GoogleService-Info.plist · —"
+                          }
+                          tone={selectedProject.googleServiceInfoPlistPath !== null ? "statusSuccess" : "foregroundMuted"}
+                          lit={selectedProject.googleServiceInfoPlistPath !== null}
+                        />
+                        <Pill
+                          theme={theme}
+                          label={
+                            selectedProject.envLocalPath !== null
+                              ? `.env.local${selectedProject.inVault.envLocal ? " (in Vault)" : " (new)"}`
+                              : ".env.local · —"
+                          }
+                          tone={selectedProject.envLocalPath !== null ? "statusSuccess" : "foregroundMuted"}
+                          lit={selectedProject.envLocalPath !== null}
+                        />
+                      </View>
+                      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
+                        <Btn
+                          theme={theme}
+                          small
+                          solid
+                          tone="accent"
+                          testID="vault-import-project-submit"
+                          label={importing ? "Importing & Syncing…" : `Import & Sync ${selectedProject.appKey}`}
+                          disabled={busy || !hasDetectedProjectFiles}
+                          onPress={() =>
+                            onVaultImport({
+                              appKey: selectedProject.appKey,
+                              ...(selectedProject.keystorePath !== null ? { keystorePath: selectedProject.keystorePath } : {}),
+                              ...(selectedProject.googleServicesJsonPath !== null ? { googleServicesJsonPath: selectedProject.googleServicesJsonPath } : {}),
+                              ...(selectedProject.googleServiceInfoPlistPath !== null ? { googleServiceInfoPlistPath: selectedProject.googleServiceInfoPlistPath } : {}),
+                              ...(selectedProject.envLocalPath !== null ? { envLocalPath: selectedProject.envLocalPath } : {}),
+                              syncAfterImport: true,
+                            })
+                          }
+                        />
+                        {!hasDetectedProjectFiles ? (
+                          <Text style={text(theme, "meta")}>No secret files found in this checkout yet (Day-0 creates keystores automatically).</Text>
+                        ) : null}
+                      </View>
+                    </View>
+                  ) : null}
+                </>
+              )}
+            </View>
+          ) : null}
+
+          <Text style={text(theme, "label")}>Manual path import (`0o600` under `vault-runtime/secrets/`)</Text>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: SPACING[2] }}>
             <VaultField theme={theme} label="ASC .p8 Key Path (ascKeyPath)" value={ascKeyPath} onChange={setAscKeyPath} placeholder="~/Downloads/AuthKey_ABC123.p8" />
             <VaultField theme={theme} label="ASC Key ID (ascKeyId)" value={ascKeyId} onChange={setAscKeyId} placeholder="ABC123DEFG" />
@@ -355,7 +640,10 @@ export function VaultSyncBar({
             <VaultField theme={theme} label="Eye Config Path (eyeConfigPath)" value={eyeConfigPath} onChange={setEyeConfigPath} placeholder="~/.paseo-factory/plugin-state/paseo-factory/eye.json" />
             <VaultField theme={theme} label="App Key (appKey)" value={appKey} onChange={setAppKey} placeholder="patigame" />
             <VaultField theme={theme} label="Android Keystore Path (keystorePath)" value={keystorePath} onChange={setKeystorePath} placeholder="~/keys/release.keystore" />
-            <VaultField theme={theme} label="Keystore Password (storePass)" value={storePass} onChange={setStorePass} placeholder="optional keystore password" secure />
+            <VaultField theme={theme} label="Keystore Password (storePass)" value={storePass} onChange={setStorePass} placeholder="optional — auto-read from keystore.properties" secure />
+            <VaultField theme={theme} label="Google Services JSON Path (googleServicesJsonPath)" value={googleServicesJsonPath} onChange={setGoogleServicesJsonPath} placeholder="~/app/android/app/google-services.json" />
+            <VaultField theme={theme} label="GoogleService-Info.plist Path" value={googleServiceInfoPlistPath} onChange={setGoogleServiceInfoPlistPath} placeholder="~/app/ios/GoogleService-Info.plist" />
+            <VaultField theme={theme} label=".env.local Path (envLocalPath)" value={envLocalPath} onChange={setEnvLocalPath} placeholder="~/app/.env.local" />
             <VaultField theme={theme} label="Store Defaults JSON Path (storeDefaultsPath)" value={storeDefaultsPath} onChange={setStoreDefaultsPath} placeholder="~/store-defaults.json" />
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: SPACING[1.5] }}>
@@ -377,6 +665,9 @@ export function VaultSyncBar({
                   ...(appKey.trim() === "" ? {} : { appKey: appKey.trim() }),
                   ...(keystorePath.trim() === "" ? {} : { keystorePath: keystorePath.trim() }),
                   ...(storePass.trim() === "" ? {} : { storePass: storePass.trim() }),
+                  ...(googleServicesJsonPath.trim() === "" ? {} : { googleServicesJsonPath: googleServicesJsonPath.trim() }),
+                  ...(googleServiceInfoPlistPath.trim() === "" ? {} : { googleServiceInfoPlistPath: googleServiceInfoPlistPath.trim() }),
+                  ...(envLocalPath.trim() === "" ? {} : { envLocalPath: envLocalPath.trim() }),
                   ...(storeDefaultsPath.trim() === "" ? {} : { storeDefaultsPath: storeDefaultsPath.trim() }),
                   syncAfterImport: true,
                 })
@@ -385,7 +676,8 @@ export function VaultSyncBar({
             <Btn theme={theme} small label="Close" tone="foregroundMuted" onPress={() => setImportOpen(false)} />
           </View>
         </View>
-      ) : null}
+        );
+      })() : null}
 
       {settingsOpen ? (
         <View

@@ -21,6 +21,7 @@ import type { SidebarOverviewBadgePlan } from "../kit/directory.ts";
 import { ToneBadge } from "../kit/pill.tsx";
 import { SPACING, factoryPalette } from "../kit/theme.ts";
 import type { SeatEditorRequests } from "./editor-request.ts";
+import type { SettingsOpenInput, SettingsRequests } from "./settings-request.ts";
 import { OnboardingScreen } from "./onboarding-screen.tsx";
 import { OVERVIEW_SCREEN_ID, OverviewScreen } from "./overview-screen.tsx";
 import type { OverviewScreenProps } from "./overview-screen.tsx";
@@ -119,12 +120,31 @@ export function FactoryOnboardScreen(props: FactoryOnboardScreenProps) {
 }
 
 /** The Settings screen: collapsible machine-wide sections — models & Lane profiles, skills & tools, plugins, Vault, diagnostics. */
-export function FactorySettings({ theme, layout, navigation, host }: PluginSurfaceProps) {
-  return <FactoryShell theme={theme} layout={layout} navigation={navigation} serverId={host.id} surface="settings" />;
+export function FactorySettings({
+  theme,
+  layout,
+  navigation,
+  host,
+  settingsRequests,
+}: PluginSurfaceProps & { settingsRequests?: SettingsRequests }) {
+  const settingsRequest = useSyncExternalStore(
+    settingsRequests?.subscribe ?? (() => () => {}),
+    () => settingsRequests?.get() ?? null,
+  );
+  return (
+    <FactoryShell
+      theme={theme}
+      layout={layout}
+      navigation={navigation}
+      serverId={host.id}
+      surface="settings"
+      {...(settingsRequest === null ? {} : { settingsRequest, onSettingsRequestHandled: () => settingsRequests?.consume(settingsRequest) })}
+    />
+  );
 }
 
 /** The workspace panel: the Project panel scoped to this workspace's directory. */
-export function FactoryPanel({ theme, layout, navigation, host, workspaceId, openSettings, openReleaseLab, editorRequests }: PluginWorkspacePanelProps & { openSettings?: () => void; openReleaseLab?: () => void; editorRequests?: SeatEditorRequests }) {
+export function FactoryPanel({ theme, layout, navigation, host, workspaceId, openSettings, openReleaseLab, editorRequests }: PluginWorkspacePanelProps & { openSettings?: (target?: SettingsOpenInput) => void; openReleaseLab?: () => void; editorRequests?: SeatEditorRequests }) {
   const dir = useWorkspace(workspaceId, (workspace) => workspace.directory);
   const request = useSyncExternalStore(editorRequests?.subscribe ?? (() => () => {}), () => editorRequests?.get(workspaceId) ?? null);
   return <FactoryTabErrorBoundary theme={theme} section="Factory tab"><FactoryShell theme={theme} layout={layout} dir={dir ?? undefined} navigation={navigation} serverId={host.id} {...(request === null ? {} : { editorRequest: request, onEditorRequestHandled: () => editorRequests?.consume(workspaceId, request) })} {...(openSettings === undefined ? {} : { openSettings })} {...(openReleaseLab === undefined ? {} : { openReleaseLab })} /></FactoryTabErrorBoundary>;

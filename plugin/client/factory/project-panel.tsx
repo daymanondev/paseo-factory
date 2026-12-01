@@ -21,6 +21,7 @@ import { Tabs } from "../kit/tabs.tsx";
 import { RADIUS, SPACING, dispositionColour, factoryPalette, hoveredOf, statusBadgeColour, text, thinkingColour, tint } from "../kit/theme.ts";
 import type { Colour } from "../kit/theme.ts";
 import type { SeatEditorRequest } from "./editor-request.ts";
+import type { SettingsOpenInput } from "./settings-request.ts";
 import { SelfUpdateControls, SelfUpdateNote } from "./self-update.tsx";
 import type { SelfUpdateView } from "./self-update.tsx";
 import { FactoryTabErrorBoundary } from "./tab-error-boundary.tsx";
@@ -1718,7 +1719,7 @@ export function ProjectPanel({
   cancellingGateQueueIds?: readonly string[];
   gateQueueCancelError?: GateQueueCancelError | null;
   onOpenReleaseLab?: () => void;
-  onOpenSettings?: () => void;
+  onOpenSettings?: (target?: SettingsOpenInput) => void;
   onTabChange?: (tab: ProjectPanelTab) => void;
   modelView?: LanePickerView;
   editorRequest?: SeatEditorRequest;
@@ -1796,6 +1797,7 @@ export function ProjectPanel({
           <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", alignItems: "center", gap: SPACING[1.5] }}>
             {selfUpdate === undefined ? null : <SelfUpdateControls theme={theme} view={selfUpdate} mobile={mobile} />}
             {showProject ? (!mobile && actions.applyProfile !== undefined ? <Btn theme={theme} small variant="secondary" testID="factory-profile-chip" label={`${profileLabel} ▾`} onPress={() => setTab("models")} /> : <View testID="factory-profile-chip"><Text style={text(theme, "label")}>{profileLabel}</Text></View>) : null}
+            {!mobile && onOpenSettings !== undefined ? <Btn theme={theme} small variant="ghost" icon="Settings" testID="factory-panel-header-settings" label="Settings" onPress={() => onOpenSettings()} /> : null}
             {hasMenu ? <Btn theme={theme} small variant="ghost" testID="factory-panel-menu-toggle" label="⋯" onPress={() => setMenuOpen(!menuOpen)} /> : null}
           </View>
           {selfUpdate === undefined ? null : <SelfUpdateNote theme={theme} view={selfUpdate} />}
@@ -1838,7 +1840,7 @@ export function ProjectPanel({
                   </>
                 )}
                 {release === null ? null : boundary("GitHub & Release", <GitHubReleaseCard theme={theme} release={release} publishPreflight={publishPreflight} mobile={mobile} wide={wide} now={now} busy={releaseBusy} feedback={releaseFeedback} copiedLogin={releaseCopiedLogin} {...(releaseActions === undefined ? {} : { actions: releaseActions })} />)}
-                {storeRelease === null ? null : boundary("Store Release", <StoreReleaseCard theme={theme} storeRelease={storeRelease} mobile={mobile} wide={wide} now={now} busy={storeReleaseBusy} feedback={storeReleaseFeedback} {...(storeReleaseActions === undefined ? {} : { actions: storeReleaseActions })} {...(onOpenReleaseLab === undefined ? {} : { onOpenReleaseLab })} {...(onOpenSettings === undefined ? {} : { onOpenSettings })} />)}
+                {storeRelease === null ? null : boundary("Store Release", <StoreReleaseCard theme={theme} storeRelease={storeRelease} mobile={mobile} wide={wide} now={now} busy={storeReleaseBusy} feedback={storeReleaseFeedback} {...(storeReleaseActions === undefined ? {} : { actions: storeReleaseActions })} {...(onOpenReleaseLab === undefined ? {} : { onOpenReleaseLab })} {...(onOpenSettings === undefined ? {} : { onOpenSettings: () => onOpenSettings({ section: "vault", ...(storeRelease.vault.appKey !== undefined ? { appKey: storeRelease.vault.appKey } : {}), projectRoot: storeRelease.projectRoot, openImport: true }) })} />)}
               </>
             )}
           </View>

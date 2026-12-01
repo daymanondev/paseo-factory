@@ -979,6 +979,174 @@ export interface VaultStoreReadiness {
   gplayJson: boolean;
 }
 
+export interface VaultAppSummary {
+  appKey: string;
+  keystore: boolean;
+  signing: boolean;
+  googleServices: boolean;
+  googleServiceInfoPlist: boolean;
+  envLocal: boolean;
+  repoBasename?: string;
+  packageName?: string;
+  bundleId?: string;
+}
+
+export interface VaultProjectInspect {
+  projectSlug: string;
+  projectRoot: string;
+  appKey: string;
+  keystorePath: string | null;
+  keystorePropertiesPath: string | null;
+  hasKeystorePassword: boolean;
+  googleServicesJsonPath: string | null;
+  googleServiceInfoPlistPath: string | null;
+  envLocalPath: string | null;
+  inVault: VaultAppSummary;
+  androidKeystoreState: "vault" | "local_only" | "day0_auto";
+}
+
+export function parseKeystoreProperties(propsPath: string): { storePassword?: string; keyPassword?: string; keyAlias?: string } {
+  const out: { storePassword?: string; keyPassword?: string; keyAlias?: string } = {};
+  for (const rawLine of readFileSync(propsPath, "utf8").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line === "" || line.startsWith("#") || line.startsWith("!")) continue;
+    const eq = line.indexOf("=");
+    if (eq === -1) continue;
+    const key = line.slice(0, eq).trim();
+    const val = line.slice(eq + 1).trim();
+    if (val === "") continue;
+    if (key === "storePassword" || key === "keyPassword" || key === "keyAlias") {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function safeReadVaultManifest(paseoHome: string): VaultManifest {
+  const runtimeRoot = join(paseoHome, "vault-runtime");
+  const vaultRoot = join(paseoHome, "vault");
+  const root = existsSync(join(runtimeRoot, "vault.manifest.json")) ? runtimeRoot : vaultRoot;
+  try {
+    return readVaultManifestAt(root);
+  } catch {
+    return {};
+  }
+}
+
+/** Per-app secret inventory under `<paseoHome>/vault-runtime/secrets/apps/`, enriched with manifest metadata. */
+export function readVaultAppSummaries(paseoHome: string): VaultAppSummary[] {
+  const manifest = safeReadVaultManifest(paseoHome);
+  return hydratedAppKeys(paseoHome).map((appKey) => {
+    const appDir = join(paseoHome, "vault-runtime", "secrets", "apps", appKey);
+    const meta = Object.hasOwn(manifest, appKey) ? manifest[appKey] : undefined;
+    return {
+      appKey,
+      keystore: existsSync(join(appDir, "release.keystore")),
+      signing: existsSync(join(appDir, "signing.json")),
+      googleServices: existsSync(join(appDir, "google-services.json")),
+      googleServiceInfoPlist: existsSync(join(appDir, "GoogleService-Info.plist")),
+      envLocal: existsSync(join(appDir, ".env.local")),
+      ...(meta?.repoBasename !== undefined ? { repoBasename: meta.repoBasename } : {}),
+      ...(meta?.packageName !== undefined ? { packageName: meta.packageName } : {}),
+      ...(meta?.bundleId !== undefined ? { bundleId: meta.bundleId } : {}),
+    };
+  });
+}
+
+function firstExistingFile(candidates: readonly (string | null | undefined)[]): string | null {
+  for (const candidate of candidates) {
+    if (candidate === undefined || candidate === null || candidate === "") continue;
+    try {
+      if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+    } catch {
+      // ignore unreadable probe path
+    }
+  }
+  return null;
+}
+
+/** Inspects one local Project checkout for mobile secret files and compares against Private vault readiness (never returns secret contents). */
+export function inspectProjectVaultSecrets(
+  paseoHome: string,
+  projectRoot: string,
+  projectSlug?: string,
+): VaultProjectInspect {
+  const facts = inspectProjectRootFacts(projectRoot);
+  const effectiveRoot = facts?.root ?? resolvePath(projectRoot);
+  const effectiveSlug = facts?.slug ?? projectSlug ?? basename(effectiveRoot);
+  const storeManifest = readJsonFile(join(effectiveRoot, ".store-release", "manifest.json"));
+  const manifest = safeReadVaultManifest(paseoHome);
+
+  let appKey = facts !== null ? matchManifestAppKey(manifest, facts) : null;
+  if (appKey === null) {
+    appKey = jsonStringField(storeManifest, "appKey") ?? facts?.basename ?? projectSlug ?? basename(effectiveRoot);
+  }
+  assertSafeVaultAppKey(appKey);
+
+  const manifestKeystoreRaw = jsonStringField(storeManifest, "keystorePath");
+  const manifestKeystore =
+    manifestKeystoreRaw === null
+      ? null
+      : isAbsolute(manifestKeystoreRaw)
+        ? manifestKeystoreRaw
+        : resolvePath(effectiveRoot, manifestKeystoreRaw);
+
+  const keystorePath = firstExistingFile([
+    manifestKeystore,
+    join(effectiveRoot, "android", "app", "release.keystore"),
+    join(effectiveRoot, "android", "release.keystore"),
+    join(effectiveRoot, "release.keystore"),
+  ]);
+  const keystorePropertiesPath = firstExistingFile([
+    keystorePath !== null ? join(dirname(keystorePath), "keystore.properties") : null,
+    join(effectiveRoot, "android", "keystore.properties"),
+    join(effectiveRoot, "keystore.properties"),
+  ]);
+  let hasKeystorePassword = false;
+  if (keystorePropertiesPath !== null) {
+    try {
+      const parsed = parseKeystoreProperties(keystorePropertiesPath);
+      hasKeystorePassword = typeof parsed.storePassword === "string" && parsed.storePassword.trim() !== "";
+    } catch {
+      hasKeystorePassword = false;
+    }
+  }
+  const googleServicesJsonPath = firstExistingFile([
+    join(effectiveRoot, "android", "app", "google-services.json"),
+    join(effectiveRoot, "google-services.json"),
+  ]);
+  const googleServiceInfoPlistPath = firstExistingFile([
+    join(effectiveRoot, "ios", "GoogleService-Info.plist"),
+    join(effectiveRoot, "GoogleService-Info.plist"),
+  ]);
+  const envLocalPath = firstExistingFile([join(effectiveRoot, ".env.local")]);
+
+  const inVault =
+    readVaultAppSummaries(paseoHome).find((entry) => entry.appKey === appKey) ?? {
+      appKey,
+      keystore: false,
+      signing: false,
+      googleServices: false,
+      googleServiceInfoPlist: false,
+      envLocal: false,
+    };
+  const androidKeystoreState = inVault.keystore ? "vault" : keystorePath !== null ? "local_only" : "day0_auto";
+
+  return {
+    projectSlug: effectiveSlug,
+    projectRoot: effectiveRoot,
+    appKey,
+    keystorePath,
+    keystorePropertiesPath,
+    hasKeystorePassword,
+    googleServicesJsonPath,
+    googleServiceInfoPlistPath,
+    envLocalPath,
+    inVault,
+    androidKeystoreState,
+  };
+}
+
 /** Reads `<paseoHome>/vault-runtime/env.json` (when present) merged over `buildVaultRuntimeEnv(paseoHome)`. */
 export function readVaultRuntimeEnv(paseoHome: string): VaultRuntimeEnv {
   const derived = buildVaultRuntimeEnv(paseoHome);

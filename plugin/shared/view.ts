@@ -311,6 +311,34 @@ export const ImportMaterializationSchema = z.object({ status: z.enum(["pending",
 
 export const ImportStatusSchema = z.object({ materialization: ImportMaterializationSchema.optional(), id: z.string(), target: z.string(), status: z.enum(["staged", "pending", "applied", "conflicted"]), added: z.number().optional(), duplicates: z.number().optional(), conflicts: z.array(z.object({ reason: z.string(), sourceId: z.string().optional(), eventId: z.string().optional() })).optional(), diagnostics: z.array(z.string()) });
 
+export const VaultAppSummarySchema = z.object({
+  appKey: z.string(),
+  keystore: z.boolean(),
+  signing: z.boolean(),
+  googleServices: z.boolean(),
+  googleServiceInfoPlist: z.boolean(),
+  envLocal: z.boolean(),
+  repoBasename: z.string().optional(),
+  packageName: z.string().optional(),
+  bundleId: z.string().optional(),
+});
+export type VaultAppSummaryView = z.infer<typeof VaultAppSummarySchema>;
+
+export const VaultProjectInspectSchema = z.object({
+  projectSlug: z.string(),
+  projectRoot: z.string(),
+  appKey: z.string(),
+  keystorePath: z.string().nullable(),
+  keystorePropertiesPath: z.string().nullable(),
+  hasKeystorePassword: z.boolean(),
+  googleServicesJsonPath: z.string().nullable(),
+  googleServiceInfoPlistPath: z.string().nullable(),
+  envLocalPath: z.string().nullable(),
+  inVault: VaultAppSummarySchema,
+  androidKeystoreState: z.enum(["vault", "local_only", "day0_auto"]),
+});
+export type VaultProjectInspectView = z.infer<typeof VaultProjectInspectSchema>;
+
 export const VaultStatusViewSchema = z.object({
   historyImports: z.array(ImportStatusSchema).optional(),
   configured: z.boolean(),
@@ -329,6 +357,7 @@ export const VaultStatusViewSchema = z.object({
     eyeConfig: z.boolean(),
   }),
   hydratedApps: z.array(z.string()),
+  apps: z.array(VaultAppSummarySchema).optional(),
   ghInstalled: z.boolean(),
   ghAuthenticated: z.boolean(),
   ghUser: z.string().nullable(),
@@ -957,6 +986,8 @@ export const StoreReleaseVaultReadinessSchema = z.object({
   ascKey: z.boolean(),
   appleTeamId: z.boolean(),
   gplayJson: z.boolean(),
+  androidKeystore: z.enum(["vault", "local_only", "day0_auto"]).optional(),
+  appKey: z.string().optional(),
 });
 export type StoreReleaseVaultReadiness = z.infer<typeof StoreReleaseVaultReadinessSchema>;
 

@@ -9,7 +9,7 @@ import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
-import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, lanesSet, lanesReset, lanesSetBatch, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, snapshot, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
+import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, lanesSet, lanesReset, lanesSetBatch, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, snapshot, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultInspectProjects, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
 import { GH_LOGIN_CMD } from "./github-release-card.tsx";
 import type { GitHubPublishSubmitInput, ReleaseCardFeedback } from "./github-release-card.tsx";
 import type { StoreReleaseCardFeedback } from "./store-release-card.tsx";
@@ -20,6 +20,8 @@ import { useNow, usePoll, pollEvery, PROVIDERS_LOADING_MS, QUIET_MS } from "../k
 import { isSubscriptionLive, useClientSubscription } from "../kit/subscription.ts";
 import { OpenDesignControl } from "./open-design.tsx";
 import type { SeatEditorRequest } from "./editor-request.ts";
+import type { SettingsOpenInput, SettingsOpenRequest } from "./settings-request.ts";
+import type { SettingsSectionId } from "./settings-state.ts";
 import { ProjectPanel } from "./project-panel.tsx";
 import type { GateQueueCancelError } from "./project-panel.tsx";
 import { useSelfUpdate } from "./self-update.tsx";
@@ -56,6 +58,8 @@ export function FactoryShell({
   openReleaseLab,
   editorRequest,
   onEditorRequestHandled,
+  settingsRequest,
+  onSettingsRequestHandled,
 }: {
   theme: PluginTheme;
   layout?: { compact: boolean; platform?: "ios" | "android" | "web" };
@@ -65,10 +69,12 @@ export function FactoryShell({
   serverId?: string;
   /** Which entry hosts the shell: the workspace panel (the Project panel) or the settings screen. */
   surface?: "panel" | "settings";
-  openSettings?: () => void;
+  openSettings?: (target?: SettingsOpenInput) => void;
   openReleaseLab?: () => void;
   editorRequest?: SeatEditorRequest;
   onEditorRequestHandled?: () => void;
+  settingsRequest?: SettingsOpenRequest;
+  onSettingsRequestHandled?: () => void;
 }) {
   const toast = useToast();
   const snapshotCall = useRpc(snapshot);
@@ -128,6 +134,7 @@ export function FactoryShell({
   const vaultHydrateCall = useRpc(vaultHydrate);
   const vaultSyncCall = useRpc(vaultSync);
   const vaultImportCall = useRpc(vaultImport);
+  const vaultInspectProjectsCall = useRpc(vaultInspectProjects);
   const gateQueueCancelCall = useRpc(gateQueueCancel);
   const gateQueueConcurrencyCall = useRpc(gateQueueConcurrency);
   const setupProposalApproveCall = useRpc(setupProposalApprove);
@@ -144,6 +151,34 @@ export function FactoryShell({
   const [pluginCardErrors, setPluginCardErrors] = useState<Readonly<Record<string, string>>>({});
   const vaultResponses = useRef(createResponseOrder());
   const [vaultNote, setVaultNote] = useState<VaultNote | null>(null);
+  const [appliedSettingsSeq, setAppliedSettingsSeq] = useState(0);
+  const [appliedSettingsSection, setAppliedSettingsSection] = useState<SettingsSectionId | null>(null);
+  const [vaultFocusRequest, setVaultFocusRequest] = useState<{
+    sequence: number;
+    appKey?: string;
+    projectRoot?: string;
+    openImport?: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!settingsRequest || settingsRequest.sequence === appliedSettingsSeq) return;
+    setAppliedSettingsSeq(settingsRequest.sequence);
+    setAppliedSettingsSection(settingsRequest.section ?? null);
+    if (
+      settingsRequest.section === "vault" ||
+      settingsRequest.appKey !== undefined ||
+      settingsRequest.projectRoot !== undefined ||
+      settingsRequest.openImport !== undefined
+    ) {
+      setVaultFocusRequest({
+        sequence: settingsRequest.sequence,
+        ...(settingsRequest.appKey !== undefined ? { appKey: settingsRequest.appKey } : {}),
+        ...(settingsRequest.projectRoot !== undefined ? { projectRoot: settingsRequest.projectRoot } : {}),
+        ...(settingsRequest.openImport !== undefined ? { openImport: settingsRequest.openImport } : {}),
+      });
+    }
+    onSettingsRequestHandled?.();
+  }, [settingsRequest, appliedSettingsSeq, onSettingsRequestHandled]);
   const [laneNote, setLaneNote] = useState<string | null>(null);
   const [panelTab, setPanelTab] = useState<"team" | "models" | "project">("team");
   const [releaseView, setReleaseView] = useState<ReleaseSettingsView | null>(null);
@@ -942,6 +977,11 @@ export function FactoryShell({
       busy={busy}
       busyAct={busyAct}
       vaultNote={vaultNote}
+      focusRequest={vaultFocusRequest}
+      onInspectProjects={async () => {
+        const res = await vaultInspectProjectsCall({});
+        return res.ok ? res.projects : [];
+      }}
       onVaultSync={(input) => {
         void act("Vault Sync", () => vaultSyncCall(input ?? {}));
       }}
@@ -967,6 +1007,8 @@ export function FactoryShell({
     <SettingsScreen
       theme={theme}
       warnings={settingsWarnings(view)}
+      forceOpenSection={appliedSettingsSection}
+      requestSequence={appliedSettingsSeq}
       slots={
         mobile
           ? {
@@ -1129,7 +1171,7 @@ export function FactoryShell({
             cancellingGateQueueIds={cancellingGateQueueIds}
             gateQueueCancelError={gateQueueCancelError}
             {...(mobile || openReleaseLab === undefined ? {} : { onOpenReleaseLab: openReleaseLab })}
-            {...(mobile || openSettings === undefined ? {} : { onOpenSettings: openSettings })}
+            {...(mobile || openSettings === undefined ? {} : { onOpenSettings: (target) => openSettings(target) })}
             onTabChange={setPanelTab}
             skillPacks={view.skillHub?.projectPacks ?? []}
             skillPacksExplicit={view.skillHub?.skillPacksExplicit === true}

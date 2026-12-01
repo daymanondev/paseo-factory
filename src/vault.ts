@@ -28,17 +28,19 @@ import { gunzipSync } from "node:zlib";
 
 export type { VaultEnvelope } from "./vault-envelope.ts";
 export type { VaultConfig, VaultRuntimeEnv, VaultStatusView, VaultStoreDefaults, VaultStoreReviewContact } from "./vault-config.ts";
-export type { VaultStoreReadiness } from "./vault-materialization.ts";
+export type { VaultAppSummary, VaultProjectInspect, VaultStoreReadiness } from "./vault-materialization.ts";
 export type { VaultGhAuthStatus } from "./vault-transport.ts";
 export {
   STORE_LESSONS_MAX_LINES,
   STORE_MEMORY_DIR,
   assertStoreLessonsWithinLimit,
   countStoreLessonLines,
+  inspectProjectVaultSecrets,
   parseStoreDefaults,
   readStoreAppNotebook,
   readStoreDefaults,
   readStoreLessons,
+  readVaultAppSummaries,
   readVaultRuntimeEnv,
   readVaultStoreReadiness,
   storeAppNotebookPath,

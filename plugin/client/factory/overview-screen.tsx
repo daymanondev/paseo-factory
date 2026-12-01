@@ -369,7 +369,9 @@ export function FactoryOverviewView({
   error = null,
   tickDeltaMs = 0,
   now = Date.now(),
+  mobile = false,
   onRefresh,
+  onOpenSettings,
   onOnboardProject,
   onOpenProject,
   onInspectLog,
@@ -387,7 +389,9 @@ export function FactoryOverviewView({
   error?: string | null;
   tickDeltaMs?: number;
   now?: number;
+  mobile?: boolean;
   onRefresh?: () => void;
+  onOpenSettings?: () => void;
   onOnboardProject?: () => void;
   onOpenProject?: (project: OverviewProjectEntry) => void;
   onInspectLog?: (entry: GateQueueEntryView) => void;
@@ -455,9 +459,14 @@ export function FactoryOverviewView({
             Machine-wide Gate queue and registered Projects.
           </Text>
         </View>
-        {onRefresh !== undefined ? (
-          <Btn theme={theme} small variant="ghost" icon="RefreshCw" label="Refresh" onPress={onRefresh} />
-        ) : null}
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
+          {!mobile && onOpenSettings !== undefined ? (
+            <Btn theme={theme} small variant="secondary" icon="Settings" testID="factory-overview-settings-button" label="Settings" onPress={onOpenSettings} />
+          ) : null}
+          {onRefresh !== undefined ? (
+            <Btn theme={theme} small variant="ghost" icon="RefreshCw" label="Refresh" onPress={onRefresh} />
+          ) : null}
+        </View>
       </View>
 
       {error !== null ? (
@@ -714,6 +723,7 @@ export function FactoryOverviewView({
 export type OverviewScreenProps = PluginScreenProps & {
   openPanel?: (id: string, options: PluginClientOpenPanelOptions) => void;
   openScreen?: (input: PluginOpenScreenInput) => void;
+  openSettings?: () => void;
 };
 
 /** Live desktop-only `Factory overview` screen container. */
@@ -724,6 +734,7 @@ export function OverviewScreen({
   navigation,
   openPanel,
   openScreen,
+  openSettings,
 }: OverviewScreenProps) {
   const mobile = layout.platform === "ios" || layout.platform === "android";
   const overviewCall = useRpc(overview);
@@ -893,7 +904,9 @@ export function OverviewScreen({
         error={poll.error?.message ?? null}
         tickDeltaMs={tickDeltaMs}
         now={now}
+        mobile={mobile}
         onRefresh={poll.refresh}
+        {...(!mobile && openSettings !== undefined ? { onOpenSettings: openSettings } : {})}
         onTogglePause={() => {
           void handleTogglePause();
         }}

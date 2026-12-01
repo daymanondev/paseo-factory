@@ -1055,3 +1055,52 @@ test("OverviewScreen Cancel buttons on running and queued Gate rows track per-it
   });
 });
 
+test("FactoryOverviewView exposes desktop-only Settings button in header and hides it on mobile", async () => {
+  const { FactoryOverviewView } = await loadOverviewModule("plugin/client/factory/overview-screen.tsx");
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { JSDOM } = (await import(["jsdom"].join(""))) as { JSDOM: new (html: string) => { window: any } };
+
+  const mobileHtml = renderToStaticMarkup(
+    createElement(FactoryOverviewView, {
+      theme: testTheme as never,
+      view: makeOverviewFixture(),
+      mobile: true,
+      onOpenSettings: () => {},
+    }),
+  );
+  assert.doesNotMatch(mobileHtml, /factory-overview-settings-button/);
+
+  const dom = new JSDOM("<!doctype html><div id=root></div>");
+  const g = globalThis as Record<string, unknown>;
+  const saved = { window: g.window, document: g.document, IS_REACT_ACT_ENVIRONMENT: g.IS_REACT_ACT_ENVIRONMENT };
+  g.window = dom.window;
+  g.document = dom.window.document;
+  g.IS_REACT_ACT_ENVIRONMENT = true;
+  const { createRoot } = await import("react-dom/client");
+  const { act } = await import("react");
+  const root = createRoot(dom.window.document.getElementById("root")!);
+  let settingsClicked = 0;
+  try {
+    await act(async () => {
+      root.render(
+        createElement(FactoryOverviewView, {
+          theme: testTheme as never,
+          view: makeOverviewFixture(),
+          mobile: false,
+          onRefresh: () => {},
+          onOpenSettings: () => { settingsClicked += 1; },
+        }),
+      );
+    });
+    const btn = dom.window.document.querySelector('[data-testid="factory-overview-settings-button"]') as HTMLButtonElement | null;
+    assert.ok(btn, "desktop header Settings button renders");
+    await act(async () => { btn!.click(); });
+    assert.equal(settingsClicked, 1);
+  } finally {
+    await act(() => root.unmount());
+    Object.assign(g, saved);
+    dom.window.close();
+  }
+});
+

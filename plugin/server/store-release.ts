@@ -691,11 +691,26 @@ async function runStoreReleaseProbe(
   };
 }
 
+function containerSyncedKeystore(container: unknown): boolean {
+  if (!isPlainRecord(container)) return false;
+  const vaultSync = isPlainRecord(container.vaultSync) ? container.vaultSync : null;
+  return vaultSync?.keystoreWriteback === true;
+}
+
+function hasRunnerSyncedKeystore(summary: ParsedRunnerSummary | null): boolean {
+  if (!summary) return false;
+  if (containerSyncedKeystore(summary.pausedAtHole?.payload)) return true;
+  if (!Array.isArray(summary.phases)) return false;
+  const day0 = summary.phases.find((p) => p.id === "phase-2-day0-and-signing");
+  return containerSyncedKeystore(day0?.output);
+}
+
 async function maybeWriteBackAndroidKeystore(
   input: StoreReleaseInput,
   stdoutObj: ParsedRunnerSummary | null,
   vaultRunner: VaultRunner,
 ): Promise<string | undefined> {
+  if (hasRunnerSyncedKeystore(stdoutObj)) return undefined;
   const createdKeystore = extractCreatedAndroidKeystore(stdoutObj);
   if (createdKeystore === null || !existsSync(createdKeystore.path)) return undefined;
   try {

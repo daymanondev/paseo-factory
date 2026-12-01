@@ -4281,3 +4281,99 @@ test("Wave 3b (Probe 4a): same-tick double-click and cross-button races dispatch
     dom.window.close();
   }
 });
+
+test("ProjectPanel header exposes desktop Settings button, StoreReleaseCard shows Android keystore badges and always-visible Vault shortcut", async () => {
+  const desktopHtml = await render(makePanel(), {
+    initialUi: { tab: "project" },
+    onOpenSettings: () => {},
+    storeRelease: makeStoreRelease({
+      isMobile: true,
+      platforms: ["android", "ios"],
+      mode: "on-request",
+      vault: { ascKey: true, appleTeamId: true, gplayJson: true, androidKeystore: "day0_auto", appKey: "my-app" },
+    }),
+  });
+  assert.match(desktopHtml, /data-testid="factory-panel-header-settings"/);
+  assert.match(desktopHtml, /data-testid="factory-panel-store-release-vault-shortcut"/, "Vault shortcut visible even when StoreReleaseCard starts collapsed");
+  assert.match(desktopHtml, /Keystore · Auto on Day-0/, "Keystore badge visible even when StoreReleaseCard starts collapsed");
+  assert.doesNotMatch(desktopHtml, /factory-panel-store-release-vault-warning/, "day0_auto must not trigger missing-key warning");
+
+  const mobileHtml = await render(makePanel(), {
+    mobile: true,
+    initialUi: { tab: "project" },
+    onOpenSettings: () => {},
+    storeRelease: makeStoreRelease({
+      isMobile: true,
+      platforms: ["android"],
+      mode: "on-request",
+      vault: { ascKey: true, appleTeamId: true, gplayJson: true, androidKeystore: "local_only", appKey: "my-app" },
+    }),
+  });
+  assert.doesNotMatch(mobileHtml, /factory-panel-header-settings/);
+  assert.doesNotMatch(mobileHtml, /factory-panel-store-release-vault-shortcut/);
+
+  // Interactive check: expand Store Release card, verify 3 Keystore states + Vault shortcut, and verify deep-link args
+  const { ProjectPanel } = await loadPanel();
+  const { createElement } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { act } = await import("react");
+  const { JSDOM } = (await import(["jsdom"].join(""))) as { JSDOM: new (html: string) => { window: any } };
+  const dom = new JSDOM("<!doctype html><div id=root></div>");
+  const g = globalThis as Record<string, unknown>;
+  const saved = { window: g.window, document: g.document, IS_REACT_ACT_ENVIRONMENT: g.IS_REACT_ACT_ENVIRONMENT };
+  g.window = dom.window;
+  g.document = dom.window.document;
+  g.IS_REACT_ACT_ENVIRONMENT = true;
+  const container = dom.window.document.getElementById("root")!;
+  const root = createRoot(container);
+  const calls: Array<unknown> = [];
+  const renderWithKeystore = async (androidKeystore: "day0_auto" | "local_only" | "vault") => {
+    await act(async () => {
+      root.render(
+        createElement(ProjectPanel, {
+          theme,
+          panel: makePanel(),
+          mobile: false,
+          now: Date.now(),
+          daemonError: null,
+          actions: noopActions(),
+          initialUi: { tab: "project" },
+          onOpenSettings: (target: unknown) => calls.push(target ?? null),
+          storeRelease: makeStoreRelease({
+            isMobile: true,
+            platforms: ["android"],
+            mode: "on-request",
+            vault: { ascKey: true, appleTeamId: true, gplayJson: true, androidKeystore, appKey: "my-app" },
+          }),
+        }),
+      );
+    });
+  };
+  try {
+    await renderWithKeystore("day0_auto");
+    await act(async () => {
+      (container.querySelector('[data-testid="factory-panel-store-release-toggle"]') as HTMLButtonElement).click();
+    });
+    assert.match(container.textContent ?? "", /Keystore · Auto on Day-0/);
+    assert.ok(container.querySelector('[data-testid="factory-panel-store-release-vault-shortcut"]'), "Vault shortcut renders even when shared keys are ready");
+
+    await renderWithKeystore("vault");
+    assert.match(container.textContent ?? "", /Keystore · Ready/);
+
+    await renderWithKeystore("local_only");
+    assert.match(container.textContent ?? "", /Keystore · Local only/);
+
+    await act(async () => {
+      (container.querySelector('[data-testid="factory-panel-header-settings"]') as HTMLButtonElement).click();
+      (container.querySelector('[data-testid="factory-panel-store-release-vault-shortcut"]') as HTMLButtonElement).click();
+    });
+    assert.deepEqual(calls, [
+      null,
+      { section: "vault", appKey: "my-app", projectRoot: "/repo/my-app", openImport: true },
+    ]);
+  } finally {
+    await act(() => root.unmount());
+    Object.assign(g, saved);
+    dom.window.close();
+  }
+});

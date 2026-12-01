@@ -1545,3 +1545,92 @@ test("CLI vault import, keystore-writeback, hydrate, and store-note reject proto
   }
   assert.equal(existsSync(argvPath), false, "gh shim must not be invoked for unsafe prototype appKeys");
 });
+
+test("CLI vault import and keystore-writeback route through Spool when a live daemon owns ledger-owner.json and refuse Peer seats", async (t) => {
+  const bare = makeBareRemote(t);
+  seedBareRemote(t, bare, { "README.md": "vault\n" });
+
+  const workDir = makeTempDir("paseo-factory-vault-spool-");
+  disposeDir(t, workDir);
+  const home = join(workDir, "paseo-home");
+  const stateDir = join(home, "plugin-state", "paseo-factory");
+  saveVaultConfig(home, { repo: bare, nodeId: "daemon-node" });
+
+  const repoDir = join(workDir, "spool-mobile-app");
+  mkdirSync(join(repoDir, ".store-release"), { recursive: true });
+  mkdirSync(join(repoDir, "android", "app"), { recursive: true });
+  writeFileSync(join(repoDir, "README.md"), "mobile\n");
+  writeFileSync(join(repoDir, ".store-release", "manifest.json"), JSON.stringify({ appKey: "spool-mobile-app", packageName: "com.example.spool" }));
+  gitCommitAll(repoDir);
+  const reg = resolveProject(repoDir);
+  assert.ok(reg.ok);
+  writeProjectRegistration(stateDir, reg.slug, { root: reg.root });
+
+  const ksPath = join(repoDir, "android", "app", "release.keystore");
+  const propsPath = join(repoDir, "android", "keystore.properties");
+  const envLocalSrc = join(workDir, ".env.local");
+  writeFileSync(ksPath, randomBytes(128));
+  writeFileSync(propsPath, "storePassword=spool-ks-pass\nkeyPassword=spool-ks-pass\nkeyAlias=release\n");
+  writeFileSync(envLocalSrc, "SPOOL_VAULT_ENV=live-daemon\n");
+
+  const { createFactory } = await import("../plugin/server/core/factory.ts");
+  const { startSpool } = await import("../plugin/server/spool.ts");
+  const factory = createFactory({ stateDir, writerId: "local" });
+  factory.history.start();
+  const stateChanges: string[] = [];
+  const spool = startSpool(stateDir, factory, {
+    home,
+    onStateChange: (evt) => {
+      stateChanges.push(evt.handler);
+    },
+  });
+  t.after(() => {
+    spool.stop();
+    factory.history.stop();
+  });
+
+  // 1. Live daemon owns ledger-owner.json; CLI routes keystore-writeback over Spool
+  const wbRes = await runFactory([
+    "--home", home,
+    "vault", "keystore-writeback",
+    "--project", repoDir,
+    "--keystore", ksPath,
+    "--keystore-properties", propsPath,
+    "--app", "spool-mobile-app",
+  ]);
+  assert.equal(wbRes.status, 0, wbRes.stderr);
+  const wbPayload = JSON.parse(wbRes.stdout);
+  assert.equal(wbPayload.ok, true);
+  assert.equal(wbPayload.pushed, true);
+  assert.equal(wbPayload.canonicalAppKey, "spool-mobile-app");
+  assert.ok(existsSync(join(home, "vault-runtime", "secrets", "apps", "spool-mobile-app", "release.keystore")));
+
+  // 2. Live daemon still active; CLI routes vault import over Spool
+  const importRes = await runFactory([
+    "--home", home,
+    "vault", "import",
+    "--app", "spool-mobile-app",
+    "--env-local", envLocalSrc,
+  ]);
+  assert.equal(importRes.status, 0, importRes.stderr);
+  const importPayload = JSON.parse(importRes.stdout);
+  assert.equal(importPayload.ok, true);
+  assert.equal(importPayload.pushed, true);
+  assert.equal(readFileSync(join(repoDir, ".env.local"), "utf8"), "SPOOL_VAULT_ENV=live-daemon\n");
+  assert.ok(stateChanges.includes("vaultImport") || stateChanges.includes("vaultKeystoreWriteback"));
+
+  // 3. Peer and Supervisor seats are refused by Spool
+  const peerRes = await runFactory(
+    ["--home", home, "vault", "import", "--app", "spool-mobile-app", "--env-local", envLocalSrc],
+    { PASEO_FACTORY_SEAT: "agent" },
+  );
+  assert.notEqual(peerRes.status, 0);
+  assert.match(peerRes.stderr, /agent-cannot-mutate-vault/);
+
+  const supRes = await runFactory(
+    ["--home", home, "vault", "import", "--app", "spool-mobile-app", "--env-local", envLocalSrc],
+    { PASEO_FACTORY_SEAT: "supervisor" },
+  );
+  assert.notEqual(supRes.status, 0);
+  assert.match(supRes.stderr, /seat-cannot-mutate-vault/);
+});

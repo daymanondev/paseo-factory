@@ -60,7 +60,9 @@ import { writeProjectNotebook } from "./core/preflight.ts";
 import { releaseProject } from "./release.ts";
 import { recordStoreNote, storeReleaseProject } from "./store-release.ts";
 import type { StoreReleasePlatformTarget, StoreReleaseRunner } from "./store-release.ts";
-import type { VaultRunner } from "./core/vault.ts";
+import { importVaultSecrets, readVaultStatus, writeBackAndroidKeystore } from "./core/vault.ts";
+import type { ImportVaultSecretsInput, VaultRunner, VaultStatusView, WriteBackAndroidKeystoreInput } from "./core/vault.ts";
+import type { ImportMaterialization, ImportStatus } from "./core/history-stage.ts";
 import { pluginDirFor, resolvePaseoHome } from "./paths.ts";
 import { allocateTaskWorktree } from "./core/mcp/worktrees.ts";
 import { ensureProjectRegistered, isProjectSeat, registerLaneSlug, resolveTargetProject, seatCannotRegisterMessage } from "./projects.ts";
@@ -77,7 +79,6 @@ import { executeFactorySetup, inspectFactoryForProject } from "./factory-setup-r
 import type { FactorySetupRunnerDeps } from "./factory-setup-runner.ts";
 import type { SurfaceAgentSnapshot, SurfaceDaemonApi } from "./surface-rpc.ts";
 import type { HistoryImportSource } from "./core/history-import.ts";
-import type { ImportStatus } from "./core/history-stage.ts";
 
 /** Seat identity stamped from `PASEO_FACTORY_SEAT` (v0.0.23, ADR 0015 §1). */
 export type SpoolSeat = "supervisor" | "lead" | "agent";
@@ -608,6 +609,20 @@ export interface SpoolStoreNotebookWriteRequest {
   seat?: SpoolSeat;
 }
 
+export interface SpoolVaultImportRequest extends Omit<ImportVaultSecretsInput, "runner"> {
+  id: string;
+  kind: "vault-import";
+  submitter?: string;
+  seat?: SpoolSeat;
+}
+
+export interface SpoolVaultKeystoreWritebackRequest extends Omit<WriteBackAndroidKeystoreInput, "runner"> {
+  id: string;
+  kind: "vault-keystore-writeback";
+  submitter?: string;
+  seat?: SpoolSeat;
+}
+
 export interface SpoolGateQueueRequest {
   id: string;
   kind: "gate_queue";
@@ -682,6 +697,8 @@ export type SpoolRequest =
   | SpoolReleaseRequest
   | SpoolStoreReleaseRequest
   | SpoolStoreNotebookWriteRequest
+  | SpoolVaultImportRequest
+  | SpoolVaultKeystoreWritebackRequest
   | SpoolGateQueueRequest
   | SpoolPeerAskRequest
   | SpoolFactoryInspectRequest
@@ -816,6 +833,13 @@ export type SpoolReply =
       synced?: boolean;
       pushed?: boolean;
       gateQueue?: GateQueueSnapshot;
+      vault?: VaultStatusView;
+      importedFiles?: string[];
+      materialization?: ImportMaterialization;
+      canonicalAppKey?: string;
+      writtenVaultFiles?: string[];
+      materializedFiles?: string[];
+      sealedFiles?: string[];
     }
   | { id: string; ok: false; code: string; message: string; event?: LedgerEvent; step?: string };
 
@@ -1289,6 +1313,63 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
       ...(req.workspace === undefined ? {} : { workspace: req.workspace }),
       ...(req.projectSlug === undefined ? {} : { projectSlug: req.projectSlug }),
       ...(req.sync === undefined ? {} : { sync: req.sync }),
+      ...submitterField,
+      ...seatField,
+    };
+  }
+  const pickOptionalStrings = (fields: readonly string[]): Record<string, string> | undefined => {
+    const out: Record<string, string> = {};
+    for (const key of fields) {
+      const val = req[key];
+      if (val !== undefined) {
+        if (typeof val !== "string") return undefined;
+        out[key] = val;
+      }
+    }
+    return out;
+  };
+  if (req.kind === "vault-import") {
+    const out = pickOptionalStrings([
+      "ascKeyPath",
+      "ascKeyId",
+      "ascIssuer",
+      "teamId",
+      "gplayKeyPath",
+      "eyeConfigPath",
+      "appKey",
+      "keystorePath",
+      "storePass",
+      "keyAlias",
+      "firebaseProjectId",
+      "googleServicesJsonPath",
+      "googleServiceInfoPlistPath",
+      "envLocalPath",
+      "storeDefaultsPath",
+    ]);
+    if (out === undefined) return undefined;
+    if (req.syncAfterImport !== undefined && typeof req.syncAfterImport !== "boolean") return undefined;
+    return {
+      id: req.id,
+      kind: "vault-import",
+      ...(out as Omit<ImportVaultSecretsInput, "runner">),
+      ...(req.syncAfterImport === undefined ? {} : { syncAfterImport: req.syncAfterImport }),
+      ...submitterField,
+      ...seatField,
+    };
+  }
+  if (req.kind === "vault-keystore-writeback") {
+    if (typeof req.projectRoot !== "string" || req.projectRoot.trim() === "") return undefined;
+    if (typeof req.keystorePath !== "string" || req.keystorePath.trim() === "") return undefined;
+    const out = pickOptionalStrings(["keystorePropertiesPath", "appKey", "storePass", "keyPass", "keyAlias"]);
+    if (out === undefined) return undefined;
+    if (req.syncAfterWriteBack !== undefined && typeof req.syncAfterWriteBack !== "boolean") return undefined;
+    return {
+      id: req.id,
+      kind: "vault-keystore-writeback",
+      projectRoot: req.projectRoot,
+      keystorePath: req.keystorePath,
+      ...(out as Omit<WriteBackAndroidKeystoreInput, "runner" | "projectRoot" | "keystorePath">),
+      ...(req.syncAfterWriteBack === undefined ? {} : { syncAfterWriteBack: req.syncAfterWriteBack }),
       ...submitterField,
       ...seatField,
     };
@@ -2571,7 +2652,15 @@ export async function handleSpoolRequest(
   const routing = routeSpoolRequest(factory, request, registry);
   if ("reply" in routing) return routing.reply;
   const effective = routing.factory;
-  if (request.kind === "upgrade" || request.kind === "history_import" || request.kind === "history_import_status") return handleAdmittedSpoolRequest(effective, request, deps);
+  if (
+    request.kind === "upgrade" ||
+    request.kind === "history_import" ||
+    request.kind === "history_import_status" ||
+    request.kind === "vault-import" ||
+    request.kind === "vault-keystore-writeback"
+  ) {
+    return handleAdmittedSpoolRequest(effective, request, deps);
+  }
   if (takesExclusiveMaintenance(request.kind)) {
     if (!effective.history.maintenanceActive) {
       if (request.kind === "reset" || request.kind === "delete") {
@@ -3940,6 +4029,60 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         summary: `Store notebook (${res.target}${res.appKey ? `/${res.appKey}` : ""}) recorded at ${res.path}${res.synced ? " and synced to Private vault" : ""}${res.syncError ? ` (sync warning: ${res.syncError})` : ""}`,
       };
     }
+    if (request.kind === "vault-import" || request.kind === "vault-keystore-writeback") {
+      if (effectiveSeat === "agent" || effectiveSeat === "supervisor") {
+        return {
+          id: request.id,
+          ok: false,
+          code: effectiveSeat === "agent" ? "agent-cannot-mutate-vault" : "seat-cannot-mutate-vault",
+          message:
+            effectiveSeat === "agent"
+              ? "Working Agent cannot mutate Private vault secrets; Vault writes require Owner/Lead/daemon authority."
+              : "Supervisor cannot mutate Private vault secrets (Tier 3 Owner-only boundary); use Owner/Lead/daemon authority.",
+        };
+      }
+      const paseoHome = resolveSpoolPaseoHome(factory.stateDir, home);
+      try {
+        if (request.kind === "vault-import") {
+          const { id: _id, kind: _kind, submitter: _submitter, seat: _seat, ...importInput } = request;
+          const result = await importVaultSecrets(paseoHome, {
+            ...importInput,
+            ...(deps.vaultRunner !== undefined ? { runner: deps.vaultRunner } : {}),
+          });
+          deps.onStateChange?.({ handler: "vaultImport" });
+          return {
+            id: request.id,
+            ok: true,
+            summary: result.summary,
+            importedFiles: result.importedFiles,
+            ...(result.synced?.materialization !== undefined ? { materialization: result.synced.materialization } : {}),
+            ...(result.synced?.historyImports !== undefined ? { historyImports: result.synced.historyImports } : {}),
+            pushed: result.synced?.pushed ?? false,
+            vault: readVaultStatus(paseoHome),
+          };
+        }
+        const { id: _id, kind: _kind, submitter: _submitter, seat: _seat, ...wbInput } = request;
+        const result = await writeBackAndroidKeystore(paseoHome, {
+          ...wbInput,
+          ...(deps.vaultRunner !== undefined ? { runner: deps.vaultRunner } : {}),
+        });
+        deps.onStateChange?.({ handler: "vaultKeystoreWriteback" });
+        return {
+          id: request.id,
+          ok: true,
+          ...result,
+          vault: readVaultStatus(paseoHome),
+        };
+      } catch (err) {
+        const code = err instanceof FactoryError ? err.code : "vault-spool-failed";
+        return {
+          id: request.id,
+          ok: false,
+          code,
+          message: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
     if (request.kind === "factory_inspect" || request.kind === "factory_setup") {
       const target = resolveSpoolTargetProject(factory.stateDir, request);
       if (!target.ok) {
@@ -4527,7 +4670,7 @@ async function handleRequestFile(id: string, requestPath: string, replyPath: str
     }
   } catch { /* malformed requests still receive a reply */ }
   const work = () => handleAdmittedRequestFile(id, requestPath, replyPath, processedPath, admitted, log, deps, registry);
-  if (kind === "upgrade") await work();
+  if (kind === "upgrade" || kind === "vault-import" || kind === "vault-keystore-writeback") await work();
   else if (takesExclusiveMaintenance(kind)) {
     if (parsedRequest !== undefined && (parsedRequest.kind === "reset" || parsedRequest.kind === "delete")) {
       await cancelProjectGatesBeforeMaintenance(factory, parsedRequest, deps);

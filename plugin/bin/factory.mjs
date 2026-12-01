@@ -2012,6 +2012,41 @@ if (command === "cost") {
   process.exit(0);
 }
 
+function isLiveDaemonOwner(targetStateDir) {
+  const marker = join(targetStateDir, "ledger-owner.json");
+  if (!existsSync(marker)) return false;
+  try {
+    const parsed = JSON.parse(readFileSync(marker, "utf8"));
+    const pid = parsed?.pid;
+    if (!Number.isSafeInteger(pid) || pid < 1 || pid === process.pid) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err) {
+      return Boolean(err && typeof err === "object" && err.code === "EPERM");
+    }
+  } catch {
+    return false;
+  }
+}
+
+async function submitVaultSpoolRequest(payload, waitSecs = DEFAULT_WAIT_SECS) {
+  submit(spoolRoot, payload);
+  const reply = await awaitReply(spoolRoot, payload.id, waitSecs * 1000);
+  if (reply === null) {
+    withdrawUnansweredRequest(spoolRoot, payload.id, {
+      home,
+      waitSecs,
+      mayHave: "changed Private vault state",
+      then: "Re-run `factory vault status` to check Vault readiness.",
+    });
+  }
+  if (!reply.ok) {
+    die(`vault: ${reply.code ?? "vault-spool-failed"}: ${reply.message ?? "Spool vault operation failed"}`);
+  }
+  await writeJsonAndExit(reply);
+}
+
 if (command === "vault") {
   // v0.0.21–v0.0.22 (ADR 0014): the Private vault's seven verbs, one JSON
   // object on stdout each (spec §User Story 11). The engine is the CLI's
@@ -2049,6 +2084,7 @@ if (command === "vault") {
     "store-defaults": { type: "string" },
     file: { type: "string" },
     "no-sync": { type: "boolean" },
+    "wait-secs": { type: "string" },
   });
   const sub = parsed.positionals[0];
   const values = parsed.values;
@@ -2167,8 +2203,9 @@ if (command === "vault") {
         "env-local",
         "store-defaults",
         "no-sync",
+        "wait-secs",
       ]);
-      const result = await vault.importVaultSecrets(home, {
+      const importInput = {
         ...(typeof values["asc-key"] === "string" && values["asc-key"].trim() !== "" ? { ascKeyPath: resolvePath(values["asc-key"].trim()) } : {}),
         ...(typeof values["asc-key-id"] === "string" && values["asc-key-id"].trim() !== "" ? { ascKeyId: values["asc-key-id"].trim() } : {}),
         ...(typeof values["asc-issuer"] === "string" && values["asc-issuer"].trim() !== "" ? { ascIssuer: values["asc-issuer"].trim() } : {}),
@@ -2195,7 +2232,40 @@ if (command === "vault") {
           ? { envLocalPath: resolvePath(values["env-local"].trim()) }
           : {}),
         ...(values["no-sync"] ? { syncAfterImport: false } : {}),
-      });
+      };
+      if (isLiveDaemonOwner(stateDir)) {
+        const hasExplicitFlags =
+          importInput.ascKeyPath !== undefined ||
+          importInput.ascKeyId !== undefined ||
+          importInput.ascIssuer !== undefined ||
+          importInput.teamId !== undefined ||
+          importInput.gplayKeyPath !== undefined ||
+          importInput.eyeConfigPath !== undefined ||
+          importInput.appKey !== undefined ||
+          importInput.keystorePath !== undefined ||
+          importInput.storePass !== undefined ||
+          importInput.keyAlias !== undefined ||
+          importInput.firebaseProjectId !== undefined ||
+          importInput.googleServicesJsonPath !== undefined ||
+          importInput.googleServiceInfoPlistPath !== undefined ||
+          importInput.envLocalPath !== undefined ||
+          importInput.storeDefaultsPath !== undefined;
+        const spoolImportInput = hasExplicitFlags
+          ? importInput
+          : {
+              ...importInput,
+              ...(process.env.ASC_KEY_PATH?.trim() ? { ascKeyPath: resolvePath(process.env.ASC_KEY_PATH.trim()) } : {}),
+              ...(process.env.ASC_KEY_ID?.trim() ? { ascKeyId: process.env.ASC_KEY_ID.trim() } : {}),
+              ...(process.env.ASC_ISSUER?.trim() ? { ascIssuer: process.env.ASC_ISSUER.trim() } : {}),
+              ...(process.env.APPLE_TEAM_ID?.trim() ? { teamId: process.env.APPLE_TEAM_ID.trim() } : {}),
+              ...(process.env.GPLAY_KEY_PATH?.trim() ? { gplayKeyPath: resolvePath(process.env.GPLAY_KEY_PATH.trim()) } : {}),
+            };
+        await submitVaultSpoolRequest(
+          { id: randomId(), kind: "vault-import", submitter, ...spoolImportInput },
+          waitSeconds(parsed),
+        );
+      }
+      const result = await vault.importVaultSecrets(home, importInput);
       await writeJsonAndExit({ ok: true, ...result, materialization: result.synced?.materialization, pushed: result.synced?.pushed ?? false, vault: vault.readVaultStatus(home) });
     }
 
@@ -2232,12 +2302,13 @@ if (command === "vault") {
         "key-pass",
         "key-alias",
         "no-sync",
+        "wait-secs",
       ]);
       const projectRoot = typeof values.project === "string" ? values.project.trim() : "";
       const keystorePath = typeof values.keystore === "string" ? values.keystore.trim() : "";
       if (projectRoot === "") fail("vault keystore-writeback: --project <dir> is required");
       if (keystorePath === "") fail("vault keystore-writeback: --keystore <path> is required");
-      const result = await vault.writeBackAndroidKeystore(home, {
+      const wbInput = {
         projectRoot: resolvePath(projectRoot),
         keystorePath: resolvePath(keystorePath),
         ...(typeof values["keystore-properties"] === "string" && values["keystore-properties"].trim() !== ""
@@ -2248,7 +2319,14 @@ if (command === "vault") {
         ...(typeof values["key-pass"] === "string" && values["key-pass"] !== "" ? { keyPass: values["key-pass"] } : {}),
         ...(typeof values["key-alias"] === "string" && values["key-alias"].trim() !== "" ? { keyAlias: values["key-alias"].trim() } : {}),
         ...(values["no-sync"] ? { syncAfterWriteBack: false } : {}),
-      });
+      };
+      if (isLiveDaemonOwner(stateDir)) {
+        await submitVaultSpoolRequest(
+          { id: randomId(), kind: "vault-keystore-writeback", submitter, ...wbInput },
+          waitSeconds(parsed),
+        );
+      }
+      const result = await vault.writeBackAndroidKeystore(home, wbInput);
       await writeJsonAndExit({ ok: true, ...result, vault: vault.readVaultStatus(home) });
     }
 

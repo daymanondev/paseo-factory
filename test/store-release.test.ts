@@ -1962,3 +1962,149 @@ test("storeReleaseProject omits Hint line when failure.hint is absent or whitesp
     );
   }
 });
+
+test("storeReleaseProject skips redundant keystore write-back when factory-release-lab already reported vaultSync.keystoreWriteback", async (t) => {
+  const dir = makeTempDir("store-release-no-double-push-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const repoDir = makeMobileRepo(dir, ["android"]);
+  const project = ensureProjectRegistered(stateDir, repoDir);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+
+  acceptCommitOnRepo(factory, repoDir, "T-STORE");
+  await factory.accept({ task: "T-STORE", attempt: 1, accepted_by: "lead" });
+
+  installFakeRunnerPlugin(paseoHome);
+  writeVaultStoreEnv(paseoHome, { GPLAY_KEY_PATH: "/tmp/synth-gplay.json" });
+  saveVaultConfig(paseoHome, { repo: "owner/factory-vault", branch: "main", nodeId: "test-node" });
+
+  const ksDir = join(paseoHome, "release-lab", "keystores", project.slug);
+  const ksPath = join(ksDir, "release.keystore");
+  mkdirSync(ksDir, { recursive: true });
+  writeFileSync(ksPath, "FAKE_KEYSTORE");
+  writeFileSync(join(ksDir, "keystore.properties"), "storePassword=synthpass\nkeyPassword=synthpass\nkeyAlias=release\n");
+
+  const { builtinVaultRunner } = await import("../plugin/server/core/vault.ts");
+  let vaultPushOrRemoteCalls = 0;
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "auto-staging" });
+  const notifications: Array<{ slug: string; text: string }> = [];
+  const res = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    listPlugins: async () => ({ ok: false as const, reason: "offline" }),
+    notifyLead: (n) => { notifications.push(n); },
+    vaultRunner: async (call) => {
+      if (call.cwd !== repoDir) {
+        vaultPushOrRemoteCalls += 1;
+        return Buffer.alloc(0);
+      }
+      return builtinVaultRunner(call);
+    },
+    runner: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        id: "run-already-synced",
+        playbook: "stage-release",
+        status: "completed",
+        phases: [
+          {
+            id: "phase-2-day0-and-signing",
+            state: "green",
+            output: {
+              mode: "day0",
+              keystoreCreated: true,
+              keystore: { path: ksPath, alias: "release", sha1: "AA", sha256: "BB", created: true },
+              vaultSync: { keystoreWriteback: true, firebaseGoogleServicesImported: false },
+            },
+          },
+        ],
+      }),
+      stderr: "",
+    }),
+  });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  if (res.ok && "settled" in res) await res.settled;
+  assert.equal(vaultPushOrRemoteCalls, 0, "must not re-run writeBackAndroidKeystore when runner already synced");
+  assert.equal(existsSync(join(paseoHome, "vault-runtime", "secrets", "apps", "mobile-app", "release.keystore")), false);
+  assert.equal(notifications.length, 1);
+  assert.doesNotMatch(notifications[0]!.text, /keystore write-back warning/i);
+});
+
+test("storeReleaseRead projects per-app Android keystore state and vaultInspectProjects scans registered projects", async (t) => {
+  const { createSurfaceHandlers, registerSurfaceRpc } = await import("../plugin/server/surface-rpc.ts");
+  const dir = makeTempDir("store-release-surface-vault-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const repoDir = makeMobileRepo(dir, ["android"]);
+  const project = ensureProjectRegistered(stateDir, repoDir);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir });
+  t.after(() => factory.history.stop());
+
+  const handlers = createSurfaceHandlers({
+    factory,
+    stateDir,
+    home: paseoHome,
+    daemon: {} as never,
+    storeReleaseRunnerProbe: async () => ({
+      installed: true,
+      enabled: true,
+      status: "running",
+      path: "/tmp/release-lab",
+      binPath: "/tmp/release-lab/bin/release-lab.mjs",
+    }),
+  });
+  const registered: string[] = [];
+  registerSurfaceRpc({ handle: (rpc: { name: string }) => { registered.push(rpc.name); } } as never, handlers);
+  assert.ok(registered.includes("factory.vault.inspect_projects"));
+
+  // 1. No keystore on disk or in Vault -> day0_auto
+  const readDay0 = await handlers.storeReleaseRead({ projectRoot: repoDir });
+  assert.equal(readDay0.ok, true);
+  if (readDay0.ok) {
+    assert.equal(readDay0.settings.vault.androidKeystore, "day0_auto");
+    assert.equal(readDay0.settings.vault.appKey, "mobile-app");
+  }
+
+  // 2. Local keystore on disk -> local_only
+  const ksPath = join(repoDir, "android", "app", "release.keystore");
+  const propsPath = join(repoDir, "android", "keystore.properties");
+  writeFileSync(ksPath, "LOCAL_KS");
+  writeFileSync(propsPath, "storePassword=do-not-leak\nkeyAlias=release\n");
+
+  const readLocal = await handlers.storeReleaseRead({ projectRoot: repoDir });
+  assert.equal(readLocal.ok, true);
+  if (readLocal.ok) {
+    assert.equal(readLocal.settings.vault.androidKeystore, "local_only");
+    assert.equal(readLocal.settings.vault.appKey, "mobile-app");
+  }
+
+  const inspected = await (handlers as unknown as { vaultInspectProjects: (input?: { projectRoot?: string }) => Promise<Record<string, unknown>> }).vaultInspectProjects({});
+  assert.equal(inspected.ok, true);
+  const projects = inspected.projects as Array<Record<string, unknown>>;
+  assert.equal(projects.length, 1);
+  assert.equal(projects[0]!.appKey, "mobile-app");
+  assert.equal(projects[0]!.keystorePath, ksPath);
+  assert.equal(projects[0]!.hasKeystorePassword, true);
+  assert.equal(projects[0]!.androidKeystoreState, "local_only");
+  assert.equal(JSON.stringify(inspected).includes("do-not-leak"), false);
+
+  // 3. After staging in vault-runtime -> vault
+  const appSecrets = join(paseoHome, "vault-runtime", "secrets", "apps", "mobile-app");
+  mkdirSync(appSecrets, { recursive: true });
+  writeFileSync(join(appSecrets, "release.keystore"), "VAULT_KS");
+
+  const readVaulted = await handlers.storeReleaseRead({ projectRoot: repoDir });
+  assert.equal(readVaulted.ok, true);
+  if (readVaulted.ok) {
+    assert.equal(readVaulted.settings.vault.androidKeystore, "vault");
+  }
+});

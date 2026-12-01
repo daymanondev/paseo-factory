@@ -27,9 +27,26 @@ const TITLES: Record<SettingsSectionId, string> = {
   diagnostics: "Diagnostics",
 };
 
-/** One collapsible section — its warning (if any) decides whether it starts open. */
-function SettingsSection({ theme, id, warning, children }: { theme: PluginTheme; id: SettingsSectionId; warning: string | null; children: ReactNode }) {
-  const [open, setOpen] = useState(warning !== null);
+/** One collapsible section — its warning (if any) or explicit focus request decides whether it starts open. */
+function SettingsSection({
+  theme,
+  id,
+  warning,
+  forceOpen = false,
+  requestSequence = 0,
+  children,
+}: {
+  theme: PluginTheme;
+  id: SettingsSectionId;
+  warning: string | null;
+  forceOpen?: boolean;
+  requestSequence?: number;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(warning !== null || forceOpen);
+  useEffect(() => {
+    if (forceOpen) setOpen(true);
+  }, [forceOpen, requestSequence]);
   return (
     <Card theme={theme} gap={SPACING[2.5]}>
       <View testID={`settings-section-${id}`} style={{ gap: SPACING[2.5] }}>
@@ -50,11 +67,30 @@ function SettingsSection({ theme, id, warning, children }: { theme: PluginTheme;
   );
 }
 
-export function SettingsScreen({ theme, warnings, slots }: { theme: PluginTheme; warnings: SettingsWarnings; slots: Record<SettingsSectionId, ReactNode> }) {
+export function SettingsScreen({
+  theme,
+  warnings,
+  slots,
+  forceOpenSection = null,
+  requestSequence = 0,
+}: {
+  theme: PluginTheme;
+  warnings: SettingsWarnings;
+  slots: Record<SettingsSectionId, ReactNode>;
+  forceOpenSection?: SettingsSectionId | null;
+  requestSequence?: number;
+}) {
   return (
     <View style={{ gap: SPACING[3] }}>
       {SETTINGS_SECTION_ORDER.map((id) => (
-        <SettingsSection key={id} theme={theme} id={id} warning={warnings[id]}>
+        <SettingsSection
+          key={id}
+          theme={theme}
+          id={id}
+          warning={warnings[id]}
+          forceOpen={forceOpenSection === id}
+          requestSequence={requestSequence}
+        >
           {slots[id]}
         </SettingsSection>
       ))}

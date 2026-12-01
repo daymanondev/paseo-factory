@@ -319,3 +319,127 @@ test("Settings Diagnostics hosts validated Gate queue concurrency knob (no live 
     }
   });
 });
+
+test("SettingsScreen force-opens requested section and VaultSyncBar displays per-app inventory plus 1-click Import from Project", async () => {
+  const { SettingsScreen } = await loadClientModule("plugin/client/factory/settings.tsx");
+  const { VaultSyncBar } = await loadClientModule("plugin/client/factory/vault.tsx");
+
+  const forcedHtml = renderToStaticMarkup(
+    createElement(SettingsScreen, {
+      theme,
+      warnings: noWarnings,
+      slots,
+      forceOpenSection: "vault",
+      requestSequence: 1,
+    }),
+  );
+  assert.match(forcedHtml, /data-testid="settings-section-vault-body"/, "vault section opens when requested even without warning");
+  assert.doesNotMatch(forcedHtml, /data-testid="settings-section-models-body"/);
+
+  await mountUnderNativeWindow(async (createRoot, container, act) => {
+    const root = createRoot(container);
+    const importedCalls: Array<Record<string, unknown>> = [];
+    const vaultView = {
+      ...healthyView().vault,
+      nodeId: "macbook",
+      hasPassphrase: false,
+      cloneExists: true,
+      lastHydratedAt: "2026-11-11T00:00:00.000Z",
+      lastHydrateMode: "sync" as const,
+      suggestedRepo: "me/factory-vault",
+      sharedSecrets: {
+        ascKey: true,
+        ascCredentials: true,
+        gplayServiceAccount: true,
+        eyeConfig: false,
+      },
+      hydratedApps: ["my-app"],
+      apps: [
+        {
+          appKey: "my-app",
+          keystore: true,
+          signing: true,
+          googleServices: true,
+          googleServiceInfoPlist: false,
+          envLocal: true,
+          packageName: "com.example.myapp",
+        },
+      ],
+    };
+    try {
+      await act(async () => {
+        root.render(
+          createElement(VaultSyncBar, {
+            theme,
+            vault: vaultView as never,
+            busy: false,
+            busyAct: null,
+            vaultNote: null,
+            focusRequest: { sequence: 1, appKey: "my-app", projectRoot: "/repo/my-app", openImport: true },
+            onInspectProjects: async () => [
+              {
+                projectSlug: "other-111",
+                projectRoot: "/repo/other",
+                appKey: "other-app",
+                keystorePath: null,
+                keystorePropertiesPath: null,
+                hasKeystorePassword: false,
+                googleServicesJsonPath: null,
+                googleServiceInfoPlistPath: null,
+                envLocalPath: null,
+                inVault: { appKey: "other-app", keystore: false, signing: false, googleServices: false, googleServiceInfoPlist: false, envLocal: false },
+                androidKeystoreState: "day0_auto",
+              },
+              {
+                projectSlug: "my-app-222",
+                projectRoot: "/repo/my-app",
+                appKey: "my-app",
+                keystorePath: "/repo/my-app/android/app/release.keystore",
+                keystorePropertiesPath: "/repo/my-app/android/keystore.properties",
+                hasKeystorePassword: true,
+                googleServicesJsonPath: "/repo/my-app/android/app/google-services.json",
+                googleServiceInfoPlistPath: "/repo/my-app/ios/GoogleService-Info.plist",
+                envLocalPath: "/repo/my-app/.env.local",
+                inVault: vaultView.apps[0]!,
+                androidKeystoreState: "vault",
+              },
+            ],
+            onVaultSync: () => {},
+            onVaultImport: (input: Record<string, unknown>) => { importedCalls.push(input); },
+            onVaultConfigure: () => {},
+            onVaultHydrate: () => {},
+            onRefresh: () => {},
+          }),
+        );
+        await new Promise<void>((r) => setTimeout(r, 15));
+      });
+
+      assert.ok(container.querySelector('[data-testid="vault-apps-list"]'), "per-app Vault inventory renders");
+      assert.ok(container.querySelector('[data-testid="vault-app-row-my-app"]'), "renders my-app row");
+      assert.match(container.querySelector('[data-testid="vault-app-row-my-app"]')!.textContent ?? "", /Keystore ✓/);
+      assert.match(container.querySelector('[data-testid="vault-app-row-my-app"]')!.textContent ?? "", /Firebase iOS —/);
+
+      const preview = container.querySelector('[data-testid="vault-project-preview"]');
+      assert.ok(preview, "auto-opened Import drawer renders selected project preview");
+      assert.match(preview!.textContent ?? "", /release\.keystore \+ password/);
+
+      const submitBtn = container.querySelector('[data-testid="vault-import-project-submit"]') as HTMLButtonElement | null;
+      assert.ok(submitBtn);
+      assert.equal(submitBtn!.disabled, false);
+      await act(async () => { submitBtn!.click(); });
+
+      assert.deepEqual(importedCalls, [
+        {
+          appKey: "my-app",
+          keystorePath: "/repo/my-app/android/app/release.keystore",
+          googleServicesJsonPath: "/repo/my-app/android/app/google-services.json",
+          googleServiceInfoPlistPath: "/repo/my-app/ios/GoogleService-Info.plist",
+          envLocalPath: "/repo/my-app/.env.local",
+          syncAfterImport: true,
+        },
+      ]);
+    } finally {
+      await act(() => root.unmount());
+    }
+  });
+});

@@ -25,10 +25,16 @@ import {
   PANEL_ID,
 } from "./client/factory/entries.tsx";
 import { createSeatEditorRequests } from "./client/factory/editor-request.ts";
+import { createSettingsRequests, type SettingsOpenInput } from "./client/factory/settings-request.ts";
 import { startSeatDirectory } from "./client/factory/directory.tsx";
 
 export default function contribute(client: PluginClientContext) {
   const editorRequests = createSeatEditorRequests();
+  const settingsRequests = createSettingsRequests();
+  const openSettings = (target?: SettingsOpenInput) => {
+    if (target !== undefined) settingsRequests.request(target);
+    client.openSettings("paseo-factory");
+  };
   const mobile = Platform.OS === "ios" || Platform.OS === "android";
   const cleanups = [
     client.addWorkspacePanel({
@@ -40,7 +46,7 @@ export default function contribute(client: PluginClientContext) {
         <FactoryPanel
           {...props}
           editorRequests={editorRequests}
-          openSettings={() => client.openSettings("paseo-factory")}
+          openSettings={(target) => openSettings(target)}
           {...(mobile
             ? {}
             : {
@@ -55,7 +61,12 @@ export default function contribute(client: PluginClientContext) {
         />
       ),
     }),
-    client.addSettingsScreen({ id: "paseo-factory", title: "Factory", icon: "Settings2", Component: FactorySettings }),
+    client.addSettingsScreen({
+      id: "paseo-factory",
+      title: "Factory",
+      icon: "Settings2",
+      Component: (props) => <FactorySettings {...props} settingsRequests={settingsRequests} />,
+    }),
     client.addCommandCenterItem({
       id: "factory-open-panel",
       title: "Open Factory Panel",
@@ -92,6 +103,7 @@ export default function contribute(client: PluginClientContext) {
                   client.openScreen(input);
                 }
               }}
+              openSettings={() => openSettings()}
             />
           ),
         }),

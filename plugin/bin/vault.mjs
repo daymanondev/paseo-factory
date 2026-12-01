@@ -3663,16 +3663,36 @@ async function importVaultSecrets(paseoHome, input = {}) {
       }
       assertSafeVaultAppKey(appKey);
       importFile(keystorePath, "Android release keystore", `secrets/apps/${appKey}/release.keystore`);
-      if (storePass !== void 0 || keyAlias !== void 0) {
+      let effectiveStorePass = storePass;
+      let effectiveKeyPass;
+      let effectiveKeyAlias = keyAlias;
+      if (keystorePath !== void 0 && (effectiveStorePass === void 0 || effectiveKeyAlias === void 0)) {
+        const expandedKeystore = expandImportPath(keystorePath);
+        const siblingProps = join15(dirname13(expandedKeystore), "keystore.properties");
+        const parentProps = join15(dirname13(expandedKeystore), "..", "keystore.properties");
+        const detectedPropsPath = existsSync11(siblingProps) ? siblingProps : existsSync11(parentProps) ? parentProps : void 0;
+        if (detectedPropsPath !== void 0) {
+          const parsedProps = parseKeystoreProperties(detectedPropsPath);
+          if (effectiveStorePass === void 0 && parsedProps.storePassword !== void 0) {
+            effectiveStorePass = parsedProps.storePassword;
+          }
+          if (parsedProps.keyPassword !== void 0) {
+            effectiveKeyPass = parsedProps.keyPassword;
+          }
+          if (effectiveKeyAlias === void 0 && parsedProps.keyAlias !== void 0) {
+            effectiveKeyAlias = parsedProps.keyAlias;
+          }
+        }
+      }
+      if (effectiveStorePass !== void 0 || effectiveKeyPass !== void 0 || effectiveKeyAlias !== void 0) {
         const rel = `secrets/apps/${appKey}/signing.json`;
         const prior = readJsonFile(join15(runtimeRoot, rel)) ?? {};
+        const keyPassToWrite = effectiveKeyPass ?? (typeof prior.keyPassword === "string" && prior.keyPassword !== "" ? prior.keyPassword : effectiveStorePass);
         const merged = {
           ...prior,
-          ...storePass !== void 0 ? {
-            storePassword: storePass,
-            ...typeof prior.keyPassword === "string" && prior.keyPassword !== "" ? {} : { keyPassword: storePass }
-          } : {},
-          ...keyAlias !== void 0 ? { keyAlias } : {}
+          ...effectiveStorePass !== void 0 ? { storePassword: effectiveStorePass } : {},
+          ...keyPassToWrite !== void 0 ? { keyPassword: keyPassToWrite } : {},
+          ...effectiveKeyAlias !== void 0 ? { keyAlias: effectiveKeyAlias } : {}
         };
         writeRuntimeFile(paseoHome, rel, Buffer.from(`${JSON.stringify(merged, null, 2)}
 `, "utf8"));
@@ -3735,22 +3755,6 @@ function sealVaultFile(paseoHome, sourcePath, vaultPath, passphrase) {
     writeRuntimeFile(paseoHome, vaultPath, serialized);
     return { vaultPath, mode: envelope.mode, source: sourcePath, envelopeBytes: serialized.length };
   });
-}
-function parseKeystoreProperties(propsPath) {
-  const out = {};
-  for (const rawLine of readFileSync14(propsPath, "utf8").split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (line === "" || line.startsWith("#") || line.startsWith("!")) continue;
-    const eq = line.indexOf("=");
-    if (eq === -1) continue;
-    const key = line.slice(0, eq).trim();
-    const val = line.slice(eq + 1).trim();
-    if (val === "") continue;
-    if (key === "storePassword" || key === "keyPassword" || key === "keyAlias") {
-      out[key] = val;
-    }
-  }
-  return out;
 }
 function repoRelativeIfInside(projectRoot, candidatePath) {
   try {
@@ -4554,6 +4558,125 @@ function buildVaultRuntimeEnv(paseoHome) {
   }
   return env;
 }
+function parseKeystoreProperties(propsPath) {
+  const out = {};
+  for (const rawLine of readFileSync15(propsPath, "utf8").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line === "" || line.startsWith("#") || line.startsWith("!")) continue;
+    const eq = line.indexOf("=");
+    if (eq === -1) continue;
+    const key = line.slice(0, eq).trim();
+    const val = line.slice(eq + 1).trim();
+    if (val === "") continue;
+    if (key === "storePassword" || key === "keyPassword" || key === "keyAlias") {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+function safeReadVaultManifest(paseoHome) {
+  const runtimeRoot = join16(paseoHome, "vault-runtime");
+  const vaultRoot = join16(paseoHome, "vault");
+  const root = existsSync12(join16(runtimeRoot, "vault.manifest.json")) ? runtimeRoot : vaultRoot;
+  try {
+    return readVaultManifestAt(root);
+  } catch {
+    return {};
+  }
+}
+function readVaultAppSummaries(paseoHome) {
+  const manifest = safeReadVaultManifest(paseoHome);
+  return hydratedAppKeys(paseoHome).map((appKey) => {
+    const appDir = join16(paseoHome, "vault-runtime", "secrets", "apps", appKey);
+    const meta = Object.hasOwn(manifest, appKey) ? manifest[appKey] : void 0;
+    return {
+      appKey,
+      keystore: existsSync12(join16(appDir, "release.keystore")),
+      signing: existsSync12(join16(appDir, "signing.json")),
+      googleServices: existsSync12(join16(appDir, "google-services.json")),
+      googleServiceInfoPlist: existsSync12(join16(appDir, "GoogleService-Info.plist")),
+      envLocal: existsSync12(join16(appDir, ".env.local")),
+      ...meta?.repoBasename !== void 0 ? { repoBasename: meta.repoBasename } : {},
+      ...meta?.packageName !== void 0 ? { packageName: meta.packageName } : {},
+      ...meta?.bundleId !== void 0 ? { bundleId: meta.bundleId } : {}
+    };
+  });
+}
+function firstExistingFile(candidates) {
+  for (const candidate of candidates) {
+    if (candidate === void 0 || candidate === null || candidate === "") continue;
+    try {
+      if (existsSync12(candidate) && statSync5(candidate).isFile()) return candidate;
+    } catch {
+    }
+  }
+  return null;
+}
+function inspectProjectVaultSecrets(paseoHome, projectRoot, projectSlug) {
+  const facts = inspectProjectRootFacts(projectRoot);
+  const effectiveRoot = facts?.root ?? resolvePath(projectRoot);
+  const effectiveSlug = facts?.slug ?? projectSlug ?? basename8(effectiveRoot);
+  const storeManifest = readJsonFile(join16(effectiveRoot, ".store-release", "manifest.json"));
+  const manifest = safeReadVaultManifest(paseoHome);
+  let appKey = facts !== null ? matchManifestAppKey(manifest, facts) : null;
+  if (appKey === null) {
+    appKey = jsonStringField(storeManifest, "appKey") ?? facts?.basename ?? projectSlug ?? basename8(effectiveRoot);
+  }
+  assertSafeVaultAppKey(appKey);
+  const manifestKeystoreRaw = jsonStringField(storeManifest, "keystorePath");
+  const manifestKeystore = manifestKeystoreRaw === null ? null : isAbsolute7(manifestKeystoreRaw) ? manifestKeystoreRaw : resolvePath(effectiveRoot, manifestKeystoreRaw);
+  const keystorePath = firstExistingFile([
+    manifestKeystore,
+    join16(effectiveRoot, "android", "app", "release.keystore"),
+    join16(effectiveRoot, "android", "release.keystore"),
+    join16(effectiveRoot, "release.keystore")
+  ]);
+  const keystorePropertiesPath = firstExistingFile([
+    keystorePath !== null ? join16(dirname14(keystorePath), "keystore.properties") : null,
+    join16(effectiveRoot, "android", "keystore.properties"),
+    join16(effectiveRoot, "keystore.properties")
+  ]);
+  let hasKeystorePassword = false;
+  if (keystorePropertiesPath !== null) {
+    try {
+      const parsed = parseKeystoreProperties(keystorePropertiesPath);
+      hasKeystorePassword = typeof parsed.storePassword === "string" && parsed.storePassword.trim() !== "";
+    } catch {
+      hasKeystorePassword = false;
+    }
+  }
+  const googleServicesJsonPath = firstExistingFile([
+    join16(effectiveRoot, "android", "app", "google-services.json"),
+    join16(effectiveRoot, "google-services.json")
+  ]);
+  const googleServiceInfoPlistPath = firstExistingFile([
+    join16(effectiveRoot, "ios", "GoogleService-Info.plist"),
+    join16(effectiveRoot, "GoogleService-Info.plist")
+  ]);
+  const envLocalPath = firstExistingFile([join16(effectiveRoot, ".env.local")]);
+  const inVault = readVaultAppSummaries(paseoHome).find((entry) => entry.appKey === appKey) ?? {
+    appKey,
+    keystore: false,
+    signing: false,
+    googleServices: false,
+    googleServiceInfoPlist: false,
+    envLocal: false
+  };
+  const androidKeystoreState = inVault.keystore ? "vault" : keystorePath !== null ? "local_only" : "day0_auto";
+  return {
+    projectSlug: effectiveSlug,
+    projectRoot: effectiveRoot,
+    appKey,
+    keystorePath,
+    keystorePropertiesPath,
+    hasKeystorePassword,
+    googleServicesJsonPath,
+    googleServiceInfoPlistPath,
+    envLocalPath,
+    inVault,
+    androidKeystoreState
+  };
+}
 function readVaultRuntimeEnv(paseoHome) {
   const derived = buildVaultRuntimeEnv(paseoHome);
   const disk = readJsonFile(join16(paseoHome, "vault-runtime", "env.json"));
@@ -4795,6 +4918,7 @@ function readVaultStatus(paseoHome, passphrase, ghAuth) {
     error = err instanceof Error ? err.message : String(err);
   }
   const configured = config !== null && config.repo.trim() !== "";
+  const apps = readVaultAppSummaries(paseoHome);
   return {
     configured,
     ...readVaultHistoryStatus(paseoHome).length > 0 ? { historyImports: readVaultHistoryStatus(paseoHome) } : {},
@@ -4813,6 +4937,7 @@ function readVaultStatus(paseoHome, passphrase, ghAuth) {
       eyeConfig: sharedSecretExists(paseoHome, SHARED_SECRET_FILES.eyeConfig)
     },
     hydratedApps: hydratedAppKeys(paseoHome),
+    ...apps.length > 0 ? { apps } : {},
     ghInstalled: ghAuth?.ghInstalled ?? false,
     ghAuthenticated: ghAuth?.ghAuthenticated ?? false,
     ghUser: ghAuth?.ghUser ?? null,
@@ -5115,6 +5240,7 @@ export {
   ensureRemoteVaultRepo,
   hydrateVaultDirect,
   importVaultSecrets,
+  inspectProjectVaultSecrets,
   isLocalCompanionGitSource,
   loadVaultConfig,
   materializeProjectVaultFiles,
@@ -5129,6 +5255,7 @@ export {
   readStoreAppNotebook,
   readStoreDefaults,
   readStoreLessons,
+  readVaultAppSummaries,
   readVaultRuntimeEnv,
   readVaultStatus,
   readVaultStoreReadiness,

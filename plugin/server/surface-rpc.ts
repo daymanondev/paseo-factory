@@ -68,7 +68,7 @@ import { LANE_NAMES, findCatalogModel, findCatalogProviderEntry, laneError, load
 import type { LaneProfile } from "./core/lanes.ts";
 import { listProjectRegistrations, projectNotebookPath, projectStateDir, readProjectRegistration, resolveOrBootstrapProject, resolveProject } from "./core/project.ts";
 import type { ProjectRegistration, ProjectResolution } from "./core/project.ts";
-import { builtinVaultRunner, hydrateVaultDirect, importVaultSecrets, isLocalCompanionGitSource, loadVaultConfig, probeCompanionGitAccess, probeGhAuth, pullVault, pushVault, readVaultStatus, readVaultStoreReadiness, saveVaultConfig, syncVault } from "./core/vault.ts";
+import { builtinVaultRunner, hydrateVaultDirect, importVaultSecrets, inspectProjectVaultSecrets, isLocalCompanionGitSource, loadVaultConfig, probeCompanionGitAccess, probeGhAuth, pullVault, pushVault, readVaultStatus, readVaultStoreReadiness, saveVaultConfig, syncVault } from "./core/vault.ts";
 import type { ImportVaultSecretsInput, SyncVaultOptions, VaultConfig, VaultRunner } from "./core/vault.ts";
 import { materializeVaultSkillsFromRuntime, resolveVaultUserHome } from "./core/vault-materialization.ts";
 import {
@@ -150,6 +150,7 @@ import {
   vaultConfigure,
   vaultHydrate,
   vaultImport,
+  vaultInspectProjects,
   vaultPull,
   historyUpgrade,
   historyImport,
@@ -1183,8 +1184,21 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
   const readStoreReleaseViewForProject = async (project: { slug: string; root: string }): Promise<StoreReleaseView> => {
     const stored = readStoreReleaseSettings(deps.stateDir, project.slug);
     const pending = readStoreReleaseRequest(deps.stateDir, project.slug);
-    const vault = readVaultStoreReadiness(deps.home);
+    const baseVault = readVaultStoreReadiness(deps.home);
     const platforms = detectMobilePlatforms(project.root);
+    let vault = { ...baseVault } as StoreReleaseView["vault"];
+    if (platforms.includes("android") || platforms.includes("expo")) {
+      try {
+        const inspected = inspectProjectVaultSecrets(deps.home, project.root, project.slug);
+        vault = {
+          ...baseVault,
+          androidKeystore: inspected.androidKeystoreState,
+          appKey: inspected.appKey,
+        };
+      } catch {
+        // leave base vault readiness when project root cannot be inspected
+      }
+    }
     const runner = await resolveStoreReleaseRunnerStatus();
     const { lastRun, activeHole } = readLatestStoreReleaseRun(deps.home, project);
     return {
@@ -5568,6 +5582,36 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       }
     },
 
+    async vaultInspectProjects(
+      input: { projectRoot?: string; project?: string } = {},
+      _context?: SurfaceCallContext,
+    ) {
+      try {
+        if (
+          (typeof input.projectRoot === "string" && input.projectRoot.trim() !== "") ||
+          (typeof input.project === "string" && input.project.trim() !== "")
+        ) {
+          const target = resolveActTarget(input, "inspect project secrets");
+          if (!target.ok) return target;
+          const inspected = inspectProjectVaultSecrets(deps.home, target.project.root, target.project.slug);
+          return { ok: true as const, projects: [inspected] };
+        }
+        const projects = listProjectRegistrations(deps.stateDir)
+          .filter((reg) => existsSync(reg.root))
+          .sort((a, b) => a.slug.localeCompare(b.slug))
+          .flatMap((reg) => {
+            try {
+              return [inspectProjectVaultSecrets(deps.home, reg.root, reg.slug)];
+            } catch {
+              return [];
+            }
+          });
+        return { ok: true as const, projects };
+      } catch (err) {
+        return failure(codeOf(err), messageOf(err));
+      }
+    },
+
     async releaseSettingsRead(
       input: { projectRoot?: string; project?: string } = {},
       _context?: SurfaceCallContext,
@@ -6188,7 +6232,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
   const PROJECT_ACT_HANDLERS: ReadonlySet<string> = new Set(["projectReset", "projectDelete", "projectRotate"]);
   /** The handlers that take their lane's exclusive maintenance — the Project acts plus register. The one place the set is named. */
   const EXCLUSIVE_MAINTENANCE_HANDLERS: ReadonlySet<string> = new Set([...PROJECT_ACT_HANDLERS, "projectRegister"]);
-  const reads = new Set(["cachedProviders", "sanitizeLane", "snapshot", "seatsDirectory", "overview", "onboardingBrowse", "onboardingStatus", "pluginsCheckUpdates", "selfUpdateStatus", "selfUpdateApply", "historyImport", "historyImports", "historyUpgrade", "vaultHydrate", "vaultPull", "vaultPush", "vaultSync", "vaultImport", "releaseSettingsRead", "storeReleaseRead", "githubPublishPreflight"]);
+  const reads = new Set(["cachedProviders", "sanitizeLane", "snapshot", "seatsDirectory", "overview", "onboardingBrowse", "onboardingStatus", "pluginsCheckUpdates", "selfUpdateStatus", "selfUpdateApply", "historyImport", "historyImports", "historyUpgrade", "vaultHydrate", "vaultPull", "vaultPush", "vaultSync", "vaultImport", "vaultInspectProjects", "releaseSettingsRead", "storeReleaseRead", "githubPublishPreflight"]);
   const nonEmptyString = (value: unknown): string | undefined =>
     typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
   const surfaceChangeTarget = (
@@ -6345,6 +6389,7 @@ export function registerSurfaceRpc(
   server.handle(vaultPush, (input, context) => handlers.vaultPush(input, pass(context)));
   server.handle(vaultSync, (input, context) => handlers.vaultSync(input, pass(context)));
   server.handle(vaultImport, (input, context) => handlers.vaultImport(input, pass(context)));
+  server.handle(vaultInspectProjects, (input, context) => handlers.vaultInspectProjects(input, pass(context)));
   server.handle(releaseSettingsRead, (input, context) => handlers.releaseSettingsRead(input, pass(context)));
   server.handle(releaseSettingsWrite, (input, context) => handlers.releaseSettingsWrite(input, pass(context)));
   server.handle(storeReleaseRead, (input, context) => handlers.storeReleaseRead(input, pass(context)));

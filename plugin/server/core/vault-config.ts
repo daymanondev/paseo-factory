@@ -3,7 +3,8 @@ import { LedgerAdmission } from "./history-admission.ts";
 import type { ImportStatus } from "./history-stage.ts";
 import { resolveVaultPassphrase } from "./vault-envelope.ts";
 import { readVaultHistoryStatus } from "./vault-history.ts";
-import { hydratedAppKeys } from "./vault-materialization.ts";
+import { hydratedAppKeys, readVaultAppSummaries } from "./vault-materialization.ts";
+import type { VaultAppSummary } from "./vault-materialization.ts";
 import type { VaultGhAuthStatus } from "./vault-transport.ts";
 import { readFileSync, mkdirSync, writeFileSync, chmodSync, existsSync } from "node:fs";
 import { hostname } from "node:os";
@@ -74,6 +75,7 @@ export interface VaultStatusView {
     eyeConfig: boolean;
   };
   hydratedApps: string[];
+  apps?: VaultAppSummary[];
   ghInstalled: boolean;
   ghAuthenticated: boolean;
   ghUser: string | null;
@@ -155,6 +157,7 @@ export function readVaultStatus(paseoHome: string, passphrase?: string, ghAuth?:
   }
 
   const configured = config !== null && config.repo.trim() !== "";
+  const apps = readVaultAppSummaries(paseoHome);
   return {
     configured,
     ...(readVaultHistoryStatus(paseoHome).length > 0 ? { historyImports: readVaultHistoryStatus(paseoHome) } : {}),
@@ -173,6 +176,7 @@ export function readVaultStatus(paseoHome: string, passphrase?: string, ghAuth?:
       eyeConfig: sharedSecretExists(paseoHome, SHARED_SECRET_FILES.eyeConfig),
     },
     hydratedApps: hydratedAppKeys(paseoHome),
+    ...(apps.length > 0 ? { apps } : {}),
     ghInstalled: ghAuth?.ghInstalled ?? false,
     ghAuthenticated: ghAuth?.ghAuthenticated ?? false,
     ghUser: ghAuth?.ghUser ?? null,
