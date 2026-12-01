@@ -624,7 +624,7 @@ export const SEAT_MEMORY_WHITELIST = [
 ] as const;
 
 export const SEAT_WRITE_FENCE_MESSAGE =
-  "Seat write fence: Supervisor and Lead may only write project memory/docs (AGENTS.md, CONTEXT.md, docs/**, .scratch/**); dispatch implementation work to Lead / Task Agents";
+  "Seat write fence: Supervisor and Lead may only write project memory/docs (AGENTS.md, CLAUDE.md, CONTEXT.md, GLOSSARY.md, .gitignore, .worktreeinclude, docs/**, .scratch/**); dispatch implementation work to Lead / Task Agents";
 
 /**
  * The `process-kill` rule's own reason (v0.0.84): names the kill word class

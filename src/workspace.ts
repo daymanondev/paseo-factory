@@ -59,6 +59,7 @@ const UNTRACKED_ARTIFACT_EXCLUDES = [
   "coverage",
   ".nyc_output",
   "*-snapshots",
+  "supabase/.temp",
   `${DEPENDENCY_STAGING_ROOT_PREFIX}*`,
 ] as const;
 
@@ -87,6 +88,9 @@ function isUntrackedInstallArtifact(porcelainLine: string): boolean {
   }
   const directories = segments.slice(0, -1);
   if (directories.some((name) => ["playwright-report", "test-results", "coverage", ".nyc_output"].includes(name) || name.endsWith("-snapshots"))) {
+    return true;
+  }
+  if (directorySegments.some((name, idx) => name === "supabase" && directorySegments[idx + 1] === ".temp")) {
     return true;
   }
   const slashIdx = rel.lastIndexOf("/");

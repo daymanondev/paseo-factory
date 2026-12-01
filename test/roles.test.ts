@@ -369,6 +369,8 @@ test("agy-pre-tool-hook.mjs fast-allows unbound sessions and enforces seat-write
   );
   assert.equal(denyWrite.decision, "deny");
   assert.match(String(denyWrite.reason), /Seat write fence/);
+  assert.match(String(denyWrite.reason), /\.gitignore/);
+  assert.match(String(denyWrite.reason), /\.worktreeinclude/);
   assertValidAgyProtoOutput(denyWrite, "denyWrite");
 
   const allowContext = JSON.parse(

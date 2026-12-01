@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.2] - 2026-12-01
+
+**Exclude transient `supabase/.temp/**` CLI cache files from workspace clean-tree checks and align `SEAT_WRITE_FENCE_MESSAGE` and Layer-1 hook messages with the full `SEAT_MEMORY_WHITELIST`.**
+
+### Fixed
+
+- **Untracked Supabase CLI Cache Exclusion (`src/workspace.ts`, `plugin/server/core/workspace.ts`):** Added `supabase/.temp` to `UNTRACKED_ARTIFACT_EXCLUDES` and `isUntrackedInstallArtifact` so transient CLI update-check files (such as `supabase/.temp/cli-latest` written by `supabase --version`) no longer block `checkCleanAt`, `commitSeatMemoryOnRoot`, or `landTaskWorktree` (`pending-conflict`), while preserving dirty checks for tracked edits, regular files named `supabase/.temp`, and other untracked files under `supabase/` (`test/landing.test.ts`).
+- **Seat Write & Git Fence Whitelist Message Parity (`src/choke.ts`, `plugin/server/core/choke.ts`, `plugin/bin/agy-pre-tool-hook.mjs`):** Aligned `SEAT_WRITE_FENCE_MESSAGE` and the Layer-1 Antigravity hook messages with the full `SEAT_MEMORY_WHITELIST` (`AGENTS.md`, `CLAUDE.md`, `CONTEXT.md`, `GLOSSARY.md`, `.gitignore`, `.worktreeinclude`, `docs/**`, `.scratch/**`) so Supervisor and Lead seats know `.gitignore` and `.worktreeinclude` are editable (`test/choke.test.ts`, `test/roles.test.ts`).
+
 ## [0.30.1] - 2026-11-30
 
 **Provision Factory-authenticated Helper MCPs into Antigravity lazy plugin `mcp_config.json` (`paseo-factory_helper_<name>`, `0o600`) with `PreToolUse` Peer-only fencing and automatic redirect off stale legacy aliases (ADR 0076).**

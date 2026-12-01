@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createFactory, resolveProject } from "../src/index.ts";
+import { commitSeatMemoryOnRoot, createFactory, resolveProject } from "../src/index.ts";
 import { disposeDir, factoryErrorCode, gitCommitAll, gitCommitChanges, makeTempDir } from "./helpers.ts";
 
 function landingFixture(t: TestContext) {
@@ -248,4 +248,60 @@ test("R5 pending-conflict retry preserves valid watchAck from priorAccept and re
   const retried = await factory.accept({ task, attempt: 1 });
   assert.equal(retried.landing, "landed");
   assert.equal(retried.watchAck, "inspected test diff; safe");
+});
+
+test("untracked supabase/.temp CLI cache does not block claim, commitSeatMemoryOnRoot, or landing while tracked/sibling supabase files stay dirty", async (t) => {
+  await t.test("untracked supabase/.temp/cli-latest (root and nested) is ignored across claim, commitSeatMemoryOnRoot, and accept", async (t) => {
+    const { factory, task, workspace, worktree, claimed } = landingFixture(t);
+    for (const cwd of [workspace, worktree]) {
+      for (const dirPath of ["supabase/.temp", "apps/mobile/supabase/.temp"]) {
+        mkdirSync(join(cwd, dirPath), { recursive: true });
+        writeFileSync(join(cwd, dirPath, "cli-latest"), "2.58.5");
+      }
+    }
+    writeFileSync(join(workspace, ".gitignore"), "node_modules/\n");
+    assert.equal(commitSeatMemoryOnRoot(workspace), true, "commitSeatMemoryOnRoot commits whitelisted .gitignore despite untracked supabase/.temp");
+    assert.equal((await factory.claim({ task, sha: claimed, handoff: { outcome: "complete", scope: "s", verification: "v", unknowns: "n" } })).verdict, "green");
+    assert.equal((await factory.accept({ task, attempt: 1 })).landing, "landed");
+    assert.equal(existsSync(worktree), false);
+  });
+
+  await t.test("tracked edit inside supabase/.temp remains dirty", async (t) => {
+    const { factory, task, workspace, worktree } = landingFixture(t);
+    mkdirSync(join(worktree, "supabase", ".temp"), { recursive: true });
+    writeFileSync(join(worktree, "supabase", ".temp", "tracked.txt"), "tracked\n");
+    const claimed = gitCommitChanges(worktree, "track file inside supabase/.temp");
+    writeFileSync(join(worktree, "supabase", ".temp", "tracked.txt"), "modified\n");
+    assert.equal((await factory.claim({ task, sha: claimed, handoff: { outcome: "complete", scope: "s", verification: "v", unknowns: "n" } })).verdict, "red");
+    writeFileSync(join(worktree, "supabase", ".temp", "tracked.txt"), "tracked\n");
+    assert.equal((await factory.claim({ task, sha: claimed, handoff: { outcome: "complete", scope: "s", verification: "v", unknowns: "n" } })).verdict, "green");
+    assert.equal((await factory.accept({ task, attempt: 2 })).landing, "landed");
+    writeFileSync(join(workspace, "supabase", ".temp", "tracked.txt"), "dirty root\n");
+    assert.equal(commitSeatMemoryOnRoot(workspace), false);
+  });
+
+  await t.test("a regular file named supabase/.temp remains dirty", async (t) => {
+    const { factory, task, workspace, worktree, claimed } = landingFixture(t);
+    mkdirSync(join(worktree, "supabase"), { recursive: true });
+    writeFileSync(join(worktree, "supabase", ".temp"), "regular file\n");
+    assert.equal((await factory.claim({ task, sha: claimed, handoff: { outcome: "complete", scope: "s", verification: "v", unknowns: "n" } })).verdict, "red");
+    rmSync(join(worktree, "supabase", ".temp"));
+    assert.equal((await factory.claim({ task, sha: claimed, handoff: { outcome: "complete", scope: "s", verification: "v", unknowns: "n" } })).verdict, "green");
+    mkdirSync(join(workspace, "supabase"), { recursive: true });
+    writeFileSync(join(workspace, "supabase", ".temp"), "regular file\n");
+    assert.equal((await factory.accept({ task, attempt: 2 })).landing, "pending-conflict");
+  });
+
+  await t.test("unrelated untracked supabase/orphan.sql remains dirty", async (t) => {
+    const { factory, task, workspace, worktree, claimed } = landingFixture(t);
+    mkdirSync(join(worktree, "supabase", ".temp"), { recursive: true });
+    writeFileSync(join(worktree, "supabase", ".temp", "cli-latest"), "2.58.5");
+    writeFileSync(join(worktree, "supabase", "orphan.sql"), "select 1;\n");
+    assert.equal((await factory.claim({ task, sha: claimed, handoff: { outcome: "complete", scope: "s", verification: "v", unknowns: "n" } })).verdict, "red");
+    rmSync(join(worktree, "supabase", "orphan.sql"));
+    assert.equal((await factory.claim({ task, sha: claimed, handoff: { outcome: "complete", scope: "s", verification: "v", unknowns: "n" } })).verdict, "green");
+    mkdirSync(join(workspace, "supabase"), { recursive: true });
+    writeFileSync(join(workspace, "supabase", "orphan.sql"), "select 1;\n");
+    assert.equal((await factory.accept({ task, attempt: 2 })).landing, "pending-conflict");
+  });
 });

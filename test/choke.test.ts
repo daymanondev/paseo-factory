@@ -671,7 +671,7 @@ test("choke.onPermissionAsked enforces seat-write-fence on Supervisor and Lead a
     if (sup.response.behavior === "deny") {
       assert.equal(
         sup.response.message,
-        "Seat write fence: Supervisor and Lead may only write project memory/docs (AGENTS.md, CONTEXT.md, docs/**, .scratch/**); dispatch implementation work to Lead / Task Agents",
+        "Seat write fence: Supervisor and Lead may only write project memory/docs (AGENTS.md, CLAUDE.md, CONTEXT.md, GLOSSARY.md, .gitignore, .worktreeinclude, docs/**, .scratch/**); dispatch implementation work to Lead / Task Agents",
       );
     }
 

@@ -2536,7 +2536,7 @@ process.stdin.on("end", () => {
       const targetPath = extractTargetPath(toolInput);
       if (!isSeatWriteAllowed(ctx.projectRoot, targetPath, ctx.stateDir)) {
         deny(
-          "Seat write fence: Supervisor and Lead may only write project memory/docs (AGENTS.md, CONTEXT.md, docs/**, .scratch/**); dispatch implementation work to Lead / Task Agents",
+          "Seat write fence: Supervisor and Lead may only write project memory/docs (AGENTS.md, CLAUDE.md, CONTEXT.md, GLOSSARY.md, .gitignore, .worktreeinclude, docs/**, .scratch/**); dispatch implementation work to Lead / Task Agents",
         );
       }
       allow();
@@ -2552,7 +2552,7 @@ process.stdin.on("end", () => {
         deny(relFence);
       }
       if (heredocs.interpreter || heredocs.commandSubstitution) {
-        deny("Seat write fence: Supervisor and Lead may only write project memory/docs (AGENTS.md, CONTEXT.md, docs/**, .scratch/**); dispatch implementation work to Lead / Task Agents");
+        deny("Seat write fence: Supervisor and Lead may only write project memory/docs (AGENTS.md, CLAUDE.md, CONTEXT.md, GLOSSARY.md, .gitignore, .worktreeinclude, docs/**, .scratch/**); dispatch implementation work to Lead / Task Agents");
       }
       if (ctx.seat === "supervisor" && isForbiddenSupervisorGit(cmd)) {
         deny("Seat git fence: Supervisor may not run destructive or committing git commands on <project-root>.");
@@ -2564,7 +2564,7 @@ process.stdin.on("end", () => {
         for (const target of extractLeadGitStageTargets(cmd)) {
           if (!isSeatWriteAllowed(ctx.projectRoot, target, ctx.stateDir)) {
             deny(
-              "Seat git fence (lead-git-fence): Lead may only stage/commit project memory/docs (AGENTS.md, CONTEXT.md, GLOSSARY.md, docs/**, .scratch/**); dispatch implementation work to Task Agents",
+              "Seat git fence (lead-git-fence): Lead may only stage/commit project memory/docs (AGENTS.md, CLAUDE.md, CONTEXT.md, GLOSSARY.md, .gitignore, .worktreeinclude, docs/**, .scratch/**); dispatch implementation work to Task Agents",
             );
           }
         }
@@ -2572,7 +2572,7 @@ process.stdin.on("end", () => {
       for (const target of extractShellWriteTargets(cmd)) {
         if (!isSeatWriteAllowed(ctx.projectRoot, target, ctx.stateDir)) {
           deny(
-            "Seat write fence: Supervisor and Lead may only write project memory/docs (AGENTS.md, CONTEXT.md, docs/**, .scratch/**); dispatch implementation work to Lead / Task Agents",
+            "Seat write fence: Supervisor and Lead may only write project memory/docs (AGENTS.md, CLAUDE.md, CONTEXT.md, GLOSSARY.md, .gitignore, .worktreeinclude, docs/**, .scratch/**); dispatch implementation work to Lead / Task Agents",
           );
         }
       }
