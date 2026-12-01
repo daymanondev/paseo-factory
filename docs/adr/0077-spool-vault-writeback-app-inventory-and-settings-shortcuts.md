@@ -1,4 +1,4 @@
-# ADR 0076 — Spool-Routed Private Vault Write-Back, Per-App Inventory & Settings Shortcuts
+# ADR 0077 — Spool-Routed Private Vault Write-Back, Per-App Inventory & Settings Shortcuts
 
 - **Status:** Accepted — 2026-12-01 (companion to `factory-release-lab` ADR 0008).
 - **Grounded in:** `CONTEXT.md` · `src/vault-materialization.ts` · `src/vault-config.ts` · `src/vault-secrets.ts` · `plugin/server/spool.ts` · `plugin/bin/factory.mjs` · `plugin/server/store-release.ts` · `plugin/server/surface-rpc.ts` · `plugin/client/factory/`.

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-01
+
+**Spool-routed `Private vault` write-back, per-app Vault inventory & 1-click Project auto-detect import, deduplicated Day-0 keystore sync, and desktop `Settings` / `Vault` header shortcuts with Android `Keystore` status badges (ADR 0077).**
+
+### Added
+
+- **Spool-Routed Live-Daemon `vault import` & `keystore-writeback` (`plugin/bin/factory.mjs`, `plugin/server/spool.ts`, `test/vault-cli.test.ts`):** `isLiveDaemonOwner()` detects an active daemon via `<stateDir>/ledger-owner.json` and routes `factory vault import` and `factory vault keystore-writeback` through Spool (`vault-import` / `vault-keystore-writeback`, executed outside `runOperation(...)` so `LedgerAdmission.withStateMaintenance` acquires the lock without `history-maintenance-reentrant` and emits `onStateChange`), blocking `agent` (`agent-cannot-mutate-vault`) and `supervisor` (`seat-cannot-mutate-vault`) seats while keeping direct offline execution when stopped.
+- **Per-App Vault Inventory & 1-Click Project Auto-Detect (`src/vault-materialization.ts`, `src/vault-secrets.ts`, `plugin/shared/rpc.ts`, `plugin/server/surface-rpc.ts`, `plugin/client/factory/vault.tsx`):** Added `readVaultAppSummaries()` (`VaultStatusView.apps`), `inspectProjectVaultSecrets()` (`factory.vault.inspect_projects`, exposing `hasKeystorePassword: boolean` without leaking raw passwords over RPC), server-side sibling/parent `keystore.properties` reading inside `importVaultSecrets()`, the **`Apps in Vault`** inventory card, and 1-click **`Import from Registered Project (auto-detect)`** UI.
+- **Desktop `Settings` & `Store Release` Vault Shortcuts (`overview-screen.tsx`, `project-panel.tsx`, `store-release-card.tsx`, `settings-request.ts`, `settings.tsx`, `shell.tsx`):** Added direct desktop-only `Settings` header buttons on `FactoryOverviewView` and `ProjectPanel`, contextual `SettingsOpenRequest` deep-linking into `Settings → Vault`, and an always-visible desktop `Vault` shortcut plus per-app Android `Keystore · Ready | Local only | Auto on Day-0` status badge on `StoreReleaseCard` (`mobile` stays strictly read-only).
+
+### Fixed
+
+- **Duplicate Day-0 Keystore Push Suppression (`plugin/server/store-release.ts`, `test/store-release.test.ts`):** Skips redundant `writeBackAndroidKeystore()` after `factory-release-lab` completion when `vaultSync.keystoreWriteback === true` is already reported (`docs/adr/0077-spool-vault-writeback-app-inventory-and-settings-shortcuts.md`).
+
 ## [0.30.2] - 2026-12-01
 
 **Exclude transient `supabase/.temp/**` CLI cache files from workspace clean-tree checks and align `SEAT_WRITE_FENCE_MESSAGE` and Layer-1 hook messages with the full `SEAT_MEMORY_WHITELIST`.**
