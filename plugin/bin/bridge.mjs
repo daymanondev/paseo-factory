@@ -2398,7 +2398,7 @@ var sharedTools = {
   },
   supervisor_setup_factory: {
     name: "supervisor_setup_factory",
-    description: "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, sync_open_design; Tier 2 external/daemon/machine-wide changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, set_release_mode, set_store_release_mode, set_helper_mcp).",
+    description: "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, set_project_helper_mcp, sync_open_design; Tier 2 external/daemon/machine-wide/repo-trust changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, set_release_mode, set_store_release_mode, set_helper_mcp, approve_repo_mcp).",
     inputSchema: {
       type: "object",
       properties: {
@@ -2416,6 +2416,8 @@ var sharedTools = {
                   "set_store_release_mode",
                   "set_skill_pack",
                   "set_helper_mcp",
+                  "set_project_helper_mcp",
+                  "approve_repo_mcp",
                   "sync_open_design",
                   "vault_hydrate"
                 ],
@@ -2440,11 +2442,15 @@ var sharedTools = {
               },
               enabled: {
                 type: "boolean",
-                description: "Enable/disable flag for `set_skill_pack` or `set_helper_mcp`."
+                description: "Enable/disable flag for `set_skill_pack`, `set_helper_mcp`, or `set_project_helper_mcp`."
               },
               name: {
                 type: "string",
-                description: "Helper MCP name for `set_helper_mcp` (machine-wide, Tier 2)."
+                description: "Helper MCP or repo MCP server name for `set_helper_mcp`, `set_project_helper_mcp`, or `approve_repo_mcp`."
+              },
+              sha256: {
+                type: "string",
+                description: "64-hex SHA-256 digest of the repo MCP server config for `approve_repo_mcp`."
               },
               projectId: {
                 type: "string",
@@ -2664,6 +2670,31 @@ var mutation = new import_node_async_hooks2.AsyncLocalStorage();
 function safeId(value) {
   return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(value) && value !== "..";
 }
+var MCP_NAME_MAX_CHARS = 128;
+var MCP_ASCII_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+var UNSAFE_MCP_NAMES = /* @__PURE__ */ new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  "paseo_factory",
+  "paseo-factory"
+]);
+var MCP_FIRST_SEGMENT_RE = /^@?[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+var MCP_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+function isValidMcpName(value) {
+  if (typeof value !== "string") return false;
+  if (MCP_ASCII_CONTROL_RE.test(value)) return false;
+  if (value !== value.trim()) return false;
+  if (value.length === 0 || value.length > MCP_NAME_MAX_CHARS) return false;
+  if (UNSAFE_MCP_NAMES.has(value) || UNSAFE_MCP_NAMES.has(value.toLowerCase())) return false;
+  if (value.includes("..") || value.includes("\\")) return false;
+  const segments = value.split("/");
+  if (!MCP_FIRST_SEGMENT_RE.test(segments[0] ?? "")) return false;
+  for (let i = 1; i < segments.length; i += 1) {
+    if (!MCP_SEGMENT_RE.test(segments[i] ?? "")) return false;
+  }
+  return true;
+}
 
 // src/project-settings.ts
 var PROJECT_RELEASE_MODES = ["off", "on-request", "auto"];
@@ -2673,6 +2704,36 @@ function projectSettingsPath(state, slug) {
   return (0, import_node_path.join)(state, "projects", slug, "project-settings.json");
 }
 var isStringArray = (value) => Array.isArray(value) && value.every((item) => typeof item === "string");
+var ASCII_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+var SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function isValidRepoMcpSourceFile(value) {
+  if (typeof value !== "string" || ASCII_CONTROL_RE.test(value)) return false;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || value !== trimmed) return false;
+  if (trimmed.startsWith("/") || trimmed.startsWith("\\") || /^[a-zA-Z]:/.test(trimmed)) return false;
+  return !trimmed.split(/[\\/]/).some((seg) => seg === "" || seg === "." || seg === "..");
+}
+function repoMcpTrustEntryIsValid(value) {
+  if (!isPlainObject(value)) return false;
+  if (typeof value.sha256 !== "string" || !SHA256_HEX_RE.test(value.sha256)) return false;
+  if (typeof value.approvedAt !== "string" || value.approvedAt.trim() === "" || !Number.isFinite(Date.parse(value.approvedAt))) {
+    return false;
+  }
+  if (!isValidRepoMcpSourceFile(value.sourceFile)) return false;
+  return true;
+}
+function repoMcpTrustIsValid(value) {
+  if (!isPlainObject(value)) return false;
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (!isValidMcpName(key)) return false;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor || !repoMcpTrustEntryIsValid(descriptor.value)) return false;
+  }
+  return true;
+}
 function releaseSettingsAreValid(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const rel = value;
@@ -2690,7 +2751,7 @@ function storeReleaseSettingsAreValid(value) {
 }
 function projectSettingsAreValid(value) {
   const v = value;
-  return v !== null && typeof v === "object" && v.schemaVersion === 1 && Number.isSafeInteger(v.revision) && v.revision >= 0 && (v.skillPacks === void 0 || isStringArray(v.skillPacks)) && (v.openDesignCheckpointPaths === void 0 || isStringArray(v.openDesignCheckpointPaths)) && (v.release === void 0 || releaseSettingsAreValid(v.release)) && (v.storeRelease === void 0 || storeReleaseSettingsAreValid(v.storeRelease));
+  return v !== null && typeof v === "object" && !Array.isArray(v) && v.schemaVersion === 1 && Number.isSafeInteger(v.revision) && v.revision >= 0 && (v.skillPacks === void 0 || isStringArray(v.skillPacks)) && (v.helperMcps === void 0 || Array.isArray(v.helperMcps) && v.helperMcps.every(isValidMcpName)) && (v.repoMcpTrust === void 0 || repoMcpTrustIsValid(v.repoMcpTrust)) && (v.openDesignCheckpointPaths === void 0 || isStringArray(v.openDesignCheckpointPaths)) && (v.release === void 0 || releaseSettingsAreValid(v.release)) && (v.storeRelease === void 0 || storeReleaseSettingsAreValid(v.storeRelease));
 }
 function readProjectSettings(state, slug) {
   const path = projectSettingsPath(state, slug);

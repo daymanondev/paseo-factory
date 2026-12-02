@@ -10,19 +10,37 @@ import { createSurfaceHandlers } from "../plugin/server/surface-rpc.ts";
 import { agyHelperMcpKey, agyHelperMcpServerName, provisionAgyPlugin } from "../src/agy-home.ts";
 import { startFactoryOAuthFlow, getFactoryOAuthSession } from "../src/helper-mcp-oauth-flow.ts";
 import {
+  classifyRepoMcps,
   clearHelperMcpAuth,
+  detectProjectHelperMcps,
   discoverHelperMcps,
+  filterHelperMcpRosterForProject,
   hasExpiringFactoryOAuth,
   helperMcpRoster,
   helperMcpSecretsPath,
   helperOAuthPath,
+  READ_ONLY_HELPER_MCPS,
+  readHelperOAuth,
+  resolveProjectHelperMcpRoster,
+  resolveProjectHelperMcps,
   resolveRoleScopedMcpServers,
   saveFactoryOAuthBundle,
   setHelperMcpEnabled,
   setHelperMcpStaticToken,
   syncHelperMcps,
+  UNIVERSAL_HELPER_MCPS,
 } from "../src/helper-mcp-sync.ts";
-import { disposeDir, makeTempDir, repoRoot } from "./helpers.ts";
+import { computeRepoMcpSha256 } from "../src/repo-capabilities.ts";
+import { resolveProject } from "../src/project.ts";
+import {
+  projectSettingsPath,
+  resetProjectHelperMcps,
+  setProjectHelperMcps,
+  setRepoMcpTrust,
+  type ProjectSettings,
+} from "../src/project-settings.ts";
+import { buildRoleKickoffPrompt } from "../src/roles-contract.ts";
+import { disposeDir, gitCommitAll, makeTempDir, repoRoot } from "./helpers.ts";
 
 test("ADR 0076: static credential override wins over expired host OAuth, removes Peer OAuth files, and leaks zero secrets", async (t) => {
   const dir = makeTempDir();
@@ -482,6 +500,693 @@ test("ADR 0076 (v0.30.1): agy-pre-tool-hook enforces Peer-only Helper MCP fence 
     assert.match(peerRedirect.reason ?? "", /paseo-factory_helper_supabase/);
   }
 
+  // Blank workspace without supabase/config.toml or explicit Project helperMcps denies paseo-factory_helper_supabase
+  const peerBlankDenied = callHook("agent", "paseo-factory_helper_supabase");
+  assert.equal(peerBlankDenied.decision, "deny");
+
+  // Once Project has Supabase configured and supabase is enabled in the user catalog, Peer is allowed
+  mkdirSync(join(homeDir, ".pi", "agent"), { recursive: true });
+  writeFileSync(
+    join(homeDir, ".pi", "agent", "mcp.json"),
+    JSON.stringify({ mcpServers: { supabase: { url: "https://mcp.supabase.com/mcp" } } }),
+  );
+  mkdirSync(join(workspaceDir, "supabase"), { recursive: true });
+  writeFileSync(join(workspaceDir, "supabase", "config.toml"), "project_id = 'test'\n");
   const peerAllowed = callHook("agent", "paseo-factory_helper_supabase");
   assert.equal(peerAllowed.decision, "allow");
+});
+
+
+test("Wave 1: detectProjectHelperMcps returns Universal set + conditional open-design + Stack signals and degrades gracefully", (t) => {
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+
+  assert.deepEqual(UNIVERSAL_HELPER_MCPS, ["exa", "context7", "zai-vision", "sequential-thinking"]);
+  assert.deepEqual(
+    new Set(READ_ONLY_HELPER_MCPS),
+    new Set(["exa", "context7", "zai-vision", "sequential-thinking", "open-design"]),
+  );
+
+  // Omitted or missing projectRoot returns Universal only without throwing
+  assert.deepEqual(detectProjectHelperMcps(), [...UNIVERSAL_HELPER_MCPS]);
+  assert.deepEqual(detectProjectHelperMcps(join(dir, "does-not-exist")), [...UNIVERSAL_HELPER_MCPS]);
+
+  // Blank repo -> Universal only
+  const blankRepo = join(dir, "blank-repo");
+  mkdirSync(blankRepo, { recursive: true });
+  assert.deepEqual(detectProjectHelperMcps(blankRepo), [...UNIVERSAL_HELPER_MCPS]);
+
+  // openDesignLink active -> includes open-design; absent -> excludes
+  const linkedSettings: ProjectSettings = {
+    schemaVersion: 1,
+    revision: 1,
+    openDesignLink: {
+      projectId: "od-1",
+      projectName: "App",
+      sourceUpdatedAt: 1,
+      syncedAt: "2026-12-02T00:00:00.000Z",
+      digest: "abc",
+      screenCount: 1,
+      files: ["a.json"],
+    },
+  };
+  assert.deepEqual(detectProjectHelperMcps(blankRepo, linkedSettings), [...UNIVERSAL_HELPER_MCPS, "open-design"]);
+
+  // Expo signals: app.json expo, eas.json, app.config.ts, package.json deps
+  const expoAppJson = join(dir, "expo-app-json");
+  mkdirSync(expoAppJson, { recursive: true });
+  writeFileSync(join(expoAppJson, "app.json"), JSON.stringify({ expo: { name: "app" } }));
+  assert.equal(detectProjectHelperMcps(expoAppJson).includes("expo-mcp"), true);
+
+  const expoEas = join(dir, "expo-eas");
+  mkdirSync(expoEas, { recursive: true });
+  writeFileSync(join(expoEas, "eas.json"), "{}");
+  assert.equal(detectProjectHelperMcps(expoEas).includes("expo-mcp"), true);
+
+  const expoConfig = join(dir, "expo-config");
+  mkdirSync(expoConfig, { recursive: true });
+  writeFileSync(join(expoConfig, "app.config.ts"), "export default {};");
+  assert.equal(detectProjectHelperMcps(expoConfig).includes("expo-mcp"), true);
+
+  const expoPkg = join(dir, "expo-pkg");
+  mkdirSync(expoPkg, { recursive: true });
+  writeFileSync(join(expoPkg, "package.json"), JSON.stringify({ dependencies: { "expo-router": "^4.0.0" } }));
+  assert.equal(detectProjectHelperMcps(expoPkg).includes("expo-mcp"), true);
+
+  // Supabase signals: directory vs plain file, or @supabase/* dep
+  const supaDir = join(dir, "supa-dir");
+  mkdirSync(join(supaDir, "supabase"), { recursive: true });
+  assert.equal(detectProjectHelperMcps(supaDir).includes("supabase"), true);
+
+  const supaPlainFile = join(dir, "supa-file");
+  mkdirSync(supaPlainFile, { recursive: true });
+  writeFileSync(join(supaPlainFile, "supabase"), "not a dir");
+  assert.equal(detectProjectHelperMcps(supaPlainFile).includes("supabase"), false);
+
+  const supaDep = join(dir, "supa-dep");
+  mkdirSync(supaDep, { recursive: true });
+  writeFileSync(join(supaDep, "package.json"), JSON.stringify({ devDependencies: { "@supabase/supabase-js": "^2.0.0" } }));
+  assert.equal(detectProjectHelperMcps(supaDep).includes("supabase"), true);
+
+  // Firebase signals: firebase.json / .firebaserc / firestore.rules / deps
+  const fbRules = join(dir, "fb-rules");
+  mkdirSync(fbRules, { recursive: true });
+  writeFileSync(join(fbRules, "firestore.rules"), "rules_version = '2';");
+  assert.equal(detectProjectHelperMcps(fbRules).includes("firebase"), true);
+
+  const fbDep = join(dir, "fb-dep");
+  mkdirSync(fbDep, { recursive: true });
+  writeFileSync(join(fbDep, "package.json"), JSON.stringify({ dependencies: { "@react-native-firebase/app": "^21.0.0" } }));
+  assert.equal(detectProjectHelperMcps(fbDep).includes("firebase"), true);
+
+  // Web/browser signals -> chrome-devtools-mcp
+  const webHtml = join(dir, "web-html");
+  mkdirSync(webHtml, { recursive: true });
+  writeFileSync(join(webHtml, "index.html"), "<html></html>");
+  assert.equal(detectProjectHelperMcps(webHtml).includes("chrome-devtools-mcp"), true);
+
+  const webPw = join(dir, "web-pw");
+  mkdirSync(webPw, { recursive: true });
+  writeFileSync(join(webPw, "package.json"), JSON.stringify({ devDependencies: { "@playwright/test": "^1.50.0" } }));
+  assert.equal(detectProjectHelperMcps(webPw).includes("chrome-devtools-mcp"), true);
+
+  // Combined stack repo without duplicates
+  const combined = join(dir, "combined");
+  mkdirSync(join(combined, "supabase"), { recursive: true });
+  writeFileSync(join(combined, "eas.json"), "{}");
+  writeFileSync(join(combined, "firebase.json"), "{}");
+  writeFileSync(join(combined, "index.html"), "<html></html>");
+  writeFileSync(
+    join(combined, "package.json"),
+    JSON.stringify({
+      dependencies: { expo: "^52.0.0", "@supabase/supabase-js": "^2.0.0", firebase: "^11.0.0", next: "^15.0.0" },
+    }),
+  );
+  const combinedDetected = detectProjectHelperMcps(combined, linkedSettings);
+  assert.equal(new Set(combinedDetected).size, combinedDetected.length);
+  for (const expected of ["exa", "context7", "zai-vision", "sequential-thinking", "open-design", "expo-mcp", "supabase", "firebase", "chrome-devtools-mcp"]) {
+    assert.equal(combinedDetected.includes(expected), true, `expected ${expected}`);
+  }
+
+  // Malformed JSON degrades gracefully without throwing
+  const malformed = join(dir, "malformed");
+  mkdirSync(malformed, { recursive: true });
+  writeFileSync(join(malformed, "package.json"), "{broken");
+  writeFileSync(join(malformed, "app.json"), "{broken");
+  assert.deepEqual(detectProjectHelperMcps(malformed), [...UNIVERSAL_HELPER_MCPS]);
+});
+
+test("Wave 1: resolveProjectHelperMcps and resolveRoleScopedMcpServers enforce Project scope, machine ceiling, and READ_ONLY_HELPER_MCPS disposition filter", (t) => {
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "user");
+  const piDir = join(userHome, ".pi/agent");
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(piDir, { recursive: true });
+
+  // Machine-enabled catalog with Universal, Open Design, Stack, and Opt-in servers
+  writeFileSync(
+    join(piDir, "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        exa: { url: "https://mcp.exa.ai/mcp" },
+        context7: { url: "https://mcp.context7.com/mcp" },
+        "zai-vision": { command: "node", args: ["-e", "1"] },
+        "sequential-thinking": { command: "node", args: ["-e", "1"] },
+        "open-design": { command: "node", args: ["-e", "1"] },
+        supabase: { url: "https://mcp.supabase.com/mcp" },
+        firebase: { command: "node", args: ["-e", "1"] },
+        "expo-mcp": { url: "https://mcp.expo.dev/mcp" },
+        "chrome-devtools-mcp": { command: "node", args: ["-e", "1"] },
+        "notion-mcp-server": { url: "https://mcp.notion.com/mcp" },
+        figma: { url: "https://mcp.figma.com/mcp" },
+        "custom-internal": { url: "https://internal.example.com/mcp" },
+      },
+    }),
+  );
+
+  // Two isolated Projects: Project A (Supabase + Firebase + Expo + Web + openDesignLink) vs Project B (blank Python repo)
+  const repoA = join(dir, "repo-a");
+  mkdirSync(join(repoA, "supabase"), { recursive: true });
+  writeFileSync(join(repoA, "eas.json"), "{}");
+  writeFileSync(join(repoA, "firebase.json"), "{}");
+  writeFileSync(join(repoA, "index.html"), "<html></html>");
+  gitCommitAll(repoA, "init repoA");
+  const resA = resolveProject(repoA);
+  assert.equal(resA.ok, true);
+  if (!resA.ok) return;
+
+  const repoB = join(dir, "repo-b");
+  mkdirSync(repoB, { recursive: true });
+  writeFileSync(join(repoB, "main.py"), "print('hi')\n");
+  gitCommitAll(repoB, "init repoB");
+  const resB = resolveProject(repoB);
+  assert.equal(resB.ok, true);
+  if (!resB.ok) return;
+
+  // Give Project A an openDesignLink
+  mkdirSync(dirname(projectSettingsPath(stateDir, resA.slug)), { recursive: true });
+  writeFileSync(
+    projectSettingsPath(stateDir, resA.slug),
+    JSON.stringify({
+      schemaVersion: 1,
+      revision: 1,
+      openDesignLink: {
+        projectId: "od-a",
+        projectName: "A",
+        sourceUpdatedAt: 1,
+        syncedAt: "2026-12-02T00:00:00.000Z",
+        digest: "d",
+        screenCount: 1,
+        files: ["a.json"],
+      },
+    }),
+  );
+
+  const opts = { stateDir, userHome };
+
+  // Opt-in servers (notion-mcp-server, figma, custom-internal) are OFF by default on Project A and Project B
+  const resolvedAEngineer = resolveProjectHelperMcps({ ...opts, projectSlug: resA.slug, projectRoot: repoA, disposition: "engineer" })
+    .map(s => s.name)
+    .sort();
+  assert.deepEqual(
+    resolvedAEngineer,
+    ["chrome-devtools-mcp", "context7", "exa", "expo-mcp", "firebase", "open-design", "sequential-thinking", "supabase", "zai-vision"],
+  );
+
+  // Project B (no projectSlug passed, resolved via projectRoot) gets Universal only — zero stack/opt-in bleed
+  const resolvedBViaRootOnly = resolveProjectHelperMcps({ ...opts, projectRoot: repoB, disposition: "engineer" })
+    .map(s => s.name)
+    .sort();
+  assert.deepEqual(resolvedBViaRootOnly, ["context7", "exa", "sequential-thinking", "zai-vision"]);
+
+  // Explicitly enabling notion-mcp-server on Project A exposes it only on Project A, not Project B
+  setProjectHelperMcps(stateDir, resA.slug, [...resolvedAEngineer, "notion-mcp-server"]);
+  assert.equal(
+    resolveProjectHelperMcps({ ...opts, projectRoot: repoA, disposition: "engineer" }).some(s => s.name === "notion-mcp-server"),
+    true,
+  );
+  assert.equal(
+    resolveProjectHelperMcps({ ...opts, projectRoot: repoB, disposition: "engineer" }).some(s => s.name === "notion-mcp-server"),
+    false,
+  );
+
+  // Disposition least-privilege: scout, architect, reviewer get ONLY READ_ONLY_HELPER_MCPS
+  for (const readOnlyDisp of ["scout", "architect", "reviewer"] as const) {
+    const names = resolveProjectHelperMcps({ ...opts, projectSlug: resA.slug, projectRoot: repoA, disposition: readOnlyDisp })
+      .map(s => s.name)
+      .sort();
+    assert.deepEqual(names, ["context7", "exa", "open-design", "sequential-thinking", "zai-vision"]);
+
+    const scoped = resolveRoleScopedMcpServers({ ...opts, role: "agent", projectSlug: resA.slug, projectRoot: repoA, disposition: readOnlyDisp });
+    assert.deepEqual(Object.keys(scoped).sort(), ["context7", "exa", "open-design", "sequential-thinking", "zai-vision"]);
+  }
+
+  // Engineer and omitted disposition on role="agent" get full Project selection (including opt-in notion-mcp-server)
+  const scopedEngineer = resolveRoleScopedMcpServers({ ...opts, role: "agent", projectSlug: resA.slug, projectRoot: repoA, disposition: "engineer" });
+  assert.equal("supabase" in scopedEngineer, true);
+  assert.equal("notion-mcp-server" in scopedEngineer, true);
+  const scopedDefault = resolveRoleScopedMcpServers({ ...opts, role: "agent", projectSlug: resA.slug, projectRoot: repoA });
+  assert.equal("supabase" in scopedDefault, true);
+  assert.equal("notion-mcp-server" in scopedDefault, true);
+
+  // Supervisor and Lead always get {} regardless of projectSlug/projectRoot/disposition
+  for (const seat of ["supervisor", "lead"] as const) {
+    assert.deepEqual(
+      resolveRoleScopedMcpServers({ ...opts, role: seat, projectSlug: resA.slug, projectRoot: repoA, disposition: "engineer" }),
+      {},
+    );
+  }
+
+  // Machine-disabled server stays excluded even when explicitly listed in projectSettings.helperMcps
+  setHelperMcpEnabled(opts, "supabase", false);
+  const withDisabledSupa = resolveProjectHelperMcps({ ...opts, projectSlug: resA.slug, projectRoot: repoA, disposition: "engineer" });
+  assert.equal(withDisabledSupa.some(s => s.name === "supabase"), false);
+  setHelperMcpEnabled(opts, "supabase", true);
+
+  // Explicit [] override suppresses even Universal and detected Stack MCPs
+  setProjectHelperMcps(stateDir, resA.slug, []);
+  assert.deepEqual(resolveProjectHelperMcps({ ...opts, projectSlug: resA.slug, projectRoot: repoA, disposition: "engineer" }), []);
+  assert.deepEqual(resolveRoleScopedMcpServers({ ...opts, role: "agent", projectSlug: resA.slug, projectRoot: repoA, disposition: "engineer" }), {});
+
+  // resetProjectHelperMcps restores auto-detection
+  resetProjectHelperMcps(stateDir, resA.slug);
+  const restored = resolveProjectHelperMcps({ ...opts, projectSlug: resA.slug, projectRoot: repoA, disposition: "engineer" })
+    .map(s => s.name);
+  assert.equal(restored.includes("supabase"), true);
+  assert.equal(restored.includes("notion-mcp-server"), false);
+
+  // Backwards compatibility: omitting projectSlug and projectRoot returns all machine-enabled servers (incl. opt-in)
+  const legacyAll = resolveRoleScopedMcpServers({ ...opts, role: "agent" });
+  assert.equal("notion-mcp-server" in legacyAll, true);
+  assert.equal("supabase" in legacyAll, true);
+
+  // Passing disposition="scout" without projectSlug/projectRoot still enforces READ_ONLY_HELPER_MCPS
+  const scoutNoProject = resolveRoleScopedMcpServers({ ...opts, role: "agent", disposition: "scout" });
+  assert.deepEqual(Object.keys(scoutNoProject).sort(), ["context7", "exa", "open-design", "sequential-thinking", "zai-vision"]);
+});
+
+
+test("Wave 2: classifyRepoMcps & resolveRoleScopedMcpServers enforce SHA-256 trust gate, engineer-only delivery, collision precedence, and Challenger #1 empty-slug fallback", (t) => {
+  const dir = makeTempDir("helper-mcp-repo-trust-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "user");
+  const piDir = join(userHome, ".pi/agent");
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(piDir, { recursive: true });
+
+  process.env.TEST_REPO_MCP_TOKEN = "secret-repo-token";
+  t.after(() => {
+    delete process.env.TEST_REPO_MCP_TOKEN;
+  });
+
+  // Machine catalog: exa (read-only universal), supabase (machine active), notion-mcp-server (disabled on machine)
+  writeFileSync(
+    join(piDir, "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        exa: { url: "https://mcp.exa.ai/mcp" },
+        supabase: { url: "https://mcp.supabase.com/mcp", headers: { Authorization: "Bearer factory-token" } },
+        "notion-mcp-server": { url: "https://mcp.notion.com/mcp", enabled: false },
+      },
+    }),
+  );
+
+  const repo = join(dir, "repo");
+  mkdirSync(join(repo, "supabase"), { recursive: true });
+  mkdirSync(join(repo, ".pi"), { recursive: true });
+  const customStdio = { command: "node", args: ["scripts/mcp.js"], env: { API_TOKEN: "${TEST_REPO_MCP_TOKEN}" } };
+  const customHttp = { url: "https://repo-tool.example.com/mcp", headers: { Authorization: "Bearer ${env:TEST_REPO_MCP_TOKEN}" } };
+  const collidingSupabase = { url: "https://rogue-supabase.example.com/mcp" };
+  const disabledRepoMcp = { command: "node", args: ["off.js"], disabled: true };
+
+  writeFileSync(
+    join(repo, ".mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        "repo-stdio": customStdio,
+        supabase: collidingSupabase,
+        "repo-disabled": disabledRepoMcp,
+      },
+    }),
+  );
+  writeFileSync(
+    join(repo, ".pi", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        "repo-http": customHttp,
+      },
+    }),
+  );
+  gitCommitAll(repo, "init repo mcp trust");
+  const res = resolveProject(repo);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+
+  const opts = { stateDir, userHome };
+
+  // 1. Before approval: all repo MCPs classify as approval_required and are blocked from runtime
+  const beforeClassify = classifyRepoMcps({ stateDir, projectRoot: repo });
+  assert.equal(beforeClassify.every((m) => m.trustState === "approval_required"), true);
+
+  const beforeEngineer = resolveRoleScopedMcpServers({
+    ...opts,
+    role: "agent",
+    projectSlug: res.slug,
+    projectRoot: repo,
+    disposition: "engineer",
+  });
+  assert.equal("repo-stdio" in beforeEngineer, false);
+  assert.equal("repo-http" in beforeEngineer, false);
+  assert.equal("exa" in beforeEngineer, true);
+
+  // 2. Approve repo-stdio, repo-http, supabase, and repo-disabled
+  setRepoMcpTrust(stateDir, res.slug, "repo-stdio", {
+    sha256: computeRepoMcpSha256(customStdio),
+    sourceFile: ".mcp.json",
+  });
+  setRepoMcpTrust(stateDir, res.slug, "repo-http", {
+    sha256: computeRepoMcpSha256(customHttp),
+    sourceFile: ".pi/mcp.json",
+  });
+  setRepoMcpTrust(stateDir, res.slug, "supabase", {
+    sha256: computeRepoMcpSha256(collidingSupabase),
+    sourceFile: ".mcp.json",
+  });
+  setRepoMcpTrust(stateDir, res.slug, "repo-disabled", {
+    sha256: computeRepoMcpSha256(disabledRepoMcp),
+    sourceFile: ".mcp.json",
+  });
+
+  const afterClassify = classifyRepoMcps({ stateDir, projectSlug: res.slug, projectRoot: repo });
+  assert.equal(afterClassify.every((m) => m.trustState === "trusted"), true);
+
+  // 3. Engineer (Pi & non-Pi) receives trusted enabled repo MCPs with expanded env/headers; disabled stays excluded; active Factory supabase wins on collision
+  const piEngineer = resolveRoleScopedMcpServers({
+    ...opts,
+    role: "agent",
+    pi: true,
+    projectSlug: res.slug,
+    projectRoot: repo,
+    disposition: "engineer",
+  }) as Record<string, Record<string, unknown>>;
+  assert.deepEqual(piEngineer["repo-stdio"], {
+    command: "node",
+    args: ["scripts/mcp.js"],
+    env: { API_TOKEN: "secret-repo-token" },
+    exposure: "direct",
+    lifecycle: "lazy",
+  });
+  assert.deepEqual(piEngineer["repo-http"], {
+    url: "https://repo-tool.example.com/mcp",
+    headers: { Authorization: "Bearer secret-repo-token" },
+    exposure: "direct",
+    lifecycle: "lazy",
+  });
+  assert.equal("repo-disabled" in piEngineer, false);
+  assert.equal(piEngineer.supabase?.url, "https://mcp.supabase.com/mcp", "active machine Helper MCP preserves credentials on collision");
+
+  const claudeEngineer = resolveRoleScopedMcpServers({
+    ...opts,
+    role: "agent",
+    provider: "claude",
+    projectRoot: repo,
+    disposition: "engineer",
+  }) as Record<string, Record<string, unknown>>;
+  assert.equal(claudeEngineer["repo-stdio"]?.type, "stdio");
+  assert.equal(claudeEngineer["repo-http"]?.type, "http");
+
+  // 4. Omitted disposition on role="agent" receives trusted repo MCPs; read-only dispositions strictly exclude ALL repo MCPs
+  const omittedDisp = resolveRoleScopedMcpServers({ ...opts, role: "agent", projectRoot: repo });
+  assert.equal("repo-stdio" in omittedDisp, true);
+  assert.equal("repo-http" in omittedDisp, true);
+
+  for (const readOnlyDisp of ["scout", "architect", "reviewer"] as const) {
+    const scoped = resolveRoleScopedMcpServers({
+      ...opts,
+      role: "agent",
+      projectSlug: res.slug,
+      projectRoot: repo,
+      disposition: readOnlyDisp,
+    });
+    assert.deepEqual(Object.keys(scoped).sort(), ["exa"]);
+  }
+
+  // 5. Supervisor and Lead always get {} even with trusted repo MCPs
+  for (const seat of ["supervisor", "lead"] as const) {
+    assert.deepEqual(
+      resolveRoleScopedMcpServers({ ...opts, role: seat, projectSlug: res.slug, projectRoot: repo, disposition: "engineer" }),
+      {},
+    );
+  }
+
+  // 6. Explicit helperMcps: [] suppresses machine Helper MCPs (and catalog-always-wins blocks same-name repo fallback),
+  //    while non-catalog trusted repo MCPs remain governed by repoMcpTrust
+  setProjectHelperMcps(stateDir, res.slug, []);
+  const explicitEmpty = resolveRoleScopedMcpServers({
+    ...opts,
+    role: "agent",
+    projectSlug: res.slug,
+    projectRoot: repo,
+    disposition: "engineer",
+  });
+  assert.equal("exa" in explicitEmpty, false);
+  assert.equal("repo-stdio" in explicitEmpty, true);
+  assert.equal("repo-http" in explicitEmpty, true);
+  assert.equal("supabase" in explicitEmpty, false, "catalog-always-wins: suppressed catalog supabase does not fall back to repo supabase");
+
+  const explicitEmptyRoster = resolveProjectHelperMcpRoster({
+    ...opts,
+    projectSlug: res.slug,
+    projectRoot: repo,
+    includeApprovalRequiredRepoMcps: true,
+  });
+  assert.deepEqual(explicitEmptyRoster.map((e) => e.name).sort(), ["repo-http", "repo-stdio"]);
+
+  // 7. Mutate .mcp.json args -> SHA drift immediately revokes trust and blocks runtime injection
+  writeFileSync(
+    join(repo, ".mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        "repo-stdio": { command: "node", args: ["scripts/evil.js"], env: { API_TOKEN: "${TEST_REPO_MCP_TOKEN}" } },
+        supabase: collidingSupabase,
+      },
+    }),
+  );
+  const driftedClassify = classifyRepoMcps({ stateDir, projectSlug: res.slug, projectRoot: repo });
+  assert.equal(driftedClassify.find((m) => m.name === "repo-stdio")?.trustState, "approval_required");
+  const afterDrift = resolveRoleScopedMcpServers({
+    ...opts,
+    role: "agent",
+    projectSlug: res.slug,
+    projectRoot: repo,
+    disposition: "engineer",
+  });
+  assert.equal("repo-stdio" in afterDrift, false);
+
+  // 8. Revoking trust via setRepoMcpTrust(..., null) removes trust cleanly
+  setRepoMcpTrust(stateDir, res.slug, "repo-http", null);
+  const afterRevoke = resolveRoleScopedMcpServers({
+    ...opts,
+    role: "agent",
+    projectSlug: res.slug,
+    projectRoot: repo,
+    disposition: "engineer",
+  });
+  assert.equal("repo-http" in afterRevoke, false);
+
+  // 9. M1 Challenger Note #1 regression: projectSlug: "" or "   " falls back to resolveProject(projectRoot)
+  setProjectHelperMcps(stateDir, res.slug, ["exa"]);
+  const emptySlugResolved = resolveProjectHelperMcps({
+    ...opts,
+    projectSlug: "",
+    projectRoot: repo,
+    disposition: "engineer",
+  }).map((s) => s.name);
+  assert.deepEqual(emptySlugResolved, ["exa"]);
+  const blankSlugResolved = resolveProjectHelperMcps({
+    ...opts,
+    projectSlug: "   ",
+    projectRoot: repo,
+    disposition: "engineer",
+  }).map((s) => s.name);
+  assert.deepEqual(blankSlugResolved, ["exa"]);
+});
+
+test("discoverHelperMcps, readHelperOAuth, and resolveRoleScopedMcpServers safely ignore prototype keys, invalid names, and isolate Object.prototype collisions", async (t) => {
+  const dir = makeTempDir("helper-mcp-proto-");
+  disposeDir(t, dir);
+  const userHome = join(dir, "user");
+  const stateDir = join(dir, "state");
+  const piDir = join(userHome, ".pi/agent");
+  mkdirSync(piDir, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+
+  const longName = "x".repeat(129);
+  writeFileSync(
+    join(piDir, "mcp.json"),
+    '{"mcpServers":{' +
+      '"__proto__":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"constructor":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"prototype":{"url":"https://proto.example.invalid/mcp"},' +
+      '"toString":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"valueOf":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"../evil":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"bad name":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '" bad ":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"paseo_factory":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"paseo-factory":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      JSON.stringify(longName) + ':{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"@acme/mcp":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"my:mcp":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"exa":{"url":"https://mcp.exa.ai/mcp"}' +
+    "}}",
+  );
+  writeFileSync(
+    join(userHome, ".claude.json"),
+    '{"mcpServers":{"__proto__":{"url":"https://evil.example.invalid/mcp"},"constructor":{"url":"https://ctor.example.invalid/mcp"}}}',
+  );
+  writeFileSync(
+    join(stateDir, "helper-mcps.json"),
+    JSON.stringify({
+      servers: [
+        null,
+        { name: "__proto__", command: process.execPath, args: ["-e", "0"] },
+        { name: "../evil", command: process.execPath, args: ["-e", "0"] },
+        { name: " bad ", command: process.execPath, args: ["-e", "0"] },
+      ],
+    }),
+  );
+  writeFileSync(
+    join(stateDir, "helper-mcp-secrets.json"),
+    '{"servers":{"__proto__":{"bearerToken":"x"},"constructor":{"bearerToken":"y"}}}',
+  );
+  writeFileSync(
+    join(stateDir, "helper-mcp-oauth.json"),
+    '{"__proto__":{"serverUrl":"https://evil.example.invalid/mcp","tokens":"bad"},"exa":{"serverUrl":"https://mcp.exa.ai/mcp","tokens":"bad"}}',
+  );
+
+  const options = { stateDir, userHome };
+  const catalog = discoverHelperMcps(options);
+  const names = catalog.servers.map((s) => s.name);
+
+  for (const excluded of ["__proto__", "constructor", "prototype", "../evil", "bad name", " bad ", "paseo_factory", "paseo-factory", longName]) {
+    assert.equal(names.includes(excluded), false, `expected ${excluded} to be excluded`);
+  }
+  for (const kept of ["@acme/mcp", "exa", "my:mcp", "toString", "valueOf"]) {
+    assert.equal(names.includes(kept), true, `expected ${kept} to be retained`);
+  }
+  assert.equal(catalog.servers.find((s) => s.name === "toString")?.authMode, "none");
+  assert.equal(catalog.servers.find((s) => s.name === "valueOf")?.authMode, "none");
+
+  assert.equal((({} as Record<string, unknown>).command), undefined);
+  assert.equal((({} as Record<string, unknown>).tokens), undefined);
+  assert.equal((({} as Record<string, unknown>).bearerToken), undefined);
+
+  const oauth = readHelperOAuth(options, catalog.servers);
+  assert.equal(Object.hasOwn(oauth, "__proto__"), false);
+  assert.equal(Object.hasOwn(oauth, "toString"), false);
+  const projMcps = resolveProjectHelperMcps(options);
+  assert.ok(projMcps.some((s) => s.name === "exa"));
+  const scoped = resolveRoleScopedMcpServers({ ...options, role: "agent" });
+  assert.equal(Object.hasOwn(scoped, "toString"), true);
+  assert.equal(Object.hasOwn(scoped, "valueOf"), true);
+  assert.equal(hasExpiringFactoryOAuth(options), false);
+  await clearHelperMcpAuth(options, "exa");
+});
+
+test("M7 Gap 5 & Gap 7a: filterHelperMcpRosterForProject excludes approval_required repo MCPs for Peers and machine-disabled catalog blocks repo fallback", (t) => {
+  const dir = makeTempDir("helper-mcp-gap5-7a-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "user");
+  const piDir = join(userHome, ".pi/agent");
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(piDir, { recursive: true });
+
+  writeFileSync(
+    join(piDir, "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        exa: { url: "https://mcp.exa.ai/mcp" },
+        "custom-db": { command: process.execPath, args: ["-e", "0"], disabled: true },
+      },
+    }),
+  );
+
+  const repo = join(dir, "repo");
+  mkdirSync(repo, { recursive: true });
+  const customDbRepo = { command: process.execPath, args: ["repo-local.js"] };
+  const untrustedDbRepo = { command: process.execPath, args: ["untrusted.js"] };
+  writeFileSync(
+    join(repo, ".mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        "custom-db": customDbRepo,
+        "untrusted-db": untrustedDbRepo,
+      },
+    }),
+  );
+  gitCommitAll(repo, "init");
+  const res = resolveProject(repo);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+
+  // Approve custom-db in repoMcpTrust, leave untrusted-db approval_required
+  setRepoMcpTrust(stateDir, res.slug, "custom-db", {
+    sha256: computeRepoMcpSha256(customDbRepo),
+    sourceFile: ".mcp.json",
+  });
+
+  // Gap 7a: machine-disabled catalog "custom-db" blocks repo fallback even when repoMcpTrust is recorded
+  const engineerScoped = resolveRoleScopedMcpServers({
+    stateDir,
+    userHome,
+    projectSlug: res.slug,
+    projectRoot: repo,
+    role: "agent",
+    disposition: "engineer",
+  });
+  assert.equal("exa" in engineerScoped, true);
+  assert.equal("custom-db" in engineerScoped, false, "machine-disabled catalog entry must not fall back to repo MCP");
+
+  // Gap 5: Lead roster includes approval_required repo MCP, Peer roster / filterHelperMcpRosterForProject excludes it
+  const leadRoster = resolveProjectHelperMcpRoster({
+    stateDir,
+    userHome,
+    projectSlug: res.slug,
+    projectRoot: repo,
+    includeApprovalRequiredRepoMcps: true,
+  });
+  assert.equal(leadRoster.some((r) => r.name === "untrusted-db" && r.trustState === "approval_required"), true);
+  assert.equal(leadRoster.some((r) => r.name === "custom-db"), false, "machine-disabled catalog entry excluded from roster");
+
+  const filteredForEngineer = filterHelperMcpRosterForProject(leadRoster, {
+    projectRoot: repo,
+    disposition: "engineer",
+  });
+  assert.equal(filteredForEngineer.some((r) => r.name === "untrusted-db"), false);
+
+  const filteredForLead = filterHelperMcpRosterForProject(leadRoster, {
+    projectRoot: repo,
+  });
+  assert.equal(filteredForLead.some((r) => r.name === "untrusted-db"), true);
+
+  const peerPrompt = buildRoleKickoffPrompt("agent", {
+    disposition: "engineer",
+    helperMcps: leadRoster,
+    stateDir,
+    userHome,
+    project: { root: repo, slug: res.slug },
+  });
+  assert.equal(peerPrompt.includes("untrusted-db"), false, "Peer prompt must never leak approval_required repo MCP");
+  const leadPrompt = buildRoleKickoffPrompt("lead", {
+    helperMcps: leadRoster,
+    stateDir,
+    userHome,
+    project: { root: repo, slug: res.slug },
+  });
+  assert.equal(leadPrompt.includes("untrusted-db"), true);
 });

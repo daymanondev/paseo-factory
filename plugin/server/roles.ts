@@ -1,5 +1,5 @@
 import { resolveRoleSkillsForProject, SLP_ROLE_SKILLS } from "./core/skill-hub.ts";
-import { discoverHelperMcps, resolveRoleScopedMcpServers, syncHelperMcps } from "./core/helper-mcp-sync.ts";
+import { classifyRepoMcps, resolveProjectHelperMcpRoster, resolveRoleScopedMcpServers, syncHelperMcps } from "./core/helper-mcp-sync.ts";
 import { buildRoleKickoffPrompt, renderPeerSkillScope } from "./core/roles-contract.ts";
 import { restoreLegacyUiEnvironment } from "./core/companion-tools.ts";
 import { resolveRoleLane } from "./provider-lanes.ts";
@@ -12,17 +12,18 @@ import { resolveRoleLane } from "./provider-lanes.ts";
  * `antigravity`), and deterministic seat recognition by native role provider
  * id (`factory-supervisor`, `factory-lead`, `factory-peer`).
  */
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { provisionAgyPlugin, ensureFactoryBinScripts } from "./core/agy-home.ts";
 import { CorrelationRegistry } from "./core/correlations.ts";
 import { normalizeLaneWithProviders, parseLane } from "./core/lanes.ts";
 import type { LaneThinkingCatalogEntry } from "./core/lanes.ts";
-import { resolveOrBootstrapProject, resolveProject } from "./core/project.ts";
+import { projectStateDir, resolveOrBootstrapProject, resolveProject } from "./core/project.ts";
 import { parseLedgerJsonl } from "./core/ledger-validation.ts";
 import { projectTask } from "./core/task-state.ts";
 import { readProjectSettings } from "./core/project-settings.ts";
+import { discoverRepoMcps, discoverRepoSkills, inspectRepoMcps } from "./core/repo-capabilities.ts";
 import { resolveStoreReleaseCapability } from "./core/store-release-capability.ts";
 import type { StoreReleaseCapability } from "./core/store-release-capability.ts";
 import { provisionPiAgentHome } from "./core/pi-home.ts";
@@ -161,17 +162,30 @@ function peerSkillContext(stateDir: string, projectSlug: string, task?: string, 
  */
 export function factoryEnvFor(
   role: RoleName,
-  input: { stateDir: string; project: ProjectIdentity; task?: string; correlationId?: string; userHome?: string; environment?: Record<string, string>; provider?: string },
+  input: { stateDir: string; project: ProjectIdentity; task?: string; correlationId?: string; userHome?: string; environment?: Record<string, string>; provider?: string; worktreeRoot?: string },
 ): Record<string, string> {
   ensureFactoryBinScripts(input.stateDir);
   const environment = restoreLegacyUiEnvironment({ ...process.env, ...input.environment });
   const peerContext = role === "agent" ? peerSkillContext(input.stateDir, input.project.slug, input.task, input.userHome, input.project.root) : undefined;
+  const effectiveRoot =
+    peerContext?.projectRoot ??
+    (input.project.root.trim() !== ""
+      ? input.project.root
+      : input.project.slug.trim() !== ""
+        ? (readProjectRegistration(input.stateDir, input.project.slug)?.root ?? "")
+        : "");
   const roleHome = provisionPiAgentHome({
     stateDir: input.stateDir,
     role,
+    ...(effectiveRoot.trim() !== "" || input.project.slug.trim() !== ""
+      ? { project: { root: effectiveRoot, slug: input.project.slug } }
+      : {}),
+    ...(input.worktreeRoot !== undefined && input.worktreeRoot.trim() !== ""
+      ? { worktreeRoot: input.worktreeRoot }
+      : {}),
     ...(peerContext ? {
-      project: { root: peerContext.projectRoot ?? input.project.root, slug: input.project.slug },
       task: input.task, configuredPacks: peerContext.configuredPacks, contractSkills: peerContext.contractSkills,
+      ...(peerContext.contract?.disposition !== undefined ? { disposition: peerContext.contract.disposition } : {}),
     } : {}),
     sourceAgentDir: join(input.userHome ?? homedir(), ".pi", "agent"),
     helperMcpSources: { userHome: input.userHome ?? homedir() },
@@ -420,6 +434,137 @@ function buildPaseoFactoryBridgeServer(input: {
   };
 }
 
+function symlinkPointsAtTarget(linkPath: string, target: string): boolean {
+  try {
+    if (!lstatSync(linkPath).isSymbolicLink()) return false;
+    if (readlinkSync(linkPath) === target) return true;
+    return realpathSync(linkPath) === realpathSync(target);
+  } catch {
+    return false;
+  }
+}
+
+function resolveClaudeSkillScopeName(role: RoleName, task?: string): string {
+  if (role !== "agent") return role;
+  if (typeof task !== "string" || task.trim() === "") return "agent";
+  const trimmed = task.trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(trimmed)) {
+    throw new Error(`invalid Task identity: ${trimmed}`);
+  }
+  return trimmed === "supervisor" || trimmed === "lead" ? `task-${trimmed}` : trimmed;
+}
+
+function materializeClaudeScopedPluginDir(input: {
+  stateDir: string;
+  projectSlug: string;
+  projectRoot?: string;
+  role: RoleName;
+  task?: string;
+  userHome?: string;
+  allowedSkills: readonly string[];
+}): string {
+  const scope = resolveClaudeSkillScopeName(input.role, input.task);
+  const pluginDir = join(projectStateDir(input.stateDir, input.projectSlug), "claude-plugins", scope);
+  const metaDir = join(pluginDir, ".claude-plugin");
+  const skillsDir = join(pluginDir, "skills");
+  mkdirSync(metaDir, { recursive: true });
+  mkdirSync(skillsDir, { recursive: true });
+
+  writeFileSync(
+    join(metaDir, "plugin.json"),
+    `${JSON.stringify(
+      {
+        name: `paseo-factory-${scope}`,
+        version: "1.0.0",
+        description: `Role-scoped skills for ${input.role} (${scope})`,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+
+  const effectiveUserHome = input.userHome ?? homedir();
+  const repoSkillByName =
+    input.role === "agent" && input.projectRoot
+      ? new Map(discoverRepoSkills(input.projectRoot).map((s) => [s.name, s]))
+      : new Map<string, ReturnType<typeof discoverRepoSkills>[number]>();
+
+  const desiredTargets = new Map<string, string>();
+  for (const rawName of input.allowedSkills) {
+    const name = rawName.trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) continue;
+    const repoSkill = repoSkillByName.get(name);
+    if (repoSkill) {
+      desiredTargets.set(name, repoSkill.path);
+      continue;
+    }
+    const candidates = [
+      join(effectiveUserHome, ".agents", "skills", name),
+      join(effectiveUserHome, ".claude", "skills", name),
+    ];
+    const found = candidates.find((candidate) => existsSync(join(candidate, "SKILL.md")));
+    if (found !== undefined) {
+      desiredTargets.set(name, found);
+    }
+  }
+
+  for (const existing of readdirSync(skillsDir)) {
+    if (!desiredTargets.has(existing)) {
+      rmSync(join(skillsDir, existing), { recursive: true, force: true });
+    }
+  }
+  for (const [name, target] of desiredTargets) {
+    const linkPath = join(skillsDir, name);
+    if (symlinkPointsAtTarget(linkPath, target)) continue;
+    rmSync(linkPath, { recursive: true, force: true });
+    symlinkSync(target, linkPath);
+  }
+
+  return pluginDir;
+}
+
+function collectCodexDisallowedSkillPaths(
+  userHome: string,
+  allowedSkills: readonly string[],
+  unconditionalRoots: readonly string[] = [],
+): string[] {
+  const allowedSet = new Set(allowedSkills);
+  const scanRoots: Array<{ root: string; allowListed: boolean }> = [
+    { root: join(userHome, ".codex", "skills"), allowListed: true },
+    { root: join(userHome, ".agents", "skills"), allowListed: true },
+    ...unconditionalRoots.map((root) => ({ root, allowListed: false })),
+  ];
+  const seen = new Set<string>();
+  const disallowed: string[] = [];
+  for (const { root: skillsRoot, allowListed } of scanRoots) {
+    let entries;
+    try {
+      entries = readdirSync(skillsRoot, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      const fullPath = join(skillsRoot, entry.name);
+      let isDir = entry.isDirectory();
+      if (!isDir && entry.isSymbolicLink()) {
+        try {
+          isDir = statSync(fullPath).isDirectory();
+        } catch {
+          isDir = false;
+        }
+      }
+      if (!isDir) continue;
+      if (allowListed && allowedSet.has(entry.name)) continue;
+      if (!seen.has(fullPath)) {
+        seen.add(fullPath);
+        disallowed.push(fullPath);
+      }
+    }
+  }
+  return disallowed.sort();
+}
+
 /**
  * Applies the Layer-1 provider execution fence and `paseo_factory` MCP server
  * config on `agent.create` across all 8 provider families (`opencode`,
@@ -452,6 +597,10 @@ export function applyProviderExecutionFence<T extends AgentCreateRequest["config
      * `renderPeerSkillScope` from persisted `config.systemPrompt`.
      */
     liveRoleContract?: boolean;
+    /** Injects Claude Code `--setting-sources`/`--plugin-dir`/`--strict-mcp-config`; default `true`. */
+    claudeExtraArgs?: boolean;
+    /** Emits Codex `[[skills.config]]` denylist overrides; default `true` in pure helper (live plugin sets `false`). */
+    codexSkillConfig?: boolean;
   },
 ): T {
   const { role, stateDir, correlationId, projectSlug, task, userHome, agyPluginsDir } = input;
@@ -461,7 +610,11 @@ export function applyProviderExecutionFence<T extends AgentCreateRequest["config
 
   const { bridgeBinPath } = ensureFactoryBinScripts(stateDir);
   const nextConfig: Record<string, unknown> = { ...config };
-  const peerSkills = role === "agent" ? peerSkillContext(stateDir, projectSlug, task, userHome, config.cwd).skills : undefined;
+  const peerContext = role === "agent" ? peerSkillContext(stateDir, projectSlug, task, userHome, config.cwd) : undefined;
+  const peerSkills = peerContext?.skills;
+  const registeredRoot = readProjectRegistration(stateDir, projectSlug)?.root;
+  const effectiveProjectRoot = peerContext?.projectRoot ?? registeredRoot ?? config.cwd;
+  const effectiveDisposition = role === "agent" ? (peerContext?.contract?.disposition ?? "engineer") : undefined;
   if (peerSkills && !isLiveContract) nextConfig.systemPrompt = `${config.systemPrompt ?? ""}\n\n${renderPeerSkillScope(peerSkills)}`.trim();
   // Never pass `labels` inside `config` to Paseo's strict `agent.create` validator
   delete nextConfig.labels;
@@ -473,7 +626,34 @@ export function applyProviderExecutionFence<T extends AgentCreateRequest["config
     if (providerFamily === "antigravity") {
       provisionAgyPlugin({ stateDir, userHome, agyPluginsDir, perSessionMcp: true });
     }
-    const existingMcp = resolveRoleScopedMcpServers({ stateDir, userHome, role, provider: providerFamily });
+    const existingMcp = resolveRoleScopedMcpServers({
+      stateDir,
+      userHome,
+      role,
+      provider: providerFamily,
+      projectSlug,
+      projectRoot: effectiveProjectRoot,
+      ...(effectiveDisposition !== undefined ? { disposition: effectiveDisposition } : {}),
+    });
+    if (
+      role === "agent" &&
+      effectiveProjectRoot &&
+      config.cwd &&
+      resolve(config.cwd) !== resolve(effectiveProjectRoot)
+    ) {
+      const wtInspection = inspectRepoMcps(config.cwd);
+      if (wtInspection.hasInvalidFile || wtInspection.hasSkippedEntries) {
+        for (const r of discoverRepoMcps(effectiveProjectRoot)) {
+          delete existingMcp[r.name];
+        }
+      } else if (wtInspection.entries.length > 0) {
+        for (const r of classifyRepoMcps({ stateDir, projectSlug, projectRoot: config.cwd })) {
+          if (r.trustState !== "trusted" || !r.enabled) {
+            delete existingMcp[r.name];
+          }
+        }
+      }
+    }
     const bridgeServer = buildPaseoFactoryBridgeServer({
       bridgeBinPath,
       correlationId,
@@ -541,6 +721,32 @@ export function applyProviderExecutionFence<T extends AgentCreateRequest["config
     const existingDisallowed = Array.isArray(existingProviderOpts.disallowedTools)
       ? existingProviderOpts.disallowedTools.filter((x): x is string => typeof x === "string")
       : [];
+    const existingExtraArgs = isRecord(existingProviderOpts.extraArgs) ? existingProviderOpts.extraArgs : {};
+    const allowedClaudeSkills =
+      role === "lead"
+        ? [...SLP_ROLE_SKILLS.lead]
+        : role === "supervisor"
+          ? resolveRoleSkillsForProject({ role: "supervisor", userHome })
+          : (peerSkills ?? []);
+    const claudeExtraArgs =
+      input.claudeExtraArgs !== false
+        ? {
+            extraArgs: {
+              ...existingExtraArgs,
+              "setting-sources": "project,local",
+              "plugin-dir": materializeClaudeScopedPluginDir({
+                stateDir,
+                projectSlug,
+                projectRoot: effectiveProjectRoot,
+                role,
+                task,
+                userHome,
+                allowedSkills: allowedClaudeSkills,
+              }),
+              "strict-mcp-config": null,
+            },
+          }
+        : {};
     if (role === "supervisor" || role === "lead") {
       const validClaudeModes = new Set(["plan", "default", "acceptEdits", "auto", "bypassPermissions"]);
       if (typeof nextConfig.modeId === "string" && !validClaudeModes.has(nextConfig.modeId)) {
@@ -550,6 +756,7 @@ export function applyProviderExecutionFence<T extends AgentCreateRequest["config
       nextConfig.providerOptions = {
         ...existingProviderOpts,
         disallowedTools: merged,
+        ...claudeExtraArgs,
       };
     } else if (role === "agent") {
       nextConfig.modeId = "default";
@@ -557,6 +764,7 @@ export function applyProviderExecutionFence<T extends AgentCreateRequest["config
       nextConfig.providerOptions = {
         ...existingProviderOpts,
         disallowedTools: merged,
+        ...claudeExtraArgs,
       };
     }
   } else if (providerFamily === "codex") {
@@ -564,13 +772,49 @@ export function applyProviderExecutionFence<T extends AgentCreateRequest["config
     if (role === "supervisor" || role === "lead") {
       nextConfig.modeId = "auto";
     }
-    nextConfig.providerOptions = {
+    const nextCodexOpts: Record<string, unknown> = {
       ...existingProviderOpts,
       features: {
         ...existingCodexFeatures,
         multi_agent_v2: false,
       },
     };
+    if (input.codexSkillConfig !== false && role !== "supervisor") {
+      const effectiveUserHome = userHome ?? homedir();
+      const allowedForCodex = role === "lead" ? SLP_ROLE_SKILLS.lead : (peerSkills ?? []);
+      const leadRepoRoots =
+        role === "lead" &&
+        effectiveProjectRoot &&
+        resolve(effectiveProjectRoot) !== resolve(effectiveUserHome)
+          ? [join(effectiveProjectRoot, ".codex", "skills"), join(effectiveProjectRoot, ".agents", "skills")]
+          : [];
+      const disallowedPaths = collectCodexDisallowedSkillPaths(
+        effectiveUserHome,
+        allowedForCodex,
+        leadRepoRoots,
+      );
+      const existingSkills = isRecord(existingProviderOpts.skills) ? existingProviderOpts.skills : {};
+      const existingSkillsConfig = Array.isArray(existingSkills.config) ? existingSkills.config : [];
+      const seenPaths = new Set<string>();
+      const mergedSkillsConfig: unknown[] = [];
+      for (const item of existingSkillsConfig) {
+        if (isRecord(item) && typeof item.path === "string") seenPaths.add(item.path);
+        mergedSkillsConfig.push(item);
+      }
+      for (const path of disallowedPaths) {
+        if (!seenPaths.has(path)) {
+          seenPaths.add(path);
+          mergedSkillsConfig.push({ path, enabled: false });
+        }
+      }
+      if (mergedSkillsConfig.length > 0) {
+        nextCodexOpts.skills = {
+          ...existingSkills,
+          config: mergedSkillsConfig,
+        };
+      }
+    }
+    nextConfig.providerOptions = nextCodexOpts;
   } else if (providerFamily === "copilot") {
     if (role === "supervisor" || role === "lead") {
       nextConfig.featureValues = { ...existingFeatures, auto_accept: false };
@@ -637,6 +881,10 @@ export interface InjectRoleOnCreateOptions {
    */
   liveRoleContract?: boolean;
   agyPluginsDir?: string;
+  /** Injects Claude Code `--setting-sources`/`--plugin-dir`/`--strict-mcp-config`; default `true`. */
+  claudeExtraArgs?: boolean;
+  /** Emits Codex `[[skills.config]]` denylist overrides; default `true` (`plugin/index.server.ts` passes `false`). */
+  codexSkillConfig?: boolean;
 }
 
 function buildCreateEnv(
@@ -741,6 +989,18 @@ export function injectRoleOnCreate<R extends AgentCreateRequest>(
             target.promptProject.root,
           ).contract?.disposition ?? "engineer")
         : undefined;
+    const kickoffHelperMcps =
+      target.role === "lead" || target.role === "agent"
+        ? resolveProjectHelperMcpRoster({
+            stateDir,
+            userHome,
+            projectSlug: target.promptProject.slug,
+            projectRoot: target.envProject.root || target.promptProject.root,
+            ...(target.role === "agent"
+              ? { disposition: agentDisposition, includeApprovalRequiredRepoMcps: false }
+              : { includeApprovalRequiredRepoMcps: true }),
+          })
+        : [];
     const fencedConfig = applyProviderExecutionFence(
       {
         ...request.config,
@@ -754,7 +1014,7 @@ export function injectRoleOnCreate<R extends AgentCreateRequest>(
                   ...(target.factoryCmd !== undefined ? { factoryCmd: target.factoryCmd } : {}),
                   ...(target.task !== undefined ? { task: target.task } : {}),
                   project: target.promptProject,
-                  helperMcps: discoverHelperMcps({ stateDir, userHome }).servers,
+                  helperMcps: kickoffHelperMcps,
                   ...(storeRelease !== undefined ? { storeRelease } : {}),
                   ...(agentDisposition !== undefined ? { disposition: agentDisposition } : {}),
                 }),
@@ -771,6 +1031,8 @@ export function injectRoleOnCreate<R extends AgentCreateRequest>(
         ...(options?.agyPluginsDir !== undefined ? { agyPluginsDir: options.agyPluginsDir } : {}),
         ...(options?.perSessionAgyMcp !== undefined ? { perSessionAgyMcp: options.perSessionAgyMcp } : {}),
         ...(isLiveContract ? { liveRoleContract: true } : {}),
+        ...(options?.claudeExtraArgs !== undefined ? { claudeExtraArgs: options.claudeExtraArgs } : {}),
+        ...(options?.codexSkillConfig !== undefined ? { codexSkillConfig: options.codexSkillConfig } : {}),
         providerFamily: effectiveFamily,
       },
     );
@@ -782,6 +1044,7 @@ export function injectRoleOnCreate<R extends AgentCreateRequest>(
       userHome,
       provider: request.config.provider,
       environment: request.env,
+      ...(typeof request.config.cwd === "string" && request.config.cwd.trim() !== "" ? { worktreeRoot: request.config.cwd } : {}),
     });
     return sanitizeAgentCreateHookResult({
       config: fencedConfig,
@@ -969,14 +1232,18 @@ function resolveSessionMcpServers(input: {
       changed = true;
     }
     if (input.role === "agent") {
+      const peerCtx = peerSkillContext(input.stateDir, input.projectSlug, input.task, input.userHome, input.workspace);
       const helperMcps = resolveRoleScopedMcpServers({
         stateDir: input.stateDir,
         userHome: input.userHome,
         role: "agent",
         provider: "antigravity",
+        projectSlug: input.projectSlug,
+        projectRoot: peerCtx.projectRoot ?? input.workspace,
+        disposition: peerCtx.contract?.disposition ?? "engineer",
       });
       for (const [name, serverConfig] of Object.entries(helperMcps)) {
-        if (name !== "paseo" && nextMcp[name] === undefined) {
+        if (name !== "paseo" && !Object.hasOwn(nextMcp, name)) {
           nextMcp[name] = serverConfig;
           changed = true;
         }
@@ -991,7 +1258,7 @@ function renderLiveRoleContract(
   role: RoleName,
   input: { stateDir: string; project: ProjectIdentity; task?: string; userHome?: string },
 ): string {
-  const helperMcps = discoverHelperMcps({ stateDir: input.stateDir, userHome: input.userHome }).servers;
+  const effectiveRoot = readProjectRegistration(input.stateDir, input.project.slug)?.root ?? input.project.root;
   const storeRelease =
     role === "supervisor" || role === "lead"
       ? resolveStoreReleaseCapability({
@@ -1005,6 +1272,18 @@ function renderLiveRoleContract(
       ? peerSkillContext(input.stateDir, input.project.slug, input.task, input.userHome, input.project.root)
       : undefined;
   const disposition = peerContext !== undefined ? (peerContext.contract?.disposition ?? "engineer") : undefined;
+  const helperMcps =
+    role === "lead" || role === "agent"
+      ? resolveProjectHelperMcpRoster({
+          stateDir: input.stateDir,
+          userHome: input.userHome,
+          projectSlug: input.project.slug,
+          projectRoot: effectiveRoot,
+          ...(role === "agent"
+            ? { disposition, includeApprovalRequiredRepoMcps: false }
+            : { includeApprovalRequiredRepoMcps: true }),
+        })
+      : [];
   const basePrompt = buildRoleKickoffPrompt(role, {
     factoryCmd: "factory",
     project: input.project,
@@ -1090,6 +1369,7 @@ export function injectSessionEnv<
         userHome,
         provider: request.provider ?? undefined,
         environment: request.env,
+        ...(typeof request.cwd === "string" && request.cwd.trim() !== "" ? { worktreeRoot: request.cwd } : {}),
       }),
     };
     const effectiveContractMode =

@@ -53,6 +53,7 @@ const sections = [
   ["src/store-release-capability.ts", "plugin/bin/bridge.mjs", "GENERATED STORE RELEASE CAPABILITY POLICY", "storeReleaseCapability"],
   ["src/ledger-project.ts", "plugin/bin/agy-pre-tool-hook.mjs", "GENERATED LEDGER PROJECT POLICY", "ledgerProject"],
   ["src/agy-mcp-schema-heal.ts", "plugin/bin/agy-pre-tool-hook.mjs", "GENERATED AGY MCP SCHEMA HEAL POLICY", "agyMcpSchemaHeal"],
+  ["src/agy-capability-policy.ts", "plugin/bin/agy-pre-tool-hook.mjs", "GENERATED AGY CAPABILITY POLICY", "agyCapabilityPolicy"],
   ["src/peer-prompt.ts", "plugin/bin/bridge.mjs", "GENERATED PEER PROMPT POLICY", "peerPromptPolicy"],
   ["src/peer-prompt.ts", "plugin/bin/driver.mjs", "GENERATED PEER PROMPT POLICY", "peerPromptPolicy"],
 ];

@@ -159,6 +159,11 @@ export default function contribute(server: PluginServerContext) {
   // (Lazy mode via `call_mcp_tool`, zero eager-budget eviction) until `agy`
   // supports lazy loading for per-session ACP MCP servers.
   const usePerSessionAgyMcp = false;
+  // Paseo's `CodexProviderOptionsSchema` is `.strict()` and rejects unknown keys
+  // (`ProviderOptionsValidationError` on `providerOptions.skills`), so keep
+  // `[[skills.config]]` denylist emission off in live host launches until
+  // Paseo exposes a supported Codex skill config field.
+  const useCodexSkillConfig = false;
   const home = resolvePaseoHome(process.env, homedir());
   const stateDir = stateDirFor(home);
   let pluginDir = pluginDirFor(home);
@@ -498,6 +503,7 @@ export default function contribute(server: PluginServerContext) {
       const injected = injectRoleOnCreate(next, stateDir, userHome, {
         perSessionAgyMcp: usePerSessionAgyMcp,
         liveRoleContract: supportsV0171Host,
+        codexSkillConfig: useCodexSkillConfig,
       });
       if (injected !== undefined) {
         log(`roles: injected the ${injected.env?.PASEO_FACTORY_SEAT ?? "agent"} contract into the agent created in ${next.config.cwd}`);

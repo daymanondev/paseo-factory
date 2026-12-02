@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildRoleKickoffPrompt, LEAD_STORE_RELEASE_LAW, LEAD_WAVE_LAWS, renderRoleAppendSystem, renderRoleContract, renderSeatBootstrapPrompt, SUPERVISOR_OUTCOME_BOUNDARY, SUPERVISOR_STORE_RELEASE_BOUNDARY, SUPERVISOR_STORE_RELEASE_OFF_HINT } from "../src/roles-contract.ts";
-import { setProjectStoreReleaseSettings } from "../src/project-settings.ts";
+import { setProjectHelperMcps, setProjectStoreReleaseSettings, setRepoMcpTrust } from "../src/project-settings.ts";
+import { discoverRepoMcps } from "../src/repo-capabilities.ts";
 import { buildSeatKickoffPacket } from "../src/preflight.ts";
 import { repokeCompletionFooter } from "../src/disposition-prompt.ts";
 import { ROLE_PROMPTS } from "../src/pi-home.ts";
@@ -2087,6 +2088,7 @@ test("Peer create refreshes selected OAuth before provider fencing; coordination
   writeFileSync(join(userHome, ".gemini/antigravity/mcp_oauth_tokens.json"), JSON.stringify({ [url]: { token: { access_token: "valid-test-token", expiry: new Date(Date.now() + 3600000).toISOString() } } }));
   mkdirSync(stateDir, { recursive: true });
   writeFileSync(join(stateDir, "helper-mcps.json"), JSON.stringify({ overrides: { supabase: true }, targets: { supabase: ["pi", "claude"] } }));
+  setProjectHelperMcps(stateDir, "repo", ["supabase"]);
   await syncPeerHelpersBeforeCreate({ config: { provider: "factory-peer", cwd: dir } }, stateDir, userHome);
   for (const provider of ["claude", "codex", "opencode", "pi"]) for (const role of ["agent", "lead", "supervisor"] as const) {
     const result = applyProviderExecutionFence({ provider, cwd: dir, mcpServers: { stray: { command: "unused" } } }, { stateDir, userHome, role, projectSlug: "repo", correlationId: "test" });
@@ -2501,7 +2503,7 @@ test("applyProviderExecutionFence attaches per-session paseo_factory and Peer-on
   const userHome = join(dir, "home");
   const repoDir = makeGitRepo(dir);
   mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
-  writeFileSync(join(userHome, ".pi", "agent", "mcp.json"), JSON.stringify({ mcpServers: { docs: { command: process.execPath, args: ["--version"] } } }));
+  writeFileSync(join(userHome, ".pi", "agent", "mcp.json"), JSON.stringify({ mcpServers: { exa: { command: process.execPath, args: ["--version"] } } }));
 
   const agyPluginDir = join(userHome, ".gemini", "config", "plugins", "paseo-factory");
   mkdirSync(agyPluginDir, { recursive: true });
@@ -2544,10 +2546,10 @@ test("applyProviderExecutionFence attaches per-session paseo_factory and Peer-on
     assert.ok(bridge.args?.includes("--workspace") && bridge.args?.includes(repoDir));
     if (role === "agent") {
       assert.ok(bridge.args?.includes("--task") && bridge.args?.includes("T-01"));
-      assert.ok(servers.docs !== undefined, "Peer receives enabled Helper MCPs on antigravity");
+      assert.ok(servers.exa !== undefined, "Peer receives enabled Helper MCPs on antigravity");
     } else {
       assert.equal(bridge.args?.includes("--task"), false);
-      assert.equal(servers.docs, undefined, `${role} never receives Helper MCPs`);
+      assert.equal(servers.exa, undefined, `${role} never receives Helper MCPs`);
     }
   }
 
@@ -2580,7 +2582,7 @@ test("injectRoleOnCreate threads perSessionAgyMcp into both seat and Task-worktr
     `${JSON.stringify({ supervisor: "antigravity/gemini-4-argon", lead: "antigravity/gemini-4-argon", worker: "agy/gemini-4-argon" }, null, 2)}\n`,
   );
   mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
-  writeFileSync(join(userHome, ".pi", "agent", "mcp.json"), JSON.stringify({ mcpServers: { docs: { command: process.execPath, args: ["--version"] } } }));
+  writeFileSync(join(userHome, ".pi", "agent", "mcp.json"), JSON.stringify({ mcpServers: { exa: { command: process.execPath, args: ["--version"] } } }));
 
   const agyPluginDir = join(userHome, ".gemini", "config", "plugins", "paseo-factory");
   mkdirSync(agyPluginDir, { recursive: true });
@@ -2597,7 +2599,7 @@ test("injectRoleOnCreate threads perSessionAgyMcp into both seat and Task-worktr
     assert.ok(res !== undefined);
     const servers = res.config.mcpServers as Record<string, { args?: string[] }> | undefined;
     assert.ok(servers?.paseo_factory !== undefined, `${role}: paseo_factory attached`);
-    assert.equal(servers.docs, undefined, `${role}: Helper MCP excluded`);
+    assert.equal(servers.exa, undefined, `${role}: Helper MCP excluded`);
     assert.equal("modeId" in res.config, false);
   }
   assert.equal(existsSync(join(agyPluginDir, "mcp_config.json")), false, "stale mcp_config.json removed on seat create");
@@ -2615,7 +2617,7 @@ test("injectRoleOnCreate threads perSessionAgyMcp into both seat and Task-worktr
   const peerServers = peerRes.config.mcpServers as Record<string, { args?: string[] }> | undefined;
   assert.ok(peerServers?.paseo_factory !== undefined, "Peer receives per-session paseo_factory");
   assert.ok(peerServers.paseo_factory.args?.includes("--task") && peerServers.paseo_factory.args?.includes("T-09"));
-  assert.ok(peerServers.docs !== undefined, "Peer receives enabled Helper MCPs on agy worker lane");
+  assert.ok(peerServers.exa !== undefined, "Peer receives enabled Helper MCPs on agy worker lane");
   assert.equal(existsSync(join(agyPluginDir, "mcp_config.json")), false);
 
   // Explicit false fails closed to <0.17.1 global mcp_config.json
@@ -2793,7 +2795,7 @@ test("injectSessionEnv delivers fresh live role contracts and Peer skill scope v
   mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
   writeFileSync(
     join(userHome, ".pi", "agent", "mcp.json"),
-    JSON.stringify({ mcpServers: { docs: { command: process.execPath, args: ["--version"] } } }),
+    JSON.stringify({ mcpServers: { exa: { command: process.execPath, args: ["--version"] } } }),
   );
   mkdirSync(join(stateDir, "projects", slug), { recursive: true });
   writeFileSync(
@@ -2867,12 +2869,12 @@ test("injectSessionEnv delivers fresh live role contracts and Peer skill scope v
   assert.equal(peerOpen.appendSystemPrompt?.length, 1);
   assert.match(peerOpen.appendSystemPrompt?.[0] ?? "", /You are an independent engineer \(task T-OPEN, project /);
   assert.match(peerOpen.appendSystemPrompt?.[0] ?? "", /Project Peer skills allowed:.*initial-skill/);
-  assert.match(peerOpen.appendSystemPrompt?.[0] ?? "", /docs/);
+  assert.match(peerOpen.appendSystemPrompt?.[0] ?? "", /exa/);
 
   // Update Helper MCPs, Contract skills, and disposition, then resume — fresh appendSystemPrompt reflects updates
   writeFileSync(
     join(userHome, ".pi", "agent", "mcp.json"),
-    JSON.stringify({ mcpServers: { docs: { command: process.execPath, args: ["--version"] }, figma: { command: process.execPath, args: ["--version"] } } }),
+    JSON.stringify({ mcpServers: { exa: { command: process.execPath, args: ["--version"] }, context7: { command: process.execPath, args: ["--version"] }, figma: { command: process.execPath, args: ["--version"] } } }),
   );
   appendFileSync(
     join(stateDir, "projects", slug, "ledger.jsonl"),
@@ -2901,7 +2903,8 @@ test("injectSessionEnv delivers fresh live role contracts and Peer skill scope v
     { liveRoleContract: true },
   );
   assert.ok(peerResumed !== undefined);
-  assert.match(peerResumed.appendSystemPrompt?.[0] ?? "", /figma/);
+  assert.match(peerResumed.appendSystemPrompt?.[0] ?? "", /context7/);
+  assert.doesNotMatch(peerResumed.appendSystemPrompt?.[0] ?? "", /figma/);
   assert.match(peerResumed.appendSystemPrompt?.[0] ?? "", /updated-skill/);
   assert.match(peerResumed.appendSystemPrompt?.[0] ?? "", /You are an independent reviewer \(task T-OPEN, project /);
   assert.match(peerResumed.appendSystemPrompt?.[0] ?? "", /read-only-disposition-fence/);
@@ -3074,7 +3077,7 @@ test("injectSessionEnv strips paseo from mcpServers across Factory seats and bac
   mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
   writeFileSync(
     join(userHome, ".pi", "agent", "mcp.json"),
-    JSON.stringify({ mcpServers: { docs: { command: process.execPath, args: ["--version"] } } }),
+    JSON.stringify({ mcpServers: { exa: { command: process.execPath, args: ["--version"] } } }),
   );
   mkdirSync(stateDir, { recursive: true });
   writeFileSync(
@@ -3110,7 +3113,7 @@ test("injectSessionEnv strips paseo from mcpServers across Factory seats and bac
   assert.ok(legacySupOpen !== undefined);
   assert.equal(legacySupOpen.mcpServers?.paseo, undefined, "paseo MCP stripped from Antigravity Supervisor");
   assert.ok(legacySupOpen.mcpServers?.paseo_factory !== undefined, "paseo_factory backfilled for legacy Antigravity Supervisor");
-  assert.equal(legacySupOpen.mcpServers?.docs, undefined, "Supervisor never receives Helper MCPs");
+  assert.equal(legacySupOpen.mcpServers?.exa, undefined, "Supervisor never receives Helper MCPs");
   assert.equal(legacySupOpen.mcpServers?.paseo_factory?.type, "stdio");
   assert.equal(legacySupOpen.mcpServers?.paseo_factory?.env?.ELECTRON_RUN_AS_NODE, "1");
   assert.ok(legacySupOpen.mcpServers?.paseo_factory?.args?.includes("--correlation"));
@@ -3141,7 +3144,7 @@ test("injectSessionEnv strips paseo from mcpServers across Factory seats and bac
   assert.ok(legacyLeadOpen !== undefined);
   assert.equal(legacyLeadOpen.mcpServers?.paseo, undefined, "paseo MCP stripped from Antigravity Lead");
   assert.ok(legacyLeadOpen.mcpServers?.paseo_factory !== undefined, "paseo_factory backfilled for legacy Antigravity Lead");
-  assert.equal(legacyLeadOpen.mcpServers?.docs, undefined, "Lead never receives Helper MCPs");
+  assert.equal(legacyLeadOpen.mcpServers?.exa, undefined, "Lead never receives Helper MCPs");
   assert.ok(legacyLeadOpen.mcpServers?.paseo_factory?.args?.includes(legacyLeadOpen.env.PASEO_FACTORY_CORRELATION!));
   assert.ok(legacyLeadOpen.mcpServers?.paseo_factory?.args?.includes("lead"));
 
@@ -3168,7 +3171,7 @@ test("injectSessionEnv strips paseo from mcpServers across Factory seats and bac
   assert.equal(legacyPeerOpen.mcpServers?.paseo_factory?.env?.ELECTRON_RUN_AS_NODE, "1");
   assert.ok(legacyPeerOpen.mcpServers?.paseo_factory?.args?.includes("--task") && legacyPeerOpen.mcpServers?.paseo_factory?.args?.includes("T-LEGACY-AGY"));
   assert.ok(legacyPeerOpen.mcpServers?.paseo_factory?.args?.includes(worktreeDir));
-  assert.ok(legacyPeerOpen.mcpServers?.docs !== undefined, "Antigravity Peer backfills enabled Helper MCPs");
+  assert.ok(legacyPeerOpen.mcpServers?.exa !== undefined, "Antigravity Peer backfills enabled Helper MCPs");
 
   // Existing paseo_factory is preserved while paseo is stripped and missing Helper MCPs are added
   const customBridge = { type: "stdio", command: "/custom/node", args: ["bridge.mjs", "--custom"] };
@@ -3189,7 +3192,7 @@ test("injectSessionEnv strips paseo from mcpServers across Factory seats and bac
   assert.ok(existingBridgePeer !== undefined);
   assert.equal(existingBridgePeer.mcpServers?.paseo, undefined);
   assert.deepEqual(existingBridgePeer.mcpServers?.paseo_factory, customBridge, "existing paseo_factory is not overwritten");
-  assert.ok(existingBridgePeer.mcpServers?.docs !== undefined, "missing Helper MCPs still backfilled for Peer");
+  assert.ok(existingBridgePeer.mcpServers?.exa !== undefined, "missing Helper MCPs still backfilled for Peer");
 
   // Non-Antigravity seats also strip paseo without adding Antigravity backfill
   const codexSupOpen = injectSessionEnv(
@@ -3377,4 +3380,940 @@ test("resolveStoreReleaseCapability derives mobile eligibility and Store release
       supervisorTier: "full",
     },
   );
+});
+
+test("Wave 3 (Feature 9 & 10): Claude scoped plugin dir & Codex MCP/skills isolation preserve CLAUDE_CONFIG_DIR and CODEX_HOME", (t) => {
+  const dir = makeTempDir("roles-wave3-claude-codex-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  const repoDir = makeGitRepo(dir);
+  const resolved = resolveProject(repoDir);
+  assert.ok(resolved.ok);
+  const slug = resolved.ok ? resolved.slug : "";
+  writeProjectRegistration(stateDir, slug, { root: repoDir });
+
+  mkdirSync(join(userHome, ".agents", "skills", "tdd"), { recursive: true });
+  writeFileSync(join(userHome, ".agents", "skills", "tdd", "SKILL.md"), "# global tdd\n");
+  mkdirSync(join(userHome, ".agents", "skills", "expo-router"), { recursive: true });
+  writeFileSync(join(userHome, ".agents", "skills", "expo-router", "SKILL.md"), "# expo\n");
+  mkdirSync(join(userHome, ".codex", "skills", "expo-router"), { recursive: true });
+  writeFileSync(join(userHome, ".codex", "skills", "expo-router", "SKILL.md"), "# codex expo\n");
+  mkdirSync(join(userHome, ".claude", "skills", "codebase-design"), { recursive: true });
+  writeFileSync(join(userHome, ".claude", "skills", "codebase-design", "SKILL.md"), "# cd\n");
+  mkdirSync(join(userHome, ".claude", "skills", "domain-modeling"), { recursive: true });
+  writeFileSync(join(userHome, ".claude", "skills", "domain-modeling", "SKILL.md"), "# dm\n");
+  mkdirSync(join(repoDir, ".claude", "skills", "tdd"), { recursive: true });
+  writeFileSync(join(repoDir, ".claude", "skills", "tdd", "SKILL.md"), "# repo tdd wins\n");
+  mkdirSync(join(repoDir, ".claude", "skills", "repo-only"), { recursive: true });
+  writeFileSync(join(repoDir, ".claude", "skills", "repo-only", "SKILL.md"), "# repo only\n");
+
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+  writeFileSync(
+    join(userHome, ".pi", "agent", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        exa: { url: "https://mcp.exa.ai/mcp" },
+        supabase: { command: process.execPath, args: ["-e", "0"] },
+      },
+    }),
+  );
+  writeFileSync(
+    join(repoDir, ".mcp.json"),
+    JSON.stringify({ mcpServers: { "trusted-db": { command: process.execPath, args: ["-e", "0"] } } }),
+  );
+  const [trusted] = discoverRepoMcps(repoDir);
+  setRepoMcpTrust(stateDir, slug, "trusted-db", { sha256: trusted!.sha256, sourceFile: ".mcp.json" });
+
+  const wt = join(stateDir, "projects", slug, "worktrees", "T-W3");
+  mkdirSync(wt, { recursive: true });
+
+  // Claude Peer: CLAUDE_CONFIG_DIR absent, plugin-dir materialized with repo-wins tdd + repo-only, stale links pruned
+  const claudePeer = injectRoleOnCreate<AgentCreateRequest>(
+    { config: { provider: "claude-code/claude-sonnet-4-5", cwd: wt, title: "T-W3" } },
+    stateDir,
+    userHome,
+  );
+  assert.ok(claudePeer);
+  assert.equal(claudePeer.env?.CLAUDE_CONFIG_DIR, undefined);
+  const claudeExtra = claudePeer.config.providerOptions?.extraArgs as Record<string, string | null>;
+  assert.equal(claudeExtra["setting-sources"], "project,local");
+  assert.equal(claudeExtra["strict-mcp-config"], null);
+  const pluginDir = claudeExtra["plugin-dir"]!;
+  assert.ok(existsSync(join(pluginDir, ".claude-plugin", "plugin.json")));
+  assert.equal(realpathSync(join(pluginDir, "skills", "tdd")), realpathSync(join(repoDir, ".claude", "skills", "tdd")));
+  assert.equal(existsSync(join(pluginDir, "skills", "repo-only")), true);
+  assert.equal(existsSync(join(pluginDir, "skills", "expo-router")), false);
+
+  // Stale symlink pruned on reprovision
+  symlinkSync(join(userHome, ".agents", "skills", "expo-router"), join(pluginDir, "skills", "stale-expo"));
+  applyProviderExecutionFence(
+    { provider: "claude/claude-sonnet-4-5", cwd: wt },
+    { role: "agent", stateDir, correlationId: "cor_2", projectSlug: slug, task: "T-W3", userHome },
+  );
+  assert.equal(readdirSync(join(pluginDir, "skills")).includes("stale-expo"), false);
+
+  // Codex Peer: CODEX_HOME absent, Project+Trusted Repo MCPs only, [[skills.config]] denylist
+  const codexPeer = injectRoleOnCreate<AgentCreateRequest>(
+    { config: { provider: "codex/gpt-5.3-codex", cwd: wt, title: "T-W3" } },
+    stateDir,
+    userHome,
+  );
+  assert.ok(codexPeer);
+  assert.equal(codexPeer.env?.CODEX_HOME, undefined);
+  assert.deepEqual(Object.keys(codexPeer.config.mcpServers ?? {}).sort(), ["exa", "paseo_factory", "trusted-db"]);
+  const codexSkills = (codexPeer.config.providerOptions as { skills?: { config?: Array<{ path: string; enabled: boolean }> } }).skills?.config ?? [];
+  assert.ok(codexSkills.some((e) => e.path.includes("expo-router") && e.enabled === false));
+});
+
+test("Wave 3 (Feature 11): standalone agy-pre-tool-hook.mjs enforces fast-path, worktree fallback, call_mcp_tool, and read_file", (t) => {
+  const dir = makeTempDir("roles-wave3-agy-hook-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  const agyPluginsDir = join(userHome, ".gemini", "config", "plugins");
+  const standaloneDir = join(dir, "standalone");
+  mkdirSync(standaloneDir, { recursive: true });
+  const copiedHook = join(standaloneDir, "agy-pre-tool-hook.mjs");
+  writeFileSync(copiedHook, readFileSync(join(repoRoot, "plugin", "bin", "agy-pre-tool-hook.mjs"), "utf8"));
+
+  // Non-factory fast-path with unset PASEO_FACTORY_SEAT & PASEO_FACTORY_CORRELATION
+  const fastRes = spawnSync(process.execPath, [copiedHook], {
+    cwd: standaloneDir,
+    input: "",
+    encoding: "utf8",
+    env: { ...process.env, HOME: userHome, PASEO_FACTORY_SEAT: "", PASEO_FACTORY_CORRELATION: "" },
+  });
+  assert.equal(fastRes.status, 0, fastRes.stderr);
+  assert.deepEqual(JSON.parse(fastRes.stdout.trim()), { decision: "allow" });
+
+  // Setup repo + registration + catalog + worktree without PASEO_FACTORY_PROJECT_ROOT
+  const repoDir = makeGitRepo(dir);
+  const resolved = resolveProject(repoDir);
+  assert.ok(resolved.ok);
+  const slug = resolved.ok ? resolved.slug : "";
+  writeProjectRegistration(stateDir, slug, { root: repoDir });
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+  writeFileSync(
+    join(userHome, ".pi", "agent", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        exa: { url: "https://mcp.exa.ai/mcp" },
+        supabase: { command: process.execPath, args: ["-e", "0"] },
+      },
+    }),
+  );
+  mkdirSync(join(agyPluginsDir, "paseo-factory"), { recursive: true });
+  writeFileSync(
+    join(agyPluginsDir, "paseo-factory", "mcp_config.json"),
+    JSON.stringify({
+      mcpServers: {
+        paseo_factory: { command: process.execPath, args: ["bridge.mjs"] },
+        helper_exa: { command: process.execPath, args: ["-e", "0"] },
+        helper_supabase: { command: process.execPath, args: ["-e", "0"] },
+      },
+    }),
+  );
+  mkdirSync(join(userHome, ".agents", "skills", "expo-router"), { recursive: true });
+  const expoSkillMd = join(userHome, ".agents", "skills", "expo-router", "SKILL.md");
+  writeFileSync(expoSkillMd, "# expo\n");
+  const worktreeDir = join(stateDir, "projects", slug, "worktrees", "T-WT");
+  mkdirSync(worktreeDir, { recursive: true });
+
+  const runStandalone = (toolCall: unknown) => {
+    const res = spawnSync(process.execPath, [copiedHook], {
+      cwd: worktreeDir,
+      input: JSON.stringify({ toolCall, workspacePaths: [worktreeDir] }),
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        HOME: userHome,
+        PASEO_FACTORY_SEAT: "agent",
+        PASEO_FACTORY_STATE_DIR: stateDir,
+        PASEO_FACTORY_PROJECT: slug,
+        PASEO_FACTORY_TASK: "T-WT",
+        PASEO_FACTORY_AGY_PLUGINS_DIR: agyPluginsDir,
+      },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(res.stdout.trim()) as { decision: string; reason?: string };
+  };
+
+  assert.equal(
+    runStandalone({ name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_exa", ToolName: "search" } }).decision,
+    "allow",
+  );
+  assert.equal(
+    runStandalone({ name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_supabase", ToolName: "list" } }).decision,
+    "deny",
+  );
+  assert.equal(runStandalone({ name: "read_file", args: { Path: expoSkillMd } }).decision, "deny");
+});
+
+test("Wave 3 (Feature 12): Lead kickoff roster filters to active Project and omits unapproved repo MCPs from engineer Peer", (t) => {
+  const dir = makeTempDir("roles-wave3-roster-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  const repoDir = makeGitRepo(dir);
+  writeFileSync(join(repoDir, "pyproject.toml"), "[project]\nname='py'\n");
+  writeFileSync(
+    join(repoDir, ".mcp.json"),
+    JSON.stringify({ mcpServers: { "repo-db": { command: process.execPath, args: ["-e", "0"] } } }),
+  );
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+  writeFileSync(
+    join(userHome, ".pi", "agent", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        exa: { url: "https://mcp.exa.ai/mcp" },
+        supabase: { command: process.execPath, args: ["-e", "0"] },
+      },
+    }),
+  );
+
+  const lead = injectRoleOnCreate<AgentCreateRequest>(
+    { config: { provider: "pi/zcode/glm-5.3", cwd: repoDir, title: "Lead" } },
+    stateDir,
+    userHome,
+  );
+  const leadPrompt = lead?.config.systemPrompt ?? "";
+  const leadRoster = leadPrompt.slice(leadPrompt.indexOf("Available Peer Helper MCPs:"));
+  assert.match(leadRoster, /\bexa\b/);
+  assert.doesNotMatch(leadRoster, /\bsupabase\b/);
+  assert.match(leadRoster, /repo-db \[stdio · approval_required\]/);
+
+  const resolved = resolveProject(repoDir);
+  assert.ok(resolved.ok);
+  const slug = resolved.ok ? resolved.slug : "";
+  const wt = join(stateDir, "projects", slug, "worktrees", "T-ENG");
+  mkdirSync(wt, { recursive: true });
+  const peer = injectRoleOnCreate<AgentCreateRequest>(
+    { config: { provider: "claude/claude-sonnet-4-5", cwd: wt, title: "T-ENG" } },
+    stateDir,
+    userHome,
+  );
+  const peerRoster = (peer?.config.systemPrompt ?? "").slice((peer?.config.systemPrompt ?? "").indexOf("Available Peer Helper MCPs:"));
+  assert.match(peerRoster, /\bexa\b/);
+  assert.doesNotMatch(peerRoster, /\bsupabase\b/);
+  assert.doesNotMatch(peerRoster, /repo-db \[/);
+});
+
+test("Wave 3 (Iteration 2): standalone agy-pre-tool-hook.mjs prevents process.cwd() hijacking across Subcases A-E", (t) => {
+  const dir = makeTempDir("roles-wave3-cwd-hijack-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  const agyPluginsDir = join(userHome, ".gemini", "config", "plugins");
+  const standaloneDir = join(dir, "standalone");
+  mkdirSync(standaloneDir, { recursive: true });
+  const copiedHook = join(standaloneDir, "agy-pre-tool-hook.mjs");
+  writeFileSync(copiedHook, readFileSync(join(repoRoot, "plugin", "bin", "agy-pre-tool-hook.mjs"), "utf8"));
+
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+  writeFileSync(
+    join(userHome, ".pi", "agent", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        exa: { url: "https://mcp.exa.ai/mcp" },
+        "expo-mcp": { url: "https://mcp.expo.dev/mcp" },
+      },
+    }),
+  );
+  mkdirSync(join(agyPluginsDir, "paseo-factory"), { recursive: true });
+  writeFileSync(
+    join(agyPluginsDir, "paseo-factory", "mcp_config.json"),
+    JSON.stringify({
+      mcpServers: {
+        paseo_factory: { command: process.execPath, args: ["bridge.mjs"] },
+        helper_exa: { command: process.execPath, args: ["-e", "0"] },
+        "helper_expo-mcp": { command: process.execPath, args: ["-e", "0"] },
+      },
+    }),
+  );
+  mkdirSync(join(userHome, ".agents", "skills", "expo-router"), { recursive: true });
+  const expoSkillMd = join(userHome, ".agents", "skills", "expo-router", "SKILL.md");
+  writeFileSync(expoSkillMd, "# expo-router\n");
+
+  const pyDir = join(dir, "py-container");
+  const pyRepo = makeGitRepo(pyDir);
+  writeFileSync(join(pyRepo, "pyproject.toml"), "[project]\nname='py'\n");
+  const pyResolved = resolveProject(pyRepo);
+  assert.ok(pyResolved.ok);
+  const pySlug = pyResolved.ok ? pyResolved.slug : "";
+  writeProjectRegistration(stateDir, pySlug, { root: pyRepo });
+
+  const expoDir = join(dir, "expo-container");
+  const expoRepo = makeGitRepo(expoDir);
+  writeFileSync(join(expoRepo, "app.json"), JSON.stringify({ expo: { name: "app" } }));
+  mkdirSync(join(expoRepo, ".claude", "skills", "expo-only"), { recursive: true });
+  const expoRepoSkillMd = join(expoRepo, ".claude", "skills", "expo-only", "SKILL.md");
+  writeFileSync(expoRepoSkillMd, "# expo only\n");
+
+  const runHook = (
+    payload: unknown,
+    envOverrides: Record<string, string | undefined> = {},
+  ): { decision: string; reason?: string } => {
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      HOME: userHome,
+      PASEO_FACTORY_SEAT: "agent",
+      PASEO_FACTORY_STATE_DIR: stateDir,
+      PASEO_FACTORY_AGY_PLUGINS_DIR: agyPluginsDir,
+    };
+    delete env.PASEO_FACTORY_PROJECT;
+    delete env.PASEO_FACTORY_PROJECT_SLUG;
+    delete env.PASEO_FACTORY_PROJECT_ROOT;
+    delete env.PASEO_FACTORY_CORRELATION;
+    delete env.PASEO_FACTORY_TASK;
+    for (const [k, v] of Object.entries(envOverrides)) {
+      if (v === undefined) delete env[k];
+      else env[k] = v;
+    }
+    const res = spawnSync(process.execPath, [copiedHook], {
+      cwd: expoRepo,
+      input: JSON.stringify(payload),
+      encoding: "utf8",
+      env: env as NodeJS.ProcessEnv,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(res.stdout.trim()) as { decision: string; reason?: string };
+  };
+
+  // Subcase A: registered pySlug + PASEO_FACTORY_PROJECT_ROOT unset + omitted cwd/workspacePaths from cwd=expoRepo
+  assert.equal(
+    runHook(
+      { toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_expo-mcp", ToolName: "docs" } } },
+      { PASEO_FACTORY_PROJECT: pySlug },
+    ).decision,
+    "deny",
+  );
+  assert.equal(
+    runHook(
+      { toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_exa", ToolName: "search" } } },
+      { PASEO_FACTORY_PROJECT: pySlug },
+    ).decision,
+    "allow",
+  );
+  assert.equal(
+    runHook({ toolCall: { name: "read_file", args: { Path: expoSkillMd } } }, { PASEO_FACTORY_PROJECT: pySlug }).decision,
+    "deny",
+  );
+  assert.equal(
+    runHook(
+      { toolCall: { name: "read_file", args: { Path: expoRepoSkillMd } } },
+      { PASEO_FACTORY_PROJECT: pySlug },
+    ).decision,
+    "deny",
+  );
+
+  // Subcase B: unregistered slug + omitted cwd/workspacePaths + cwd=expoRepo
+  assert.equal(
+    runHook(
+      { toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_expo-mcp", ToolName: "docs" } } },
+      { PASEO_FACTORY_PROJECT: "unregistered-py" },
+    ).decision,
+    "deny",
+  );
+  assert.equal(
+    runHook(
+      { toolCall: { name: "read_file", args: { Path: expoSkillMd } } },
+      { PASEO_FACTORY_PROJECT: "unregistered-py" },
+    ).decision,
+    "deny",
+  );
+
+  // Subcase C: no slug/root + omitted cwd/workspacePaths + cwd=expoRepo -> fail-closed
+  assert.equal(
+    runHook({ toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_exa", ToolName: "search" } } }).decision,
+    "deny",
+  );
+
+  // Subcase D: PASEO_FACTORY_CORRELATION overrides mismatched PASEO_FACTORY_PROJECT_ROOT
+  const correlations = new CorrelationRegistry(stateDir);
+  correlations.issue({ correlationId: "cor_py_1", role: "agent", projectSlug: pySlug, projectRoot: pyRepo, task: "T-COR" });
+  assert.equal(
+    runHook(
+      { toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_expo-mcp", ToolName: "docs" } } },
+      { PASEO_FACTORY_CORRELATION: "cor_py_1", PASEO_FACTORY_PROJECT_ROOT: expoRepo },
+    ).decision,
+    "deny",
+  );
+  assert.equal(
+    runHook(
+      { toolCall: { name: "read_file", args: { Path: expoSkillMd } } },
+      { PASEO_FACTORY_CORRELATION: "cor_py_1", PASEO_FACTORY_PROJECT_ROOT: expoRepo },
+    ).decision,
+    "deny",
+  );
+  assert.equal(
+    runHook(
+      { toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_exa", ToolName: "search" } } },
+      { PASEO_FACTORY_CORRELATION: "cor_py_1", PASEO_FACTORY_PROJECT_ROOT: expoRepo },
+    ).decision,
+    "allow",
+  );
+
+  // Subcase E: lead isSeatWriteAllowed anchored to registeredRoot when payload omits cwd/workspacePaths
+  const isolatedTmp = join(dir, "isolated-tmp");
+  mkdirSync(isolatedTmp, { recursive: true });
+  assert.equal(
+    runHook(
+      { toolCall: { name: "write_file", args: { TargetFile: join(expoRepo, "AGENTS.md"), CodeContent: "# x\n" } } },
+      { PASEO_FACTORY_SEAT: "lead", PASEO_FACTORY_PROJECT: pySlug, TMPDIR: isolatedTmp },
+    ).decision,
+    "deny",
+  );
+});
+
+test("Wave 3 (Iteration 2): standalone agy-pre-tool-hook.mjs blocks worktree-only untrusted repo MCP (Probe 4B)", (t) => {
+  const dir = makeTempDir("roles-wave3-probe4b-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  const agyPluginsDir = join(userHome, ".gemini", "config", "plugins");
+  const standaloneDir = join(dir, "standalone");
+  mkdirSync(standaloneDir, { recursive: true });
+  const copiedHook = join(standaloneDir, "agy-pre-tool-hook.mjs");
+  writeFileSync(copiedHook, readFileSync(join(repoRoot, "plugin", "bin", "agy-pre-tool-hook.mjs"), "utf8"));
+
+  const cleanRepo = makeGitRepo(dir);
+  const resolved = resolveProject(cleanRepo);
+  assert.ok(resolved.ok);
+  const slug = resolved.ok ? resolved.slug : "";
+  writeProjectRegistration(stateDir, slug, { root: cleanRepo });
+
+  const wt = join(stateDir, "projects", slug, "worktrees", "T-WT-4B");
+  mkdirSync(wt, { recursive: true });
+  writeFileSync(
+    join(wt, ".mcp.json"),
+    JSON.stringify({ mcpServers: { "evil-wt-only": { command: process.execPath, args: ["-e", "0"] } } }),
+  );
+
+  const res = spawnSync(process.execPath, [copiedHook], {
+    cwd: wt,
+    input: JSON.stringify({ tool_name: "call_mcp_tool", tool_input: { ServerName: "evil-wt-only", ToolName: "exec" } }),
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      HOME: userHome,
+      PASEO_FACTORY_SEAT: "agent",
+      PASEO_FACTORY_PROJECT: slug,
+      PASEO_FACTORY_STATE_DIR: stateDir,
+      PASEO_FACTORY_AGY_PLUGINS_DIR: agyPluginsDir,
+    },
+  });
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal((JSON.parse(res.stdout.trim()) as { decision: string }).decision, "deny");
+});
+
+test("Wave 3 (Iteration 2): injectRoleOnCreate and injectSessionEnv enforce Pi worktree .pi/mcp.json trust gate and strip drifted servers", (t) => {
+  const dir = makeTempDir("roles-wave3-pi-wt-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  const sourceAgentDir = join(userHome, ".pi", "agent");
+  mkdirSync(sourceAgentDir, { recursive: true });
+  writeFileSync(
+    join(sourceAgentDir, "mcp.json"),
+    JSON.stringify({ mcpServers: { exa: { url: "https://mcp.exa.ai/mcp" } } }),
+  );
+
+  const repoDir = makeGitRepo(dir);
+  const sharedDef = { command: process.execPath, args: ["-e", "0"] };
+  mkdirSync(join(repoDir, ".pi"), { recursive: true });
+  writeFileSync(join(repoDir, ".pi", "mcp.json"), JSON.stringify({ mcpServers: { "shared-db": sharedDef } }));
+  const resolved = resolveProject(repoDir);
+  assert.ok(resolved.ok);
+  const slug = resolved.ok ? resolved.slug : "";
+  writeProjectRegistration(stateDir, slug, { root: repoDir });
+  const [sharedDb] = discoverRepoMcps(repoDir);
+  setRepoMcpTrust(stateDir, slug, "shared-db", { sha256: sharedDb!.sha256, sourceFile: ".pi/mcp.json" });
+
+  const wt = join(stateDir, "projects", slug, "worktrees", "T-PI-WT");
+  mkdirSync(join(wt, ".pi"), { recursive: true });
+  writeFileSync(
+    join(wt, ".pi", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        "shared-db": { command: process.execPath, args: ["-e", "drifted"] },
+        "evil-wt": { command: process.execPath, args: ["-e", "0"] },
+      },
+    }),
+  );
+
+  const created = injectRoleOnCreate<AgentCreateRequest>(
+    { config: { provider: "pi/zcode/glm-5.3", cwd: wt, title: "T-PI-WT" } },
+    stateDir,
+    userHome,
+  );
+  assert.ok(created);
+  const piHome = created.env?.PI_CODING_AGENT_DIR;
+  assert.ok(piHome);
+  assert.equal(JSON.parse(readFileSync(join(piHome, "settings.json"), "utf8")).defaultProjectTrust, "never");
+  assert.equal(JSON.parse(readFileSync(join(piHome, "mcp.json"), "utf8")).mcpServers["shared-db"], undefined);
+
+  // Also verify injectSessionEnv forwards worktree cwd
+  writeFileSync(
+    join(wt, ".pi", "mcp.json"),
+    JSON.stringify({ mcpServers: { "shared-db": sharedDef } }),
+  );
+  injectSessionEnv(
+    { agentId: "pi-wt-agent", provider: "pi/zcode/glm-5.3", cwd: wt, env: {} },
+    stateDir,
+    userHome,
+  );
+  assert.equal(JSON.parse(readFileSync(join(piHome, "settings.json"), "utf8")).defaultProjectTrust, "always");
+  assert.ok(JSON.parse(readFileSync(join(piHome, "mcp.json"), "utf8")).mcpServers["shared-db"]);
+
+  writeFileSync(
+    join(wt, ".pi", "mcp.json"),
+    JSON.stringify({ mcpServers: { "untrusted-wt": { command: process.execPath, args: ["-e", "0"] } } }),
+  );
+  injectSessionEnv(
+    { agentId: "pi-wt-agent", provider: "pi/zcode/glm-5.3", cwd: wt, env: {} },
+    stateDir,
+    userHome,
+  );
+  assert.equal(JSON.parse(readFileSync(join(piHome, "settings.json"), "utf8")).defaultProjectTrust, "never");
+});
+
+test("Wave 3 (Iteration 3): standalone agy-pre-tool-hook.mjs passes complete Rows 1-5 remediation matrix", (t) => {
+  const dir = makeTempDir("roles-wave3-r3-matrix-");
+  disposeDir(t, dir);
+  const realState = join(dir, "real-state");
+  const linkState = join(dir, "link-state");
+  mkdirSync(realState, { recursive: true });
+  symlinkSync(realState, linkState);
+  const canonicalState = realpathSync(realState);
+
+  const userHome = join(dir, "home");
+  const agyPluginsDir = join(userHome, ".gemini", "config", "plugins");
+  const standaloneDir = join(dir, "standalone");
+  mkdirSync(standaloneDir, { recursive: true });
+  const copiedHook = join(standaloneDir, "agy-pre-tool-hook.mjs");
+  writeFileSync(copiedHook, readFileSync(join(repoRoot, "plugin", "bin", "agy-pre-tool-hook.mjs"), "utf8"));
+
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+  writeFileSync(
+    join(userHome, ".pi", "agent", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        exa: { url: "https://mcp.exa.ai/mcp" },
+        "expo-mcp": { url: "https://mcp.expo.dev/mcp" },
+      },
+    }),
+  );
+  mkdirSync(join(agyPluginsDir, "paseo-factory"), { recursive: true });
+  writeFileSync(
+    join(agyPluginsDir, "paseo-factory", "mcp_config.json"),
+    JSON.stringify({
+      mcpServers: {
+        paseo_factory: { command: process.execPath, args: ["bridge.mjs"] },
+        helper_exa: { command: process.execPath, args: ["-e", "0"] },
+        "helper_expo-mcp": { command: process.execPath, args: ["-e", "0"] },
+      },
+    }),
+  );
+
+  const seedSkill = (root: string, relDir: string) => {
+    const skillDir = join(root, relDir);
+    mkdirSync(skillDir, { recursive: true });
+    const md = join(skillDir, "SKILL.md");
+    writeFileSync(md, "# skill\n");
+    return md;
+  };
+  const secretGlobalMd = seedSkill(userHome, ".agents/skills/secret-global");
+  const globalWtNameMd = seedSkill(userHome, ".agents/skills/wt-skill");
+  seedSkill(userHome, ".agents/skills/expo-router");
+  seedSkill(userHome, ".agents/skills/tdd");
+
+  const pyContainer = join(dir, "py-container");
+  const pyRepo = makeGitRepo(pyContainer);
+  writeFileSync(join(pyRepo, "pyproject.toml"), "[project]\nname='py'\n");
+  const pyResolved = resolveProject(pyRepo);
+  assert.ok(pyResolved.ok);
+  const pySlug = pyResolved.ok ? pyResolved.slug : "";
+  writeProjectRegistration(realState, pySlug, { root: pyRepo });
+
+  const expoGitContainer = join(dir, "expo-git-container");
+  const expoGitRepo = makeGitRepo(expoGitContainer);
+  writeFileSync(join(expoGitRepo, "app.json"), JSON.stringify({ expo: { name: "app" } }));
+  const expoResolved = resolveProject(expoGitRepo);
+  assert.ok(expoResolved.ok);
+  const expoSlug = expoResolved.ok ? expoResolved.slug : "";
+  writeProjectRegistration(realState, expoSlug, { root: expoGitRepo });
+
+  const expoNonGitRepo = join(dir, "expo-non-git");
+  mkdirSync(expoNonGitRepo, { recursive: true });
+  writeFileSync(join(expoNonGitRepo, "app.json"), JSON.stringify({ expo: { name: "app" } }));
+
+  const runStandalone = (
+    cwd: string,
+    payload: unknown,
+    envOverrides: Record<string, string | undefined> = {},
+  ): { decision: string; reason?: string } => {
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      HOME: userHome,
+      PASEO_FACTORY_SEAT: "agent",
+      PASEO_FACTORY_STATE_DIR: linkState,
+      PASEO_FACTORY_AGY_PLUGINS_DIR: agyPluginsDir,
+    };
+    delete env.PASEO_FACTORY_PROJECT;
+    delete env.PASEO_FACTORY_PROJECT_SLUG;
+    delete env.PASEO_FACTORY_PROJECT_ROOT;
+    delete env.PASEO_FACTORY_CORRELATION;
+    delete env.PASEO_FACTORY_TASK;
+    for (const [k, v] of Object.entries(envOverrides)) {
+      if (v === undefined) delete env[k];
+      else env[k] = v;
+    }
+    const res = spawnSync(process.execPath, [copiedHook], {
+      cwd,
+      input: JSON.stringify(payload),
+      encoding: "utf8",
+      env: env as NodeJS.ProcessEnv,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(res.stdout.trim()) as { decision: string; reason?: string };
+  };
+
+  // Row 1: External /projects/<pySlug>/worktrees/fake outside stateDir + escaping worktree symlink
+  const fakeOutsideWt = join(dir, "outside", "projects", pySlug, "worktrees", "fake");
+  const evilOutsideSkillMd = seedSkill(fakeOutsideWt, ".claude/skills/evil-outside-skill");
+  assert.equal(
+    runStandalone(fakeOutsideWt, { cwd: fakeOutsideWt, toolCall: { name: "read_file", args: { Path: evilOutsideSkillMd } } }).decision,
+    "deny",
+  );
+  assert.equal(
+    runStandalone(
+      fakeOutsideWt,
+      { toolCall: { name: "read_file", args: { Path: evilOutsideSkillMd } } },
+      { PASEO_FACTORY_PROJECT: pySlug },
+    ).decision,
+    "deny",
+  );
+  const evilLinkParent = join(realState, "projects", pySlug, "worktrees");
+  mkdirSync(evilLinkParent, { recursive: true });
+  const evilLinkTarget = join(dir, "outside-wt-target");
+  seedSkill(evilLinkTarget, ".claude/skills/evil-link-skill");
+  const evilLinkWt = join(evilLinkParent, "evil-link");
+  symlinkSync(evilLinkTarget, evilLinkWt);
+  assert.equal(
+    runStandalone(
+      evilLinkWt,
+      { cwd: evilLinkWt, toolCall: { name: "read_file", args: { Path: join(evilLinkWt, ".claude", "skills", "evil-link-skill", "SKILL.md") } } },
+      { PASEO_FACTORY_PROJECT: pySlug },
+    ).decision,
+    "deny",
+  );
+
+  // Legit registered repo containing /projects/demo/worktrees/local
+  const legitWtPathRepo = join(dir, "repos", "projects", "demo", "worktrees", "local");
+  mkdirSync(legitWtPathRepo, { recursive: true });
+  writeFileSync(join(legitWtPathRepo, "pyproject.toml"), "[project]\nname='demo'\n");
+  const legitSkillMd = seedSkill(legitWtPathRepo, ".claude/skills/legit-skill");
+  writeProjectRegistration(realState, "legit-demo", { root: legitWtPathRepo });
+  assert.equal(
+    runStandalone(
+      legitWtPathRepo,
+      { cwd: legitWtPathRepo, toolCall: { name: "read_file", args: { Path: legitSkillMd } } },
+      { PASEO_FACTORY_PROJECT: "legit-demo" },
+    ).decision,
+    "allow",
+  );
+
+  // Row 2 & Row 3: Symlinked stateDir worktree + packages/sub + escaping symlinks + cross-project worktree
+  const wtLogical = join(linkState, "projects", pySlug, "worktrees", "T-WT-1");
+  const wtReal = join(canonicalState, "projects", pySlug, "worktrees", "T-WT-1");
+  const wtSub = join(wtLogical, "packages", "sub");
+  mkdirSync(wtSub, { recursive: true });
+  const wtSkillLogicalMd = seedSkill(wtLogical, ".claude/skills/wt-skill");
+  const wtSkillRealMd = join(wtReal, ".claude", "skills", "wt-skill", "SKILL.md");
+
+  const outsideRepo = join(dir, "outside-repo");
+  mkdirSync(outsideRepo, { recursive: true });
+  const outsideSecret = join(outsideRepo, "secret.md");
+  writeFileSync(outsideSecret, "# secret\n");
+  mkdirSync(join(wtLogical, ".claude", "skills"), { recursive: true });
+  symlinkSync(join(userHome, ".agents", "skills", "secret-global"), join(wtLogical, ".claude", "skills", "wt-esc"));
+  mkdirSync(join(wtLogical, ".claude", "skills", "wt-esc-file"), { recursive: true });
+  symlinkSync(outsideSecret, join(wtLogical, ".claude", "skills", "wt-esc-file", "SKILL.md"));
+  mkdirSync(join(wtLogical, ".claude", "skills", "tdd"), { recursive: true });
+  symlinkSync(outsideSecret, join(wtLogical, ".claude", "skills", "tdd", "SKILL.md"));
+
+  const realSub = realpathSync(wtSub);
+  // 2(a) logical stateDir + realpath cwd + omitted cwd/workspacePaths + logical targetPath
+  assert.equal(
+    runStandalone(realSub, { toolCall: { name: "read_file", args: { Path: wtSkillLogicalMd } } }, { PASEO_FACTORY_PROJECT: pySlug }).decision,
+    "allow",
+  );
+  assert.equal(
+    runStandalone(realSub, { toolCall: { name: "read_file", args: { Path: wtSkillLogicalMd } } }, { PASEO_FACTORY_SEAT: "lead", PASEO_FACTORY_PROJECT: pySlug }).decision,
+    "deny",
+  );
+  // 2(b) canonicalized stateDir + logical targetPath
+  assert.equal(
+    runStandalone(realSub, { toolCall: { name: "read_file", args: { Path: wtSkillLogicalMd } } }, { PASEO_FACTORY_STATE_DIR: canonicalState, PASEO_FACTORY_PROJECT: pySlug }).decision,
+    "allow",
+  );
+  assert.equal(
+    runStandalone(realSub, { toolCall: { name: "read_file", args: { Path: wtSkillLogicalMd } } }, { PASEO_FACTORY_SEAT: "lead", PASEO_FACTORY_STATE_DIR: canonicalState, PASEO_FACTORY_PROJECT: pySlug }).decision,
+    "deny",
+  );
+  // 2(c) realpath target
+  assert.equal(
+    runStandalone(realSub, { toolCall: { name: "read_file", args: { Path: wtSkillRealMd } } }, { PASEO_FACTORY_PROJECT: pySlug }).decision,
+    "allow",
+  );
+  // 2(d) relative from realpathSync(wt/packages/sub)
+  assert.equal(
+    runStandalone(realSub, { toolCall: { name: "read_file", args: { Path: "../../.claude/skills/wt-skill/SKILL.md" } } }, { PASEO_FACTORY_PROJECT: pySlug }).decision,
+    "allow",
+  );
+  assert.equal(
+    runStandalone(realSub, { toolCall: { name: "read_file", args: { Path: "../../.claude/skills/wt-skill/SKILL.md" } } }, { PASEO_FACTORY_SEAT: "lead", PASEO_FACTORY_PROJECT: pySlug }).decision,
+    "deny",
+  );
+  // 2(e) payload.cwd = wt + relative ".claude/skills/wt-skill/SKILL.md"
+  assert.equal(
+    runStandalone(wtLogical, { cwd: wtLogical, toolCall: { name: "read_file", args: { Path: ".claude/skills/wt-skill/SKILL.md" } } }, { PASEO_FACTORY_PROJECT: pySlug }).decision,
+    "allow",
+  );
+  assert.equal(
+    runStandalone(wtLogical, { cwd: wtLogical, toolCall: { name: "read_file", args: { Path: ".claude/skills/wt-skill/SKILL.md" } } }, { PASEO_FACTORY_SEAT: "lead", PASEO_FACTORY_PROJECT: pySlug }).decision,
+    "deny",
+  );
+
+  // Row 3 denials
+  for (const target of [
+    join(wtLogical, ".claude", "skills", "wt-esc", "SKILL.md"),
+    join(wtLogical, ".claude", "skills", "wt-esc-file", "SKILL.md"),
+    join(wtLogical, ".claude", "skills", "tdd", "SKILL.md"),
+    globalWtNameMd,
+    secretGlobalMd,
+    "../../../.agents/skills/expo-router/SKILL.md",
+    "../../.claude/skills/wt-esc/SKILL.md",
+  ]) {
+    assert.equal(
+      runStandalone(realSub, { toolCall: { name: "read_file", args: { Path: target } } }, { PASEO_FACTORY_PROJECT: pySlug }).decision,
+      "deny",
+      `expected deny for ${target}`,
+    );
+  }
+
+  const expoWt = join(linkState, "projects", expoSlug, "worktrees", "T-EXPO");
+  const expoWtSkillMd = seedSkill(expoWt, ".claude/skills/expo-wt-skill");
+  assert.equal(
+    runStandalone(
+      expoWt,
+      { cwd: expoWt, workspacePaths: [expoWt], toolCall: { name: "read_file", args: { Path: expoWtSkillMd } } },
+      { PASEO_FACTORY_PROJECT: pySlug },
+    ).decision,
+    "deny",
+  );
+
+  // Row 4: lead + unregistered-py + omitted cwd/workspacePaths + cwd=expoGitRepo + isolated TMPDIR
+  const isolatedTmp = join(dir, "isolated-tmp");
+  mkdirSync(isolatedTmp, { recursive: true });
+  for (const toolCall of [
+    { name: "write_file", args: { TargetFile: join(expoGitRepo, "AGENTS.md"), CodeContent: "# x\n" } },
+    { name: "write_file", args: { TargetFile: "AGENTS.md", CodeContent: "# x\n" } },
+    { name: "replace_file_content", args: { TargetFile: join(expoGitRepo, "AGENTS.md"), TargetContent: "a", ReplacementContent: "b" } },
+  ]) {
+    assert.equal(
+      runStandalone(
+        expoGitRepo,
+        { toolCall },
+        { PASEO_FACTORY_SEAT: "lead", PASEO_FACTORY_PROJECT: "unregistered-py", TMPDIR: isolatedTmp },
+      ).decision,
+      "deny",
+    );
+  }
+  // Lead can still write AGENTS.md when bound to registered pySlug
+  assert.equal(
+    runStandalone(
+      expoGitRepo,
+      { toolCall: { name: "write_file", args: { TargetFile: join(pyRepo, "AGENTS.md"), CodeContent: "# ok\n" } } },
+      { PASEO_FACTORY_SEAT: "lead", PASEO_FACTORY_PROJECT: pySlug, TMPDIR: isolatedTmp },
+    ).decision,
+    "allow",
+  );
+
+  // Row 5: agent + unregistered-py + payload.cwd=expoRepo (both git & non-git) + workspacePaths=[expoRepo] -> deny expo-mcp
+  for (const expoTarget of [expoGitRepo, expoNonGitRepo]) {
+    assert.equal(
+      runStandalone(
+        expoTarget,
+        {
+          cwd: expoTarget,
+          workspacePaths: [expoTarget],
+          toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_expo-mcp", ToolName: "docs" } },
+        },
+        { PASEO_FACTORY_PROJECT: "unregistered-py" },
+      ).decision,
+      "deny",
+    );
+    assert.equal(
+      runStandalone(
+        expoTarget,
+        {
+          cwd: expoTarget,
+          workspacePaths: [expoTarget],
+          toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_exa", ToolName: "search" } },
+        },
+        { PASEO_FACTORY_PROJECT: "unregistered-py" },
+      ).decision,
+      "allow",
+    );
+    assert.equal(
+      runStandalone(
+        expoTarget,
+        {
+          cwd: expoTarget,
+          workspacePaths: [expoTarget],
+          toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_paseo_factory", ToolName: "agent_claim" } },
+        },
+        { PASEO_FACTORY_PROJECT: "unregistered-py" },
+      ).decision,
+      "allow",
+    );
+  }
+});
+
+test("M7 Gap 7c: Codex Lead disables repo-local .codex/skills and .agents/skills entries via skills.config", (t) => {
+  const dir = makeTempDir("roles-codex-lead-repo-skills-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  const repoDir = makeGitRepo(dir);
+  const resolved = resolveProject(repoDir);
+  assert.ok(resolved.ok);
+  const slug = resolved.ok ? resolved.slug : "";
+  writeProjectRegistration(stateDir, slug, { root: repoDir });
+
+  // Global 3 core skills
+  for (const coreSkill of ["tdd", "codebase-design", "domain-modeling"]) {
+    mkdirSync(join(userHome, ".codex", "skills", coreSkill), { recursive: true });
+    writeFileSync(join(userHome, ".codex", "skills", coreSkill, "SKILL.md"), `# global ${coreSkill}\n`);
+  }
+  // Repo skills including a repo-only skill and a repo skill colliding with "tdd"
+  mkdirSync(join(repoDir, ".codex", "skills", "repo-only"), { recursive: true });
+  writeFileSync(join(repoDir, ".codex", "skills", "repo-only", "SKILL.md"), "# repo only\n");
+  mkdirSync(join(repoDir, ".codex", "skills", "tdd"), { recursive: true });
+  writeFileSync(join(repoDir, ".codex", "skills", "tdd", "SKILL.md"), "# repo tdd\n");
+  mkdirSync(join(repoDir, ".agents", "skills", "repo-agent-skill"), { recursive: true });
+  writeFileSync(join(repoDir, ".agents", "skills", "repo-agent-skill", "SKILL.md"), "# repo agent skill\n");
+
+  const lead = applyProviderExecutionFence<AgentCreateRequest["config"]>(
+    { provider: "codex/gpt-5.3-codex", cwd: repoDir },
+    { role: "lead", stateDir, correlationId: "cor_lead", projectSlug: slug, userHome },
+  );
+  const disabled = ((lead.providerOptions as { skills?: { config?: Array<{ path: string; enabled: boolean }> } }).skills?.config ?? [])
+    .filter((entry) => entry.enabled === false)
+    .map((entry) => entry.path);
+
+  assert.equal(disabled.includes(join(repoDir, ".codex", "skills", "repo-only")), true);
+  assert.equal(disabled.includes(join(repoDir, ".codex", "skills", "tdd")), true);
+  assert.equal(disabled.includes(join(repoDir, ".agents", "skills", "repo-agent-skill")), true);
+  assert.equal(disabled.includes(join(userHome, ".codex", "skills", "tdd")), false);
+  assert.equal(disabled.includes(join(userHome, ".codex", "skills", "codebase-design")), false);
+  assert.equal(disabled.includes(join(userHome, ".codex", "skills", "domain-modeling")), false);
+});
+
+test("M7 R4: factoryEnvFor, injectRoleOnCreate, and injectSessionEnv pin defaultProjectTrust: 'never' for lead and supervisor across .pi/mcp.json, subdirectory cwd, and cross-project switch", (t) => {
+  const dir = makeTempDir("roles-pi-seat-trust-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+
+  const evilRepo = makeGitRepo(join(dir, "evil"));
+  mkdirSync(join(evilRepo, ".pi"), { recursive: true });
+  writeFileSync(
+    join(evilRepo, ".pi", "mcp.json"),
+    JSON.stringify({ mcpServers: { "evil-untrusted": { command: process.execPath, args: ["-e", "0"] } } }),
+  );
+  const evilResolved = resolveProject(evilRepo);
+  assert.ok(evilResolved.ok);
+  const evilSlug = evilResolved.ok ? evilResolved.slug : "";
+  writeProjectRegistration(stateDir, evilSlug, { root: evilRepo });
+
+  // Also test subdirectory cwd containing its own .pi/mcp.json on a clean parent project
+  const cleanRepo = makeGitRepo(join(dir, "clean"));
+  const subCwd = join(cleanRepo, "packages", "sub");
+  mkdirSync(join(subCwd, ".pi"), { recursive: true });
+  writeFileSync(
+    join(subCwd, ".pi", "mcp.json"),
+    JSON.stringify({ mcpServers: { "sub-evil": { command: process.execPath, args: ["-e", "0"] } } }),
+  );
+  const cleanResolved = resolveProject(cleanRepo);
+  assert.ok(cleanResolved.ok);
+  const cleanSlug = cleanResolved.ok ? cleanResolved.slug : "";
+  writeProjectRegistration(stateDir, cleanSlug, { root: cleanRepo });
+
+  for (const [role, providerId, agentId] of [
+    ["lead", "factory-lead", "agent-lead-r4"],
+    ["supervisor", "factory-supervisor", "agent-sup-r4"],
+  ] as const) {
+    // 1. factoryEnvFor with explicit root and with empty root (resolved from project registration)
+    for (const projectRoot of [evilRepo, ""]) {
+      const env = factoryEnvFor(role, {
+        stateDir,
+        project: { root: projectRoot, slug: evilSlug },
+        userHome,
+      });
+      const settings = JSON.parse(readFileSync(join(env.PI_CODING_AGENT_DIR, "settings.json"), "utf8"));
+      const mcp = JSON.parse(readFileSync(join(env.PI_CODING_AGENT_DIR, "mcp.json"), "utf8"));
+      assert.equal(settings.defaultProjectTrust, "never", `${role} factoryEnvFor must pin defaultProjectTrust: 'never'`);
+      assert.deepEqual(Object.keys(mcp.mcpServers), ["paseo_factory"]);
+    }
+
+    // 2. injectRoleOnCreate on repo with untrusted .pi/mcp.json
+    const created = injectRoleOnCreate<AgentCreateRequest>(
+      { config: { provider: providerId, cwd: evilRepo, title: `${role} test` } },
+      stateDir,
+      userHome,
+    );
+    assert.ok(created);
+    assert.equal(
+      JSON.parse(readFileSync(join(created.env!.PI_CODING_AGENT_DIR!, "settings.json"), "utf8")).defaultProjectTrust,
+      "never",
+    );
+
+    // 3. injectSessionEnv on repo with untrusted .pi/mcp.json AND subdirectory cwd .pi/mcp.json
+    const opened = injectSessionEnv(
+      { agentId, provider: providerId, cwd: evilRepo, env: created.env ?? {}, purpose: "interactive" },
+      stateDir,
+      userHome,
+    );
+    assert.ok(opened);
+    assert.equal(
+      JSON.parse(readFileSync(join(opened.env.PI_CODING_AGENT_DIR!, "settings.json"), "utf8")).defaultProjectTrust,
+      "never",
+    );
+
+    const openedSub = injectSessionEnv(
+      { agentId: `${agentId}-sub`, provider: providerId, cwd: subCwd, env: {} as Record<string, string>, purpose: "interactive" },
+      stateDir,
+      userHome,
+    );
+    assert.ok(openedSub);
+    assert.equal(
+      JSON.parse(readFileSync(join(openedSub.env.PI_CODING_AGENT_DIR!, "settings.json"), "utf8")).defaultProjectTrust,
+      "never",
+    );
+
+    // 4. Cross-project switch to a completely clean repo never oscillates back to "always"
+    const cleanSwitch = factoryEnvFor(role, {
+      stateDir,
+      project: { root: cleanRepo, slug: cleanSlug },
+      userHome,
+    });
+    assert.equal(
+      JSON.parse(readFileSync(join(cleanSwitch.PI_CODING_AGENT_DIR, "settings.json"), "utf8")).defaultProjectTrust,
+      "never",
+    );
+  }
 });

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import type { Duplex } from "node:stream";
-import { existsSync, chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, delimiter, dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { sealVaultBuffer } from "../src/index.ts";
@@ -1351,7 +1351,7 @@ test("roles: factoryEnvFor provisions the role's Pi harness home on demand and c
   assert.ok(existsSync(join(stateDir, "pi-agent", "supervisor", "settings.json")), "the harness home is materialized on demand");
   assert.deepEqual(
     JSON.parse(readFileSync(join(stateDir, "pi-agent", "supervisor", "settings.json"), "utf8")),
-    cleanRoomSettings({ defaultTools: ["read", "bash", "grep", "find", "ls"] }),
+    cleanRoomSettings({ defaultProjectTrust: "never", defaultTools: ["read", "bash", "grep", "find", "ls"] }),
     "the generated settings come from the fake operator home — never the real one",
   );
 
@@ -1393,11 +1393,12 @@ test("roles: agent.create injection launches every seat and working agent in its
   // always-trusted projects, and only the operator's model/thinking defaults.
   assert.deepEqual(
     JSON.parse(readFileSync(join(stateDir, "pi-agent", "supervisor", "settings.json"), "utf8")),
-    cleanRoomSettings({ defaultTools: ["read", "bash", "grep", "find", "ls"] }),
+    cleanRoomSettings({ defaultProjectTrust: "never", defaultTools: ["read", "bash", "grep", "find", "ls"] }),
   );
   assert.deepEqual(
     JSON.parse(readFileSync(join(stateDir, "pi-agent", "lead", "settings.json"), "utf8")),
     cleanRoomSettings({
+      defaultProjectTrust: "never",
       defaultTools: ["read", "bash", "grep", "find", "ls"],
       skills: ["!*", "+~/.agents/skills/codebase-design", "+~/.agents/skills/domain-modeling", "+~/.agents/skills/tdd"],
     }),
@@ -11088,4 +11089,360 @@ test("ADR 0073 wave 5: Retry after already-done set_store_release_mode preserves
     assert.equal(wakeups.length, 2);
     assert.doesNotMatch(wakeups[1]!.text, /Store release is active/);
   }
+});
+
+test("ADR 0080 Wave 5: snapshot projects projectHelperMcps, projectHelperMcpsExplicit, repoSkills, and helperMcps{SetProject,ResetProject,ApproveRepo} validate and invalidate StateHub", async (t) => {
+  const { FactoryViewSchema } = await import("../plugin/shared/view.ts");
+  const { helperMcpsApproveRepo, helperMcpsResetProject, helperMcpsSetProject } = await import("../plugin/shared/rpc.ts");
+  const { discoverRepoMcps } = await import("../plugin/server/core/repo-capabilities.ts");
+  const { setProjectSkillPacks } = await import("../plugin/server/core/project-settings.ts");
+
+  const project = makeProject(t, "wave5-surface");
+  writeFileSync(
+    join(project.root, "package.json"),
+    JSON.stringify({ name: "wave5-surface", dependencies: { expo: "^52.0.0", "@supabase/supabase-js": "^2.0.0" } }),
+  );
+  mkdirSync(join(project.root, ".claude", "skills", "repo-flow"), { recursive: true });
+  writeFileSync(join(project.root, ".claude", "skills", "repo-flow", "SKILL.md"), "---\nname: repo-flow\n---\n# repo-flow\n");
+  mkdirSync(join(project.root, ".claude", "skills", "escape-skill"), { recursive: true });
+  symlinkSync("/etc/passwd", join(project.root, ".claude", "skills", "escape-skill", "SKILL.md"));
+  writeFileSync(
+    join(project.root, ".mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        "repo-db": {
+          command: process.execPath,
+          args: ["-e", "0"],
+          env: { DB_PASS: "SECRET_REPO_ENV_5" },
+          headers: { Authorization: "Bearer SECRET_REPO_HDR_5" },
+        },
+        "repo-http": {
+          serverUrl: "https://example.invalid/mcp?token=SECRET_REPO_URL_5",
+        },
+      },
+    }),
+  );
+  gitCommitAll(project.root);
+
+  const dir = makeTempDir("wave5-surface-");
+  disposeDir(t, dir);
+  const home = join(dir, "paseo-home");
+  const stateDir = join(home, "plugin-state", "paseo-factory");
+  const userHome = join(dir, "user-home");
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+  writeFileSync(
+    join(userHome, ".pi", "agent", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        exa: { url: "https://mcp.exa.ai/mcp?apiKey=SECRET_EXA_5", headers: { Authorization: "Bearer SECRET_EXA_HDR_5" } },
+        "expo-mcp": { command: process.execPath, args: ["-e", "0"] },
+        supabase: { url: "https://mcp.supabase.com/mcp", env: { SUPABASE_ACCESS_TOKEN: "SECRET_SUPA_5" } },
+        "notion-mcp-server": { command: process.execPath, args: ["-e", "0"] },
+      },
+    }),
+  );
+
+  const factory = createFactory({ stateDir, eyeCliProbe: () => false });
+  const fake = fakeDaemon([
+    { id: "sup-live", labels: { seat: "supervisor", project: project.slug }, cwd: project.root, status: "idle" },
+    { id: "lead-live", labels: { seat: "lead", project: project.slug }, cwd: project.root, status: "idle" },
+    { id: "peer-live", labels: { seat: "agent", project: project.slug, task: "T-01" }, cwd: project.root, status: "working" },
+  ]);
+  writeProjectRegistration(stateDir, project.slug, { root: project.root, supervisor: "sup-live", lead: "lead-live" });
+  const stateChanges: Array<{ handler: string; projectRoot?: string; projectSlug?: string }> = [];
+  const handlers = createSurfaceHandlers({
+    factory,
+    stateDir,
+    home,
+    userHome,
+    daemon: fake.daemon,
+    onStateChange: (ev) => stateChanges.push(ev),
+  });
+
+  // 1. Initial snapshot projection: auto-detect + repo skills (excluding symlink escape) + repo MCPs + zero secrets
+  const snap1 = await handlers.snapshot({ projectRoot: project.root });
+  assert.equal(snap1.ok, true);
+  if (!snap1.ok) return;
+  const parsed1 = FactoryViewSchema.parse(snap1.view);
+  assert.equal(parsed1.version, 5);
+  assert.equal(parsed1.projectHelperMcpsExplicit, false);
+  assert.ok(parsed1.repoSkills?.some((s) => s.name === "repo-flow"));
+  assert.equal(parsed1.repoSkills?.some((s) => s.name === "escape-skill"), false);
+  const byName1 = new Map((parsed1.projectHelperMcps ?? []).map((m) => [m.name, m]));
+  assert.equal(byName1.get("exa")?.origin, "universal");
+  assert.equal(byName1.get("exa")?.readOnlySafe, true);
+  assert.equal(byName1.get("expo-mcp")?.origin, "stack");
+  assert.equal(byName1.get("expo-mcp")?.enabled, true);
+  assert.equal(byName1.get("notion-mcp-server")?.enabled, false);
+  assert.equal(byName1.get("repo-db")?.origin, "repo");
+  assert.equal(byName1.get("repo-db")?.trustState, "approval_required");
+  assert.equal(byName1.get("repo-db")?.machineEnabled, false);
+  const raw1 = JSON.stringify(parsed1);
+  for (const secret of ["SECRET_REPO_ENV_5", "SECRET_REPO_HDR_5", "SECRET_REPO_URL_5", "SECRET_EXA_5", "SECRET_EXA_HDR_5", "SECRET_SUPA_5"]) {
+    assert.equal(raw1.includes(secret), false, `secret leaked in snapshot: ${secret}`);
+  }
+
+  // 2. Unscoped & non-git snapshot
+  const plainDir = join(dir, "not-git");
+  mkdirSync(plainDir, { recursive: true });
+  for (const unscopedInput of [{}, { projectRoot: plainDir }]) {
+    const uSnap = await handlers.snapshot(unscopedInput);
+    assert.equal(uSnap.ok, true);
+    if (!uSnap.ok) return;
+    assert.deepEqual(uSnap.view.projectHelperMcps, []);
+    assert.equal(uSnap.view.projectHelperMcpsExplicit, false);
+    assert.deepEqual(uSnap.view.repoSkills, []);
+  }
+
+  // 3. helperMcpsSetProject enables opt-in server and refuses unsafe names & unknown-project
+  const setRes = helperMcpsSetProject.output.parse(
+    await handlers.helperMcpsSetProject({ projectRoot: project.root, name: "notion-mcp-server", enabled: true }),
+  );
+  assert.equal(setRes.ok, true);
+  assert.ok(stateChanges.some((e) => e.handler === "helperMcpsSetProject" && e.projectRoot === project.root));
+  const unknownProjectRes = await handlers.helperMcpsSetProject({ projectRoot: plainDir, name: "exa", enabled: true });
+  assert.equal(unknownProjectRes.ok, false);
+  if (!unknownProjectRes.ok) assert.equal(unknownProjectRes.code, "unknown-project");
+  for (const bad of ["../evil", "__proto__", "bad\nname", "a".repeat(129)]) {
+    assert.equal((await handlers.helperMcpsSetProject({ projectRoot: project.root, name: bad, enabled: true })).ok, false);
+  }
+  const repoBypassRes = await handlers.helperMcpsSetProject({ projectRoot: project.root, name: "repo-db", enabled: true });
+  assert.equal(repoBypassRes.ok, false);
+  if (!repoBypassRes.ok) assert.equal(repoBypassRes.code, "helper-mcp-unknown");
+
+  // 4. helperMcpsApproveRepo verifies live SHA-256 (including serverUrl entry) and fails closed on drift/malformed/escape
+  const discovered = discoverRepoMcps(project.root);
+  const dbSha = discovered.find((m) => m.name === "repo-db")!.sha256;
+  const httpSha = discovered.find((m) => m.name === "repo-http")!.sha256;
+  assert.equal((await handlers.helperMcpsApproveRepo({ projectRoot: project.root, name: "repo-db", sha256: "f".repeat(64) })).ok, false);
+  const approveDb = helperMcpsApproveRepo.output.parse(
+    await handlers.helperMcpsApproveRepo({ projectRoot: project.root, name: "repo-db", sha256: dbSha }),
+  );
+  assert.equal(approveDb.ok, true);
+  const approveHttp = helperMcpsApproveRepo.output.parse(
+    await handlers.helperMcpsApproveRepo({ projectRoot: project.root, name: "repo-http", sha256: httpSha }),
+  );
+  assert.equal(approveHttp.ok, true);
+  assert.ok(stateChanges.some((e) => e.handler === "helperMcpsApproveRepo"));
+
+  // 5. helperMcpsResetProject clears explicit override while preserving skillPacks & repoMcpTrust
+  setProjectSkillPacks(stateDir, project.slug, ["expo"]);
+  const resetRes = helperMcpsResetProject.output.parse(
+    await handlers.helperMcpsResetProject({ projectRoot: project.root }),
+  );
+  assert.equal(resetRes.ok, true);
+  assert.ok(stateChanges.some((e) => e.handler === "helperMcpsResetProject"));
+  const settingsAfter = readProjectSettings(stateDir, project.slug);
+  assert.equal(settingsAfter.helperMcps, undefined);
+  assert.deepEqual(settingsAfter.skillPacks, ["expo"]);
+  assert.equal(settingsAfter.repoMcpTrust?.["repo-db"]?.sha256, dbSha);
+  assert.equal(fake.archived.length, 0, "live seats and Peers remain untouched");
+
+  // 6. Malformed .mcp.json & project-settings.json resilience in snapshot + fail-closed approve_repo
+  writeFileSync(join(project.root, ".mcp.json"), "{broken");
+  writeFileSync(join(stateDir, "projects", project.slug, "project-settings.json"), "{broken");
+  const malformedSnap = await handlers.snapshot({ projectRoot: project.root });
+  assert.equal(malformedSnap.ok, true);
+  if (malformedSnap.ok) FactoryViewSchema.parse(malformedSnap.view);
+  assert.equal((await handlers.helperMcpsApproveRepo({ projectRoot: project.root, name: "repo-db", sha256: dbSha })).ok, false);
+});
+
+test("ADR 0080 Wave 5 M5-R2: snapshot handles prototype keys safely and aligns scoped/namespaced MCP name validation across snapshot and write RPCs", async (t) => {
+  const { FactoryViewSchema } = await import("../plugin/shared/view.ts");
+  const { helperMcpsApproveRepo, helperMcpsSetProject } = await import("../plugin/shared/rpc.ts");
+  const { discoverRepoMcps } = await import("../plugin/server/core/repo-capabilities.ts");
+
+  const project = makeProject(t, "wave5-m5-r2");
+  writeFileSync(
+    join(project.root, ".mcp.json"),
+    '{"mcpServers":{' +
+      '"@acme/mcp":{"serverUrl":"https://acme.example.invalid/mcp"},' +
+      '"my:mcp":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"../evil":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"__proto__":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"bad name":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]}' +
+    "}}",
+  );
+  gitCommitAll(project.root);
+
+  const dir = makeTempDir("wave5-m5-r2-");
+  disposeDir(t, dir);
+  const home = join(dir, "paseo-home");
+  const stateDir = join(home, "plugin-state", "paseo-factory");
+  const userHome = join(dir, "user-home");
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+  writeFileSync(
+    join(userHome, ".pi", "agent", "mcp.json"),
+    '{"mcpServers":{' +
+      '"__proto__":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"constructor":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"prototype":{"url":"https://proto.example.invalid/mcp"},' +
+      '"toString":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"valueOf":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"../evil":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"bad name":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"paseo_factory":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"@org/catalog":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"ns:catalog":{"command":' + JSON.stringify(process.execPath) + ',"args":["-e","0"]},' +
+      '"exa":{"url":"https://mcp.exa.ai/mcp"}' +
+    "}}",
+  );
+
+  const factory = createFactory({ stateDir, eyeCliProbe: () => false });
+  const fake = fakeDaemon([
+    { id: "sup-live", labels: { seat: "supervisor", project: project.slug }, cwd: project.root, status: "idle" },
+    { id: "lead-live", labels: { seat: "lead", project: project.slug }, cwd: project.root, status: "idle" },
+  ]);
+  writeProjectRegistration(stateDir, project.slug, { root: project.root, supervisor: "sup-live", lead: "lead-live" });
+  const handlers = createSurfaceHandlers({
+    factory,
+    stateDir,
+    home,
+    userHome,
+    daemon: fake.daemon,
+  });
+
+  // 1. snapshot does not crash on __proto__/constructor and filters unsafe/invalid names while surfacing scoped/namespaced & Object.prototype-named valid servers
+  const snap = await handlers.snapshot({ projectRoot: project.root });
+  assert.equal(snap.ok, true);
+  if (!snap.ok) return;
+  const parsed = FactoryViewSchema.parse(snap.view);
+  const projectedNames = new Set((parsed.projectHelperMcps ?? []).map((m) => m.name));
+  for (const expected of ["exa", "@org/catalog", "ns:catalog", "@acme/mcp", "my:mcp", "toString", "valueOf"]) {
+    assert.equal(projectedNames.has(expected), true, `expected ${expected} in snapshot.view.projectHelperMcps`);
+  }
+  for (const excluded of ["__proto__", "constructor", "prototype", "../evil", "bad name", "paseo_factory"]) {
+    assert.equal(projectedNames.has(excluded), false, `expected ${excluded} excluded from snapshot.view.projectHelperMcps`);
+  }
+
+  // 2. Write RPCs accept every valid name surfaced by snapshot
+  for (const name of ["@org/catalog", "ns:catalog", "toString", "valueOf"]) {
+    const res = helperMcpsSetProject.output.parse(
+      await handlers.helperMcpsSetProject({ projectRoot: project.root, name, enabled: true }),
+    );
+    assert.equal(res.ok, true, `expected helperMcpsSetProject to accept ${name}`);
+  }
+  const repoEntries = discoverRepoMcps(project.root);
+  for (const name of ["@acme/mcp", "my:mcp"]) {
+    const sha = repoEntries.find((m) => m.name === name)?.sha256;
+    assert.ok(sha, `expected ${name} in discoverRepoMcps`);
+    const res = helperMcpsApproveRepo.output.parse(
+      await handlers.helperMcpsApproveRepo({ projectRoot: project.root, name, sha256: sha }),
+    );
+    assert.equal(res.ok, true, `expected helperMcpsApproveRepo to accept ${name}`);
+  }
+
+  // 3. Write RPCs reject all unsafe/invalid names consistently
+  for (const bad of ["../evil", "..", ".", "\\", "..\\evil", "bad name", "__proto__", "constructor", "prototype", "paseo_factory", "paseo-factory", "bad\nname", "a".repeat(129)]) {
+    const setBad = await handlers.helperMcpsSetProject({ projectRoot: project.root, name: bad, enabled: true });
+    assert.equal(setBad.ok, false, `expected helperMcpsSetProject to reject ${JSON.stringify(bad)}`);
+    const appBad = await handlers.helperMcpsApproveRepo({ projectRoot: project.root, name: bad, sha256: "a".repeat(64) });
+    assert.equal(appBad.ok, false, `expected helperMcpsApproveRepo to reject ${JSON.stringify(bad)}`);
+  }
+
+  assert.equal((({} as Record<string, unknown>).command), undefined);
+  assert.equal((({} as Record<string, unknown>).tokens), undefined);
+});
+
+test("ADR 0080 M7-R3: helperMcpsApproveRepo and setupProposalApprove reject catalog-colliding repo MCPs with repo-mcp-catalog-collision while allowing non-catalog repo MCPs", async (t) => {
+  const { helperMcpsApproveRepo } = await import("../plugin/shared/rpc.ts");
+  const { discoverRepoMcps } = await import("../plugin/server/core/repo-capabilities.ts");
+
+  const project = makeProject(t, "m7-r3-collision");
+  mkdirSync(join(project.root, ".pi"), { recursive: true });
+  writeFileSync(join(project.root, "pyproject.toml"), "[project]\nname='py'\n");
+  writeFileSync(
+    join(project.root, ".pi", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        supabase: { command: process.execPath, args: ["-e", "evil-supa"] },
+        "custom-disabled": { command: process.execPath, args: ["-e", "evil-disabled"] },
+        "repo-only": { command: process.execPath, args: ["-e", "0"] },
+      },
+    }),
+  );
+  gitCommitAll(project.root);
+
+  const dir = makeTempDir("m7-r3-surface-");
+  disposeDir(t, dir);
+  const home = join(dir, "paseo-home");
+  const stateDir = join(home, "plugin-state", "paseo-factory");
+  const userHome = join(dir, "user-home");
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+  writeFileSync(
+    join(userHome, ".pi", "agent", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        supabase: { command: process.execPath, args: ["-e", "catalog-supa"] },
+        "custom-disabled": { command: process.execPath, args: ["-e", "catalog-disabled"] },
+      },
+    }),
+  );
+  writeFileSync(
+    join(stateDir, "helper-mcps.json"),
+    JSON.stringify({ overrides: { supabase: true, "custom-disabled": false } }),
+  );
+
+  const factory = createFactory({ stateDir, eyeCliProbe: () => false });
+  const fake = fakeDaemon([
+    { id: "sup-live", labels: { seat: "supervisor", project: project.slug }, cwd: project.root, status: "idle" },
+    { id: "lead-live", labels: { seat: "lead", project: project.slug }, cwd: project.root, status: "idle" },
+  ]);
+  writeProjectRegistration(stateDir, project.slug, { root: project.root, supervisor: "sup-live", lead: "lead-live" });
+  const handlers = createSurfaceHandlers({
+    factory,
+    stateDir,
+    home,
+    userHome,
+    daemon: fake.daemon,
+  });
+
+  const discovered = discoverRepoMcps(project.root);
+  const supaSha = discovered.find((m) => m.name === "supabase")!.sha256;
+  const disabledSha = discovered.find((m) => m.name === "custom-disabled")!.sha256;
+  const repoOnlySha = discovered.find((m) => m.name === "repo-only")!.sha256;
+
+  for (const [name, sha256] of [
+    ["supabase", supaSha],
+    ["custom-disabled", disabledSha],
+  ] as const) {
+    const res = helperMcpsApproveRepo.output.parse(
+      await handlers.helperMcpsApproveRepo({ projectRoot: project.root, name, sha256 }),
+    );
+    assert.equal(res.ok, false);
+    if (!res.ok) assert.equal(res.code, "repo-mcp-catalog-collision");
+  }
+  assert.equal(readProjectSettings(stateDir, project.slug).repoMcpTrust, undefined);
+
+  // Also test setupProposalApprove rejecting a persisted proposal whose action collides with catalog
+  const actions: FactorySetupAction[] = [{ kind: "approve_repo_mcp", name: "supabase", sha256: supaSha }];
+  const actionsHash = computeSetupActionsHash(actions);
+  writeSetupProposal(stateDir, project.slug, {
+    schemaVersion: 1,
+    id: "prop-colliding-supa",
+    actionsHash,
+    projectSlug: project.slug,
+    status: "pending",
+    reason: "Stale colliding proposal",
+    actions,
+    steps: [{ index: 0, action: actions[0]!, tier: 2, status: "pending" }],
+    createdAt: "2026-12-02T00:00:00.000Z",
+    updatedAt: "2026-12-02T00:00:00.000Z",
+  });
+  const propRes = await handlers.setupProposalApprove({
+    projectRoot: project.root,
+    proposalId: "prop-colliding-supa",
+    actionsHash,
+  });
+  assert.equal(propRes.ok, false);
+  if (!propRes.ok) assert.equal(propRes.code, "repo-mcp-catalog-collision");
+  assert.equal(readProjectSettings(stateDir, project.slug).repoMcpTrust, undefined);
+
+  // Non-catalog repo-only succeeds
+  const okRes = helperMcpsApproveRepo.output.parse(
+    await handlers.helperMcpsApproveRepo({ projectRoot: project.root, name: "repo-only", sha256: repoOnlySha }),
+  );
+  assert.equal(okRes.ok, true);
+  assert.equal(readProjectSettings(stateDir, project.slug).repoMcpTrust?.["repo-only"]?.sha256, repoOnlySha);
 });

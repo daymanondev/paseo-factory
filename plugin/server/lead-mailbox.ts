@@ -1,5 +1,5 @@
 import { prepareOpenDesignDispatch } from "./core/open-design/open-design-link.ts";
-import { discoverHelperMcps } from "./core/helper-mcp-sync.ts";
+import { resolveProjectHelperMcpRoster } from "./core/helper-mcp-sync.ts";
 import { resolveVaultUserHome } from "./core/vault-materialization.ts";
 import { liveSeatCandidates } from "./seats.ts";
 import { withProjectIngressLock } from "./core/project-ingress-lock.ts";
@@ -852,7 +852,13 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
       projectSlug: slug,
       projectRoot: reg?.root ?? agent.cwd ?? "",
       ledgerEvents: projectOwnAndTaskEventsOf(slug, reg?.root ?? agent.cwd ?? undefined),
-      helperMcps: discoverHelperMcps({ stateDir: deps.stateDir, ...(deps.home ? { userHome: resolveVaultUserHome(deps.home) } : {}) }).servers,
+      helperMcps: resolveProjectHelperMcpRoster({
+        stateDir: deps.stateDir,
+        ...(deps.home ? { userHome: resolveVaultUserHome(deps.home) } : {}),
+        projectSlug: slug,
+        projectRoot: reg?.root ?? agent.cwd ?? "",
+        includeApprovalRequiredRepoMcps: true,
+      }),
       ...(lanes !== undefined ? { lanes } : {}),
       // v0.1.0 (ADR 0048 §3): every newly created or rotated Supervisor/Lead
       // Turn-1 packet carries the Project notebook's slug-dependent path and

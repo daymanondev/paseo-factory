@@ -2,7 +2,8 @@ import { FactoryError } from "./errors.ts";
 import { LedgerAdmission } from "./history-admission.ts";
 import { vaultStateDir, loadVaultConfig, SHARED_SECRET_FILES, STORE_DEFAULTS_FILE } from "./vault-config.ts";
 import { sealVaultBuffer, resolveVaultPassphrase, unsealVaultBuffer } from "./vault-envelope.ts";
-import { writeRuntimeFile, readJsonFile, collectCandidateProjectRoots, inspectProjectRootFacts, assertSafeVaultAppKey, readVaultManifestAt, applyVaultHydration, parseStoreDefaults, parseKeystoreProperties, matchManifestAppKey, ensureLocalGitExcludeAndWorktreeInclude, jsonStringField, APP_FILE_TARGETS } from "./vault-materialization.ts";
+import { assertContainedProjectFile, assertContainedRuntimeEntry } from "./vault-containment.ts";
+import { writeRuntimeFile, readJsonFile, collectCandidateProjectRoots, inspectProjectRootFacts, assertSafeVaultAppKey, readPreferredVaultManifest, applyVaultHydration, parseStoreDefaults, parseKeystoreProperties, matchManifestAppKey, ensureLocalGitExcludeAndWorktreeInclude, jsonStringField, APP_FILE_TARGETS } from "./vault-materialization.ts";
 import { probeGhAuth } from "./vault-transport.ts";
 import { pullVault, pushVault, syncVault } from "./vault.ts";
 import type { ImportVaultSecretsInput, ImportVaultSecretsResult, SyncVaultResult, WriteBackAndroidKeystoreInput, WriteBackAndroidKeystoreResult } from "./vault.ts";
@@ -84,7 +85,6 @@ export async function importVaultSecrets(
   const passphrase = resolveVaultPassphrase(config?.passphrase);
   const sortedImported = await LedgerAdmission.withStateMaintenance(vaultStateDir(paseoHome), () => {
     const importedFiles = new Set<string>();
-    const runtimeRoot = join(paseoHome, "vault-runtime");
     const importFile = (rawPath: string | undefined, label: string, rel: string): void => {
       if (rawPath === undefined) return;
       const bytes = unsealVaultBuffer(readImportFile(rawPath, label), passphrase);
@@ -96,7 +96,8 @@ export async function importVaultSecrets(
 
     if (ascKeyId !== undefined || ascIssuer !== undefined || teamId !== undefined) {
       const rel = `secrets/shared/${SHARED_SECRET_FILES.ascCredentials}`;
-      const prior = readJsonFile(join(runtimeRoot, rel)) ?? {};
+      const priorReal = assertContainedRuntimeEntry(paseoHome, rel, "file");
+      const prior = (priorReal !== null ? readJsonFile(priorReal) : null) ?? {};
       const merged = {
         ...prior,
         ...(ascKeyId !== undefined ? { keyId: ascKeyId } : {}),
@@ -176,7 +177,8 @@ export async function importVaultSecrets(
 
       if (effectiveStorePass !== undefined || effectiveKeyPass !== undefined || effectiveKeyAlias !== undefined) {
         const rel = `secrets/apps/${appKey}/signing.json`;
-        const prior = readJsonFile(join(runtimeRoot, rel)) ?? {};
+        const priorReal = assertContainedRuntimeEntry(paseoHome, rel, "file");
+        const prior = (priorReal !== null ? readJsonFile(priorReal) : null) ?? {};
         const keyPassToWrite =
           effectiveKeyPass ??
           (typeof prior.keyPassword === "string" && prior.keyPassword !== "" ? prior.keyPassword : effectiveStorePass);
@@ -194,7 +196,8 @@ export async function importVaultSecrets(
         importFile(googleServicesJsonPath, "google-services.json", `secrets/apps/${appKey}/google-services.json`);
       } else if (firebaseProjectId !== undefined) {
         const rel = `secrets/apps/${appKey}/google-services.json`;
-        const prior = readJsonFile(join(runtimeRoot, rel)) ?? {};
+        const priorReal = assertContainedRuntimeEntry(paseoHome, rel, "file");
+        const prior = (priorReal !== null ? readJsonFile(priorReal) : null) ?? {};
         const priorInfo =
           typeof prior.project_info === "object" && prior.project_info !== null && !Array.isArray(prior.project_info)
             ? (prior.project_info as Record<string, unknown>)
@@ -210,9 +213,7 @@ export async function importVaultSecrets(
       importFile(googleServiceInfoPlistPath, "GoogleService-Info.plist", `secrets/apps/${appKey}/GoogleService-Info.plist`);
       importFile(envLocalPath, ".env.local", `secrets/apps/${appKey}/.env.local`);
 
-      const manifest = existsSync(join(runtimeRoot, "vault.manifest.json"))
-        ? readVaultManifestAt(runtimeRoot)
-        : readVaultManifestAt(join(paseoHome, "vault"));
+      const manifest = readPreferredVaultManifest(paseoHome);
       if (!Object.hasOwn(manifest, appKey)) {
         manifest[appKey] = { repoBasename: appKey };
         writeRuntimeFile(paseoHome, "vault.manifest.json", Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8"));
@@ -318,17 +319,17 @@ export async function writeBackAndroidKeystore(
     await pullVault(paseoHome, { runner: input.runner, mergeLedgers: false });
   }
 
-  const runtimeRoot = join(paseoHome, "vault-runtime");
-  const manifest = existsSync(join(runtimeRoot, "vault.manifest.json"))
-    ? readVaultManifestAt(runtimeRoot)
-    : readVaultManifestAt(join(paseoHome, "vault"));
+  const manifest = readPreferredVaultManifest(paseoHome);
 
   let canonicalAppKey = explicitAppKey ?? "";
   if (canonicalAppKey === "") {
     canonicalAppKey = matchManifestAppKey(manifest, facts) ?? "";
   }
   if (canonicalAppKey === "") {
-    const storeManifest = readJsonFile(join(facts.root, ".store-release", "manifest.json"));
+    const storeManifestPath = join(facts.root, ".store-release", "manifest.json");
+    const storeManifest = assertContainedProjectFile(facts.root, storeManifestPath, ".store-release/manifest.json")
+      ? readJsonFile(storeManifestPath)
+      : null;
     canonicalAppKey = jsonStringField(storeManifest, "appKey") ?? facts.basename;
   }
   assertSafeVaultAppKey(canonicalAppKey);
@@ -343,7 +344,8 @@ export async function writeBackAndroidKeystore(
     written.push(keystoreRel);
 
     if (storePassword !== undefined || keyPassword !== undefined || keyAlias !== undefined) {
-      const prior = readJsonFile(join(runtimeRoot, signingRel)) ?? {};
+      const priorReal = assertContainedRuntimeEntry(paseoHome, signingRel, "file");
+      const prior = (priorReal !== null ? readJsonFile(priorReal) : null) ?? {};
       const merged: Record<string, unknown> = {
         ...prior,
         ...(storePassword !== undefined ? { storePassword } : {}),

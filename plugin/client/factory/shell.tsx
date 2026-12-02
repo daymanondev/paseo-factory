@@ -9,7 +9,7 @@ import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
-import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, lanesSet, lanesReset, lanesSetBatch, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, snapshot, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultInspectProjects, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
+import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, lanesSet, lanesReset, lanesSetBatch, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, helperMcpsSetProject, helperMcpsResetProject, helperMcpsApproveRepo, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, snapshot, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultInspectProjects, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
 import { GH_LOGIN_CMD } from "./github-release-card.tsx";
 import type { GitHubPublishSubmitInput, ReleaseCardFeedback } from "./github-release-card.tsx";
 import type { StoreReleaseCardFeedback } from "./store-release-card.tsx";
@@ -110,6 +110,9 @@ export function FactoryShell({
   const helperMcpsClearAuthCall = useRpc(helperMcpsClearAuth);
   const helperMcpsStartOAuthCall = useRpc(helperMcpsStartOAuth);
   const helperMcpsOAuthStatusCall = useRpc(helperMcpsOAuthStatus);
+  const helperMcpsSetProjectCall = useRpc(helperMcpsSetProject);
+  const helperMcpsResetProjectCall = useRpc(helperMcpsResetProject);
+  const helperMcpsApproveRepoCall = useRpc(helperMcpsApproveRepo);
   const pluginsInstallCall = useRpc(pluginsInstall);
   const skillsImportCall = useRpc(skillsImport);
   const skillsTogglePackCall = useRpc(skillsTogglePack);
@@ -636,6 +639,18 @@ export function FactoryShell({
   const resetProjectSkillPacks = (): void => {
     if (projectRoot === undefined || mobile) return;
     void act("Reset Project skill packs", () => skillsPackResetCall({ projectRoot }));
+  };
+  const setProjectHelperMcp = (name: string, enabled: boolean): void => {
+    if (projectRoot === undefined || mobile) return;
+    void act("Project Helper MCP", () => helperMcpsSetProjectCall({ projectRoot, name, enabled }));
+  };
+  const resetProjectHelperMcps = (): void => {
+    if (projectRoot === undefined || mobile) return;
+    void act("Reset Project Helper MCPs", () => helperMcpsResetProjectCall({ projectRoot }));
+  };
+  const approveRepoHelperMcp = (name: string, sha256: string): void => {
+    if (projectRoot === undefined || mobile) return;
+    void act("Approve Repo MCP", () => helperMcpsApproveRepoCall({ projectRoot, name, sha256 }));
   };
   /** A Needs-you item's primary action: a bare navigation jump to the agent's conversation. */
   const openAgent = (agentId: string): void => {
@@ -1177,12 +1192,14 @@ export function FactoryShell({
             onTabChange={setPanelTab}
             skillPacks={view.skillHub?.projectPacks ?? []}
             skillPacksExplicit={view.skillHub?.skillPacksExplicit === true}
+            projectHelperMcps={view.projectHelperMcps ?? []}
+            projectHelperMcpsExplicit={view.projectHelperMcpsExplicit === true}
             hasProjectLaneOverride={view.hasProjectLaneOverride}
             machineLanes={view.machineLanes}
             mobile={mobile}
             now={now}
             daemonError={view.daemonError}
-            actions={{ openAgent, installPrerequisites, handoffStart: startHandoff, handoffReplaceNow: replaceHandoff, handoffCancel: cancelHandoff, handoffRetry: retryHandoff, viewHandover, startSupervisor, syncOpenDesign, adoptSupervisor, saveSeatModel, setMachineDefault, applyProfile: applyProjectProfile, toggleSkillPack: toggleProjectSkillPack, resetSkillPacks: resetProjectSkillPacks, saveProfile: saveProjectProfile, resetProjectLanes, cancelGateQueueItem, approveSetupProposal, declineSetupProposal, dismissSetupProposal, manageSkillPacks: () => { if (!mobile) openSettings?.(); }, busy: busy || activePluginAct !== null }}
+            actions={{ openAgent, installPrerequisites, handoffStart: startHandoff, handoffReplaceNow: replaceHandoff, handoffCancel: cancelHandoff, handoffRetry: retryHandoff, viewHandover, startSupervisor, syncOpenDesign, adoptSupervisor, saveSeatModel, setMachineDefault, applyProfile: applyProjectProfile, toggleSkillPack: toggleProjectSkillPack, resetSkillPacks: resetProjectSkillPacks, ...(!mobile ? { setProjectHelperMcp, resetProjectHelperMcps, approveRepoHelperMcp } : {}), saveProfile: saveProjectProfile, resetProjectLanes, cancelGateQueueItem, approveSetupProposal, declineSetupProposal, dismissSetupProposal, manageSkillPacks: () => { if (!mobile) openSettings?.(); }, busy: busy || activePluginAct !== null }}
             openDesignActions={
               !mobile && view.project !== null && view.project.missingRoot !== true ? (
                 <OpenDesignControl

@@ -3,8 +3,8 @@ import { Text, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import type { SkillHubView } from "../../shared/view.ts";
-import { Btn, Card, Chip, Pill } from "../kit/pill.tsx";
-import { CONTROL_SM, DOT, RADIUS, SPACING, text, tint } from "../kit/theme.ts";
+import { Btn, Card, Chip, Pill, ToneBadge } from "../kit/pill.tsx";
+import { CONTROL_SM, DOT, RADIUS, SPACING, factoryPalette, text, tint } from "../kit/theme.ts";
 
 export type SkillPackInput = { id?: string; name: string; description?: string; skills: string[] };
 
@@ -19,6 +19,7 @@ const FILTERS: ReadonlyArray< readonly [string, string] > = [
   ["science", "Science"],
   ["workflow", "Workflow"],
   ["custom", "Custom"],
+  ["repo", "Repo"],
   ["outdated", "Outdated"],
 ];
 
@@ -77,6 +78,10 @@ const PACK_META: Record<string, { tagline: string; hostId: string; totalHint: nu
   },
 };
 
+function ownValue<T>(record: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 export function SkillHubCard({
   theme,
   hub,
@@ -107,27 +112,36 @@ export function SkillHubCard({
   const [filter, setFilter] = useState("all");
   const [hostEcoFilter, setHostEcoFilter] = useState("all");
   const [search, setSearch] = useState("");
-  const [expandedRoles, setExpandedRoles] = useState<Record<string, boolean>>({});
+  const [expandedRoles, setExpandedRoles] = useState<Record<string, boolean>>(() => Object.create(null) as Record<string, boolean>);
 
   if (!hub) return null;
 
+  const palette = factoryPalette(theme);
   const trimmedSearch = search.trim().toLowerCase();
   const expoEntry = hub.hostCatalog.find((e) => e.id === "expo:official-pack");
   const expoLinked = expoEntry?.status === "linked";
   const availableHostCount = hub.hostCatalog.filter((e) => e.status === "available" && e.skills.length > 0).length;
 
-  const packCounts: Record<string, number> = {
-    all: hub.installedSkills.length,
-    outdated: hub.updateAvailableCount,
-  };
+  const packCounts = Object.create(null) as Record<string, number>;
+  packCounts.all = hub.installedSkills.length;
+  packCounts.outdated = hub.updateAvailableCount;
   for (const s of hub.installedSkills) {
     packCounts[s.pack] = (packCounts[s.pack] ?? 0) + 1;
+    if (s.origin === "repo" && s.pack !== "repo") {
+      packCounts.repo = (packCounts.repo ?? 0) + 1;
+    }
   }
+
+  const repoSkillNames = new Set([
+    ...hub.installedSkills.filter((s) => s.origin === "repo").map((s) => s.name),
+    ...(hub.repoSkills ?? []).map((s) => s.name),
+  ]);
 
   const filteredSkills = hub.installedSkills.filter((s) => {
     const matchesPack =
       filter === "all" ||
       s.pack === filter ||
+      (filter === "repo" && s.origin === "repo") ||
       (filter === "outdated" && s.freshness === "update_available");
     if (!matchesPack) return false;
     if (!trimmedSearch) return true;
@@ -398,9 +412,21 @@ export function SkillHubCard({
                             <Text style={{ ...text(theme, "code"), flexShrink: 1 }} numberOfLines={1}>
                               {skill.name}
                             </Text>
-                            {(skill.packs ?? [skill.pack]).map((id) => (
-                              <Pill key={id} theme={theme} label={hub.projectPacks.find((p) => p.id === id)?.label ?? PACK_BADGE[id] ?? id} mono />
-                            ))}
+                            {skill.origin === "repo" ? (
+                              <ToneBadge
+                                theme={theme}
+                                testID={`skill-hub-repo-badge-${skill.name}`}
+                                label={skill.overridesGlobal ? "Repo · overrides global" : "Repo"}
+                                colour={palette.peer}
+                                dot={false}
+                                pill={false}
+                              />
+                            ) : null}
+                            {(skill.packs ?? [skill.pack])
+                              .filter((id) => !(skill.origin === "repo" && id === "repo"))
+                              .map((id) => (
+                                <Pill key={id} theme={theme} label={hub.projectPacks.find((p) => p.id === id)?.label ?? ownValue(PACK_BADGE, id) ?? id} mono />
+                              ))}
                           </View>
 
                           <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1] }}>
@@ -422,7 +448,9 @@ export function SkillHubCard({
                               }
                               lit={skill.freshness === "update_available"}
                             />
-                            {hasDrift ? (
+                            {skill.origin === "repo" ? (
+                              <Pill theme={theme} label="Read-only" mono />
+                            ) : hasDrift ? (
                               <Pill
                                 theme={theme}
                                 label={`${driftHarnesses.map((h) => h.name).join(", ")}: drift`}
@@ -442,7 +470,9 @@ export function SkillHubCard({
                         {/* Row 2: Source repo · rev on left, Compact Role Badges on right */}
                         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: SPACING[1.5] }}>
                           <Text style={{ ...text(theme, "meta", "foregroundMuted"), flexShrink: 1 }} numberOfLines={1}>
-                            {skill.source} · {skill.revision?.slice(0, 7) ?? "local"}
+                            {skill.origin === "repo"
+                              ? (skill.repoRelativePath ?? skill.source)
+                              : `${skill.source} · ${skill.revision?.slice(0, 7) ?? "local"}`}
                           </Text>
                           <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1] }}>
                             {skill.roles.length >= 6 ? (
@@ -450,7 +480,7 @@ export function SkillHubCard({
                             ) : (
                               <>
                                 {skill.roles.slice(0, 4).map((role) => (
-                                  <Pill key={role} theme={theme} label={ROLES[role] ?? role} />
+                                  <Pill key={role} theme={theme} label={ownValue(ROLES, role) ?? role} />
                                 ))}
                                 {skill.roles.length > 4 ? (
                                   <Pill theme={theme} label={`+${skill.roles.length - 4}`} />
@@ -563,7 +593,7 @@ export function SkillHubCard({
                   </View>
                   {hub.roleMatrix
                     .map((r) => {
-                      const isExpanded = expandedRoles[r.role] === true;
+                      const isExpanded = Object.hasOwn(expandedRoles, r.role) && expandedRoles[r.role] === true;
                       const visibleSkills = isExpanded ? r.skills : r.skills.slice(0, 10);
                       const hiddenCount = r.skills.length - visibleSkills.length;
                       return (
@@ -581,8 +611,8 @@ export function SkillHubCard({
                         >
                           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: SPACING[1.5] }}>
                             <View style={{ flexDirection: "row", alignItems: "center", gap: SPACING[1.5] }}>
-                              <Pill theme={theme} label={ROLES[r.role] ?? r.role} tone="accent" lit />
-                              <Text style={text(theme, "section")}>{ROLE_TITLES[r.role] ?? r.role}</Text>
+                              <Pill theme={theme} label={ownValue(ROLES, r.role) ?? r.role} tone="accent" lit />
+                              <Text style={text(theme, "section")}>{ownValue(ROLE_TITLES, r.role) ?? r.role}</Text>
                             </View>
                             <Pill theme={theme} label={`${r.skills.length} skills`} mono />
                           </View>
@@ -591,9 +621,18 @@ export function SkillHubCard({
                             {visibleSkills.length === 0 ? (
                               <Text style={text(theme, "meta", "foregroundMuted")}>No skills assigned</Text>
                             ) : (
-                              visibleSkills.map((sk) => (
-                                <Pill key={sk} theme={theme} label={sk} mono />
-                              ))
+                              visibleSkills.map((sk) => {
+                                const isRepo = r.role === "peer" && repoSkillNames.has(sk);
+                                return (
+                                  <Pill
+                                    key={sk}
+                                    theme={theme}
+                                    label={isRepo ? `${sk} (Repo)` : sk}
+                                    {...(isRepo ? { tone: "accent" as const } : {})}
+                                    mono
+                                  />
+                                );
+                              })
                             )}
                             {r.skills.length > 10 ? (
                               <Btn
@@ -601,7 +640,7 @@ export function SkillHubCard({
                                 small
                                 tone="foregroundMuted"
                                 label={isExpanded ? "Show less" : `+${hiddenCount} more`}
-                                onPress={() => setExpandedRoles({ ...expandedRoles, [r.role]: !isExpanded })}
+                                onPress={() => setExpandedRoles(Object.assign(Object.create(null) as Record<string, boolean>, expandedRoles, { [r.role]: !isExpanded }))}
                               />
                             ) : null}
                           </View>
@@ -649,7 +688,7 @@ export function SkillPackInventory({ theme, hub, projectRoot, busy = false, impo
 
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: SPACING[1.5] }}>
           {hub.projectPacks.map((pack) => {
-            const meta = PACK_META[pack.id];
+            const meta = ownValue(PACK_META, pack.id);
             const members = pack.skills ?? hub.installedSkills.filter((s) => (s.packs ?? [s.pack]).includes(pack.id)).map((s) => s.name);
             const installedInPack = pack.installedCount ?? hub.installedSkills.filter((s) => (s.packs ?? [s.pack]).includes(pack.id)).length;
             return (

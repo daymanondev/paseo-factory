@@ -2077,9 +2077,178 @@ var LedgerAdmission = class _LedgerAdmission {
   }
 };
 
+// src/vault-containment.ts
+import { lstatSync, mkdirSync as mkdirSync4, realpathSync as realpathSync5, statSync as statSync4, chmodSync } from "node:fs";
+import { isAbsolute as isAbsolute4, join as join6, relative as relative2 } from "node:path";
+function assertSafeVaultPath(vaultPath) {
+  const segments = vaultPath.split("/");
+  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+    throw new FactoryError("vault-invalid-path", `refusing unsafe vault path "${vaultPath}"`);
+  }
+}
+function isPathStrictlyInside(parentReal, childReal) {
+  const rel = relative2(parentReal, childReal);
+  return rel !== "" && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !isAbsolute4(rel);
+}
+function assertContainedNonSymlinkEntry(parentReal, targetPath, expectedKind, vaultLabel) {
+  const st = lstatSync(targetPath, { throwIfNoEntry: false });
+  if (st === void 0) return null;
+  if (st.isSymbolicLink()) {
+    throw new FactoryError("vault-invalid-path", `refusing symlink at "${vaultLabel}"`);
+  }
+  if (expectedKind === "dir" && !st.isDirectory()) {
+    throw new FactoryError("vault-invalid-path", `refusing non-directory at "${vaultLabel}"`);
+  }
+  if (expectedKind === "file" && !st.isFile()) {
+    throw new FactoryError("vault-invalid-path", `refusing non-regular file at "${vaultLabel}"`);
+  }
+  const targetReal = realpathSync5(targetPath);
+  if (!isPathStrictlyInside(parentReal, targetReal)) {
+    throw new FactoryError("vault-invalid-path", `refusing path escaping containment at "${vaultLabel}"`);
+  }
+  return targetReal;
+}
+function assertContainedDirectoryRoot(rootPath, label) {
+  const st = lstatSync(rootPath, { throwIfNoEntry: false });
+  if (st === void 0) return null;
+  if (st.isSymbolicLink()) {
+    throw new FactoryError("vault-invalid-path", `refusing symlink at "${label}"`);
+  }
+  if (!st.isDirectory()) {
+    throw new FactoryError("vault-invalid-path", `refusing non-directory at "${label}"`);
+  }
+  return realpathSync5(rootPath);
+}
+function assertContainedSubpathEntry(rootPath, rootLabel, relPath, expectedKind) {
+  assertSafeVaultPath(relPath);
+  const rootReal = assertContainedDirectoryRoot(rootPath, rootLabel);
+  if (rootReal === null) return null;
+  const segments = relPath.split("/");
+  let currentParentReal = rootReal;
+  let currentPath = rootReal;
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    currentPath = join6(currentPath, segments[i]);
+    const segLabel = segments.slice(0, i + 1).join("/");
+    const segReal = assertContainedNonSymlinkEntry(currentParentReal, currentPath, "dir", segLabel);
+    if (segReal === null) return null;
+    currentParentReal = segReal;
+  }
+  const leafPath = join6(currentPath, segments[segments.length - 1]);
+  return assertContainedNonSymlinkEntry(currentParentReal, leafPath, expectedKind, relPath);
+}
+function assertContainedRuntimeRoot(paseoHome) {
+  return assertContainedDirectoryRoot(join6(paseoHome, "vault-runtime"), "vault-runtime");
+}
+function assertContainedRuntimeEntry(paseoHome, vaultRelPath, expectedKind) {
+  return assertContainedSubpathEntry(join6(paseoHome, "vault-runtime"), "vault-runtime", vaultRelPath, expectedKind);
+}
+function assertContainedProjectFile(projectRoot, targetPath, label) {
+  const st = lstatSync(targetPath, { throwIfNoEntry: false });
+  if (st === void 0) return false;
+  let rootReal;
+  let targetReal;
+  try {
+    rootReal = realpathSync5(projectRoot);
+    targetReal = realpathSync5(targetPath);
+  } catch {
+    throw new FactoryError("vault-invalid-path", `refusing unresolvable path at "${label}"`);
+  }
+  if (!isPathStrictlyInside(rootReal, targetReal)) {
+    throw new FactoryError("vault-invalid-path", `refusing escaping symlink at "${label}"`);
+  }
+  if (!statSync4(targetReal).isFile()) {
+    throw new FactoryError("vault-invalid-path", `refusing non-regular file at "${label}"`);
+  }
+  return true;
+}
+function assertContainedWritableTargetFromResolvedRoot(rootReal, relPath, label = relPath) {
+  assertSafeVaultPath(relPath);
+  const segments = relPath.split("/");
+  let currentParentReal = rootReal;
+  let currentPath = rootReal;
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    currentPath = join6(currentPath, segments[i]);
+    const segLabel = segments.slice(0, i + 1).join("/");
+    const segReal = assertContainedNonSymlinkEntry(currentParentReal, currentPath, "dir", segLabel);
+    if (segReal === null) {
+      return join6(rootReal, relPath);
+    }
+    currentParentReal = segReal;
+  }
+  const leafPath = join6(currentPath, segments[segments.length - 1]);
+  assertContainedNonSymlinkEntry(currentParentReal, leafPath, "file", label);
+  return leafPath;
+}
+function assertContainedProjectWritableTarget(projectRoot, projectRel, label = projectRel) {
+  assertSafeVaultPath(projectRel);
+  let rootReal;
+  try {
+    rootReal = realpathSync5(projectRoot);
+  } catch {
+    throw new FactoryError("vault-invalid-path", `refusing unresolvable root for "${label}"`);
+  }
+  if (!statSync4(rootReal).isDirectory()) {
+    throw new FactoryError("vault-invalid-path", `refusing non-directory root for "${label}"`);
+  }
+  return assertContainedWritableTargetFromResolvedRoot(rootReal, projectRel, label);
+}
+function assertContainedStateWritableTarget(rootDir, relPath, label = relPath) {
+  assertSafeVaultPath(relPath);
+  const st = lstatSync(rootDir, { throwIfNoEntry: false });
+  if (st === void 0) {
+    return join6(rootDir, relPath);
+  }
+  let rootReal;
+  try {
+    rootReal = realpathSync5(rootDir);
+  } catch {
+    throw new FactoryError("vault-invalid-path", `refusing unresolvable directory for "${label}"`);
+  }
+  if (!statSync4(rootReal).isDirectory()) {
+    throw new FactoryError("vault-invalid-path", `refusing non-directory root for "${label}"`);
+  }
+  return assertContainedWritableTargetFromResolvedRoot(rootReal, relPath, label);
+}
+function assertContainedRuntimeWritableTarget(runtimeRoot, rootLabel, relPath) {
+  assertSafeVaultPath(relPath);
+  const rootReal = assertContainedDirectoryRoot(runtimeRoot, rootLabel);
+  if (rootReal === null) {
+    return join6(runtimeRoot, relPath);
+  }
+  return assertContainedWritableTargetFromResolvedRoot(rootReal, relPath, relPath);
+}
+function prepareContainedRuntimeWritableFile(runtimeRoot, rootLabel, relPath, dirMode) {
+  assertSafeVaultPath(relPath);
+  let rootReal = assertContainedDirectoryRoot(runtimeRoot, rootLabel);
+  if (rootReal === null) {
+    mkdirSync4(runtimeRoot, { recursive: true });
+    rootReal = realpathSync5(runtimeRoot);
+  }
+  const segments = relPath.split("/");
+  let currentParentReal = rootReal;
+  let currentPath = rootReal;
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    currentPath = join6(currentPath, segments[i]);
+    const segLabel = segments.slice(0, i + 1).join("/");
+    let segReal = assertContainedNonSymlinkEntry(currentParentReal, currentPath, "dir", segLabel);
+    if (segReal === null) {
+      mkdirSync4(currentPath, { recursive: true, ...dirMode !== void 0 ? { mode: dirMode } : {} });
+      segReal = realpathSync5(currentPath);
+      if (!isPathStrictlyInside(currentParentReal, segReal)) {
+        throw new FactoryError("vault-invalid-path", `refusing path escaping containment at "${segLabel}"`);
+      }
+    }
+    if (dirMode !== void 0) chmodSync(segReal, dirMode);
+    currentParentReal = segReal;
+  }
+  const leafPath = join6(currentPath, segments[segments.length - 1]);
+  assertContainedNonSymlinkEntry(currentParentReal, leafPath, "file", relPath);
+  return leafPath;
+}
+
 // src/vault-envelope.ts
 import { randomBytes, scryptSync, createCipheriv, createDecipheriv } from "node:crypto";
-import { readFileSync as readFileSync7, mkdirSync as mkdirSync4, writeFileSync as writeFileSync3, chmodSync } from "node:fs";
+import { readFileSync as readFileSync7, mkdirSync as mkdirSync5, writeFileSync as writeFileSync3, chmodSync as chmodSync2 } from "node:fs";
 import { basename as basename6, dirname as dirname6 } from "node:path";
 var OBFUSCATION_MASK = Buffer.from("paseo-factory-vault-obfuscation-v1", "utf8");
 function sealVaultBuffer(plain, passphrase) {
@@ -2177,8 +2346,8 @@ function stageRuntimeFileIntoCheckout(runtimePath, target, passphrase, relPath, 
     existing = null;
   }
   const writeCheckoutBytes = (bytes) => {
-    mkdirSync4(dirname6(target), { recursive: true });
-    if (existing !== null) chmodSync(target, 384);
+    mkdirSync5(dirname6(target), { recursive: true });
+    if (existing !== null) chmodSync2(target, 384);
     writeFileSync3(target, bytes);
   };
   const runtimeBytes = readFileSync7(runtimePath);
@@ -2229,7 +2398,7 @@ function tryUnseal(raw, passphrase, then) {
 }
 
 // src/skill-packs.ts
-import { join as join6 } from "node:path";
+import { join as join7 } from "node:path";
 
 // src/json-store.ts
 import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
@@ -2246,36 +2415,89 @@ function atomicJson(path, value) {
   writeDurableFile(path, JSON.stringify(value, null, 2) + "\n");
 }
 var mutation = new AsyncLocalStorage2();
+function stateMutation(state, fn) {
+  return mutation.getStore() === state ? fn() : LedgerAdmission.stateMutation(state, () => mutation.run(state, fn));
+}
 
 // src/safe-id.ts
 function safeId(value) {
   return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(value) && value !== "..";
 }
+var MCP_NAME_MAX_CHARS = 128;
+var MCP_ASCII_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+var UNSAFE_MCP_NAMES = /* @__PURE__ */ new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  "paseo_factory",
+  "paseo-factory"
+]);
+var MCP_FIRST_SEGMENT_RE = /^@?[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+var MCP_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+function isValidMcpName(value) {
+  if (typeof value !== "string") return false;
+  if (MCP_ASCII_CONTROL_RE.test(value)) return false;
+  if (value !== value.trim()) return false;
+  if (value.length === 0 || value.length > MCP_NAME_MAX_CHARS) return false;
+  if (UNSAFE_MCP_NAMES.has(value) || UNSAFE_MCP_NAMES.has(value.toLowerCase())) return false;
+  if (value.includes("..") || value.includes("\\")) return false;
+  const segments = value.split("/");
+  if (!MCP_FIRST_SEGMENT_RE.test(segments[0] ?? "")) return false;
+  for (let i = 1; i < segments.length; i += 1) {
+    if (!MCP_SEGMENT_RE.test(segments[i] ?? "")) return false;
+  }
+  return true;
+}
+function normalizeMcpName(value) {
+  if (typeof value !== "string" || MCP_ASCII_CONTROL_RE.test(value)) return null;
+  const trimmed = value.trim();
+  return isValidMcpName(trimmed) ? trimmed : null;
+}
 
 // src/skill-packs.ts
-var skillPacksPath = (stateDir) => join6(stateDir, "skill-packs.json");
+var skillPacksPath = (stateDir) => join7(stateDir, "skill-packs.json");
+function setOwnPack(packs, id, pack) {
+  if (id === "__proto__") return;
+  Object.defineProperty(packs, id, { value: pack, enumerable: true, configurable: true, writable: true });
+}
 function readSkillPackStore(stateDir) {
   const value = readOptionalJson(skillPacksPath(stateDir), "skill-packs-invalid");
   if (value === void 0) return { packs: {} };
-  if (!value || typeof value.packs !== "object" || value.packs === null || Array.isArray(value.packs) || Object.entries(value.packs).some(([id, p]) => !safeId(id) || !p || p.id !== id || typeof p.name !== "string" || !Array.isArray(p.skills) || !p.skills.every(safeId) || !Number.isFinite(Date.parse(p.updatedAt)) || p.deleted !== void 0 && typeof p.deleted !== "boolean")) throw new FactoryError("skill-packs-invalid", skillPacksPath(stateDir));
-  return value;
+  if (!value || typeof value !== "object" || Array.isArray(value) || typeof value.packs !== "object" || value.packs === null || Array.isArray(value.packs)) {
+    throw new FactoryError("skill-packs-invalid", skillPacksPath(stateDir));
+  }
+  const packs = {};
+  for (const id of Object.getOwnPropertyNames(value.packs)) {
+    const p = Object.getOwnPropertyDescriptor(value.packs, id)?.value;
+    if (!safeId(id) || !p || typeof p !== "object" || Array.isArray(p) || p.id !== id || typeof p.name !== "string" || !Array.isArray(p.skills) || !p.skills.every(safeId) || !Number.isFinite(Date.parse(p.updatedAt)) || p.deleted !== void 0 && typeof p.deleted !== "boolean") {
+      throw new FactoryError("skill-packs-invalid", skillPacksPath(stateDir));
+    }
+    setOwnPack(packs, id, p);
+  }
+  return { packs };
 }
 function mergeSkillPackStores(local, remote, preferRemote = false) {
-  const packs = { ...local.packs };
+  const packs = {};
+  for (const [id, pack] of Object.entries(local.packs)) {
+    if (!safeId(id)) continue;
+    setOwnPack(packs, id, pack);
+  }
   for (const [id, incoming] of Object.entries(remote.packs)) {
-    const old = packs[id], delta = old ? Date.parse(incoming.updatedAt) - Date.parse(old.updatedAt) : 1;
-    if (!old || delta > 0 || delta === 0 && (incoming.deleted || !old.deleted && preferRemote)) packs[id] = incoming;
+    if (!safeId(id)) continue;
+    const old = Object.hasOwn(packs, id) ? packs[id] : void 0;
+    const delta = old ? Date.parse(incoming.updatedAt) - Date.parse(old.updatedAt) : 1;
+    if (!old || delta > 0 || delta === 0 && (incoming.deleted || !old.deleted && preferRemote)) setOwnPack(packs, id, incoming);
   }
   return { packs };
 }
 
 // src/helper-mcp-vault.ts
-import { existsSync as existsSync6, rmSync as rmSync5 } from "node:fs";
-import { dirname as dirname10, join as join9 } from "node:path";
+import { rmSync as rmSync5 } from "node:fs";
+import { dirname as dirname10, join as join12 } from "node:path";
 
 // src/helper-mcp-store.ts
 import { randomUUID as randomUUID4 } from "node:crypto";
-import { chmodSync as chmodSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync9, renameSync as renameSync2, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { chmodSync as chmodSync3, mkdirSync as mkdirSync6, readFileSync as readFileSync9, renameSync as renameSync2, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "node:fs";
 import { dirname as dirname7 } from "node:path";
 function readHelperJson(path, strict = false) {
   try {
@@ -2288,20 +2510,20 @@ function readHelperJson(path, strict = false) {
   }
 }
 function writeHelperJson(path, value) {
-  mkdirSync5(dirname7(path), { recursive: true, mode: 448 });
+  mkdirSync6(dirname7(path), { recursive: true, mode: 448 });
   const temporary = `${path}.${randomUUID4()}.tmp`;
   try {
     writeFileSync4(temporary, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
     renameSync2(temporary, path);
-    chmodSync2(path, 384);
+    chmodSync3(path, 384);
   } finally {
     rmSync3(temporary, { force: true });
   }
 }
 
 // src/open-design/open-design.ts
-import { existsSync as existsSync4, mkdirSync as mkdirSync6, readdirSync as readdirSync5, writeFileSync as writeFileSync5 } from "node:fs";
-import { dirname as dirname8, join as join7, resolve as resolve5 } from "node:path";
+import { existsSync as existsSync4, mkdirSync as mkdirSync7, readdirSync as readdirSync5, writeFileSync as writeFileSync5 } from "node:fs";
+import { dirname as dirname8, join as join8, resolve as resolve5 } from "node:path";
 var OPEN_DESIGN_DIRECTIONS = [
   { id: "editorial-monocle", colors: ["#f7f8f4", "#214f3d", "#162019", "#e9f0e5"], typography: "Georgia display; system UI sans", craft: "Generous breathing room, warm paper and sage tonal surfaces" },
   { id: "modern-minimal", colors: ["#fafafa", "#09090b", "#e4e4e7"], typography: "System sans; tabular numerals", craft: "Crisp monochrome, hairline borders and precision grids" },
@@ -2317,37 +2539,195 @@ Deliver mockups/index.html (interactive), screens.html (story-grouped Flow Board
 Prototype routing reads ?screen=<id>&state=<state>, reflects root dataset.screen/state and handles scrum:set-state messages. Preserve app navigation for contextual empty/loading/error/offline/permission-denied states. Keep screen/state controls in the outer Studio. Use product language and SVG icons; keep internal spec identifiers in documentation.
 Record actual offline Chromium evidence in browser.json: network: disabled, consoleErrors: [], pageErrors: [], viewports with screen, width/height, scrollWidth/clientWidth and SHA-256 PNG screenshot path/hash. Capture screens-board (screens-board.png) and every Core Screen at its declared surface (Mobile 390x844, Desktop 1280x800, responsive both). Record passing keyboard populated checks for each Core Screen and all five system states through edge screens/state handlers, or the legacy six-state matrix. Record detector {tool: open-design, passed: true, nonAdvisoryCount: 0, viewportsChecked, findings}. Derive it from factory open-design lint --dir <mockupsDir> and actual viewport checks; never invent results. Dev consumes the approved manifest, DESIGN.md, styles.css and screens.html; UI Dev and QA supply the same offline evidence before sign-off.`;
 function inspectOpenDesignHost(environment = process.env) {
-  const resourceRoot = environment.OPEN_DESIGN_RESOURCE_ROOT ?? (process.platform === "win32" ? join7(environment.LOCALAPPDATA ?? "", "Programs/Open Design/resources/open-design") : "/Applications/Open Design.app/Contents/Resources/open-design");
+  const resourceRoot = environment.OPEN_DESIGN_RESOURCE_ROOT ?? (process.platform === "win32" ? join8(environment.LOCALAPPDATA ?? "", "Programs/Open Design/resources/open-design") : "/Applications/Open Design.app/Contents/Resources/open-design");
   const available = existsSync4(resourceRoot);
-  const cli = join7(dirname8(resourceRoot), "app/prebundled/daemon/daemon-cli.mjs");
-  const catalog = join7(resourceRoot, "design-systems");
-  const designSystems = existsSync4(catalog) ? readdirSync5(catalog).filter((id) => existsSync4(join7(catalog, id, "tokens.css")) && existsSync4(join7(catalog, id, "DESIGN.md"))).sort().map((id) => ({ id, directory: join7(catalog, id), tokens: join7(catalog, id, "tokens.css"), design: join7(catalog, id, "DESIGN.md"), usage: join7(catalog, id, "USAGE.md"), components: join7(catalog, id, "components.manifest.json") })) : [];
+  const cli = join8(dirname8(resourceRoot), "app/prebundled/daemon/daemon-cli.mjs");
+  const catalog = join8(resourceRoot, "design-systems");
+  const designSystems = existsSync4(catalog) ? readdirSync5(catalog).filter((id) => existsSync4(join8(catalog, id, "tokens.css")) && existsSync4(join8(catalog, id, "DESIGN.md"))).sort().map((id) => ({ id, directory: join8(catalog, id), tokens: join8(catalog, id, "tokens.css"), design: join8(catalog, id, "DESIGN.md"), usage: join8(catalog, id, "USAGE.md"), components: join8(catalog, id, "components.manifest.json") })) : [];
   const binary = process.platform === "darwin" ? resolve5(resourceRoot, "../../MacOS/Open Design") : process.platform === "win32" ? resolve5(resourceRoot, "../../Open Design.exe") : process.execPath;
   return { binary: existsSync4(binary) ? binary : process.execPath, available: available || !!environment.OPEN_DESIGN_DAEMON_URL, resourceRoot: available ? resourceRoot : null, daemonUrl: environment.OPEN_DESIGN_DAEMON_URL ?? null, cli: existsSync4(cli) ? cli : null, designSystems };
 }
 
 // src/helper-mcp-sync.ts
 import { createHash as createHash4 } from "node:crypto";
-import { existsSync as existsSync5, accessSync, constants, readdirSync as readdirSync6, lstatSync, mkdirSync as mkdirSync7, rmSync as rmSync4, symlinkSync } from "node:fs";
+import { existsSync as existsSync6, accessSync, constants, readdirSync as readdirSync6, readFileSync as readFileSync11, lstatSync as lstatSync2, mkdirSync as mkdirSync8, rmSync as rmSync4, symlinkSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { basename as basename7, delimiter, dirname as dirname9, isAbsolute as isAbsolute4, join as join8 } from "node:path";
+import { basename as basename7, delimiter, dirname as dirname9, isAbsolute as isAbsolute5, join as join11 } from "node:path";
+
+// src/project-settings.ts
+import { join as join10 } from "node:path";
+
+// src/open-design/open-design-link-state.ts
+import { existsSync as existsSync5, readFileSync as readFileSync10 } from "node:fs";
+import { join as join9 } from "node:path";
+function parseOpenDesignLink(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
+  const link = value;
+  if (typeof link.projectId !== "string" || !safeId(link.projectId) || typeof link.projectName !== "string" || !["designSystemId", "directionId"].every((key) => link[key] == null || typeof link[key] === "string") || typeof link.sourceUpdatedAt !== "number" || !Number.isFinite(link.sourceUpdatedAt) || typeof link.syncedAt !== "string" || !link.syncedAt.trim() || typeof link.digest !== "string" || !link.digest.trim() || typeof link.screenCount !== "number" || !Number.isFinite(link.screenCount) || !Array.isArray(link.files) || !link.files.every((file) => typeof file === "string")) return void 0;
+  return value;
+}
+function readOpenDesignLink(root) {
+  let value;
+  try {
+    value = JSON.parse(readFileSync10(join9(root, "design/open-design-link.json"), "utf8"));
+  } catch (e) {
+    if (e instanceof SyntaxError || e.code === "ENOENT") return void 0;
+    throw e;
+  }
+  return parseOpenDesignLink(value);
+}
+
+// src/project-settings.ts
+var PROJECT_RELEASE_MODES = ["off", "on-request", "auto"];
+var PROJECT_STORE_RELEASE_MODES = ["off", "on-request", "auto-staging"];
+function projectSettingsPath(state, slug) {
+  if (!safeId(slug)) throw new FactoryError("invalid-project-slug", slug);
+  return join10(state, "projects", slug, "project-settings.json");
+}
+var isStringArray = (value) => Array.isArray(value) && value.every((item) => typeof item === "string");
+var ASCII_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+var SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function isValidHelperMcpName(value) {
+  return normalizeMcpName(value) !== null;
+}
+function parseVaultProjectSettings(rawText) {
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsed)) return null;
+  const out = {};
+  if (Object.hasOwn(parsed, "skillPacks") && parsed.skillPacks !== void 0) {
+    if (!Array.isArray(parsed.skillPacks)) return null;
+    const normalizedPacks = [];
+    for (const item of parsed.skillPacks) {
+      if (typeof item !== "string") return null;
+      const trimmed = item.trim();
+      if (!safeId(trimmed)) return null;
+      normalizedPacks.push(trimmed);
+    }
+    out.skillPacks = [...new Set(normalizedPacks)];
+  }
+  if (Object.hasOwn(parsed, "helperMcps") && parsed.helperMcps !== void 0) {
+    if (!Array.isArray(parsed.helperMcps) || !parsed.helperMcps.every(isValidHelperMcpName)) {
+      return null;
+    }
+    out.helperMcps = [...new Set(parsed.helperMcps.map((name) => name.trim()))];
+  }
+  if (out.skillPacks === void 0 && out.helperMcps === void 0) {
+    return null;
+  }
+  return out;
+}
+function isValidRepoMcpSourceFile(value) {
+  if (typeof value !== "string" || ASCII_CONTROL_RE.test(value)) return false;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || value !== trimmed) return false;
+  if (trimmed.startsWith("/") || trimmed.startsWith("\\") || /^[a-zA-Z]:/.test(trimmed)) return false;
+  return !trimmed.split(/[\\/]/).some((seg) => seg === "" || seg === "." || seg === "..");
+}
+function repoMcpTrustEntryIsValid(value) {
+  if (!isPlainObject(value)) return false;
+  if (typeof value.sha256 !== "string" || !SHA256_HEX_RE.test(value.sha256)) return false;
+  if (typeof value.approvedAt !== "string" || value.approvedAt.trim() === "" || !Number.isFinite(Date.parse(value.approvedAt))) {
+    return false;
+  }
+  if (!isValidRepoMcpSourceFile(value.sourceFile)) return false;
+  return true;
+}
+function repoMcpTrustIsValid(value) {
+  if (!isPlainObject(value)) return false;
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (!isValidMcpName(key)) return false;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor || !repoMcpTrustEntryIsValid(descriptor.value)) return false;
+  }
+  return true;
+}
+function releaseSettingsAreValid(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const rel = value;
+  if (typeof rel.mode !== "string" || !PROJECT_RELEASE_MODES.includes(rel.mode)) return false;
+  if (rel.branch !== void 0 && (typeof rel.branch !== "string" || rel.branch.trim() === "")) return false;
+  if (typeof rel.updatedAt !== "string" || rel.updatedAt.trim() === "") return false;
+  return true;
+}
+function storeReleaseSettingsAreValid(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const sr = value;
+  if (typeof sr.mode !== "string" || !PROJECT_STORE_RELEASE_MODES.includes(sr.mode)) return false;
+  if (typeof sr.updatedAt !== "string" || sr.updatedAt.trim() === "") return false;
+  return true;
+}
+function projectSettingsAreValid(value) {
+  const v = value;
+  return v !== null && typeof v === "object" && !Array.isArray(v) && v.schemaVersion === 1 && Number.isSafeInteger(v.revision) && v.revision >= 0 && (v.skillPacks === void 0 || isStringArray(v.skillPacks)) && (v.helperMcps === void 0 || Array.isArray(v.helperMcps) && v.helperMcps.every(isValidMcpName)) && (v.repoMcpTrust === void 0 || repoMcpTrustIsValid(v.repoMcpTrust)) && (v.openDesignCheckpointPaths === void 0 || isStringArray(v.openDesignCheckpointPaths)) && (v.release === void 0 || releaseSettingsAreValid(v.release)) && (v.storeRelease === void 0 || storeReleaseSettingsAreValid(v.storeRelease));
+}
+function readProjectSettings(state, slug) {
+  const path = projectSettingsPath(state, slug);
+  const value = readOptionalJson(path, "project-settings-invalid");
+  if (value === void 0) return { schemaVersion: 1, revision: 0 };
+  if (!projectSettingsAreValid(value)) throw new FactoryError("project-settings-invalid", `project-settings-invalid: ${path}`);
+  return value;
+}
+function writeProjectSettings(state, slug, settings) {
+  return stateMutation(state, () => {
+    atomicJson(projectSettingsPath(state, slug), settings);
+    return settings;
+  });
+}
+function hydrateProjectSettingsFromVault(state, slug, remote, overwriteConfigs) {
+  return stateMutation(state, () => {
+    const local = readProjectSettings(state, slug);
+    const applySkillPacks = remote.skillPacks !== void 0 && (overwriteConfigs || local.skillPacks === void 0);
+    const applyHelperMcps = remote.helperMcps !== void 0 && (overwriteConfigs || local.helperMcps === void 0);
+    if (!applySkillPacks && !applyHelperMcps) {
+      return null;
+    }
+    const next = {
+      ...local,
+      revision: local.revision + 1,
+      ...applySkillPacks ? { skillPacks: [...remote.skillPacks] } : {},
+      ...applyHelperMcps ? { helperMcps: [...remote.helperMcps] } : {}
+    };
+    return writeProjectSettings(state, slug, next);
+  });
+}
+
+// src/helper-mcp-sync.ts
 var ALL_HELPER_TARGET_PROVIDERS = ["pi", "claude", "codex", "opencode"];
+var UNSAFE_RECORD_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+function isPlainRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function ownGet(record2, key) {
+  return isPlainRecord(record2) && Object.hasOwn(record2, key) ? record2[key] : void 0;
+}
+function setOwn(record2, key, value) {
+  if (UNSAFE_RECORD_KEYS.has(key)) return;
+  Object.defineProperty(record2, key, { value, enumerable: true, configurable: true, writable: true });
+}
 function paths(options) {
   const userHome = options.userHome ?? homedir2();
-  return { userHome, peerHome: options.roleHome ?? join8(options.stateDir, "pi-agent/agent"), pi: options.piAgentDir ?? join8(userHome, ".pi/agent"), ag: join8(userHome, ".gemini/antigravity/mcp_oauth_tokens.json") };
+  return { userHome, peerHome: options.roleHome ?? join11(options.stateDir, "pi-agent/agent"), pi: options.piAgentDir ?? join11(userHome, ".pi/agent"), ag: join11(userHome, ".gemini/antigravity/mcp_oauth_tokens.json") };
 }
 function helperOAuthPath(agentDir, name) {
-  return join8(agentDir, "mcp-oauth", `sha256-${createHash4("sha256").update(name).digest("hex")}`, "tokens.json");
+  return join11(agentDir, "mcp-oauth", `sha256-${createHash4("sha256").update(name).digest("hex")}`, "tokens.json");
 }
 function helperMcpSecretsPath(stateDir) {
-  return join8(stateDir, "helper-mcp-secrets.json");
+  return join11(stateDir, "helper-mcp-secrets.json");
 }
 function readHelperMcpSecrets(stateDir, strict = false) {
   const raw = readHelperJson(helperMcpSecretsPath(stateDir), strict);
   const servers = raw.servers;
-  if (!servers || typeof servers !== "object" || Array.isArray(servers)) return {};
+  if (!isPlainRecord(servers)) return {};
   return Object.fromEntries(
-    Object.entries(servers).filter(([, value]) => value && typeof value === "object" && !Array.isArray(value))
+    Object.entries(servers).filter(([key, value]) => isValidMcpName(key) && isPlainRecord(value))
   );
 }
 function hasStaticOverride(secret) {
@@ -2372,39 +2752,46 @@ function canonical(name, entry) {
   return name;
 }
 function strings(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
-  return Object.fromEntries(Object.entries(value).filter((e) => typeof e[1] === "string"));
+  if (!isPlainRecord(value)) return void 0;
+  return Object.fromEntries(
+    Object.entries(value).filter((e) => !UNSAFE_RECORD_KEYS.has(e[0]) && typeof e[1] === "string")
+  );
 }
 function expand(value) {
   return value.replace(/\$\{(?:env:)?([A-Za-z_][A-Za-z_0-9]*)\}/g, (_, key) => process.env[key] ?? "");
 }
 function credentialScore(entry, options) {
   const staticSecrets = readHelperMcpSecrets(options.stateDir);
-  return Object.entries(entry.env ?? {}).filter(([k, v]) => /KEY|TOKEN|SECRET|PASSWORD|OPENAPI_MCP_HEADERS/.test(k) && expand(v).trim()).length + Object.values(entry.headers ?? {}).filter((v) => expand(v).trim()).length + (entry.url?.includes("ApiKey=") ? 1 : 0) + (hasStaticOverride(staticSecrets[entry.name]) ? 20 : 0) + (valid(readHelperOAuth(options, [entry])[entry.name]) ? 10 : 0);
+  const oauthBundles = readHelperOAuth(options, [entry]);
+  return Object.entries(entry.env ?? {}).filter(([k, v]) => /KEY|TOKEN|SECRET|PASSWORD|OPENAPI_MCP_HEADERS/.test(k) && expand(v).trim()).length + Object.values(entry.headers ?? {}).filter((v) => expand(v).trim()).length + (entry.url?.includes("ApiKey=") ? 1 : 0) + (hasStaticOverride(ownGet(staticSecrets, entry.name)) ? 20 : 0) + (valid(ownGet(oauthBundles, entry.name)) ? 10 : 0);
 }
 function discoverHelperMcps(options) {
-  const p = paths(options), persisted = readHelperJson(join8(options.stateDir, "helper-mcps.json"));
+  const p = paths(options), persisted = readHelperJson(join11(options.stateDir, "helper-mcps.json"));
   const staticSecrets = readHelperMcpSecrets(options.stateDir);
   const sources = [];
   if (!options.piOnly) {
-    const primary = join8(p.userHome, ".gemini/config/mcp_config.json");
-    sources.push(["antigravity", readHelperJson(existsSync5(primary) ? primary : join8(p.userHome, ".gemini/antigravity/mcp_config.json")).mcpServers ?? {}]);
+    const primary = join11(p.userHome, ".gemini/config/mcp_config.json");
+    sources.push(["antigravity", asPlainObject(readHelperJson(existsSync6(primary) ? primary : join11(p.userHome, ".gemini/antigravity/mcp_config.json")).mcpServers)]);
   }
-  sources.push(["pi", readHelperJson(join8(p.pi, "mcp.json")).mcpServers ?? {}]);
-  if (!options.piOnly) sources.push(["claude", readHelperJson(join8(p.userHome, ".claude.json")).mcpServers ?? {}]);
-  const stored = Array.isArray(persisted.servers) ? Object.fromEntries(persisted.servers.map((s) => [s.name, s])) : persisted.mcpServers ?? {};
+  sources.push(["pi", asPlainObject(readHelperJson(join11(p.pi, "mcp.json")).mcpServers)]);
+  if (!options.piOnly) sources.push(["claude", asPlainObject(readHelperJson(join11(p.userHome, ".claude.json")).mcpServers)]);
+  const stored = Array.isArray(persisted.servers) ? Object.fromEntries(
+    persisted.servers.filter((s) => isPlainRecord(s) && isValidMcpName(s.name)).map((s) => [s.name, s])
+  ) : asPlainObject(persisted.mcpServers);
   const host = inspectOpenDesignHost();
   if (host.cli) sources.push(["factory", { "open-design": { command: host.binary, args: [host.cli, "mcp"], env: { ELECTRON_RUN_AS_NODE: "1" }, enabled: false } }]);
-  if (existsSync5(join8(p.userHome, ".agents/skills/expo-overview/SKILL.md"))) sources.push(["factory", { "expo-mcp": { url: "https://mcp.expo.dev/mcp", oauthRequired: true, enabled: false } }]);
+  if (existsSync6(join11(p.userHome, ".agents/skills/expo-overview/SKILL.md"))) sources.push(["factory", { "expo-mcp": { url: "https://mcp.expo.dev/mcp", oauthRequired: true, enabled: false } }]);
   sources.push(["factory", stored]);
   const merged = /* @__PURE__ */ new Map(), disabled = /* @__PURE__ */ new Set(), currentPiNames = /* @__PURE__ */ new Set();
   for (const [source, servers2] of sources) for (const [alias, raw] of Object.entries(servers2)) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw) || alias === "paseo_factory" || alias === "paseo-factory") continue;
+    if (!isPlainRecord(raw) || !isValidMcpName(alias)) continue;
     const value = raw;
     let name = canonical(alias, value);
+    if (!isValidMcpName(name)) continue;
     const url = typeof (value.url ?? value.serverUrl) === "string" ? value.url ?? value.serverUrl : void 0;
     if (!url && typeof value.command !== "string") continue;
     if (url) name = [...merged.values()].find((s) => s.url && endpoint(s.url) === endpoint(url))?.name ?? name;
+    if (!isValidMcpName(name)) continue;
     const entry = {
       targetProviders: [...ALL_HELPER_TARGET_PROVIDERS],
       vaultSync: false,
@@ -2429,14 +2816,14 @@ function discoverHelperMcps(options) {
     if (!entry.enabled && source !== "factory") disabled.add(name);
     merged.set(name, previous ? { ...credentialScore(entry, options) > credentialScore(previous, options) ? entry : previous, sources: [.../* @__PURE__ */ new Set([...previous.sources, ...entry.sources])] } : entry);
   }
-  const zaiKey = readHelperJson(join8(p.pi, "auth.json")).zai?.key;
+  const zaiKey = readHelperJson(join11(p.pi, "auth.json")).zai?.key;
   if (typeof zaiKey === "string" && zaiKey.trim()) {
     currentPiNames.add("zai-vision");
     const prev = merged.get("zai-vision");
     merged.set("zai-vision", { targetProviders: [...ALL_HELPER_TARGET_PROVIDERS], vaultSync: false, name: "zai-vision", transport: "stdio", command: "npx", args: ["-y", "@z_ai/mcp-server"], enabled: true, status: "unreachable", authMode: "none", ...prev, env: { ...prev?.env, Z_AI_API_KEY: zaiKey.trim(), Z_AI_MODE: prev?.env?.Z_AI_MODE ?? "ZAI" }, sources: [.../* @__PURE__ */ new Set([...prev?.sources ?? [], "pi"])], timeout: 300 });
   }
   if (!currentPiNames.has("exa")) {
-    const key = readHelperJson(join8(p.pi, "web-search.json")).exaApiKey ?? readHelperJson(join8(dirname9(p.pi), "web-search.json")).exaApiKey;
+    const key = readHelperJson(join11(p.pi, "web-search.json")).exaApiKey ?? readHelperJson(join11(dirname9(p.pi), "web-search.json")).exaApiKey;
     if (typeof key === "string" && key.trim()) {
       currentPiNames.add("exa");
       merged.set("exa", {
@@ -2454,28 +2841,33 @@ function discoverHelperMcps(options) {
   }
   const servers = [...merged.values()].sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of servers) {
-    entry.enabled = typeof persisted.overrides?.[entry.name] === "boolean" ? persisted.overrides[entry.name] : !disabled.has(entry.name) && (currentPiNames.has(entry.name) || entry.sources.includes("vault"));
-    const targets = persisted.targets?.[entry.name];
+    const overrideEnabled = ownGet(persisted.overrides, entry.name);
+    entry.enabled = typeof overrideEnabled === "boolean" ? overrideEnabled : !disabled.has(entry.name) && (currentPiNames.has(entry.name) || entry.sources.includes("vault"));
+    const targets = ownGet(persisted.targets, entry.name);
     entry.targetProviders = Array.isArray(targets) && targets.every((p2) => ALL_HELPER_TARGET_PROVIDERS.includes(p2)) ? [...new Set(targets)] : [...ALL_HELPER_TARGET_PROVIDERS];
-    entry.vaultSync = typeof persisted.vaultSync?.[entry.name] === "boolean" ? persisted.vaultSync[entry.name] : entry.sources.includes("vault");
+    const vaultSyncVal = ownGet(persisted.vaultSync, entry.name);
+    entry.vaultSync = typeof vaultSyncVal === "boolean" ? vaultSyncVal : entry.sources.includes("vault");
   }
   const bundles = readHelperOAuth(options, servers);
   return { servers: servers.map((entry) => {
-    const checked = classify(entry, bundles[entry.name], p.userHome, staticSecrets[entry.name]), cached = persisted.health?.[entry.name];
-    return checked.status === "connected" && cached && cached.fingerprint === fingerprint(entry, bundles[entry.name], staticSecrets[entry.name]) && Date.now() - cached.at < 3e5 ? { ...checked, status: cached.status, statusDetail: cached.statusDetail } : checked;
+    const bundle = ownGet(bundles, entry.name);
+    const staticSecret = ownGet(staticSecrets, entry.name);
+    const checked = classify(entry, bundle, p.userHome, staticSecret), cached = ownGet(persisted.health, entry.name);
+    return checked.status === "connected" && isPlainRecord(cached) && cached.fingerprint === fingerprint(entry, bundle, staticSecret) && Date.now() - cached.at < 3e5 ? { ...checked, status: cached.status, statusDetail: cached.statusDetail } : checked;
   }) };
 }
 function readHelperOAuth(options, servers) {
-  const p = paths(options), ag = options.piOnly ? {} : readHelperJson(p.ag), saved = readHelperJson(join8(options.stateDir, "helper-mcp-oauth.json"));
+  const p = paths(options), ag = options.piOnly ? {} : readHelperJson(p.ag), saved = readHelperJson(join11(options.stateDir, "helper-mcp-oauth.json"));
   const otherPiTokens = [p.pi, p.peerHome].flatMap((agentDir) => {
     try {
-      return readdirSync6(join8(agentDir, "mcp-oauth")).filter((n) => /^sha256-[a-f0-9]+$/.test(n)).map((n) => readHelperJson(join8(agentDir, "mcp-oauth", n, "tokens.json")));
+      return readdirSync6(join11(agentDir, "mcp-oauth")).filter((n) => /^sha256-[a-f0-9]+$/.test(n)).map((n) => readHelperJson(join11(agentDir, "mcp-oauth", n, "tokens.json")));
     } catch {
       return [];
     }
   });
   const result = {};
   for (const server of servers.filter((s) => s.transport === "http")) {
+    if (!isValidMcpName(server.name)) continue;
     const candidates = [];
     for (const [url, raw] of Object.entries(ag)) if (endpoint(url) === endpoint(server.url)) {
       if (!raw || typeof raw !== "object") continue;
@@ -2488,9 +2880,13 @@ function readHelperOAuth(options, servers) {
         tokens: { accessToken: typeof token.access_token === "string" ? token.access_token : "", refreshToken: token.refresh_token, ...token.expiry ? { expiresAt: Date.parse(token.expiry) / 1e3 } : {} }
       });
     }
-    const factoryEntries = [saved[server.name], ...Object.values(saved).filter((v) => v?.serverUrl && endpoint(v.serverUrl) === endpoint(server.url))];
+    const savedOwn = ownGet(saved, server.name);
+    const factoryEntries = [
+      savedOwn,
+      ...isPlainRecord(saved) ? Object.entries(saved).filter(([k, v]) => !UNSAFE_RECORD_KEYS.has(k) && isPlainRecord(v) && typeof v.serverUrl === "string" && endpoint(v.serverUrl) === endpoint(server.url)).map(([, v]) => v) : []
+    ];
     for (const raw of factoryEntries) {
-      if (raw?.tokens && raw.serverUrl && endpoint(raw.serverUrl) === endpoint(server.url)) {
+      if (isPlainRecord(raw) && isPlainRecord(raw.tokens) && typeof raw.serverUrl === "string" && endpoint(raw.serverUrl) === endpoint(server.url)) {
         candidates.push({
           ...raw,
           origin: raw.origin === "factory" ? "factory" : "host",
@@ -2499,7 +2895,7 @@ function readHelperOAuth(options, servers) {
       }
     }
     for (const raw of [...otherPiTokens, readHelperJson(helperOAuthPath(p.pi, server.name)), readHelperJson(helperOAuthPath(p.peerHome, server.name))]) {
-      if (raw?.tokens && raw.serverUrl && endpoint(raw.serverUrl) === endpoint(server.url)) {
+      if (isPlainRecord(raw) && isPlainRecord(raw.tokens) && typeof raw.serverUrl === "string" && endpoint(raw.serverUrl) === endpoint(server.url)) {
         candidates.push({
           ...raw,
           origin: "host",
@@ -2521,8 +2917,8 @@ function readHelperOAuth(options, servers) {
       const client = sameOrigin.find((c) => c.clientInfo?.clientId && (!winner.clientInfo?.clientId || c.clientInfo.clientId === winner.clientInfo.clientId));
       const clientInfo = { ...client?.clientInfo, ...winner.clientInfo };
       const compatible = sameOrigin.filter((c) => !clientInfo.clientId || c.clientInfo?.clientId === clientInfo.clientId);
-      const savedEntry = saved[server.name];
-      result[server.name] = {
+      const savedEntry = ownGet(saved, server.name);
+      setOwn(result, server.name, {
         ...winner,
         origin: winner.origin ?? "host",
         serverUrl: server.url,
@@ -2530,26 +2926,26 @@ function readHelperOAuth(options, servers) {
         ...winner.origin === "factory" && savedEntry?.lastRefreshError && !winner.lastRefreshError ? { lastRefreshError: savedEntry.lastRefreshError } : {},
         clientInfo,
         tokens: { ...winner.tokens, refreshToken: winner.tokens.refreshToken ?? compatible.find((c) => c.tokens.refreshToken)?.tokens.refreshToken }
-      };
+      });
     }
   }
   return result;
 }
 function valid(bundle) {
-  return !!bundle?.tokens.accessToken && (bundle.tokens.expiresAt === void 0 || Number.isFinite(bundle.tokens.expiresAt) && bundle.tokens.expiresAt > Date.now() / 1e3);
+  return Boolean(bundle?.tokens?.accessToken) && (bundle?.tokens?.expiresAt === void 0 || Number.isFinite(bundle.tokens.expiresAt) && bundle.tokens.expiresAt > Date.now() / 1e3);
 }
 function candidateBinDirs(userHome = homedir2()) {
-  const nvmRoot = join8(userHome, ".nvm/versions/node");
+  const nvmRoot = join11(userHome, ".nvm/versions/node");
   let nvmDirs = [];
   try {
-    nvmDirs = readdirSync6(nvmRoot).sort().reverse().map((v) => join8(nvmRoot, v, "bin"));
+    nvmDirs = readdirSync6(nvmRoot).sort().reverse().map((v) => join11(nvmRoot, v, "bin"));
   } catch {
     nvmDirs = [];
   }
-  return [.../* @__PURE__ */ new Set([...(process.env.PATH ?? "").split(delimiter).filter(Boolean), dirname9(process.execPath), ...nvmDirs, "/opt/homebrew/bin", "/usr/local/bin", join8(userHome, ".local/bin")])];
+  return [.../* @__PURE__ */ new Set([...(process.env.PATH ?? "").split(delimiter).filter(Boolean), dirname9(process.execPath), ...nvmDirs, "/opt/homebrew/bin", "/usr/local/bin", join11(userHome, ".local/bin")])];
 }
 function normalizeCommand(command, userHome = homedir2()) {
-  if (!command || !isAbsolute4(command) && !command.includes("/")) return command;
+  if (!command || !isAbsolute5(command) && !command.includes("/")) return command;
   try {
     accessSync(command, constants.X_OK);
     return command;
@@ -2561,7 +2957,7 @@ function normalizeCommand(command, userHome = homedir2()) {
 }
 function commandExists(command, userHome = homedir2()) {
   if (!command) return false;
-  return (isAbsolute4(command) || command.includes("/") ? [command] : candidateBinDirs(userHome).map((p) => join8(p, command))).some((p) => {
+  return (isAbsolute5(command) || command.includes("/") ? [command] : candidateBinDirs(userHome).map((p) => join11(p, command))).some((p) => {
     try {
       accessSync(p, constants.X_OK);
       return true;
@@ -2639,35 +3035,35 @@ function classify(entry, bundle, userHome = homedir2(), staticSecret) {
     statusDetail,
     authMode,
     ...vaultWarning ? { vaultWarning } : {},
-    ...authMode !== "static_token" && bundle?.tokens.expiresAt ? { oauthExpiresAt: bundle.tokens.expiresAt } : {}
+    ...authMode !== "static_token" && bundle?.tokens?.expiresAt ? { oauthExpiresAt: bundle.tokens.expiresAt } : {}
   };
 }
 function isolateHelperOAuthDirectory(options, managedNames = []) {
-  const target = join8(paths(options).peerHome, "mcp-oauth");
+  const target = join11(paths(options).peerHome, "mcp-oauth");
   const unlink = (path) => {
     try {
-      if (lstatSync(path).isSymbolicLink()) rmSync4(path);
+      if (lstatSync2(path).isSymbolicLink()) rmSync4(path);
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
   };
   unlink(target);
-  mkdirSync7(target, { recursive: true, mode: 448 });
-  const managed = new Set([...Object.keys(readHelperJson(join8(options.stateDir, "helper-mcp-oauth.json"), true)), ...managedNames].map((name) => basename7(dirname9(helperOAuthPath("", name)))));
-  for (const name of managed) unlink(join8(target, name));
-  const source = join8(paths(options).pi, "mcp-oauth");
+  mkdirSync8(target, { recursive: true, mode: 448 });
+  const managed = new Set([...Object.keys(readHelperJson(join11(options.stateDir, "helper-mcp-oauth.json"), true)), ...managedNames].map((name) => basename7(dirname9(helperOAuthPath("", name)))));
+  for (const name of managed) unlink(join11(target, name));
+  const source = join11(paths(options).pi, "mcp-oauth");
   let entries = [];
   try {
     entries = readdirSync6(source);
   } catch {
   }
   for (const name of entries.filter((name2) => /^sha256-[a-f0-9]+$/.test(name2) && !managed.has(name2))) {
-    const destination = join8(target, name);
+    const destination = join11(target, name);
     try {
-      lstatSync(destination);
+      lstatSync2(destination);
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
-      symlinkSync(join8(source, name), destination);
+      symlinkSync(join11(source, name), destination);
     }
   }
 }
@@ -2675,7 +3071,7 @@ function stripPeerOAuthDir(peerHome, name) {
   rmSync4(dirname9(helperOAuthPath(peerHome, name)), { recursive: true, force: true });
 }
 function materializeHelperOAuth(options, bundles) {
-  const oauthPath = join8(options.stateDir, "helper-mcp-oauth.json");
+  const oauthPath = join11(options.stateDir, "helper-mcp-oauth.json");
   const stored = readHelperJson(oauthPath, true);
   const secrets = readHelperMcpSecrets(options.stateDir);
   const peerHome = paths(options).peerHome;
@@ -2686,48 +3082,107 @@ function materializeHelperOAuth(options, bundles) {
   isolateHelperOAuthDirectory(options, [...managedNames]);
   const nextStored = {};
   for (const [key, val] of Object.entries(stored)) {
-    if (val && typeof val === "object" && val.origin === "factory") {
-      nextStored[key] = val;
+    if (!UNSAFE_RECORD_KEYS.has(key) && val && typeof val === "object" && val.origin === "factory") {
+      setOwn(nextStored, key, val);
     }
   }
   for (const [name, bundle] of Object.entries(bundles)) {
-    if (bundle.origin === "factory") nextStored[name] = bundle;
+    if (!UNSAFE_RECORD_KEYS.has(name) && bundle.origin === "factory") setOwn(nextStored, name, bundle);
   }
   writeHelperJson(oauthPath, nextStored);
   for (const name of Object.keys(secrets)) {
-    if (hasStaticOverride(secrets[name])) stripPeerOAuthDir(peerHome, name);
+    if (hasStaticOverride(ownGet(secrets, name))) stripPeerOAuthDir(peerHome, name);
   }
   for (const [name, bundle] of Object.entries(bundles)) {
-    if (hasStaticOverride(secrets[name])) continue;
+    if (UNSAFE_RECORD_KEYS.has(name) || hasStaticOverride(ownGet(secrets, name))) continue;
     const peerBundle = {
       serverUrl: bundle.serverUrl,
       ...bundle.clientInfo ? { clientInfo: bundle.clientInfo } : {},
       ...bundle.tokenUrl ? { tokenUrl: bundle.tokenUrl } : {},
       tokens: {
-        accessToken: bundle.tokens.accessToken,
-        ...bundle.tokens.expiresAt !== void 0 ? { expiresAt: bundle.tokens.expiresAt } : {}
+        accessToken: bundle.tokens?.accessToken ?? "",
+        ...bundle.tokens?.expiresAt !== void 0 ? { expiresAt: bundle.tokens.expiresAt } : {}
       }
     };
     writeHelperJson(helperOAuthPath(peerHome, name), peerBundle);
   }
+}
+function asPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
 function fingerprint(server, bundle, staticSecret) {
   return createHash4("sha256").update(JSON.stringify([server.command, server.args, server.env, server.url, server.headers, bundle?.tokens, staticSecret])).digest("hex");
 }
 
 // src/helper-mcp-vault.ts
+var UNSAFE_RECORD_KEYS2 = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+function isPlainRecord2(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function ownGet2(record2, key) {
+  return isPlainRecord2(record2) && Object.hasOwn(record2, key) ? record2[key] : void 0;
+}
+function setOwn2(record2, key, value) {
+  if (UNSAFE_RECORD_KEYS2.has(key)) return;
+  Object.defineProperty(record2, key, { value, enumerable: true, configurable: true, writable: true });
+}
+function copySafeRecord(record2, keyPredicate = (key) => !UNSAFE_RECORD_KEYS2.has(key)) {
+  const copy = {};
+  if (!isPlainRecord2(record2)) return copy;
+  for (const [key, value] of Object.entries(record2)) {
+    if (UNSAFE_RECORD_KEYS2.has(key) || !keyPredicate(key)) continue;
+    setOwn2(copy, key, value);
+  }
+  return copy;
+}
+function sanitizeStaticSecret(raw) {
+  if (!isPlainRecord2(raw)) return void 0;
+  const cleaned = {
+    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : ""
+  };
+  if (typeof raw.bearerToken === "string") {
+    cleaned.bearerToken = raw.bearerToken;
+  }
+  if (isPlainRecord2(raw.headers)) {
+    const headers = {};
+    for (const [key, value] of Object.entries(raw.headers)) {
+      if (UNSAFE_RECORD_KEYS2.has(key) || typeof value !== "string") continue;
+      setOwn2(headers, key, value);
+    }
+    if (Object.keys(headers).length > 0) cleaned.headers = headers;
+  }
+  return cleaned;
+}
+function finiteExpiresAt(bundle) {
+  if (!isPlainRecord2(bundle) || !isPlainRecord2(bundle.tokens)) return 0;
+  const expiresAt = bundle.tokens.expiresAt;
+  return typeof expiresAt === "number" && Number.isFinite(expiresAt) ? expiresAt : 0;
+}
 function collectHelperMcpVault(options, runtime) {
-  const servers = discoverHelperMcps(options).servers.filter((server) => server.enabled && server.vaultSync);
-  if (servers.length === 0 && !existsSync6(join9(runtime, "config/helper-mcps.json")) && !existsSync6(join9(runtime, "secrets/shared/mcp-oauth.json"))) return;
+  const existingConfig = assertContainedSubpathEntry(runtime, "vault-runtime", "config/helper-mcps.json", "file");
+  const existingSecrets = assertContainedSubpathEntry(runtime, "vault-runtime", "secrets/shared/mcp-oauth.json", "file");
+  const servers = discoverHelperMcps(options).servers.filter(
+    (server) => isPlainRecord2(server) && isValidMcpName(server.name) && server.enabled && server.vaultSync
+  );
+  if (servers.length === 0 && existingConfig === null && existingSecrets === null) return;
   const fields = {};
   const sanitized = servers.map((server) => {
-    const copy = { ...server }, secret = {};
-    for (const key of ["env", "headers", "auth"]) if (copy[key]) {
-      Object.assign(secret, { [key]: copy[key] });
-      delete copy[key];
+    const copy = copySafeRecord(server);
+    const secret = {};
+    for (const key of ["env", "headers", "auth"]) {
+      if (copy[key]) {
+        setOwn2(secret, key, copy[key]);
+        delete copy[key];
+      }
     }
-    if (server.env) copy.env = Object.fromEntries(Object.keys(server.env).map((key) => [key, ""]));
-    if (copy.url) {
+    if (isPlainRecord2(server.env)) {
+      const blankEnv = {};
+      for (const key of Object.keys(server.env)) {
+        if (!UNSAFE_RECORD_KEYS2.has(key)) setOwn2(blankEnv, key, "");
+      }
+      copy.env = blankEnv;
+    }
+    if (typeof copy.url === "string" && copy.url) {
       try {
         const url = new URL(copy.url);
         if (url.search || url.username || url.password) {
@@ -2740,106 +3195,179 @@ function collectHelperMcpVault(options, runtime) {
       } catch {
       }
     }
-    if (copy.args?.some((arg) => /key|token|secret|password/i.test(arg))) {
+    if (Array.isArray(copy.args) && copy.args.some((arg) => typeof arg === "string" && /key|token|secret|password/i.test(arg))) {
       secret.args = copy.args;
       copy.args = [];
     }
-    fields[server.name] = secret;
+    setOwn2(fields, server.name, secret);
     return copy;
   });
   const localStatic = readHelperMcpSecrets(options.stateDir);
   const staticSecrets = {};
   for (const server of servers) {
-    if (hasStaticOverride(localStatic[server.name])) {
-      staticSecrets[server.name] = localStatic[server.name];
+    const localSecret = ownGet2(localStatic, server.name);
+    const sanitizedSecret = sanitizeStaticSecret(localSecret);
+    if (sanitizedSecret && hasStaticOverride(sanitizedSecret)) {
+      setOwn2(staticSecrets, server.name, sanitizedSecret);
     }
   }
   const oauth = {};
   for (const [name, bundle] of Object.entries(readHelperOAuth(options, servers))) {
+    if (!isValidMcpName(name) || !isPlainRecord2(bundle) || !isPlainRecord2(bundle.tokens)) continue;
     if (bundle.origin !== "factory" || bundle.tokens.refreshToken) continue;
-    oauth[name] = bundle;
+    setOwn2(oauth, name, bundle);
   }
-  writeHelperJson(join9(runtime, "config/helper-mcps.json"), { servers: sanitized });
-  writeHelperJson(join9(runtime, "secrets/shared/mcp-oauth.json"), {
+  assertContainedRuntimeWritableTarget(runtime, "vault-runtime", "config/helper-mcps.json");
+  assertContainedRuntimeWritableTarget(runtime, "vault-runtime", "secrets/shared/mcp-oauth.json");
+  const configTarget = prepareContainedRuntimeWritableFile(runtime, "vault-runtime", "config/helper-mcps.json", 448);
+  const secretsTarget = prepareContainedRuntimeWritableFile(runtime, "vault-runtime", "secrets/shared/mcp-oauth.json", 448);
+  writeHelperJson(configTarget, { servers: sanitized });
+  writeHelperJson(secretsTarget, {
     oauth,
     fields,
     ...Object.keys(staticSecrets).length ? { staticSecrets } : {}
   });
 }
 function hydrateHelperMcpVault(options, runtime, overwrite) {
-  const configPath = join9(runtime, "config/helper-mcps.json");
-  if (!existsSync6(configPath)) return;
-  const config = readHelperJson(configPath, true), secrets = readHelperJson(join9(runtime, "secrets/shared/mcp-oauth.json"), true);
-  const stored = readHelperJson(join9(options.stateDir, "helper-mcps.json"), true);
-  const overrides = { ...stored.overrides }, targets = { ...stored.targets }, vaultSync = { ...stored.vaultSync };
+  const configReal = assertContainedSubpathEntry(runtime, "vault-runtime", "config/helper-mcps.json", "file");
+  const secretsReal = assertContainedSubpathEntry(runtime, "vault-runtime", "secrets/shared/mcp-oauth.json", "file");
+  if (configReal === null) return;
+  const stateConfigTarget = assertContainedStateWritableTarget(options.stateDir, "helper-mcps.json", "helper-mcps.json");
+  const stateSecretsTarget = assertContainedStateWritableTarget(options.stateDir, "helper-mcp-secrets.json", "helper-mcp-secrets.json");
+  assertContainedStateWritableTarget(options.stateDir, "helper-mcp-oauth.json", "helper-mcp-oauth.json");
+  const config = readHelperJson(configReal, true);
+  const secrets = secretsReal !== null ? readHelperJson(secretsReal, true) : {};
+  const stored = readHelperJson(stateConfigTarget, true);
+  const overrides = {};
+  for (const [k, v] of Object.entries(copySafeRecord(stored.overrides, isValidMcpName))) {
+    if (typeof v === "boolean") setOwn2(overrides, k, v);
+  }
+  const targets = {};
+  for (const [k, v] of Object.entries(copySafeRecord(stored.targets, isValidMcpName))) {
+    if (Array.isArray(v)) setOwn2(targets, k, v.filter((p) => typeof p === "string"));
+  }
+  const vaultSync = {};
+  for (const [k, v] of Object.entries(copySafeRecord(stored.vaultSync, isValidMcpName))) {
+    if (typeof v === "boolean") setOwn2(vaultSync, k, v);
+  }
   const local = discoverHelperMcps(options).servers;
   const byName = new Map(local.map((s) => [s.name, s]));
-  for (const server of config.servers ?? []) {
-    if (overwrite || typeof overrides[server.name] !== "boolean") overrides[server.name] = true;
-    if (overwrite || typeof vaultSync[server.name] !== "boolean") vaultSync[server.name] = true;
-    if (Array.isArray(server.targetProviders) && (overwrite || !Array.isArray(targets[server.name]))) targets[server.name] = server.targetProviders;
-    const remote = { ...server, ...secrets.fields?.[server.name], enabled: overrides[server.name], vaultSync: vaultSync[server.name], sources: [.../* @__PURE__ */ new Set([...server.sources ?? [], "vault"])] };
+  const remoteServers = Array.isArray(config.servers) ? config.servers : [];
+  for (const server of remoteServers) {
+    if (!isPlainRecord2(server) || !isValidMcpName(server.name)) continue;
+    if (overwrite || typeof ownGet2(overrides, server.name) !== "boolean") setOwn2(overrides, server.name, true);
+    if (overwrite || typeof ownGet2(vaultSync, server.name) !== "boolean") setOwn2(vaultSync, server.name, true);
+    if (Array.isArray(server.targetProviders) && (overwrite || !Array.isArray(ownGet2(targets, server.name)))) {
+      setOwn2(targets, server.name, server.targetProviders.filter((p) => typeof p === "string"));
+    }
+    const rawFields = ownGet2(secrets.fields, server.name);
+    const safeFields = isPlainRecord2(rawFields) ? copySafeRecord(rawFields) : {};
+    const safeServer = copySafeRecord(server);
+    const serverSources = Array.isArray(server.sources) ? server.sources.filter((s) => typeof s === "string") : [];
+    const remote = {
+      ...safeServer,
+      ...safeFields,
+      name: server.name,
+      enabled: ownGet2(overrides, server.name),
+      vaultSync: ownGet2(vaultSync, server.name),
+      sources: [.../* @__PURE__ */ new Set([...serverSources, "vault"])]
+    };
+    for (const key of ["env", "headers"]) {
+      const rawMap = ownGet2(remote, key);
+      if (isPlainRecord2(rawMap)) {
+        const cleanMap = {};
+        for (const [k, v] of Object.entries(rawMap)) {
+          if (!UNSAFE_RECORD_KEYS2.has(k) && typeof v === "string") setOwn2(cleanMap, k, v);
+        }
+        setOwn2(remote, key, cleanMap);
+      } else if (rawMap !== void 0) {
+        delete remote[key];
+      }
+    }
+    if (isPlainRecord2(remote.auth)) {
+      setOwn2(remote, "auth", copySafeRecord(remote.auth));
+    } else if (remote.auth !== void 0) {
+      delete remote.auth;
+    }
     const existing = byName.get(server.name);
     if (!overwrite && existing) {
-      const merged = { ...existing, sources: [.../* @__PURE__ */ new Set([...existing.sources, ...remote.sources])] };
+      const existingSources = Array.isArray(existing.sources) ? existing.sources.filter((s) => typeof s === "string") : [];
+      const merged = {
+        ...copySafeRecord(existing),
+        name: existing.name,
+        sources: [.../* @__PURE__ */ new Set([...existingSources, ...remote.sources])]
+      };
       for (const key of ["env", "headers"]) {
-        const values = { ...existing[key] };
-        for (const [name, value] of Object.entries(remote[key] ?? {})) if (!values[name]?.trim()) values[name] = value;
+        const values = copySafeRecord(existing[key], (k) => !UNSAFE_RECORD_KEYS2.has(k));
+        const remoteMap = ownGet2(remote, key);
+        if (isPlainRecord2(remoteMap)) {
+          for (const [name, value] of Object.entries(remoteMap)) {
+            if (UNSAFE_RECORD_KEYS2.has(name) || typeof value !== "string") continue;
+            const current = ownGet2(values, name);
+            if (typeof current !== "string" || !current.trim()) setOwn2(values, name, value);
+          }
+        }
         if (Object.keys(values).length) merged[key] = values;
       }
       byName.set(server.name, merged);
-    } else byName.set(server.name, remote);
+    } else {
+      byName.set(server.name, remote);
+    }
   }
-  writeHelperJson(join9(options.stateDir, "helper-mcps.json"), { ...stored, servers: [...byName.values()], overrides, targets, vaultSync });
+  const nextStored = copySafeRecord(stored);
+  if (isPlainRecord2(nextStored.health)) {
+    const cleanHealth = {};
+    for (const [k, v] of Object.entries(nextStored.health)) {
+      if (isValidMcpName(k) && isPlainRecord2(v)) setOwn2(cleanHealth, k, copySafeRecord(v));
+    }
+    nextStored.health = cleanHealth;
+  }
+  writeHelperJson(stateConfigTarget, { ...nextStored, servers: [...byName.values()], overrides, targets, vaultSync });
   const localStatic = readHelperMcpSecrets(options.stateDir, true);
-  const peerHome = options.roleHome ?? join9(options.stateDir, "pi-agent/agent");
+  const peerHome = options.roleHome ?? join12(options.stateDir, "pi-agent/agent");
   let staticChanged = false;
-  for (const [name, remoteSecret] of Object.entries(secrets.staticSecrets ?? {})) {
-    if (overrides[name] !== true || !hasStaticOverride(remoteSecret)) continue;
-    if (overwrite || !hasStaticOverride(localStatic[name])) {
-      localStatic[name] = remoteSecret;
-      staticChanged = true;
-      rmSync5(dirname10(helperOAuthPath(peerHome, name)), { recursive: true, force: true });
+  if (isPlainRecord2(secrets.staticSecrets)) {
+    for (const [name, remoteSecret] of Object.entries(secrets.staticSecrets)) {
+      if (!isValidMcpName(name) || ownGet2(overrides, name) !== true) continue;
+      const sanitizedSecret = sanitizeStaticSecret(remoteSecret);
+      if (!sanitizedSecret || !hasStaticOverride(sanitizedSecret)) continue;
+      const currentLocal = ownGet2(localStatic, name);
+      if (overwrite || !hasStaticOverride(currentLocal)) {
+        setOwn2(localStatic, name, sanitizedSecret);
+        staticChanged = true;
+        rmSync5(dirname10(helperOAuthPath(peerHome, name)), { recursive: true, force: true });
+      }
     }
   }
   if (staticChanged) {
-    writeHelperJson(helperMcpSecretsPath(options.stateDir), { servers: localStatic });
+    writeHelperJson(stateSecretsTarget, { servers: localStatic });
   }
   const bundles = readHelperOAuth(options, discoverHelperMcps(options).servers.filter((s) => s.enabled));
-  for (const [name, remote] of Object.entries(secrets.oauth ?? {})) {
-    if (overrides[name] !== true) continue;
-    if (remote?.tokens?.refreshToken) continue;
-    if (!bundles[name] || (remote.tokens.expiresAt ?? 0) > (bundles[name].tokens.expiresAt ?? 0)) {
-      bundles[name] = { ...remote, origin: remote.origin ?? "factory" };
+  if (isPlainRecord2(secrets.oauth)) {
+    for (const [name, remote] of Object.entries(secrets.oauth)) {
+      if (!isValidMcpName(name) || !isPlainRecord2(remote) || !isPlainRecord2(remote.tokens)) continue;
+      if (ownGet2(overrides, name) !== true) continue;
+      if (remote.tokens.refreshToken) continue;
+      const localBundle = ownGet2(bundles, name);
+      if (!localBundle || finiteExpiresAt(remote) > finiteExpiresAt(localBundle)) {
+        const safeRemote = copySafeRecord(remote);
+        const safeTokens = copySafeRecord(remote.tokens);
+        setOwn2(safeTokens, "accessToken", typeof remote.tokens.accessToken === "string" ? remote.tokens.accessToken : "");
+        setOwn2(bundles, name, {
+          ...safeRemote,
+          tokens: safeTokens,
+          origin: remote.origin === "host" ? "host" : "factory"
+        });
+      }
     }
   }
   materializeHelperOAuth(options, bundles);
 }
 
 // src/companion-tools.ts
-import { existsSync as existsSync8, mkdirSync as mkdirSync8, mkdtempSync, readdirSync as readdirSync7, symlinkSync as symlinkSync2, rmSync as rmSync6, writeFileSync as writeFileSync6, readFileSync as readFileSync11, copyFileSync as copyFileSync2, realpathSync as realpathSync5 } from "node:fs";
+import { existsSync as existsSync7, mkdirSync as mkdirSync9, mkdtempSync, readdirSync as readdirSync7, symlinkSync as symlinkSync2, rmSync as rmSync6, writeFileSync as writeFileSync6, readFileSync as readFileSync12, copyFileSync as copyFileSync2, realpathSync as realpathSync6 } from "node:fs";
 import { homedir as homedir3, tmpdir } from "node:os";
-import { delimiter as delimiter2, dirname as dirname11, join as join11 } from "node:path";
-
-// src/open-design/open-design-link-state.ts
-import { existsSync as existsSync7, readFileSync as readFileSync10 } from "node:fs";
-import { join as join10 } from "node:path";
-function parseOpenDesignLink(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
-  const link = value;
-  if (typeof link.projectId !== "string" || !safeId(link.projectId) || typeof link.projectName !== "string" || !["designSystemId", "directionId"].every((key) => link[key] == null || typeof link[key] === "string") || typeof link.sourceUpdatedAt !== "number" || !Number.isFinite(link.sourceUpdatedAt) || typeof link.syncedAt !== "string" || !link.syncedAt.trim() || typeof link.digest !== "string" || !link.digest.trim() || typeof link.screenCount !== "number" || !Number.isFinite(link.screenCount) || !Array.isArray(link.files) || !link.files.every((file) => typeof file === "string")) return void 0;
-  return value;
-}
-function readOpenDesignLink(root) {
-  let value;
-  try {
-    value = JSON.parse(readFileSync10(join10(root, "design/open-design-link.json"), "utf8"));
-  } catch (e) {
-    if (e instanceof SyntaxError || e.code === "ENOENT") return void 0;
-    throw e;
-  }
-  return parseOpenDesignLink(value);
-}
+import { delimiter as delimiter2, dirname as dirname11, join as join13 } from "node:path";
 
 // src/store-release-probe.ts
 var DEFAULT_STORE_RELEASE_STALE_MS = 90 * 60 * 1e3;
@@ -2850,28 +3378,28 @@ function providerSkillDirectories(userHome) {
     ["Pi", ".pi/agent/skills"],
     ["Claude", ".claude/skills"],
     ["Antigravity", ".gemini/config/skills"],
-    ...["Codex"].filter((name) => existsSync8(join11(userHome, "." + name.toLowerCase()))).map((name) => [name, "." + name.toLowerCase() + "/skills"])
-  ].map(([name, path]) => [name, join11(userHome, path)]));
+    ...["Codex"].filter((name) => existsSync7(join13(userHome, "." + name.toLowerCase()))).map((name) => [name, "." + name.toLowerCase() + "/skills"])
+  ].map(([name, path]) => [name, join13(userHome, path)]));
 }
 function ensureProviderSkillSymlinks(userHome = homedir3()) {
-  const canonical2 = join11(userHome, ".agents/skills");
+  const canonical2 = join13(userHome, ".agents/skills");
   const targets = Object.values(providerSkillDirectories(userHome));
   for (const dir of [canonical2, ...targets]) {
-    if (!existsSync8(dir)) continue;
+    if (!existsSync7(dir)) continue;
     for (const name of readdirSync7(dir)) {
-      if (/^(impeccable|critique$|audit$|polish$|normalize$|harden$|clarify$)/i.test(name)) rmSync6(join11(dir, name), { recursive: true, force: true });
+      if (/^(impeccable|critique$|audit$|polish$|normalize$|harden$|clarify$)/i.test(name)) rmSync6(join13(dir, name), { recursive: true, force: true });
     }
   }
   const linked = [];
-  if (!existsSync8(canonical2)) return { linked };
+  if (!existsSync7(canonical2)) return { linked };
   for (const target of targets) {
-    if (existsSync8(target) && realpathSync5(target) === realpathSync5(canonical2)) continue;
-    mkdirSync8(target, { recursive: true });
+    if (existsSync7(target) && realpathSync6(target) === realpathSync6(canonical2)) continue;
+    mkdirSync9(target, { recursive: true });
     for (const name of readdirSync7(canonical2)) {
-      const src = join11(canonical2, name), dest = join11(target, name);
-      if (!existsSync8(join11(src, "SKILL.md"))) continue;
+      const src = join13(canonical2, name), dest = join13(target, name);
+      if (!existsSync7(join13(src, "SKILL.md"))) continue;
       try {
-        if (realpathSync5(src) === realpathSync5(dest)) continue;
+        if (realpathSync6(src) === realpathSync6(dest)) continue;
       } catch {
       }
       rmSync6(dest, { recursive: true, force: true });
@@ -2887,7 +3415,7 @@ var EXPO_SKILLS = [...EXPO_STABLE_SKILLS, ...EXPO_EXPERIMENTAL_SKILLS];
 var EXPO_SKILL_SOURCES = EXPO_SKILLS.map((name) => ({ name, source: "expo/skills", sourceUrl: "https://github.com/expo/skills.git", skillPath: `plugins/${name === "expo-migrate-module" ? "expo-experiments" : "expo"}/skills/${name}` }));
 
 // src/lanes.ts
-import { dirname as dirname12, join as join13 } from "node:path";
+import { dirname as dirname12, join as join15 } from "node:path";
 
 // src/linked-design.ts
 function linkedDesignSpecification(root, recorded, role) {
@@ -2962,7 +3490,7 @@ var LEAD_WAVE_LAWS = [
   "Release Discipline (mode-gated): Own `lead_release` (`v<version>` tag, push, GitHub Release). `off`: never; `on-request`: Owner ask; `auto`: after final wave with product changes since last `v*` tag. Prep `engineer` wave for manifests/`CHANGELOG.md` (`## [Unreleased]` -> `## [x.y.z]`; never auto-bump major incl. `0.x -> 1.0`). Run from clean `<project-root>` HEAD with no Gate running; report URL/tag via `lead_report_to_supervisor`."
 ];
 var LEAD_STORE_RELEASE_LAW = "Store Release Discipline: Own `lead_store_release` (`probe|stage|submit|resume`) & `lead_record_store_note` (never `release-lab` in shell). Modes `off`|`on-request`|`auto-staging` (`stage` after `lead_release`, never unattended `submit`). Steps: read `Store notebook` (`lessons.md`, `apps/*.md`), `probe`, prep `engineer` (`.store-release/manifest.json`, `mobile-store-release`), `lead_release` if enabled, `stage|submit|resume` + end turn. Failures: `app-repo` <= 2 repairs; `tool-bug`/`account-policy` halt, never hack around runner, confirm `Upstream issue`, report via `lead_report_to_supervisor`. On `Hole`, relay summary + **Console handoff guide** verbatim (anti-rejection warnings, `CONSOLE_GUIDE.md`) + confirm in chat; log via `lead_record_store_note`.";
-var SUPERVISOR_FACTORY_OPERATOR_BOUNDARY = "Factory Operator Boundary (context-triggered \u2014 never Turn-1 code): `supervisor_inspect_factory` only for capability/setup/missing-vault requests. `supervisor_setup_factory`: local (`set_skill_pack`,`sync_open_design`\u2014ask if ambiguous, project `vault_hydrate`,`factory-skills-pack`, 1-line report) or atomic `Needs you` (`factory-release-lab`,`set_release_mode`,`set_store_release_mode`, machine `set_helper_mcp`). Hydrate vault before missing-key reports; if `ghAuth` false without `factory-release-lab`, tell Owner to auth `gh`.";
+var SUPERVISOR_FACTORY_OPERATOR_BOUNDARY = "Factory Operator Boundary (context-triggered \u2014 never Turn-1 code): `supervisor_inspect_factory` only for capability/setup/missing-vault requests. `supervisor_setup_factory`: local (`set_skill_pack`,`set_project_helper_mcp`,`sync_open_design`\u2014ask if ambiguous, project `vault_hydrate`,`factory-skills-pack`, 1-line report) or atomic `Needs you` (`factory-release-lab`,`set_release_mode`,`set_store_release_mode`, machine `set_helper_mcp`,`approve_repo_mcp`). Hydrate vault before missing-key reports; if `ghAuth` false without `factory-release-lab`, tell Owner to auth `gh`.";
 var SUPERVISOR_OUTCOME_BOUNDARY = [
   "Outcome & Architecture Boundary (neutral intent \u2014 framing is the Lead's): Relay outcomes/boundaries neutrally (not a second project Lead); keep multi-file architecture unless Owner confirms single-file `index.html` (grill anti-patterns first).",
   "Downward Privacy Firewall: Keep Owner channel private \u2014 no verbatim Owner quotes/transcripts, Human/Supervisor labels, or agent IDs; express decisions as project instructions.",
@@ -3087,17 +3615,17 @@ var ROLE_PROMPTS = {
 };
 
 // src/lane-profiles.ts
-import { existsSync as existsSync9, readFileSync as readFileSync12, rmSync as rmSync7 } from "node:fs";
-import { join as join12 } from "node:path";
+import { existsSync as existsSync8, readFileSync as readFileSync13, rmSync as rmSync7 } from "node:fs";
+import { join as join14 } from "node:path";
 function laneProfilesPath(stateDir) {
-  return join12(stateDir, "profiles.json");
+  return join14(stateDir, "profiles.json");
 }
 function readLaneProfilesFile(stateDir) {
   const path = laneProfilesPath(stateDir);
-  if (!existsSync9(path)) return { profiles: {} };
+  if (!existsSync8(path)) return { profiles: {} };
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync12(path, "utf8"));
+    parsed = JSON.parse(readFileSync13(path, "utf8"));
   } catch {
     throw new FactoryError("profiles-unreadable", `${path} is not valid JSON`);
   }
@@ -3172,7 +3700,7 @@ function mergeLaneProfilesFiles(local, remote, options) {
 var LANE_NAMES = ["supervisor", "lead", "worker", "watch", "freshEyes"];
 var EYE_JSON_LANE = "eye.json";
 function projectLanesPath(stateDir, projectSlug) {
-  return join13(projectStateDir(stateDir, projectSlug), "lanes.json");
+  return join15(projectStateDir(stateDir, projectSlug), "lanes.json");
 }
 function parseLane(value) {
   if (value === EYE_JSON_LANE || /\s/.test(value)) return void 0;
@@ -3220,8 +3748,8 @@ var TOOLLESS_OPENCODE_CONFIG = JSON.stringify({
 
 // src/vault-transport.ts
 import { execFile } from "node:child_process";
-import { existsSync as existsSync10, rmSync as rmSync8, readFileSync as readFileSync13, writeFileSync as writeFileSync7 } from "node:fs";
-import { isAbsolute as isAbsolute5, join as join14 } from "node:path";
+import { existsSync as existsSync9, rmSync as rmSync8, readFileSync as readFileSync14, writeFileSync as writeFileSync7 } from "node:fs";
+import { isAbsolute as isAbsolute6, join as join16 } from "node:path";
 var VAULT_FALLBACK_PATH_DIRS = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
 function buildVaultPath(basePath = process.env.PATH ?? "") {
   const segments = basePath.split(":").filter((segment) => segment !== "");
@@ -3366,7 +3894,7 @@ function isGhUnauthenticatedError(err) {
 }
 async function ensureRemoteVaultRepo(repo, runner) {
   const trimmed = repo.trim();
-  if (isAbsolute5(trimmed) || trimmed.startsWith("./") || trimmed.startsWith("../") || trimmed.startsWith("file://") || trimmed.includes("://") || /^[^/]+@[^:]+:/.test(trimmed)) {
+  if (isAbsolute6(trimmed) || trimmed.startsWith("./") || trimmed.startsWith("../") || trimmed.startsWith("file://") || trimmed.includes("://") || /^[^/]+@[^:]+:/.test(trimmed)) {
     return { created: false, repo };
   }
   const stripped = trimmed.replace(/^git:/, "").replace(/\.git$/, "");
@@ -3443,19 +3971,19 @@ async function probeCompanionGitAccess(source, options) {
 }
 var VAULT_RUNNER_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
 async function ensureVaultCheckout(runner, config, vaultDir) {
-  if (existsSync10(join14(vaultDir, ".git"))) return;
-  if (existsSync10(vaultDir)) rmSync8(vaultDir, { recursive: true, force: true });
+  if (existsSync9(join16(vaultDir, ".git"))) return;
+  if (existsSync9(vaultDir)) rmSync8(vaultDir, { recursive: true, force: true });
   const remoteUrl = vaultRemoteUrl(config.repo);
   try {
     await runner({ command: "git", args: ["clone", "--branch", config.branch, remoteUrl, vaultDir] });
   } catch (err) {
     if (!isMissingRemoteBranchCloneError(err)) throw err;
-    if (existsSync10(vaultDir)) rmSync8(vaultDir, { recursive: true, force: true });
+    if (existsSync9(vaultDir)) rmSync8(vaultDir, { recursive: true, force: true });
     await runner({ command: "git", args: ["clone", remoteUrl, vaultDir] });
     await runner({ command: "git", args: ["checkout", "-B", config.branch], cwd: vaultDir });
-    const gitConfigPath = join14(vaultDir, ".git", "config");
-    if (existsSync10(gitConfigPath)) {
-      const gitConfig = readFileSync13(gitConfigPath, "utf8");
+    const gitConfigPath = join16(vaultDir, ".git", "config");
+    if (existsSync9(gitConfigPath)) {
+      const gitConfig = readFileSync14(gitConfigPath, "utf8");
       if (!gitConfig.includes(`[branch "${config.branch}"]`)) {
         writeFileSync7(
           gitConfigPath,
@@ -3561,21 +4089,21 @@ function stripTrailingNul(text) {
 }
 
 // src/vault-secrets.ts
-import { existsSync as existsSync11, readFileSync as readFileSync14, realpathSync as realpathSync6 } from "node:fs";
+import { existsSync as existsSync10, readFileSync as readFileSync15, realpathSync as realpathSync7 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
-import { dirname as dirname13, isAbsolute as isAbsolute6, join as join15, relative as relative2, sep as sep2 } from "node:path";
+import { dirname as dirname13, isAbsolute as isAbsolute7, join as join17, relative as relative3, sep as sep2 } from "node:path";
 function expandImportPath(rawPath) {
   const trimmed = rawPath.trim();
   if (trimmed === "~") return homedir4();
-  if (trimmed.startsWith("~/")) return join15(homedir4(), trimmed.slice(2));
+  if (trimmed.startsWith("~/")) return join17(homedir4(), trimmed.slice(2));
   return trimmed;
 }
 function readImportFile(rawPath, label) {
   const path = expandImportPath(rawPath);
-  if (!existsSync11(path)) {
+  if (!existsSync10(path)) {
     throw new FactoryError("vault-import-file-not-found", `${label} file not found at "${path}"`);
   }
-  return readFileSync14(path);
+  return readFileSync15(path);
 }
 async function importVaultSecrets(paseoHome, input = {}) {
   const explicitFields = [
@@ -3595,11 +4123,11 @@ async function importVaultSecrets(paseoHome, input = {}) {
     input.storeDefaultsPath
   ];
   const hasExplicit = explicitFields.some((val) => val !== void 0 && val.trim() !== "") || input.storeDefaults !== void 0;
-  const ascKeyPath = hasExplicit ? input.ascKeyPath?.trim() || void 0 : process.env.ASC_KEY_PATH?.trim() && existsSync11(expandImportPath(process.env.ASC_KEY_PATH)) ? process.env.ASC_KEY_PATH.trim() : void 0;
+  const ascKeyPath = hasExplicit ? input.ascKeyPath?.trim() || void 0 : process.env.ASC_KEY_PATH?.trim() && existsSync10(expandImportPath(process.env.ASC_KEY_PATH)) ? process.env.ASC_KEY_PATH.trim() : void 0;
   const ascKeyId = hasExplicit ? input.ascKeyId?.trim() || void 0 : process.env.ASC_KEY_ID?.trim() || void 0;
   const ascIssuer = hasExplicit ? input.ascIssuer?.trim() || void 0 : process.env.ASC_ISSUER?.trim() || void 0;
   const teamId = hasExplicit ? input.teamId?.trim() || void 0 : process.env.APPLE_TEAM_ID?.trim() || void 0;
-  const gplayKeyPath = hasExplicit ? input.gplayKeyPath?.trim() || void 0 : process.env.GPLAY_KEY_PATH?.trim() && existsSync11(expandImportPath(process.env.GPLAY_KEY_PATH)) ? process.env.GPLAY_KEY_PATH.trim() : void 0;
+  const gplayKeyPath = hasExplicit ? input.gplayKeyPath?.trim() || void 0 : process.env.GPLAY_KEY_PATH?.trim() && existsSync10(expandImportPath(process.env.GPLAY_KEY_PATH)) ? process.env.GPLAY_KEY_PATH.trim() : void 0;
   const eyeConfigPath = input.eyeConfigPath?.trim() || void 0;
   let explicitAppKey;
   if (input.appKey !== void 0) {
@@ -3611,7 +4139,6 @@ async function importVaultSecrets(paseoHome, input = {}) {
   const passphrase = resolveVaultPassphrase(config?.passphrase);
   const sortedImported = await LedgerAdmission.withStateMaintenance(vaultStateDir(paseoHome), () => {
     const importedFiles = /* @__PURE__ */ new Set();
-    const runtimeRoot = join15(paseoHome, "vault-runtime");
     const importFile = (rawPath, label, rel) => {
       if (rawPath === void 0) return;
       const bytes = unsealVaultBuffer(readImportFile(rawPath, label), passphrase);
@@ -3621,7 +4148,8 @@ async function importVaultSecrets(paseoHome, input = {}) {
     importFile(ascKeyPath, "ASC .p8 key", `secrets/shared/${SHARED_SECRET_FILES.ascKey}`);
     if (ascKeyId !== void 0 || ascIssuer !== void 0 || teamId !== void 0) {
       const rel = `secrets/shared/${SHARED_SECRET_FILES.ascCredentials}`;
-      const prior = readJsonFile(join15(runtimeRoot, rel)) ?? {};
+      const priorReal = assertContainedRuntimeEntry(paseoHome, rel, "file");
+      const prior = (priorReal !== null ? readJsonFile(priorReal) : null) ?? {};
       const merged = {
         ...prior,
         ...ascKeyId !== void 0 ? { keyId: ascKeyId } : {},
@@ -3671,9 +4199,9 @@ async function importVaultSecrets(paseoHome, input = {}) {
       let effectiveKeyAlias = keyAlias;
       if (keystorePath !== void 0 && (effectiveStorePass === void 0 || effectiveKeyAlias === void 0)) {
         const expandedKeystore = expandImportPath(keystorePath);
-        const siblingProps = join15(dirname13(expandedKeystore), "keystore.properties");
-        const parentProps = join15(dirname13(expandedKeystore), "..", "keystore.properties");
-        const detectedPropsPath = existsSync11(siblingProps) ? siblingProps : existsSync11(parentProps) ? parentProps : void 0;
+        const siblingProps = join17(dirname13(expandedKeystore), "keystore.properties");
+        const parentProps = join17(dirname13(expandedKeystore), "..", "keystore.properties");
+        const detectedPropsPath = existsSync10(siblingProps) ? siblingProps : existsSync10(parentProps) ? parentProps : void 0;
         if (detectedPropsPath !== void 0) {
           const parsedProps = parseKeystoreProperties(detectedPropsPath);
           if (effectiveStorePass === void 0 && parsedProps.storePassword !== void 0) {
@@ -3689,7 +4217,8 @@ async function importVaultSecrets(paseoHome, input = {}) {
       }
       if (effectiveStorePass !== void 0 || effectiveKeyPass !== void 0 || effectiveKeyAlias !== void 0) {
         const rel = `secrets/apps/${appKey}/signing.json`;
-        const prior = readJsonFile(join15(runtimeRoot, rel)) ?? {};
+        const priorReal = assertContainedRuntimeEntry(paseoHome, rel, "file");
+        const prior = (priorReal !== null ? readJsonFile(priorReal) : null) ?? {};
         const keyPassToWrite = effectiveKeyPass ?? (typeof prior.keyPassword === "string" && prior.keyPassword !== "" ? prior.keyPassword : effectiveStorePass);
         const merged = {
           ...prior,
@@ -3705,7 +4234,8 @@ async function importVaultSecrets(paseoHome, input = {}) {
         importFile(googleServicesJsonPath, "google-services.json", `secrets/apps/${appKey}/google-services.json`);
       } else if (firebaseProjectId !== void 0) {
         const rel = `secrets/apps/${appKey}/google-services.json`;
-        const prior = readJsonFile(join15(runtimeRoot, rel)) ?? {};
+        const priorReal = assertContainedRuntimeEntry(paseoHome, rel, "file");
+        const prior = (priorReal !== null ? readJsonFile(priorReal) : null) ?? {};
         const priorInfo = typeof prior.project_info === "object" && prior.project_info !== null && !Array.isArray(prior.project_info) ? prior.project_info : {};
         const merged = {
           ...prior,
@@ -3717,7 +4247,7 @@ async function importVaultSecrets(paseoHome, input = {}) {
       }
       importFile(googleServiceInfoPlistPath, "GoogleService-Info.plist", `secrets/apps/${appKey}/GoogleService-Info.plist`);
       importFile(envLocalPath, ".env.local", `secrets/apps/${appKey}/.env.local`);
-      const manifest = existsSync11(join15(runtimeRoot, "vault.manifest.json")) ? readVaultManifestAt(runtimeRoot) : readVaultManifestAt(join15(paseoHome, "vault"));
+      const manifest = readPreferredVaultManifest(paseoHome);
       if (!Object.hasOwn(manifest, appKey)) {
         manifest[appKey] = { repoBasename: appKey };
         writeRuntimeFile(paseoHome, "vault.manifest.json", Buffer.from(`${JSON.stringify(manifest, null, 2)}
@@ -3748,7 +4278,7 @@ function sealVaultFile(paseoHome, sourcePath, vaultPath, passphrase) {
   return LedgerAdmission.stateMutation(vaultStateDir(paseoHome), () => {
     let plain;
     try {
-      plain = readFileSync14(sourcePath);
+      plain = readFileSync15(sourcePath);
     } catch {
       throw new FactoryError("vault-seal-source-missing", `vault seal: cannot read ${sourcePath}`);
     }
@@ -3761,10 +4291,10 @@ function sealVaultFile(paseoHome, sourcePath, vaultPath, passphrase) {
 }
 function repoRelativeIfInside(projectRoot, candidatePath) {
   try {
-    const rootReal = realpathSync6(projectRoot);
-    const targetReal = realpathSync6(candidatePath);
-    const rel = relative2(rootReal, targetReal);
-    if (rel === "" || rel.startsWith("..") || isAbsolute6(rel)) return null;
+    const rootReal = realpathSync7(projectRoot);
+    const targetReal = realpathSync7(candidatePath);
+    const rel = relative3(rootReal, targetReal);
+    if (rel === "" || rel.startsWith("..") || isAbsolute7(rel)) return null;
     return rel.split(sep2).join("/");
   } catch {
     return null;
@@ -3778,11 +4308,11 @@ async function writeBackAndroidKeystore(paseoHome, input) {
   const expandedKeystore = expandImportPath(input.keystorePath);
   const keystoreBytes = readImportFile(expandedKeystore, "Android release keystore");
   const explicitProps = input.keystorePropertiesPath?.trim() ? expandImportPath(input.keystorePropertiesPath) : void 0;
-  if (explicitProps !== void 0 && !existsSync11(explicitProps)) {
+  if (explicitProps !== void 0 && !existsSync10(explicitProps)) {
     throw new FactoryError("vault-import-file-not-found", `Keystore properties file not found at "${explicitProps}"`);
   }
-  const siblingProps = join15(dirname13(expandedKeystore), "keystore.properties");
-  const propsPath = explicitProps ?? (existsSync11(siblingProps) ? siblingProps : void 0);
+  const siblingProps = join17(dirname13(expandedKeystore), "keystore.properties");
+  const propsPath = explicitProps ?? (existsSync10(siblingProps) ? siblingProps : void 0);
   const propsSigning = propsPath !== void 0 ? parseKeystoreProperties(propsPath) : {};
   const storePassword = input.storePass?.trim() || propsSigning.storePassword;
   const keyPassword = input.keyPass?.trim() || propsSigning.keyPassword || storePassword;
@@ -3796,17 +4326,17 @@ async function writeBackAndroidKeystore(paseoHome, input) {
   const config = loadVaultConfig(paseoHome);
   const passphrase = resolveVaultPassphrase(config?.passphrase);
   const vaultConfigured = (config?.repo?.trim() ?? "") !== "";
-  if (input.syncAfterWriteBack !== false && vaultConfigured && existsSync11(join15(paseoHome, "vault", ".git"))) {
+  if (input.syncAfterWriteBack !== false && vaultConfigured && existsSync10(join17(paseoHome, "vault", ".git"))) {
     await pullVault(paseoHome, { runner: input.runner, mergeLedgers: false });
   }
-  const runtimeRoot = join15(paseoHome, "vault-runtime");
-  const manifest = existsSync11(join15(runtimeRoot, "vault.manifest.json")) ? readVaultManifestAt(runtimeRoot) : readVaultManifestAt(join15(paseoHome, "vault"));
+  const manifest = readPreferredVaultManifest(paseoHome);
   let canonicalAppKey = explicitAppKey ?? "";
   if (canonicalAppKey === "") {
     canonicalAppKey = matchManifestAppKey(manifest, facts) ?? "";
   }
   if (canonicalAppKey === "") {
-    const storeManifest = readJsonFile(join15(facts.root, ".store-release", "manifest.json"));
+    const storeManifestPath = join17(facts.root, ".store-release", "manifest.json");
+    const storeManifest = assertContainedProjectFile(facts.root, storeManifestPath, ".store-release/manifest.json") ? readJsonFile(storeManifestPath) : null;
     canonicalAppKey = jsonStringField(storeManifest, "appKey") ?? facts.basename;
   }
   assertSafeVaultAppKey(canonicalAppKey);
@@ -3818,7 +4348,8 @@ async function writeBackAndroidKeystore(paseoHome, input) {
     writeRuntimeFile(paseoHome, keystoreRel, unsealedKeystore);
     written.push(keystoreRel);
     if (storePassword !== void 0 || keyPassword !== void 0 || keyAlias !== void 0) {
-      const prior = readJsonFile(join15(runtimeRoot, signingRel)) ?? {};
+      const priorReal = assertContainedRuntimeEntry(paseoHome, signingRel, "file");
+      const prior = (priorReal !== null ? readJsonFile(priorReal) : null) ?? {};
       const merged = {
         ...prior,
         ...storePassword !== void 0 ? { storePassword } : {},
@@ -3850,7 +4381,7 @@ async function writeBackAndroidKeystore(paseoHome, input) {
     }
     return written.sort();
   });
-  const materializedFiles = APP_FILE_TARGETS.map((target) => target.projectRel).filter((rel) => existsSync11(join15(facts.root, rel)));
+  const materializedFiles = APP_FILE_TARGETS.map((target) => target.projectRel).filter((rel) => existsSync10(join17(facts.root, rel)));
   let pushed = false;
   let sealedFiles = [];
   if (input.syncAfterWriteBack !== false && vaultConfigured) {
@@ -3875,13 +4406,13 @@ async function writeBackAndroidKeystore(paseoHome, input) {
 // src/vault-materialization.ts
 import { randomUUID as randomUUID5 } from "node:crypto";
 import { execFileSync as execFileSync3 } from "node:child_process";
-import { readFileSync as readFileSync15, mkdirSync as mkdirSync9, chmodSync as chmodSync3, writeFileSync as writeFileSync8, readdirSync as readdirSync8, existsSync as existsSync12, copyFileSync as copyFileSync3, statSync as statSync5, renameSync as renameSync3, rmSync as rmSync9 } from "node:fs";
-import { join as join16, basename as basename8, isAbsolute as isAbsolute7, resolve as resolvePath, dirname as dirname14 } from "node:path";
+import { readFileSync as readFileSync16, mkdirSync as mkdirSync10, chmodSync as chmodSync4, writeFileSync as writeFileSync8, readdirSync as readdirSync8, existsSync as existsSync11, copyFileSync as copyFileSync3, lstatSync as lstatSync4, realpathSync as realpathSync8, statSync as statSync6, renameSync as renameSync3, rmSync as rmSync9 } from "node:fs";
+import { join as join18, basename as basename8, isAbsolute as isAbsolute8, resolve as resolvePath, dirname as dirname14 } from "node:path";
 function writeAtomicRuntimeFile(target, data, mode) {
   const temp = `${target}.${process.pid}.${randomUUID5()}.tmp`;
   try {
     writeFileSync8(temp, data, { mode });
-    chmodSync3(temp, mode);
+    chmodSync4(temp, mode);
     renameSync3(temp, target);
   } catch (err) {
     try {
@@ -3894,30 +4425,43 @@ function writeAtomicRuntimeFile(target, data, mode) {
 function writeRuntimeFile(paseoHome, vaultPath, data) {
   assertSafeVaultPath(vaultPath);
   if (isProjectDesignVaultPath(vaultPath)) throw new FactoryError("vault-project-design-excluded", "Project designs belong in the Project repository");
-  const runtimeRoot = join16(paseoHome, "vault-runtime");
-  mkdirSync9(runtimeRoot, { recursive: true });
+  const runtimeRoot = join18(paseoHome, "vault-runtime");
+  const runtimeRootStat = lstatSync4(runtimeRoot, { throwIfNoEntry: false });
+  if (runtimeRootStat !== void 0) {
+    if (runtimeRootStat.isSymbolicLink() || !runtimeRootStat.isDirectory()) {
+      throw new FactoryError("vault-invalid-path", `refusing unsafe vault-runtime root for "${vaultPath}"`);
+    }
+  } else {
+    mkdirSync10(runtimeRoot, { recursive: true });
+  }
+  const runtimeRootReal = realpathSync8(runtimeRoot);
   const segments = vaultPath.split("/");
   const isPrivateDir = segments[0] === "secrets" || segments[0] === "store-memory";
   let acc = runtimeRoot;
   let insidePrivate = false;
   for (const segment of segments.slice(0, -1)) {
-    acc = join16(acc, segment);
+    acc = join18(acc, segment);
     insidePrivate = insidePrivate || isPrivateDir;
-    mkdirSync9(acc, { recursive: true });
-    if (insidePrivate) chmodSync3(acc, 448);
+    const segStat = lstatSync4(acc, { throwIfNoEntry: false });
+    if (segStat !== void 0) {
+      if (segStat.isSymbolicLink() || !segStat.isDirectory() || !isPathStrictlyInside(runtimeRootReal, realpathSync8(acc))) {
+        throw new FactoryError("vault-invalid-path", `refusing unsafe vault directory for "${vaultPath}"`);
+      }
+    } else {
+      mkdirSync10(acc, { recursive: true });
+    }
+    if (insidePrivate) chmodSync4(acc, 448);
   }
-  const target = join16(runtimeRoot, vaultPath);
+  const target = join18(runtimeRoot, vaultPath);
+  const targetStat = lstatSync4(target, { throwIfNoEntry: false });
+  if (targetStat !== void 0 && (targetStat.isSymbolicLink() || !targetStat.isFile())) {
+    throw new FactoryError("vault-invalid-path", `refusing unsafe target at "${vaultPath}"`);
+  }
   const mode = segments[0] === "store-memory" ? 256 : segments[0] === "secrets" || vaultPath === STORE_DEFAULTS_FILE || vaultPath === "env.json" ? 384 : 420;
   writeAtomicRuntimeFile(target, data, mode);
 }
 function isProjectDesignVaultPath(path) {
   return path.split("/").some((segment) => ["design", "mockups", ".od-frames"].includes(segment)) || /(?:^|\/)(?:design-manifest|open-design-link)\.json$/.test(path);
-}
-function assertSafeVaultPath(vaultPath) {
-  const segments = vaultPath.split("/");
-  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
-    throw new FactoryError("vault-invalid-path", `refusing unsafe vault path "${vaultPath}"`);
-  }
 }
 var UNSAFE_VAULT_APP_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
 function assertSafeVaultAppKey(appKey) {
@@ -3934,7 +4478,7 @@ function walkFiles(root, skip) {
       const childRel = rel === "" ? entry.name : `${rel}/${entry.name}`;
       if (entry.isDirectory()) {
         if (entry.name === ".git") continue;
-        visit(join16(dir, entry.name), childRel);
+        visit(join18(dir, entry.name), childRel);
       } else if (entry.isFile()) {
         if (skip(childRel)) continue;
         found.push(childRel);
@@ -3976,12 +4520,30 @@ function parseVaultManifest(raw) {
   return manifest;
 }
 function readVaultManifestAt(root) {
+  const rootReal = assertContainedDirectoryRoot(root, root);
+  if (rootReal === null) return {};
+  const manifestReal = assertContainedNonSymlinkEntry(rootReal, join18(rootReal, "vault.manifest.json"), "file", "vault.manifest.json");
+  if (manifestReal === null) return {};
   try {
-    return parseVaultManifest(readFileSync15(join16(root, "vault.manifest.json"), "utf8"));
+    return parseVaultManifest(readFileSync16(manifestReal, "utf8"));
   } catch (err) {
-    if (err instanceof FactoryError && err.code === "corrupted-vault-manifest") throw err;
+    if (err instanceof FactoryError && (err.code === "corrupted-vault-manifest" || err.code === "vault-invalid-path")) {
+      throw err;
+    }
     return {};
   }
+}
+function readContainedRuntimeVaultManifest(paseoHome) {
+  const manifestReal = assertContainedRuntimeEntry(paseoHome, "vault.manifest.json", "file");
+  if (manifestReal === null) return {};
+  return parseVaultManifest(readFileSync16(manifestReal, "utf8"));
+}
+function readPreferredVaultManifest(paseoHome) {
+  const runtimeManifestReal = assertContainedRuntimeEntry(paseoHome, "vault.manifest.json", "file");
+  if (runtimeManifestReal !== null) {
+    return parseVaultManifest(readFileSync16(runtimeManifestReal, "utf8"));
+  }
+  return readVaultManifestAt(join18(paseoHome, "vault"));
 }
 function collectCandidateProjectRoots(paseoHome) {
   const stateDir = vaultStateDir(paseoHome);
@@ -3997,7 +4559,8 @@ function inspectProjectRootFacts(root) {
   if (root.trim() === "") return null;
   const resolved = resolveProject(root);
   if (!resolved.ok) return null;
-  const storeManifest = readJsonFile(join16(resolved.root, ".store-release", "manifest.json"));
+  const storeManifestPath = join18(resolved.root, ".store-release", "manifest.json");
+  const storeManifest = assertContainedProjectFile(resolved.root, storeManifestPath, ".store-release/manifest.json") ? readJsonFile(storeManifestPath) : null;
   return {
     root: resolved.root,
     slug: resolved.slug,
@@ -4065,7 +4628,7 @@ function normalizeGitRemote(url) {
   return u.toLowerCase();
 }
 function readReleaseLabProjectRoots(paseoHome) {
-  const parsed = readJsonFile(join16(paseoHome, "release-lab", "projects.json"));
+  const parsed = readJsonFile(join18(paseoHome, "release-lab", "projects.json"));
   const roots = [];
   for (const entry of arrayField(parsed, "projects")) {
     const root = jsonStringField(entry, "root");
@@ -4088,7 +4651,7 @@ function gitProbe(cwd, args) {
 }
 function readJsonFile(path) {
   try {
-    const parsed = JSON.parse(readFileSync15(path, "utf8"));
+    const parsed = JSON.parse(readFileSync16(path, "utf8"));
     return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
@@ -4115,14 +4678,16 @@ function ensureLocalGitExcludeAndWorktreeInclude(projectRoot, relPaths) {
   if (commonDirRaw === null || commonDirRaw === "") {
     throw new FactoryError("vault-project-not-git", `${projectRoot} does not resolve to a git checkout \u2014 vault hygiene has nothing to register against`);
   }
-  const gitCommonDir = isAbsolute7(commonDirRaw) ? commonDirRaw : resolvePath(projectRoot, commonDirRaw);
-  appendUniqueLines(join16(gitCommonDir, "info", "exclude"), [...relPaths, ".worktreeinclude"]);
-  appendUniqueLines(join16(projectRoot, ".worktreeinclude"), relPaths);
+  const gitCommonDir = isAbsolute8(commonDirRaw) ? commonDirRaw : resolvePath(projectRoot, commonDirRaw);
+  const excludePath = assertContainedStateWritableTarget(gitCommonDir, "info/exclude", ".git/info/exclude");
+  const worktreeIncludePath = assertContainedProjectWritableTarget(projectRoot, ".worktreeinclude", ".worktreeinclude");
+  appendUniqueLines(excludePath, [...relPaths, ".worktreeinclude"]);
+  appendUniqueLines(worktreeIncludePath, relPaths);
 }
 function appendUniqueLines(path, lines) {
   let existing;
   try {
-    existing = readFileSync15(path, "utf8");
+    existing = readFileSync16(path, "utf8");
   } catch {
     existing = "";
   }
@@ -4131,7 +4696,7 @@ function appendUniqueLines(path, lines) {
   if (missing.length === 0) return;
   const base = existing === "" ? "" : existing.endsWith("\n") ? existing : `${existing}
 `;
-  mkdirSync9(dirname14(path), { recursive: true });
+  mkdirSync10(dirname14(path), { recursive: true });
   writeFileSync8(path, `${base}${missing.join("\n")}
 `);
 }
@@ -4144,23 +4709,33 @@ var APP_FILE_TARGETS = [
 ];
 function materializeVaultAppFiles(paseoHome, canonicalAppKey, projectRoot) {
   assertSafeVaultAppKey(canonicalAppKey);
-  const appSecrets = join16(paseoHome, "vault-runtime", "secrets", "apps", canonicalAppKey);
-  const written = [];
+  const appSecretsReal = assertContainedRuntimeEntry(paseoHome, `secrets/apps/${canonicalAppKey}`, "dir");
+  if (appSecretsReal === null) return [];
+  const stagedWrites = [];
   for (const target of APP_FILE_TARGETS) {
-    const source = join16(appSecrets, target.vaultFile);
-    if (!existsSync12(source)) continue;
+    const sourceReal = assertContainedNonSymlinkEntry(
+      appSecretsReal,
+      join18(appSecretsReal, target.vaultFile),
+      "file",
+      `secrets/apps/${canonicalAppKey}/${target.vaultFile}`
+    );
+    if (sourceReal === null) continue;
     let data;
     if (target.vaultFile === "signing.json") {
-      const rendered = renderKeystoreProperties(readJsonFile(source));
+      const rendered = renderKeystoreProperties(readJsonFile(sourceReal));
       if (rendered === null) continue;
       data = Buffer.from(rendered, "utf8");
     } else {
-      data = readFileSync15(source);
+      data = readFileSync16(sourceReal);
     }
-    const dest = join16(projectRoot, target.projectRel);
-    mkdirSync9(dirname14(dest), { recursive: true });
-    writeAtomicRuntimeFile(dest, data, 384);
-    written.push(target.projectRel);
+    const destPath = assertContainedProjectWritableTarget(projectRoot, target.projectRel, target.projectRel);
+    stagedWrites.push({ projectRel: target.projectRel, destPath, data });
+  }
+  const written = [];
+  for (const entry of stagedWrites) {
+    mkdirSync10(dirname14(entry.destPath), { recursive: true });
+    writeAtomicRuntimeFile(entry.destPath, entry.data, 384);
+    written.push(entry.projectRel);
   }
   return written;
 }
@@ -4176,9 +4751,10 @@ function materializeProjectVaultFiles(paseoHome, projectDir, appKey) {
   if (appKey !== void 0) {
     const trimmed = appKey.trim();
     assertSafeVaultAppKey(trimmed === "" ? appKey : trimmed);
+    readContainedRuntimeVaultManifest(paseoHome);
     canonicalAppKey = trimmed;
   } else {
-    const manifest = readVaultManifestAt(join16(paseoHome, "vault-runtime"));
+    const manifest = readContainedRuntimeVaultManifest(paseoHome);
     canonicalAppKey = matchManifestAppKey(manifest, facts);
     if (canonicalAppKey === null) return [];
     assertSafeVaultAppKey(canonicalAppKey);
@@ -4207,8 +4783,8 @@ function resolveVaultUserHome(paseoHome, explicitUserHome) {
 }
 function collectVaultSkillsIntoRuntime(paseoHome, explicitUserHome) {
   const userHome = resolveVaultUserHome(paseoHome, explicitUserHome);
-  const agentsSkillsDir = join16(userHome, ".agents", "skills");
-  if (!existsSync12(agentsSkillsDir)) return [];
+  const agentsSkillsDir = join18(userHome, ".agents", "skills");
+  if (!existsSync11(agentsSkillsDir)) return [];
   const collectedSkills = [];
   const visitSkillTree = (skillDir, skillName, relDir) => {
     let entries;
@@ -4221,18 +4797,18 @@ function collectVaultSkillsIntoRuntime(paseoHome, explicitUserHome) {
       if (entry.name === ".git" || entry.name === "node_modules" || entry.name === ".DS_Store" || entry.name === "__pycache__" || entry.name === ".venv") {
         continue;
       }
-      const fullPath = join16(skillDir, entry.name);
+      const fullPath = join18(skillDir, entry.name);
       const childRel = relDir === "" ? entry.name : `${relDir}/${entry.name}`;
       let st;
       try {
-        st = statSync5(fullPath);
+        st = statSync6(fullPath);
       } catch {
         continue;
       }
       if (st.isDirectory()) {
         visitSkillTree(fullPath, skillName, childRel);
       } else if (st.isFile() && st.size <= 512 * 1024) {
-        writeRuntimeFile(paseoHome, `config/skills/${skillName}/${childRel}`, readFileSync15(fullPath));
+        writeRuntimeFile(paseoHome, `config/skills/${skillName}/${childRel}`, readFileSync16(fullPath));
       }
     }
   };
@@ -4244,10 +4820,10 @@ function collectVaultSkillsIntoRuntime(paseoHome, explicitUserHome) {
   }
   for (const name of skillEntries) {
     if (name.startsWith(".") || /^impeccable/i.test(name)) continue;
-    const skillDir = join16(agentsSkillsDir, name);
+    const skillDir = join18(agentsSkillsDir, name);
     try {
-      if (!statSync5(skillDir).isDirectory()) continue;
-      if (!existsSync12(join16(skillDir, "SKILL.md"))) continue;
+      if (!statSync6(skillDir).isDirectory()) continue;
+      if (!existsSync11(join18(skillDir, "SKILL.md"))) continue;
     } catch {
       continue;
     }
@@ -4255,9 +4831,9 @@ function collectVaultSkillsIntoRuntime(paseoHome, explicitUserHome) {
     collectedSkills.push(name);
   }
   if (collectedSkills.length > 0) {
-    const lockPath = join16(userHome, ".agents", ".skill-lock.json");
-    if (existsSync12(lockPath)) {
-      writeRuntimeFile(paseoHome, "config/skill-lock.json", readFileSync15(lockPath));
+    const lockPath = join18(userHome, ".agents", ".skill-lock.json");
+    if (existsSync11(lockPath)) {
+      writeRuntimeFile(paseoHome, "config/skill-lock.json", readFileSync16(lockPath));
     }
     const companionManifest = {
       schemaVersion: 1,
@@ -4274,40 +4850,63 @@ function collectVaultSkillsIntoRuntime(paseoHome, explicitUserHome) {
 }
 function materializeVaultSkillsFromRuntime(paseoHome, overwriteConfigs = false, explicitUserHome) {
   const userHome = resolveVaultUserHome(paseoHome, explicitUserHome);
-  const runtimeSkillsDir = join16(paseoHome, "vault-runtime", "config", "skills");
-  const runtimeLockPath = join16(paseoHome, "vault-runtime", "config", "skill-lock.json");
-  if (existsSync12(runtimeLockPath)) {
-    const destLockPath = join16(userHome, ".agents", ".skill-lock.json");
-    if (overwriteConfigs || !existsSync12(destLockPath)) {
-      mkdirSync9(dirname14(destLockPath), { recursive: true });
-      copyFileSync3(runtimeLockPath, destLockPath);
-    }
-  }
-  if (!existsSync12(runtimeSkillsDir)) return [];
-  const agentsSkillsDir = join16(userHome, ".agents", "skills");
+  if (assertContainedRuntimeRoot(paseoHome) === null) return [];
+  const runtimeLockReal = assertContainedRuntimeEntry(paseoHome, "config/skill-lock.json", "file");
+  const runtimeSkillsReal = assertContainedRuntimeEntry(paseoHome, "config/skills", "dir");
+  const lockCopy = runtimeLockReal !== null ? (() => {
+    const destLockPath = assertContainedStateWritableTarget(userHome, ".agents/.skill-lock.json", ".agents/.skill-lock.json");
+    return overwriteConfigs || !existsSync11(destLockPath) ? { src: runtimeLockReal, dest: destLockPath } : null;
+  })() : null;
   const materializedSkills = [];
-  let skillNames = [];
-  try {
-    skillNames = readdirSync8(runtimeSkillsDir).sort();
-  } catch {
-    return [];
+  const skillCopies = [];
+  if (runtimeSkillsReal !== null) {
+    const collectContainedSkillFiles = (parentReal, skillName, relDir) => {
+      for (const entry of readdirSync8(parentReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        const childRel = relDir === "" ? entry.name : `${relDir}/${entry.name}`;
+        const label = `config/skills/${skillName}/${childRel}`;
+        const fullPath = join18(parentReal, entry.name);
+        const st = lstatSync4(fullPath, { throwIfNoEntry: false });
+        if (st === void 0) continue;
+        if (st.isSymbolicLink()) {
+          throw new FactoryError("vault-invalid-path", `refusing symlink at "${label}"`);
+        }
+        if (st.isDirectory()) {
+          if (entry.name === ".git") continue;
+          const dirReal = assertContainedNonSymlinkEntry(parentReal, fullPath, "dir", label);
+          if (dirReal !== null) collectContainedSkillFiles(dirReal, skillName, childRel);
+        } else if (st.isFile()) {
+          const fileReal = assertContainedNonSymlinkEntry(parentReal, fullPath, "file", label);
+          if (fileReal === null) continue;
+          const destPath = assertContainedStateWritableTarget(userHome, `.agents/skills/${skillName}/${childRel}`, `.agents/skills/${skillName}/${childRel}`);
+          if (overwriteConfigs || !existsSync11(destPath)) {
+            skillCopies.push({ src: fileReal, dest: destPath });
+          }
+        } else {
+          throw new FactoryError("vault-invalid-path", `refusing non-regular entry at "${label}"`);
+        }
+      }
+    };
+    const skillNames = readdirSync8(runtimeSkillsReal).sort();
+    for (const skillName of skillNames) {
+      if (skillName.startsWith(".") || /^impeccable/i.test(skillName)) continue;
+      const srcSkillReal = assertContainedNonSymlinkEntry(
+        runtimeSkillsReal,
+        join18(runtimeSkillsReal, skillName),
+        "dir",
+        `config/skills/${skillName}`
+      );
+      if (srcSkillReal === null) continue;
+      collectContainedSkillFiles(srcSkillReal, skillName, "");
+      materializedSkills.push(skillName);
+    }
   }
-  for (const skillName of skillNames) {
-    if (skillName.startsWith(".") || /^impeccable/i.test(skillName)) continue;
-    const srcSkillDir = join16(runtimeSkillsDir, skillName);
-    try {
-      if (!statSync5(srcSkillDir).isDirectory()) continue;
-    } catch {
-      continue;
-    }
-    for (const rel of walkFiles(srcSkillDir, () => false)) {
-      const src = join16(srcSkillDir, rel);
-      const dest = join16(agentsSkillsDir, skillName, rel);
-      if (!overwriteConfigs && existsSync12(dest)) continue;
-      mkdirSync9(dirname14(dest), { recursive: true });
-      copyFileSync3(src, dest);
-    }
-    materializedSkills.push(skillName);
+  if (lockCopy !== null) {
+    mkdirSync10(dirname14(lockCopy.dest), { recursive: true });
+    copyFileSync3(lockCopy.src, lockCopy.dest);
+  }
+  for (const { src, dest } of skillCopies) {
+    mkdirSync10(dirname14(dest), { recursive: true });
+    copyFileSync3(src, dest);
   }
   if (materializedSkills.length > 0) {
     ensureProviderSkillSymlinks(userHome);
@@ -4315,106 +4914,135 @@ function materializeVaultSkillsFromRuntime(paseoHome, overwriteConfigs = false, 
   return materializedSkills;
 }
 function collectLocalStateIntoRuntime(paseoHome, options) {
+  assertContainedRuntimeRoot(paseoHome);
+  const manifest = readPreferredVaultManifest(paseoHome);
   const stateDir = vaultStateDir(paseoHome);
-  collectHelperMcpVault({ stateDir, userHome: resolveVaultUserHome(paseoHome, options?.userHome) }, join16(paseoHome, "vault-runtime"));
+  collectHelperMcpVault({ stateDir, userHome: resolveVaultUserHome(paseoHome, options?.userHome) }, join18(paseoHome, "vault-runtime"));
   collectVaultSkillsIntoRuntime(paseoHome, options?.userHome);
   const configSources = [
-    { src: join16(stateDir, "lanes.json"), vaultRel: "config/lanes.json" }
+    { src: join18(stateDir, "lanes.json"), vaultRel: "config/lanes.json" }
   ];
   for (const { src, vaultRel } of configSources) {
-    if (existsSync12(src)) {
-      writeRuntimeFile(paseoHome, vaultRel, readFileSync15(src));
+    if (existsSync11(src)) {
+      writeRuntimeFile(paseoHome, vaultRel, readFileSync16(src));
     }
   }
-  const localProfilesPath = join16(stateDir, "profiles.json");
-  if (existsSync12(localProfilesPath)) {
+  const localProfilesPath = join18(stateDir, "profiles.json");
+  if (existsSync11(localProfilesPath)) {
     const local = readLaneProfilesFile(stateDir);
-    const runtimeProfilesPath = join16(paseoHome, "vault-runtime", "config", "profiles.json");
-    const existing = readLaneProfilesCacheOrNull(runtimeProfilesPath) ?? { profiles: {} };
+    const runtimeProfilesReal = assertContainedRuntimeEntry(paseoHome, "config/profiles.json", "file");
+    const existing = (runtimeProfilesReal !== null ? readLaneProfilesCacheOrNull(runtimeProfilesReal) : null) ?? { profiles: {} };
     const merged = mergeLaneProfilesFiles(existing, local, { preferRemote: true });
     writeRuntimeFile(paseoHome, "config/profiles.json", Buffer.from(`${JSON.stringify(merged, null, 2)}
 `, "utf8"));
   }
-  if (existsSync12(join16(stateDir, "skill-packs.json"))) {
+  if (existsSync11(join18(stateDir, "skill-packs.json"))) {
     const local = readSkillPackStore(stateDir);
-    const runtimeDir = join16(paseoHome, "vault-runtime", "config");
+    const runtimeSkillPacksReal = assertContainedRuntimeEntry(paseoHome, "config/skill-packs.json", "file");
     let existing = { packs: {} };
-    try {
-      existing = readSkillPackStore(runtimeDir);
-    } catch {
+    if (runtimeSkillPacksReal !== null) {
+      try {
+        existing = readSkillPackStore(dirname14(runtimeSkillPacksReal));
+      } catch {
+      }
     }
     const merged = mergeSkillPackStores(existing, local, true);
     writeRuntimeFile(paseoHome, "config/skill-packs.json", Buffer.from(JSON.stringify(merged, null, 2) + "\n"));
   }
-  const localEye = join16(stateDir, "eye.json");
-  if (existsSync12(localEye) && !sharedSecretExists(paseoHome, SHARED_SECRET_FILES.eyeConfig)) {
-    writeRuntimeFile(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.eyeConfig}`, readFileSync15(localEye));
+  const hasContainedSharedSecret = (name) => assertContainedRuntimeEntry(paseoHome, `secrets/${name}`, "file") !== null || assertContainedRuntimeEntry(paseoHome, `secrets/shared/${name}`, "file") !== null;
+  const localEye = join18(stateDir, "eye.json");
+  if (existsSync11(localEye) && !hasContainedSharedSecret(SHARED_SECRET_FILES.eyeConfig)) {
+    writeRuntimeFile(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.eyeConfig}`, readFileSync16(localEye));
   }
-  const localStoreDefaults = join16(stateDir, STORE_DEFAULTS_FILE);
-  const runtimeStoreDefaults = storeDefaultsPath(paseoHome);
-  if (existsSync12(localStoreDefaults) && !existsSync12(runtimeStoreDefaults)) {
-    const parsedDefaults = parseStoreDefaults(readFileSync15(localStoreDefaults, "utf8"), localStoreDefaults);
+  const localStoreDefaults = join18(stateDir, STORE_DEFAULTS_FILE);
+  const runtimeDefaultsReal = assertContainedRuntimeEntry(paseoHome, STORE_DEFAULTS_FILE, "file");
+  if (existsSync11(localStoreDefaults) && runtimeDefaultsReal === null) {
+    const parsedDefaults = parseStoreDefaults(readFileSync16(localStoreDefaults, "utf8"), localStoreDefaults);
     writeRuntimeFile(paseoHome, STORE_DEFAULTS_FILE, Buffer.from(`${JSON.stringify(parsedDefaults, null, 2)}
 `, "utf8"));
-  } else if (existsSync12(runtimeStoreDefaults)) {
-    chmodSync3(runtimeStoreDefaults, 384);
+  } else if (runtimeDefaultsReal !== null) {
+    chmodSync4(runtimeDefaultsReal, 384);
   }
-  const localStoreMemoryDir = join16(stateDir, STORE_MEMORY_DIR);
-  const localLessonsPath = join16(localStoreMemoryDir, "lessons.md");
-  const runtimeLessonsPath = storeLessonsPath(paseoHome);
-  if (existsSync12(localLessonsPath) && !existsSync12(runtimeLessonsPath)) {
-    const lessonsText = readFileSync15(localLessonsPath, "utf8");
+  const localStoreMemoryDir = join18(stateDir, STORE_MEMORY_DIR);
+  const localLessonsPath = join18(localStoreMemoryDir, "lessons.md");
+  const runtimeLessonsReal = assertContainedRuntimeEntry(paseoHome, `${STORE_MEMORY_DIR}/lessons.md`, "file");
+  if (existsSync11(localLessonsPath) && runtimeLessonsReal === null) {
+    const lessonsText = readFileSync16(localLessonsPath, "utf8");
     assertStoreLessonsWithinLimit(lessonsText, localLessonsPath);
     writeRuntimeFile(paseoHome, `${STORE_MEMORY_DIR}/lessons.md`, Buffer.from(lessonsText, "utf8"));
-  } else if (existsSync12(runtimeLessonsPath)) {
-    assertStoreLessonsWithinLimit(readFileSync15(runtimeLessonsPath, "utf8"), runtimeLessonsPath);
-    chmodSync3(runtimeLessonsPath, 256);
+  } else if (runtimeLessonsReal !== null) {
+    assertStoreLessonsWithinLimit(readFileSync16(runtimeLessonsReal, "utf8"), storeLessonsPath(paseoHome));
+    chmodSync4(runtimeLessonsReal, 256);
   }
-  const localAppsMemoryDir = join16(localStoreMemoryDir, "apps");
-  if (existsSync12(localAppsMemoryDir)) {
+  assertContainedRuntimeEntry(paseoHome, `${STORE_MEMORY_DIR}/apps`, "dir");
+  const localAppsMemoryDir = join18(localStoreMemoryDir, "apps");
+  if (existsSync11(localAppsMemoryDir)) {
     for (const file of walkFiles(localAppsMemoryDir, () => false)) {
       const vaultRel = `${STORE_MEMORY_DIR}/apps/${file}`;
-      if (!existsSync12(join16(paseoHome, "vault-runtime", vaultRel))) {
-        writeRuntimeFile(paseoHome, vaultRel, readFileSync15(join16(localAppsMemoryDir, file)));
+      if (assertContainedRuntimeEntry(paseoHome, vaultRel, "file") === null) {
+        writeRuntimeFile(paseoHome, vaultRel, readFileSync16(join18(localAppsMemoryDir, file)));
       }
     }
   }
-  const runtimeAppsMemoryDir = join16(storeMemoryDir(paseoHome), "apps");
-  if (existsSync12(runtimeAppsMemoryDir)) {
-    for (const file of walkFiles(runtimeAppsMemoryDir, () => false)) {
-      chmodSync3(join16(runtimeAppsMemoryDir, file), 256);
-    }
+  const runtimeAppsMemoryReal = assertContainedRuntimeEntry(paseoHome, `${STORE_MEMORY_DIR}/apps`, "dir");
+  if (runtimeAppsMemoryReal !== null) {
+    const chmodContainedAppMemoryTree = (dirReal, relPrefix) => {
+      for (const entry of readdirSync8(dirReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        const rel = relPrefix === "" ? entry.name : `${relPrefix}/${entry.name}`;
+        const label = `${STORE_MEMORY_DIR}/apps/${rel}`;
+        const full = join18(dirReal, entry.name);
+        const st = lstatSync4(full, { throwIfNoEntry: false });
+        if (st === void 0) continue;
+        if (st.isSymbolicLink()) {
+          throw new FactoryError("vault-invalid-path", `refusing symlink at "${label}"`);
+        }
+        if (st.isDirectory()) {
+          const subReal = assertContainedNonSymlinkEntry(dirReal, full, "dir", label);
+          if (subReal !== null) chmodContainedAppMemoryTree(subReal, rel);
+        } else if (st.isFile()) {
+          const fileReal = assertContainedNonSymlinkEntry(dirReal, full, "file", label);
+          if (fileReal !== null) chmodSync4(fileReal, 256);
+        } else {
+          throw new FactoryError("vault-invalid-path", `refusing non-regular entry at "${label}"`);
+        }
+      }
+    };
+    chmodContainedAppMemoryTree(runtimeAppsMemoryReal, "");
   }
   const config = loadVaultConfig(paseoHome);
   const passphrase = resolveVaultPassphrase(config?.passphrase);
   const envAscPath = process.env.ASC_KEY_PATH?.trim();
-  if (envAscPath && !sharedSecretExists(paseoHome, SHARED_SECRET_FILES.ascKey)) {
+  if (envAscPath && !hasContainedSharedSecret(SHARED_SECRET_FILES.ascKey)) {
     const expanded = expandImportPath(envAscPath);
-    if (existsSync12(expanded)) {
-      writeRuntimeFile(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.ascKey}`, unsealVaultBuffer(readFileSync15(expanded), passphrase));
+    if (existsSync11(expanded)) {
+      writeRuntimeFile(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.ascKey}`, unsealVaultBuffer(readFileSync16(expanded), passphrase));
     }
   }
   const envGplayPath = process.env.GPLAY_KEY_PATH?.trim();
-  if (envGplayPath && !sharedSecretExists(paseoHome, SHARED_SECRET_FILES.gplayServiceAccount)) {
+  if (envGplayPath && !hasContainedSharedSecret(SHARED_SECRET_FILES.gplayServiceAccount)) {
     const expanded = expandImportPath(envGplayPath);
-    if (existsSync12(expanded)) {
-      writeRuntimeFile(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.gplayServiceAccount}`, unsealVaultBuffer(readFileSync15(expanded), passphrase));
+    if (existsSync11(expanded)) {
+      writeRuntimeFile(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.gplayServiceAccount}`, unsealVaultBuffer(readFileSync16(expanded), passphrase));
     }
   }
-  const runtimeRoot = join16(paseoHome, "vault-runtime");
-  const vaultDir = join16(paseoHome, "vault");
-  const manifest = existsSync12(join16(runtimeRoot, "vault.manifest.json")) ? readVaultManifestAt(runtimeRoot) : readVaultManifestAt(vaultDir);
   let manifestUpdated = false;
   const seenRoots = /* @__PURE__ */ new Set();
+  const stateProjectsDir = join18(stateDir, "projects");
+  const stateProjectsReal = existsSync11(stateDir) ? assertContainedNonSymlinkEntry(realpathSync8(stateDir), stateProjectsDir, "dir", "projects") : null;
   for (const candidateRoot of collectCandidateProjectRoots(paseoHome)) {
     const facts = inspectProjectRootFacts(candidateRoot);
     if (facts === null || seenRoots.has(facts.root)) continue;
     seenRoots.add(facts.root);
-    const storeManifestPath = join16(facts.root, ".store-release", "manifest.json");
-    const hasStoreManifest = existsSync12(storeManifestPath);
+    const storeManifestPath = join18(facts.root, ".store-release", "manifest.json");
+    const hasStoreManifest = assertContainedProjectFile(facts.root, storeManifestPath, ".store-release/manifest.json");
     const projectLanes = projectLanesPath(stateDir, facts.slug);
-    const hasProjectLanes = existsSync12(projectLanes);
-    if (!hasStoreManifest && !hasProjectLanes) continue;
+    const localSettingsPath = safeId(facts.slug) ? projectSettingsPath(stateDir, facts.slug) : null;
+    const projectStateReal = stateProjectsReal !== null && safeId(facts.slug) ? assertContainedNonSymlinkEntry(stateProjectsReal, join18(stateProjectsDir, facts.slug), "dir", `projects/${facts.slug}`) : null;
+    const hasProjectLanes = projectStateReal !== null && assertContainedNonSymlinkEntry(projectStateReal, projectLanes, "file", `projects/${facts.slug}/lanes.json`) !== null;
+    const hasLocalSettingsFile = projectStateReal !== null && localSettingsPath !== null && assertContainedNonSymlinkEntry(projectStateReal, localSettingsPath, "file", `projects/${facts.slug}/project-settings.json`) !== null;
+    const localSettings = hasLocalSettingsFile ? readProjectSettings(stateDir, facts.slug) : void 0;
+    const hasSyncableProjectSettings = localSettings !== void 0 && (localSettings.skillPacks !== void 0 || localSettings.helperMcps !== void 0);
+    if (!hasStoreManifest && !hasProjectLanes && !hasSyncableProjectSettings) continue;
     let canonicalAppKey = matchManifestAppKey(manifest, facts);
     if (canonicalAppKey === null && hasStoreManifest) {
       const storeManifestObj = readJsonFile(storeManifestPath);
@@ -4423,10 +5051,25 @@ function collectLocalStateIntoRuntime(paseoHome, options) {
     if (canonicalAppKey === null) canonicalAppKey = facts.basename;
     assertSafeVaultAppKey(canonicalAppKey);
     if (hasStoreManifest) {
-      writeRuntimeFile(paseoHome, `config/apps/${canonicalAppKey}/store-manifest.json`, readFileSync15(storeManifestPath));
+      writeRuntimeFile(paseoHome, `config/apps/${canonicalAppKey}/store-manifest.json`, readFileSync16(storeManifestPath));
     }
     if (hasProjectLanes) {
-      writeRuntimeFile(paseoHome, `config/apps/${canonicalAppKey}/lanes.json`, readFileSync15(projectLanes));
+      writeRuntimeFile(paseoHome, `config/apps/${canonicalAppKey}/lanes.json`, readFileSync16(projectLanes));
+    }
+    if (hasSyncableProjectSettings && localSettings !== void 0) {
+      const stagedSettings = {};
+      if (localSettings.skillPacks !== void 0) {
+        stagedSettings.skillPacks = [...localSettings.skillPacks];
+      }
+      if (localSettings.helperMcps !== void 0) {
+        stagedSettings.helperMcps = [...localSettings.helperMcps];
+      }
+      writeRuntimeFile(
+        paseoHome,
+        `config/apps/${canonicalAppKey}/project-settings.json`,
+        Buffer.from(`${JSON.stringify(stagedSettings, null, 2)}
+`, "utf8")
+      );
     }
     const priorEntry = Object.hasOwn(manifest, canonicalAppKey) ? manifest[canonicalAppKey] : {};
     manifest[canonicalAppKey] = {
@@ -4444,9 +5087,9 @@ function collectLocalStateIntoRuntime(paseoHome, options) {
   }
 }
 function readLaneProfilesCacheOrNull(path) {
-  if (!existsSync12(path)) return { profiles: {} };
+  if (!existsSync11(path)) return { profiles: {} };
   try {
-    const parsed = JSON.parse(readFileSync15(path, "utf8"));
+    const parsed = JSON.parse(readFileSync16(path, "utf8"));
     if (parsed.profiles === void 0 || parsed.profiles === null || typeof parsed.profiles !== "object" || Array.isArray(parsed.profiles)) {
       return null;
     }
@@ -4463,49 +5106,98 @@ function readLaneProfilesCacheOrNull(path) {
   }
 }
 function materializeConfigsFromRuntime(paseoHome, overwriteConfigs = false, options) {
-  const runtimeConfigDir = join16(paseoHome, "vault-runtime", "config");
-  hydrateHelperMcpVault({ stateDir: vaultStateDir(paseoHome), userHome: resolveVaultUserHome(paseoHome, options?.userHome) }, join16(paseoHome, "vault-runtime"), overwriteConfigs);
+  const runtimeRootReal = assertContainedRuntimeRoot(paseoHome);
+  const manifest = readContainedRuntimeVaultManifest(paseoHome);
+  const runtimeConfigReal = assertContainedRuntimeEntry(paseoHome, "config", "dir");
+  const stateDir = vaultStateDir(paseoHome);
+  hydrateHelperMcpVault({ stateDir, userHome: resolveVaultUserHome(paseoHome, options?.userHome) }, join18(paseoHome, "vault-runtime"), overwriteConfigs);
   materializeVaultSkillsFromRuntime(paseoHome, overwriteConfigs, options?.userHome);
   const targets = [
-    { src: join16(runtimeConfigDir, "lanes.json"), dest: join16(vaultStateDir(paseoHome), "lanes.json") }
+    { rel: "config/lanes.json", destRel: "lanes.json", label: "config/lanes.json" }
   ];
-  for (const { src, dest } of targets) {
-    if (!existsSync12(src)) continue;
-    if (!overwriteConfigs && existsSync12(dest)) continue;
-    mkdirSync9(dirname14(dest), { recursive: true });
-    copyFileSync3(src, dest);
+  for (const { rel, destRel, label } of targets) {
+    if (runtimeConfigReal === null) continue;
+    const srcReal = assertContainedRuntimeEntry(paseoHome, rel, "file");
+    if (srcReal === null) continue;
+    const dest = assertContainedStateWritableTarget(stateDir, destRel, destRel);
+    if (!overwriteConfigs && existsSync11(dest)) continue;
+    mkdirSync10(dirname14(dest), { recursive: true });
+    copyFileSync3(srcReal, dest);
   }
-  const stateDir = vaultStateDir(paseoHome);
-  const runtimeProfiles = join16(runtimeConfigDir, "profiles.json");
-  if (existsSync12(runtimeProfiles)) {
+  const runtimeProfilesReal = runtimeConfigReal !== null ? assertContainedRuntimeEntry(paseoHome, "config/profiles.json", "file") : null;
+  if (runtimeProfilesReal !== null) {
+    const destProfiles = assertContainedStateWritableTarget(stateDir, "profiles.json", "profiles.json");
     const local = readLaneProfilesFile(stateDir);
-    const remote = readLaneProfilesCacheOrNull(runtimeProfiles);
+    const remote = readLaneProfilesCacheOrNull(runtimeProfilesReal);
     if (remote !== null) {
       const merged = mergeLaneProfilesFiles(local, remote, { preferRemote: overwriteConfigs });
-      mkdirSync9(dirname14(join16(stateDir, "profiles.json")), { recursive: true });
-      writeFileSync8(join16(stateDir, "profiles.json"), `${JSON.stringify(merged, null, 2)}
+      mkdirSync10(dirname14(destProfiles), { recursive: true });
+      writeFileSync8(destProfiles, `${JSON.stringify(merged, null, 2)}
 `);
     }
   }
-  if (existsSync12(join16(runtimeConfigDir, "skill-packs.json"))) {
+  const runtimeSkillPacksReal = runtimeConfigReal !== null ? assertContainedRuntimeEntry(paseoHome, "config/skill-packs.json", "file") : null;
+  if (runtimeSkillPacksReal !== null) {
+    const destSkillPacks = assertContainedStateWritableTarget(stateDir, "skill-packs.json", "skill-packs.json");
     const local = readSkillPackStore(stateDir);
     try {
-      const remote = readSkillPackStore(runtimeConfigDir);
-      atomicJson(join16(stateDir, "skill-packs.json"), mergeSkillPackStores(local, remote, overwriteConfigs));
+      const remote = readSkillPackStore(dirname14(runtimeSkillPacksReal));
+      atomicJson(destSkillPacks, mergeSkillPackStores(local, remote, overwriteConfigs));
     } catch (error) {
       if (!(error instanceof FactoryError) || error.code !== "skill-packs-invalid") throw error;
     }
   }
-  if (existsSync12(join16(runtimeConfigDir, "apps"))) {
-    const manifest = readVaultManifestAt(join16(paseoHome, "vault-runtime"));
+  const runtimeAppsReal = runtimeConfigReal !== null ? assertContainedRuntimeEntry(paseoHome, "config/apps", "dir") : null;
+  if (runtimeRootReal !== null && runtimeAppsReal !== null) {
     for (const app of resolveVaultApps(paseoHome, manifest)) {
+      assertSafeVaultAppKey(app.canonicalAppKey);
       if (app.projectSlug === null) continue;
-      const src = join16(runtimeConfigDir, "apps", app.canonicalAppKey, "lanes.json");
-      if (!existsSync12(src)) continue;
-      const dest = projectLanesPath(stateDir, app.projectSlug);
-      if (!overwriteConfigs && existsSync12(dest)) continue;
-      mkdirSync9(dirname14(dest), { recursive: true });
-      copyFileSync3(src, dest);
+      const appDirReal = assertContainedNonSymlinkEntry(
+        runtimeAppsReal,
+        join18(runtimeAppsReal, app.canonicalAppKey),
+        "dir",
+        `config/apps/${app.canonicalAppKey}`
+      );
+      if (appDirReal === null) continue;
+      const lanesSrcReal = assertContainedNonSymlinkEntry(
+        appDirReal,
+        join18(appDirReal, "lanes.json"),
+        "file",
+        `config/apps/${app.canonicalAppKey}/lanes.json`
+      );
+      if (lanesSrcReal !== null) {
+        const lanesDest = assertContainedStateWritableTarget(
+          stateDir,
+          `projects/${app.projectSlug}/lanes.json`,
+          `projects/${app.projectSlug}/lanes.json`
+        );
+        if (overwriteConfigs || !existsSync11(lanesDest)) {
+          mkdirSync10(dirname14(lanesDest), { recursive: true });
+          copyFileSync3(lanesSrcReal, lanesDest);
+        }
+      }
+      const settingsSrcReal = assertContainedNonSymlinkEntry(
+        appDirReal,
+        join18(appDirReal, "project-settings.json"),
+        "file",
+        `config/apps/${app.canonicalAppKey}/project-settings.json`
+      );
+      if (settingsSrcReal !== null) {
+        assertContainedStateWritableTarget(
+          stateDir,
+          `projects/${app.projectSlug}/project-settings.json`,
+          `projects/${app.projectSlug}/project-settings.json`
+        );
+        let parsedRemote = null;
+        try {
+          parsedRemote = parseVaultProjectSettings(readFileSync16(settingsSrcReal, "utf8"));
+        } catch {
+          parsedRemote = null;
+        }
+        if (parsedRemote !== null) {
+          hydrateProjectSettingsFromVault(stateDir, app.projectSlug, parsedRemote, overwriteConfigs);
+        }
+      }
     }
   }
 }
@@ -4514,7 +5206,7 @@ function applyVaultHydration(paseoHome, overwriteConfigs = false, options) {
   if (options?.projectDir !== void 0) {
     materializedProjectFiles = materializeProjectVaultFiles(paseoHome, options.projectDir, options.appKey);
   } else {
-    const manifest = readVaultManifestAt(join16(paseoHome, "vault-runtime"));
+    const manifest = readContainedRuntimeVaultManifest(paseoHome);
     for (const app of resolveVaultApps(paseoHome, manifest)) {
       if (app.projectRoot === null) continue;
       const written = materializeVaultAppFiles(paseoHome, app.canonicalAppKey, app.projectRoot);
@@ -4526,35 +5218,40 @@ function applyVaultHydration(paseoHome, overwriteConfigs = false, options) {
   return materializedProjectFiles;
 }
 function writeVaultRuntimeEnv(paseoHome) {
-  const runtimeRoot = join16(paseoHome, "vault-runtime");
-  mkdirSync9(runtimeRoot, { recursive: true });
-  const target = join16(runtimeRoot, "env.json");
-  writeAtomicRuntimeFile(target, `${JSON.stringify(buildVaultRuntimeEnv(paseoHome), null, 2)}
-`, 384);
+  const env = buildVaultRuntimeEnv(paseoHome);
+  writeRuntimeFile(paseoHome, "env.json", Buffer.from(`${JSON.stringify(env, null, 2)}
+`, "utf8"));
 }
 function buildVaultRuntimeEnv(paseoHome) {
-  const shared = join16(paseoHome, "vault-runtime", "secrets", "shared");
+  if (assertContainedRuntimeRoot(paseoHome) === null) return {};
+  const shared = join18(paseoHome, "vault-runtime", "secrets", "shared");
   const env = {};
-  const ascKey = join16(shared, SHARED_SECRET_FILES.ascKey);
-  if (existsSync12(ascKey)) env.ASC_KEY_PATH = ascKey;
-  const ascCredentials = readJsonFile(join16(shared, SHARED_SECRET_FILES.ascCredentials));
+  const ascKeyRel = `secrets/shared/${SHARED_SECRET_FILES.ascKey}`;
+  if (assertContainedRuntimeEntry(paseoHome, ascKeyRel, "file") !== null) {
+    env.ASC_KEY_PATH = join18(shared, SHARED_SECRET_FILES.ascKey);
+  }
+  const ascCredsReal = assertContainedRuntimeEntry(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.ascCredentials}`, "file");
+  const ascCredentials = ascCredsReal !== null ? readJsonFile(ascCredsReal) : null;
   const keyId = jsonStringField(ascCredentials, "keyId") ?? jsonStringField(ascCredentials, "key_id");
   const issuerId = jsonStringField(ascCredentials, "issuerId") ?? jsonStringField(ascCredentials, "issuer_id");
   const teamId = jsonStringField(ascCredentials, "teamId") ?? jsonStringField(ascCredentials, "team_id") ?? jsonStringField(ascCredentials, "appleTeamId") ?? jsonStringField(ascCredentials, "apple_team_id");
   if (keyId !== null) env.ASC_KEY_ID = keyId;
   if (issuerId !== null) env.ASC_ISSUER = issuerId;
   if (teamId !== null) env.APPLE_TEAM_ID = teamId;
-  const gplay = join16(shared, SHARED_SECRET_FILES.gplayServiceAccount);
-  if (existsSync12(gplay)) env.GPLAY_KEY_PATH = gplay;
+  const gplayRel = `secrets/shared/${SHARED_SECRET_FILES.gplayServiceAccount}`;
+  if (assertContainedRuntimeEntry(paseoHome, gplayRel, "file") !== null) {
+    env.GPLAY_KEY_PATH = join18(shared, SHARED_SECRET_FILES.gplayServiceAccount);
+  }
   for (const canonicalAppKey of hydratedAppKeys(paseoHome)) {
-    const appSecrets = join16(paseoHome, "vault-runtime", "secrets", "apps", canonicalAppKey);
-    if (env.RELEASE_LAB_KEYSTORE_STOREPASS === void 0) {
-      const signing = readJsonFile(join16(appSecrets, "signing.json"));
+    const signingReal = assertContainedRuntimeEntry(paseoHome, `secrets/apps/${canonicalAppKey}/signing.json`, "file");
+    if (env.RELEASE_LAB_KEYSTORE_STOREPASS === void 0 && signingReal !== null) {
+      const signing = readJsonFile(signingReal);
       const storePass = jsonStringField(signing, "storePassword") ?? jsonStringField(signing, "storePass");
       if (storePass !== null) env.RELEASE_LAB_KEYSTORE_STOREPASS = storePass;
     }
-    if (env.FIREBASE_PROJECT_ID === void 0) {
-      const googleServices = readJsonFile(join16(appSecrets, "google-services.json"));
+    const googleServicesReal = assertContainedRuntimeEntry(paseoHome, `secrets/apps/${canonicalAppKey}/google-services.json`, "file");
+    if (env.FIREBASE_PROJECT_ID === void 0 && googleServicesReal !== null) {
+      const googleServices = readJsonFile(googleServicesReal);
       const projectId = nestedJsonStringField(googleServices, ["project_info", "project_id"]) ?? jsonStringField(googleServices, "project_id");
       if (projectId !== null) env.FIREBASE_PROJECT_ID = projectId;
     }
@@ -4563,7 +5260,7 @@ function buildVaultRuntimeEnv(paseoHome) {
 }
 function parseKeystoreProperties(propsPath) {
   const out = {};
-  for (const rawLine of readFileSync15(propsPath, "utf8").split(/\r?\n/)) {
+  for (const rawLine of readFileSync16(propsPath, "utf8").split(/\r?\n/)) {
     const line = rawLine.trim();
     if (line === "" || line.startsWith("#") || line.startsWith("!")) continue;
     const eq = line.indexOf("=");
@@ -4578,11 +5275,8 @@ function parseKeystoreProperties(propsPath) {
   return out;
 }
 function safeReadVaultManifest(paseoHome) {
-  const runtimeRoot = join16(paseoHome, "vault-runtime");
-  const vaultRoot = join16(paseoHome, "vault");
-  const root = existsSync12(join16(runtimeRoot, "vault.manifest.json")) ? runtimeRoot : vaultRoot;
   try {
-    return readVaultManifestAt(root);
+    return readPreferredVaultManifest(paseoHome);
   } catch {
     return {};
   }
@@ -4590,15 +5284,14 @@ function safeReadVaultManifest(paseoHome) {
 function readVaultAppSummaries(paseoHome) {
   const manifest = safeReadVaultManifest(paseoHome);
   return hydratedAppKeys(paseoHome).map((appKey) => {
-    const appDir = join16(paseoHome, "vault-runtime", "secrets", "apps", appKey);
     const meta = Object.hasOwn(manifest, appKey) ? manifest[appKey] : void 0;
     return {
       appKey,
-      keystore: existsSync12(join16(appDir, "release.keystore")),
-      signing: existsSync12(join16(appDir, "signing.json")),
-      googleServices: existsSync12(join16(appDir, "google-services.json")),
-      googleServiceInfoPlist: existsSync12(join16(appDir, "GoogleService-Info.plist")),
-      envLocal: existsSync12(join16(appDir, ".env.local")),
+      keystore: assertContainedRuntimeEntry(paseoHome, `secrets/apps/${appKey}/release.keystore`, "file") !== null,
+      signing: assertContainedRuntimeEntry(paseoHome, `secrets/apps/${appKey}/signing.json`, "file") !== null,
+      googleServices: assertContainedRuntimeEntry(paseoHome, `secrets/apps/${appKey}/google-services.json`, "file") !== null,
+      googleServiceInfoPlist: assertContainedRuntimeEntry(paseoHome, `secrets/apps/${appKey}/GoogleService-Info.plist`, "file") !== null,
+      envLocal: assertContainedRuntimeEntry(paseoHome, `secrets/apps/${appKey}/.env.local`, "file") !== null,
       ...meta?.repoBasename !== void 0 ? { repoBasename: meta.repoBasename } : {},
       ...meta?.packageName !== void 0 ? { packageName: meta.packageName } : {},
       ...meta?.bundleId !== void 0 ? { bundleId: meta.bundleId } : {}
@@ -4609,7 +5302,7 @@ function firstExistingFile(candidates) {
   for (const candidate of candidates) {
     if (candidate === void 0 || candidate === null || candidate === "") continue;
     try {
-      if (existsSync12(candidate) && statSync5(candidate).isFile()) return candidate;
+      if (existsSync11(candidate) && statSync6(candidate).isFile()) return candidate;
     } catch {
     }
   }
@@ -4619,7 +5312,8 @@ function inspectProjectVaultSecrets(paseoHome, projectRoot, projectSlug) {
   const facts = inspectProjectRootFacts(projectRoot);
   const effectiveRoot = facts?.root ?? resolvePath(projectRoot);
   const effectiveSlug = facts?.slug ?? projectSlug ?? basename8(effectiveRoot);
-  const storeManifest = readJsonFile(join16(effectiveRoot, ".store-release", "manifest.json"));
+  const storeManifestPath = join18(effectiveRoot, ".store-release", "manifest.json");
+  const storeManifest = assertContainedProjectFile(effectiveRoot, storeManifestPath, ".store-release/manifest.json") ? readJsonFile(storeManifestPath) : null;
   const manifest = safeReadVaultManifest(paseoHome);
   let appKey = facts !== null ? matchManifestAppKey(manifest, facts) : null;
   if (appKey === null) {
@@ -4627,17 +5321,17 @@ function inspectProjectVaultSecrets(paseoHome, projectRoot, projectSlug) {
   }
   assertSafeVaultAppKey(appKey);
   const manifestKeystoreRaw = jsonStringField(storeManifest, "keystorePath");
-  const manifestKeystore = manifestKeystoreRaw === null ? null : isAbsolute7(manifestKeystoreRaw) ? manifestKeystoreRaw : resolvePath(effectiveRoot, manifestKeystoreRaw);
+  const manifestKeystore = manifestKeystoreRaw === null ? null : isAbsolute8(manifestKeystoreRaw) ? manifestKeystoreRaw : resolvePath(effectiveRoot, manifestKeystoreRaw);
   const keystorePath = firstExistingFile([
     manifestKeystore,
-    join16(effectiveRoot, "android", "app", "release.keystore"),
-    join16(effectiveRoot, "android", "release.keystore"),
-    join16(effectiveRoot, "release.keystore")
+    join18(effectiveRoot, "android", "app", "release.keystore"),
+    join18(effectiveRoot, "android", "release.keystore"),
+    join18(effectiveRoot, "release.keystore")
   ]);
   const keystorePropertiesPath = firstExistingFile([
-    keystorePath !== null ? join16(dirname14(keystorePath), "keystore.properties") : null,
-    join16(effectiveRoot, "android", "keystore.properties"),
-    join16(effectiveRoot, "keystore.properties")
+    keystorePath !== null ? join18(dirname14(keystorePath), "keystore.properties") : null,
+    join18(effectiveRoot, "android", "keystore.properties"),
+    join18(effectiveRoot, "keystore.properties")
   ]);
   let hasKeystorePassword = false;
   if (keystorePropertiesPath !== null) {
@@ -4649,14 +5343,14 @@ function inspectProjectVaultSecrets(paseoHome, projectRoot, projectSlug) {
     }
   }
   const googleServicesJsonPath = firstExistingFile([
-    join16(effectiveRoot, "android", "app", "google-services.json"),
-    join16(effectiveRoot, "google-services.json")
+    join18(effectiveRoot, "android", "app", "google-services.json"),
+    join18(effectiveRoot, "google-services.json")
   ]);
   const googleServiceInfoPlistPath = firstExistingFile([
-    join16(effectiveRoot, "ios", "GoogleService-Info.plist"),
-    join16(effectiveRoot, "GoogleService-Info.plist")
+    join18(effectiveRoot, "ios", "GoogleService-Info.plist"),
+    join18(effectiveRoot, "GoogleService-Info.plist")
   ]);
-  const envLocalPath = firstExistingFile([join16(effectiveRoot, ".env.local")]);
+  const envLocalPath = firstExistingFile([join18(effectiveRoot, ".env.local")]);
   const inVault = readVaultAppSummaries(paseoHome).find((entry) => entry.appKey === appKey) ?? {
     appKey,
     keystore: false,
@@ -4682,7 +5376,8 @@ function inspectProjectVaultSecrets(paseoHome, projectRoot, projectSlug) {
 }
 function readVaultRuntimeEnv(paseoHome) {
   const derived = buildVaultRuntimeEnv(paseoHome);
-  const disk = readJsonFile(join16(paseoHome, "vault-runtime", "env.json"));
+  const envReal = assertContainedRuntimeEntry(paseoHome, "env.json", "file");
+  const disk = envReal !== null ? readJsonFile(envReal) : null;
   if (disk === null) return derived;
   const merged = { ...derived };
   for (const key of [
@@ -4709,14 +5404,25 @@ function readVaultStoreReadiness(paseoHome) {
   };
 }
 function hydratedAppKeys(paseoHome) {
-  try {
-    return readdirSync8(join16(paseoHome, "vault-runtime", "secrets", "apps"), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
-  } catch {
-    return [];
+  const appsReal = assertContainedRuntimeEntry(paseoHome, "secrets/apps", "dir");
+  if (appsReal === null) return [];
+  const keys = [];
+  for (const entry of readdirSync8(appsReal, { withFileTypes: true })) {
+    const full = join18(appsReal, entry.name);
+    const st = lstatSync4(full, { throwIfNoEntry: false });
+    if (st === void 0) continue;
+    if (st.isSymbolicLink()) {
+      throw new FactoryError("vault-invalid-path", `refusing symlink at "secrets/apps/${entry.name}"`);
+    }
+    if (st.isDirectory()) {
+      assertContainedNonSymlinkEntry(appsReal, full, "dir", `secrets/apps/${entry.name}`);
+      keys.push(entry.name);
+    }
   }
+  return keys.sort();
 }
 function storeDefaultsPath(paseoHome) {
-  return join16(paseoHome, "vault-runtime", STORE_DEFAULTS_FILE);
+  return join18(paseoHome, "vault-runtime", STORE_DEFAULTS_FILE);
 }
 function parseStoreDefaults(raw, pathLabel = STORE_DEFAULTS_FILE) {
   let parsed;
@@ -4731,15 +5437,10 @@ function parseStoreDefaults(raw, pathLabel = STORE_DEFAULTS_FILE) {
   return parsed;
 }
 function readStoreDefaults(paseoHome) {
+  const targetReal = assertContainedRuntimeEntry(paseoHome, STORE_DEFAULTS_FILE, "file");
+  if (targetReal === null) return null;
   const target = storeDefaultsPath(paseoHome);
-  let raw;
-  try {
-    raw = readFileSync15(target, "utf8");
-  } catch (err) {
-    if (err.code === "ENOENT") return null;
-    throw err;
-  }
-  return parseStoreDefaults(raw, target);
+  return parseStoreDefaults(readFileSync16(targetReal, "utf8"), target);
 }
 function writeStoreDefaults(paseoHome, defaults) {
   if (typeof defaults !== "object" || defaults === null || Array.isArray(defaults)) {
@@ -4754,10 +5455,10 @@ function writeStoreDefaults(paseoHome, defaults) {
 var STORE_MEMORY_DIR = "store-memory";
 var STORE_LESSONS_MAX_LINES = 120;
 function storeMemoryDir(paseoHome) {
-  return join16(paseoHome, "vault-runtime", STORE_MEMORY_DIR);
+  return join18(paseoHome, "vault-runtime", STORE_MEMORY_DIR);
 }
 function storeLessonsPath(paseoHome) {
-  return join16(storeMemoryDir(paseoHome), "lessons.md");
+  return join18(storeMemoryDir(paseoHome), "lessons.md");
 }
 function storeAppNotebookPath(paseoHome, canonicalAppKey) {
   const key = canonicalAppKey.trim();
@@ -4766,7 +5467,7 @@ function storeAppNotebookPath(paseoHome, canonicalAppKey) {
   }
   const vaultRel = `${STORE_MEMORY_DIR}/apps/${key}.md`;
   assertSafeVaultPath(vaultRel);
-  return join16(paseoHome, "vault-runtime", vaultRel);
+  return join18(paseoHome, "vault-runtime", vaultRel);
 }
 function countStoreLessonLines(content) {
   if (content === "") return 0;
@@ -4784,12 +5485,9 @@ function assertStoreLessonsWithinLimit(content, pathLabel = `${STORE_MEMORY_DIR}
   return lines;
 }
 function readStoreLessons(paseoHome) {
-  try {
-    return readFileSync15(storeLessonsPath(paseoHome), "utf8");
-  } catch (err) {
-    if (err.code === "ENOENT") return null;
-    throw err;
-  }
+  const targetReal = assertContainedRuntimeEntry(paseoHome, `${STORE_MEMORY_DIR}/lessons.md`, "file");
+  if (targetReal === null) return null;
+  return readFileSync16(targetReal, "utf8");
 }
 function writeStoreLessons(paseoHome, content) {
   assertStoreLessonsWithinLimit(content);
@@ -4799,13 +5497,11 @@ function writeStoreLessons(paseoHome, content) {
   });
 }
 function readStoreAppNotebook(paseoHome, canonicalAppKey) {
-  const target = storeAppNotebookPath(paseoHome, canonicalAppKey);
-  try {
-    return readFileSync15(target, "utf8");
-  } catch (err) {
-    if (err.code === "ENOENT") return null;
-    throw err;
-  }
+  storeAppNotebookPath(paseoHome, canonicalAppKey);
+  const key = canonicalAppKey.trim();
+  const targetReal = assertContainedRuntimeEntry(paseoHome, `${STORE_MEMORY_DIR}/apps/${key}.md`, "file");
+  if (targetReal === null) return null;
+  return readFileSync16(targetReal, "utf8");
 }
 function writeStoreAppNotebook(paseoHome, canonicalAppKey, content) {
   const target = storeAppNotebookPath(paseoHome, canonicalAppKey);
@@ -4817,8 +5513,8 @@ function writeStoreAppNotebook(paseoHome, canonicalAppKey, content) {
 }
 
 // src/vault-history.ts
-import { mkdirSync as mkdirSync10, writeFileSync as writeFileSync9, existsSync as existsSync13, readFileSync as readFileSync16, readdirSync as readdirSync9 } from "node:fs";
-import { dirname as dirname15, join as join17 } from "node:path";
+import { mkdirSync as mkdirSync11, writeFileSync as writeFileSync9, existsSync as existsSync12, readFileSync as readFileSync17, readdirSync as readdirSync9 } from "node:fs";
+import { dirname as dirname15, join as join19 } from "node:path";
 function reconcileVaultLedgers(existingLines, sources, options = {}) {
   return reconcileHistory(existingLines, sources, options);
 }
@@ -4831,13 +5527,13 @@ function listDirNames(dir) {
 }
 function readVaultHistoryStatus(paseoHome) {
   const state = vaultStateDir(paseoHome);
-  return [join17(state, "ledger.jsonl"), ...listProjectRegistrations(state).map((project) => join17(state, "projects", project.slug, "ledger.jsonl"))].flatMap(readLedgerImports);
+  return [join19(state, "ledger.jsonl"), ...listProjectRegistrations(state).map((project) => join19(state, "projects", project.slug, "ledger.jsonl"))].flatMap(readLedgerImports);
 }
 function refreshVaultImports(imports) {
   return imports.map((item) => readLedgerImports(item.target).find((current) => current.id === item.id) ?? item);
 }
 function snapshotVaultLedger(source, target) {
-  const raw = readFileSync16(source);
+  const raw = readFileSync17(source);
   const prefix = raw.subarray(0, raw.lastIndexOf(10) + 1);
   let text;
   try {
@@ -4847,7 +5543,7 @@ function snapshotVaultLedger(source, target) {
   }
   const parsed = parseLedgerJsonl(text);
   if (parsed.corrupt !== void 0) throw new FactoryError("vault-ledger-corrupt", `Cannot publish Ledger ${source}: ${parsed.corrupt}`);
-  mkdirSync10(dirname15(target), { recursive: true });
+  mkdirSync11(dirname15(target), { recursive: true });
   writeFileSync9(target, prefix);
 }
 function stageFetchedVaultHistory(paseoHome, files) {
@@ -4855,14 +5551,14 @@ function stageFetchedVaultHistory(paseoHome, files) {
   const upgrade = pendingUpgradeFor(stateDir);
   if (upgrade !== void 0) throw new FactoryError("upgrade-recovery-required", `Upgrade ${upgrade} is incomplete; resume or restore before staging new Vault history`);
   const manifestBytes = files.get("vault.manifest.json");
-  const manifest = manifestBytes === void 0 ? readVaultManifestAt(join17(paseoHome, "vault-runtime")) : parseVaultManifest(manifestBytes.toString("utf8"));
-  const snapshots = (relative3) => [...files].flatMap(([path, bytes]) => {
+  const manifest = manifestBytes === void 0 ? readContainedRuntimeVaultManifest(paseoHome) : parseVaultManifest(manifestBytes.toString("utf8"));
+  const snapshots = (relative4) => [...files].flatMap(([path, bytes]) => {
     const match = /^state\/nodes\/([^/]+)\/(.+)$/.exec(path);
-    return match?.[2] === relative3 ? [{ nodeId: match[1], lines: bytes.toString("utf8"), bytes }] : [];
+    return match?.[2] === relative4 ? [{ nodeId: match[1], lines: bytes.toString("utf8"), bytes }] : [];
   });
   const hold = { status: "pending", diagnostics: ["downloaded history retained; associated Vault files await owner materialization before admission"] };
   const stage = (target, sources) => sources.length === 0 ? [] : [stageLedgerImport(target, sources, { materialization: hold })];
-  const imports = stage(join17(stateDir, "ledger.jsonl"), snapshots("global-ledger.jsonl"));
+  const imports = stage(join19(stateDir, "ledger.jsonl"), snapshots("global-ledger.jsonl"));
   for (const app of resolveVaultApps(paseoHome, manifest)) {
     if (app.projectSlug === null) continue;
     imports.push(...stage(projectHistoryTarget(stateDir, app.projectSlug), snapshots(`projects/${app.canonicalAppKey}/ledger.jsonl`)));
@@ -4871,9 +5567,9 @@ function stageFetchedVaultHistory(paseoHome, files) {
 }
 
 // src/vault-config.ts
-import { readFileSync as readFileSync17, mkdirSync as mkdirSync11, writeFileSync as writeFileSync10, chmodSync as chmodSync4, existsSync as existsSync14 } from "node:fs";
+import { readFileSync as readFileSync18, mkdirSync as mkdirSync12, writeFileSync as writeFileSync10, chmodSync as chmodSync5, existsSync as existsSync13 } from "node:fs";
 import { hostname } from "node:os";
-import { dirname as dirname16, join as join18 } from "node:path";
+import { dirname as dirname16, join as join20 } from "node:path";
 var STORE_DEFAULTS_FILE = "store-defaults.json";
 var STATE_PLUGIN_DIR = "paseo-factory";
 var SHARED_SECRET_FILES = {
@@ -4885,7 +5581,7 @@ var SHARED_SECRET_FILES = {
 function loadVaultConfig(paseoHome) {
   let raw;
   try {
-    raw = readFileSync17(vaultConfigPath(paseoHome), "utf8");
+    raw = readFileSync18(vaultConfigPath(paseoHome), "utf8");
   } catch (err) {
     if (err.code === "ENOENT") return null;
     throw err;
@@ -4905,10 +5601,10 @@ function saveVaultConfig(paseoHome, config) {
   return LedgerAdmission.stateMutation(vaultStateDir(paseoHome), () => {
     const full = withConfigDefaults(config);
     const path = vaultConfigPath(paseoHome);
-    mkdirSync11(dirname16(path), { recursive: true });
+    mkdirSync12(dirname16(path), { recursive: true });
     writeFileSync10(path, `${JSON.stringify(full, null, 2)}
 `, { mode: 384 });
-    chmodSync4(path, 384);
+    chmodSync5(path, 384);
     return full;
   });
 }
@@ -4929,15 +5625,15 @@ function readVaultStatus(paseoHome, passphrase, ghAuth) {
     branch: config?.branch ?? "main",
     nodeId: config?.nodeId ?? normalizeNodeId(hostname()),
     hasPassphrase: resolveVaultPassphrase(config?.passphrase, passphrase) !== void 0,
-    cloneExists: existsSync14(join18(paseoHome, "vault", ".git")),
+    cloneExists: existsSync13(join20(paseoHome, "vault", ".git")),
     lastHydratedAt: config?.lastHydratedAt ?? null,
     lastHydrateMode: config?.lastHydrateMode ?? null,
     lastPushedAt: config?.lastPushedAt ?? null,
     sharedSecrets: {
-      ascKey: sharedSecretExists(paseoHome, SHARED_SECRET_FILES.ascKey),
-      ascCredentials: sharedSecretExists(paseoHome, SHARED_SECRET_FILES.ascCredentials),
-      gplayServiceAccount: sharedSecretExists(paseoHome, SHARED_SECRET_FILES.gplayServiceAccount),
-      eyeConfig: sharedSecretExists(paseoHome, SHARED_SECRET_FILES.eyeConfig)
+      ascKey: sharedSecretExists2(paseoHome, SHARED_SECRET_FILES.ascKey),
+      ascCredentials: sharedSecretExists2(paseoHome, SHARED_SECRET_FILES.ascCredentials),
+      gplayServiceAccount: sharedSecretExists2(paseoHome, SHARED_SECRET_FILES.gplayServiceAccount),
+      eyeConfig: sharedSecretExists2(paseoHome, SHARED_SECRET_FILES.eyeConfig)
     },
     hydratedApps: hydratedAppKeys(paseoHome),
     ...apps.length > 0 ? { apps } : {},
@@ -4949,7 +5645,7 @@ function readVaultStatus(paseoHome, passphrase, ghAuth) {
   };
 }
 function vaultConfigPath(paseoHome) {
-  return join18(paseoHome, "plugin-state", STATE_PLUGIN_DIR, "vault-config.json");
+  return join20(paseoHome, "plugin-state", STATE_PLUGIN_DIR, "vault-config.json");
 }
 function normalizeNodeId(raw) {
   const normalized2 = raw.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -4966,9 +5662,12 @@ function withConfigDefaults(config) {
     ...config.lastPushedAt === void 0 ? {} : { lastPushedAt: config.lastPushedAt }
   };
 }
-function sharedSecretExists(paseoHome, name) {
-  const secrets = join18(paseoHome, "vault-runtime", "secrets");
-  return existsSync14(join18(secrets, name)) || existsSync14(join18(secrets, "shared", name));
+function sharedSecretExists2(paseoHome, name) {
+  try {
+    return assertContainedRuntimeEntry(paseoHome, `secrets/${name}`, "file") !== null || assertContainedRuntimeEntry(paseoHome, `secrets/shared/${name}`, "file") !== null;
+  } catch {
+    return false;
+  }
 }
 function requiredVaultConfig(paseoHome) {
   const config = loadVaultConfig(paseoHome);
@@ -5000,12 +5699,12 @@ function nowIso() {
   return (/* @__PURE__ */ new Date()).toISOString();
 }
 function vaultStateDir(paseoHome) {
-  return join18(paseoHome, "plugin-state", STATE_PLUGIN_DIR);
+  return join20(paseoHome, "plugin-state", STATE_PLUGIN_DIR);
 }
 
 // src/vault.ts
-import { existsSync as existsSync15, mkdirSync as mkdirSync12, readFileSync as readFileSync18 } from "node:fs";
-import { join as join19, dirname as dirname17 } from "node:path";
+import { existsSync as existsSync14, mkdirSync as mkdirSync13, readFileSync as readFileSync19 } from "node:fs";
+import { join as join21, dirname as dirname17 } from "node:path";
 import { gunzipSync } from "node:zlib";
 async function hydrateVaultDirect(paseoHome, options = {}) {
   if (options.runtimeOnly === true && (options.mergeLedgers === true || options.overwriteConfigs === true)) {
@@ -5064,8 +5763,8 @@ async function pullVault(paseoHome, options = {}) {
 }
 async function pullConfiguredVault(paseoHome, config, options, configure = false) {
   const runner = options.runner ?? builtinVaultRunner;
-  const vaultDir = join19(paseoHome, "vault");
-  if (existsSync15(join19(vaultDir, ".git"))) {
+  const vaultDir = join21(paseoHome, "vault");
+  if (existsSync14(join21(vaultDir, ".git"))) {
     try {
       await runner({ command: "git", args: ["pull", "--rebase", "--autostash"], cwd: vaultDir });
     } catch (err) {
@@ -5079,10 +5778,13 @@ async function pullConfiguredVault(paseoHome, config, options, configure = false
   } else {
     await ensureVaultCheckout(runner, config, vaultDir);
   }
+  const vaultReal = assertContainedDirectoryRoot(vaultDir, "vault");
   const files = /* @__PURE__ */ new Map();
-  for (const path of walkFiles(vaultDir, isProjectDesignVaultPath)) {
-    assertSafeVaultPath(path);
-    files.set(path, unsealVaultBuffer(readFileSync18(join19(vaultDir, path)), resolveVaultPassphrase(config.passphrase)));
+  if (vaultReal !== null) {
+    for (const path of walkFiles(vaultReal, isProjectDesignVaultPath)) {
+      assertSafeVaultPath(path);
+      files.set(path, unsealVaultBuffer(readFileSync19(join21(vaultReal, path)), resolveVaultPassphrase(config.passphrase)));
+    }
   }
   return materializeFetchedVault(paseoHome, files, options, () => {
     if (configure) saveVaultConfig(paseoHome, config);
@@ -5092,23 +5794,23 @@ async function pullConfiguredVault(paseoHome, config, options, configure = false
 async function pushVault(paseoHome, options = {}) {
   const config = requiredVaultConfig(paseoHome);
   const runner = options.runner ?? builtinVaultRunner;
-  const vaultDir = join19(paseoHome, "vault");
+  const vaultDir = join21(paseoHome, "vault");
   await ensureVaultCheckout(runner, config, vaultDir);
   const pushedFiles = await LedgerAdmission.withStateMaintenance(vaultStateDir(paseoHome), () => {
     collectLocalStateIntoRuntime(paseoHome);
-    const runtimeRoot = join19(paseoHome, "vault-runtime");
-    const staged = existsSync15(runtimeRoot) ? walkFiles(runtimeRoot, (rel) => rel === "env.json" || isProjectDesignVaultPath(rel)) : [];
+    const runtimeRootReal = assertContainedRuntimeRoot(paseoHome);
+    const staged = runtimeRootReal !== null ? walkFiles(runtimeRootReal, (rel) => rel === "env.json" || isProjectDesignVaultPath(rel)) : [];
     const passphrase = resolveVaultPassphrase(config.passphrase);
     for (const rel of staged) {
-      stageRuntimeFileIntoCheckout(join19(runtimeRoot, rel), join19(vaultDir, rel), passphrase, rel, options.sealPaths?.has(rel) === true);
+      stageRuntimeFileIntoCheckout(join21(runtimeRootReal, rel), join21(vaultDir, rel), passphrase, rel, options.sealPaths?.has(rel) === true);
     }
     const pushedFiles2 = new Set(staged);
     if (options.includeLedger) {
       const stateDir = vaultStateDir(paseoHome);
-      const globalLedger = join19(stateDir, "ledger.jsonl");
-      if (existsSync15(globalLedger)) {
-        const target = join19(vaultDir, "state", "nodes", config.nodeId, "global-ledger.jsonl");
-        mkdirSync12(dirname17(target), { recursive: true });
+      const globalLedger = join21(stateDir, "ledger.jsonl");
+      if (existsSync14(globalLedger)) {
+        const target = join21(vaultDir, "state", "nodes", config.nodeId, "global-ledger.jsonl");
+        mkdirSync13(dirname17(target), { recursive: true });
         snapshotVaultLedger(globalLedger, target);
         pushedFiles2.add(`state/nodes/${config.nodeId}/global-ledger.jsonl`);
       }
@@ -5116,12 +5818,12 @@ async function pushVault(paseoHome, options = {}) {
       for (const app of resolveVaultApps(paseoHome, readVaultManifestAt(vaultDir))) {
         if (app.projectSlug !== null) slugToKey.set(app.projectSlug, app.canonicalAppKey);
       }
-      for (const slug of listDirNames(join19(stateDir, "projects"))) {
-        const projectLedger = join19(stateDir, "projects", slug, "ledger.jsonl");
-        if (!existsSync15(projectLedger)) continue;
+      for (const slug of listDirNames(join21(stateDir, "projects"))) {
+        const projectLedger = join21(stateDir, "projects", slug, "ledger.jsonl");
+        if (!existsSync14(projectLedger)) continue;
         const key = slugToKey.get(slug) ?? slug;
-        const target = join19(vaultDir, "state", "nodes", config.nodeId, "projects", key, "ledger.jsonl");
-        mkdirSync12(dirname17(target), { recursive: true });
+        const target = join21(vaultDir, "state", "nodes", config.nodeId, "projects", key, "ledger.jsonl");
+        mkdirSync13(dirname17(target), { recursive: true });
         snapshotVaultLedger(projectLedger, target);
         pushedFiles2.add(`state/nodes/${config.nodeId}/projects/${key}/ledger.jsonl`);
       }

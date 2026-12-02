@@ -1,6 +1,6 @@
 import { linkedDesignSpecification } from "./linked-design.ts";
-import { renderHelperMcpRoster } from "./helper-mcp-sync.ts";
-import type { HelperMcpServerEntry } from "./helper-mcp-sync.ts";
+import { filterHelperMcpRosterForProject, renderHelperMcpRoster, resolveProjectHelperMcpRoster } from "./helper-mcp-sync.ts";
+import type { ProjectHelperMcpRosterEntry } from "./helper-mcp-sync.ts";
 import { projectMemoryPresence } from "./project-memory.ts";
 /**
  * Seat kickoff packet builder (v0.0.26, ADR 0016 §4) — deterministic, <50ms
@@ -22,7 +22,8 @@ import {
   SUPERVISOR_STORE_RELEASE_OFF_HINT,
 } from "./roles-contract.ts";
 import { projectNotebookPath, readProjectNotebook } from "./project.ts";
-import { readReleaseSettings } from "./project-settings.ts";
+import { readProjectSettings, readReleaseSettings } from "./project-settings.ts";
+import type { ProjectSettings } from "./project-settings.ts";
 import { resolveStoreReleaseCapability } from "./store-release-capability.ts";
 import { derivePaseoHomeFromStateDir, detectMobilePlatforms } from "./store-release-probe.ts";
 import { readVaultStoreReadiness, storeMemoryDir } from "./vault-materialization.ts";
@@ -49,7 +50,9 @@ export interface SeatKickoffPacketInput {
   projectRoot: string;
   ledgerEvents: readonly LedgerEvent[];
   lanes?: Record<string, string>;
-  helperMcps?: Array<Pick<HelperMcpServerEntry, "name" | "transport" | "enabled" | "status">>;
+  helperMcps?: ProjectHelperMcpRosterEntry[];
+  projectSettings?: ProjectSettings;
+  userHome?: string;
   /**
    * The factory `stateDir` (v0.1.0, ADR 0048 §3). When present, the packet
    * carries the Project notebook's slug-dependent path (`- Project notebook
@@ -406,7 +409,31 @@ export function buildSeatKickoffPacket(input: SeatKickoffPacketInput): string {
     : [];
 
   const linkedDesign = !omitDuplicates ? linkedDesignSpecification(input.projectRoot, undefined, input.role) : "";
-  const helperRoster = input.role === "lead" && !omitDuplicates ? renderHelperMcpRoster(input.helperMcps ?? []) : "";
+  let resolvedHelperMcps: ProjectHelperMcpRosterEntry[] = [];
+  if (input.role === "lead" && !omitDuplicates) {
+    if (input.helperMcps !== undefined) {
+      if (input.projectSettings !== undefined || input.stateDir !== undefined) {
+        const settings =
+          input.projectSettings ??
+          (input.stateDir ? readProjectSettings(input.stateDir, input.projectSlug) : undefined);
+        resolvedHelperMcps = filterHelperMcpRosterForProject(input.helperMcps, {
+          projectRoot: input.projectRoot,
+          ...(settings !== undefined ? { projectSettings: settings } : {}),
+        });
+      } else {
+        resolvedHelperMcps = input.helperMcps;
+      }
+    } else if (input.stateDir !== undefined && input.userHome !== undefined) {
+      resolvedHelperMcps = resolveProjectHelperMcpRoster({
+        stateDir: input.stateDir,
+        userHome: input.userHome,
+        projectSlug: input.projectSlug,
+        projectRoot: input.projectRoot,
+        includeApprovalRequiredRepoMcps: true,
+      });
+    }
+  }
+  const helperRoster = input.role === "lead" && !omitDuplicates ? renderHelperMcpRoster(resolvedHelperMcps) : "";
   const staticLawLines = omitDuplicates
     ? []
     : input.role === "lead"

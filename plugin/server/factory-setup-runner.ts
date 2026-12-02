@@ -38,9 +38,11 @@ import {
   readProjectSettings,
   readReleaseSettings,
   readStoreReleaseSettings,
+  setProjectHelperMcps,
   setProjectReleaseSettings,
   setProjectSkillPacks,
   setProjectStoreReleaseSettings,
+  setRepoMcpTrust,
 } from "./core/project-settings.ts";
 import type { ProjectReleaseMode, ProjectStoreReleaseMode } from "./core/project-settings.ts";
 import { resolveStoreReleaseCapability } from "./core/store-release-capability.ts";
@@ -53,7 +55,17 @@ import {
 } from "./core/companion-tools.ts";
 import type { CompanionToolRunner } from "./core/companion-tools.ts";
 import { projectSkillPackInventory } from "./core/skill-hub.ts";
-import { discoverHelperMcps, setHelperMcpEnabled, syncHelperMcpsIfNeeded, type HelperMcpAuthMode } from "./core/helper-mcp-sync.ts";
+import {
+  UNIVERSAL_HELPER_MCPS,
+  classifyRepoMcps,
+  detectProjectHelperMcps,
+  discoverHelperMcps,
+  setHelperMcpEnabled,
+  syncHelperMcpsIfNeeded,
+  type HelperMcpAuthMode,
+  type HelperMcpServerEntry,
+} from "./core/helper-mcp-sync.ts";
+import { discoverRepoMcps, type DiscoveredRepoMcp } from "./core/repo-capabilities.ts";
 import { provisionPiAgentHome } from "./core/pi-home.ts";
 import { discoverOpenDesignProjects, syncOpenDesignLink } from "./core/open-design/open-design-link.ts";
 import {
@@ -81,6 +93,16 @@ import type { SurfaceDaemonApi } from "./surface-rpc.ts";
 export const VAULT_HYDRATE_TIMEOUT_MS = 60_000;
 export const COMPANION_INSTALL_TIMEOUT_MS = 120_000;
 export const OPEN_DESIGN_INSPECT_MAX_PROJECTS = 20;
+
+const UNIVERSAL_HELPER_MCP_SET: ReadonlySet<string> = new Set(UNIVERSAL_HELPER_MCPS);
+const STACK_HELPER_MCP_SET: ReadonlySet<string> = new Set([
+  "expo-mcp",
+  "supabase",
+  "firebase",
+  "chrome-devtools-mcp",
+]);
+
+export type FactoryInspectHelperMcpOrigin = "universal" | "stack" | "explicit" | "repo";
 
 export interface FactorySetupProjectTarget {
   slug: string;
@@ -148,10 +170,16 @@ export interface FactoryInspectSnapshot {
   helperMcps: Array<{
     name: string;
     enabled: boolean;
+    machineEnabled: boolean;
     status: string;
     authMode: HelperMcpAuthMode;
     statusDetail?: string;
-    machineWide: true;
+    scope: "project-scoped";
+    machineWide: false;
+    origin: FactoryInspectHelperMcpOrigin;
+    approvalRequired: boolean;
+    sha256?: string;
+    sourceFile?: string;
   }>;
   openDesign: {
     linked: boolean;
@@ -204,6 +232,16 @@ export interface ApplySetupProposalOptions {
     enabled: boolean;
   }) => Promise<string> | string;
   applyHelperMcp?: (input: { name: string; enabled: boolean }) => Promise<string> | string;
+  applyProjectHelperMcp?: (input: {
+    project: FactorySetupProjectTarget;
+    name: string;
+    enabled: boolean;
+  }) => Promise<string> | string;
+  approveRepoMcp?: (input: {
+    project: FactorySetupProjectTarget;
+    name: string;
+    sha256: string;
+  }) => Promise<string> | string;
   syncOpenDesign?: (input: {
     project: FactorySetupProjectTarget;
     projectId: string;
@@ -414,14 +452,59 @@ export async function inspectFactoryForProject(
   } catch {
     helperCatalog = discoverHelperMcps({ stateDir: deps.stateDir, userHome });
   }
-  const helperMcps = helperCatalog.servers.map((server) => ({
-    name: server.name,
-    enabled: server.enabled,
-    status: server.status,
-    authMode: server.authMode,
-    ...(server.statusDetail ? { statusDetail: server.statusDetail } : {}),
-    machineWide: true as const,
-  }));
+  const projectSettings = readProjectSettings(deps.stateDir, project.slug);
+  const selectedHelperNames = new Set(
+    projectSettings.helperMcps ?? detectProjectHelperMcps(project.root, projectSettings),
+  );
+  const seenHelperNames = new Set<string>();
+  const helperMcps: FactoryInspectSnapshot["helperMcps"] = helperCatalog.servers.map((server) => {
+    seenHelperNames.add(server.name);
+    const origin: FactoryInspectHelperMcpOrigin =
+      UNIVERSAL_HELPER_MCP_SET.has(server.name) ||
+      (server.name === "open-design" && Boolean(projectSettings.openDesignLink))
+        ? "universal"
+        : STACK_HELPER_MCP_SET.has(server.name)
+          ? "stack"
+          : "explicit";
+    return {
+      name: server.name,
+      enabled: server.enabled && selectedHelperNames.has(server.name),
+      machineEnabled: server.enabled,
+      status: server.status,
+      authMode: server.authMode,
+      ...(server.statusDetail ? { statusDetail: server.statusDetail } : {}),
+      scope: "project-scoped" as const,
+      machineWide: false as const,
+      origin,
+      approvalRequired: false,
+    };
+  });
+  for (const repoMcp of classifyRepoMcps({
+    stateDir: deps.stateDir,
+    projectSlug: project.slug,
+    projectRoot: project.root,
+    projectSettings,
+  })) {
+    if (seenHelperNames.has(repoMcp.name)) continue;
+    seenHelperNames.add(repoMcp.name);
+    helperMcps.push({
+      name: repoMcp.name,
+      enabled: repoMcp.enabled && repoMcp.trustState === "trusted",
+      machineEnabled: true,
+      status: !repoMcp.enabled
+        ? "disabled"
+        : repoMcp.trustState === "trusted"
+          ? "connected"
+          : "approval_required",
+      authMode: "none" as const,
+      scope: "project-scoped" as const,
+      machineWide: false as const,
+      origin: "repo" as const,
+      approvalRequired: repoMcp.trustState !== "trusted",
+      sha256: repoMcp.sha256,
+      sourceFile: repoMcp.sourceFile,
+    });
+  }
 
   const odProbe = probeOpenDesign(deps.stateDir, project.slug, project.root);
   const odCatalog = discoverOpenDesignProjects(userHome)
@@ -656,6 +739,80 @@ async function executeSingleSetupAction(
       });
       return `Helper MCP ${action.name} ${action.enabled ? "enabled" : "disabled"} (machine-wide)`;
     }
+    case "set_project_helper_mcp": {
+      if (options.applyProjectHelperMcp !== undefined) {
+        return await options.applyProjectHelperMcp({ project, name: action.name, enabled: action.enabled });
+      }
+      const catalog = discoverHelperMcps({ stateDir: deps.stateDir, userHome });
+      const server = catalog.servers.find((candidate) => candidate.name === action.name);
+      if (!server) {
+        throw new FactoryError(
+          "helper-mcp-unknown",
+          `Helper MCP "${action.name}" was not found in host discovery; verify its name with supervisor_inspect_factory first.`,
+        );
+      }
+      if (action.enabled) {
+        if (!server.enabled) {
+          throw new FactoryError(
+            "helper-mcp-machine-disabled",
+            `Helper MCP "${action.name}" is disabled at the machine level; propose Tier 2 set_helper_mcp (or enable it in Settings -> Plugins) before enabling it for this Project.`,
+          );
+        }
+        if (server.status === "auth_expired" || server.status === "missing_env") {
+          throw new FactoryError(
+            "helper-mcp-auth-required",
+            `Helper MCP "${action.name}" requires authentication or environment setup (${server.status}); configure credentials in Settings -> Plugins before enabling it for this Project.`,
+          );
+        }
+      }
+      const machineEnabledNames = new Set(
+        catalog.servers.filter((candidate) => candidate.enabled).map((candidate) => candidate.name),
+      );
+      const settings = readProjectSettings(deps.stateDir, project.slug);
+      const current =
+        settings.helperMcps ??
+        detectProjectHelperMcps(project.root, settings).filter((name) => machineEnabledNames.has(name));
+      const next = action.enabled
+        ? [...new Set([...current, action.name])]
+        : current.filter((name) => name !== action.name);
+      setProjectHelperMcps(deps.stateDir, project.slug, next);
+      return `Project Helper MCP ${action.name} ${action.enabled ? "enabled" : "disabled"} for Project`;
+    }
+    case "approve_repo_mcp": {
+      if (options.approveRepoMcp !== undefined) {
+        return await options.approveRepoMcp({ project, name: action.name, sha256: action.sha256 });
+      }
+      const catalogNames = new Set(
+        discoverHelperMcps({ stateDir: deps.stateDir, userHome }).servers.map((server) => server.name),
+      );
+      if (catalogNames.has(action.name)) {
+        throw new FactoryError(
+          "repo-mcp-catalog-collision",
+          `Repo MCP "${action.name}" collides with a machine-catalog Helper MCP; the machine catalog owns "${action.name}" and cannot be approved as a Repo MCP.`,
+        );
+      }
+      const live = discoverRepoMcps(project.root).find((entry) => entry.name === action.name);
+      if (!live) {
+        throw new FactoryError(
+          "repo-mcp-unknown",
+          `Repo MCP "${action.name}" was not found in .mcp.json or .pi/mcp.json for this Project.`,
+        );
+      }
+      if (live.sha256 !== action.sha256) {
+        throw new FactoryError(
+          "repo-mcp-sha-mismatch",
+          `Repo MCP "${action.name}" SHA-256 changed on disk (expected ${action.sha256}, found ${live.sha256}); approval aborted.`,
+        );
+      }
+      setRepoMcpTrust(
+        deps.stateDir,
+        project.slug,
+        action.name,
+        { sha256: live.sha256, sourceFile: live.sourceFile },
+        deps.now,
+      );
+      return `Approved Repo MCP "${action.name}" (${live.sourceFile}, ${live.sha256.slice(0, 12)})`;
+    }
     case "sync_open_design": {
       if (options.syncOpenDesign !== undefined) {
         return await options.syncOpenDesign({ project, projectId: action.projectId });
@@ -771,7 +928,8 @@ export async function executeFactorySetup(
     stateDir: deps.stateDir,
     projectSlug: project.slug,
   });
-  let cachedHelperNames: Set<string> | undefined;
+  let cachedHelperServers: Map<string, HelperMcpServerEntry> | undefined;
+  let cachedRepoMcps: Map<string, DiscoveredRepoMcp> | undefined;
   let cachedOpenDesignIds: Set<string> | undefined;
 
   for (const action of canonicalActions) {
@@ -783,14 +941,73 @@ export async function executeFactorySetup(
       };
     }
     if (action.kind === "set_helper_mcp") {
-      cachedHelperNames ??= new Set(
-        discoverHelperMcps({ stateDir: deps.stateDir, userHome }).servers.map((server) => server.name),
+      cachedHelperServers ??= new Map(
+        discoverHelperMcps({ stateDir: deps.stateDir, userHome }).servers.map((server) => [server.name, server]),
       );
-      if (!cachedHelperNames.has(action.name)) {
+      if (!cachedHelperServers.has(action.name)) {
         return {
           ok: false,
           code: "helper-mcp-unknown",
           error: `Helper MCP "${action.name}" was not found in host discovery; verify its name with supervisor_inspect_factory first.`,
+        };
+      }
+    }
+    if (action.kind === "set_project_helper_mcp") {
+      cachedHelperServers ??= new Map(
+        discoverHelperMcps({ stateDir: deps.stateDir, userHome }).servers.map((server) => [server.name, server]),
+      );
+      const server = cachedHelperServers.get(action.name);
+      if (!server) {
+        return {
+          ok: false,
+          code: "helper-mcp-unknown",
+          error: `Helper MCP "${action.name}" was not found in host discovery; verify its name with supervisor_inspect_factory first.`,
+        };
+      }
+      if (action.enabled) {
+        if (!server.enabled) {
+          return {
+            ok: false,
+            code: "helper-mcp-machine-disabled",
+            error: `Helper MCP "${action.name}" is disabled at the machine level; propose Tier 2 set_helper_mcp (or enable it in Settings -> Plugins) before enabling it for this Project.`,
+          };
+        }
+        if (server.status === "auth_expired" || server.status === "missing_env") {
+          return {
+            ok: false,
+            code: "helper-mcp-auth-required",
+            error: `Helper MCP "${action.name}" requires authentication or environment setup (${server.status}); configure credentials in Settings -> Plugins before enabling it for this Project.`,
+          };
+        }
+      }
+    }
+    if (action.kind === "approve_repo_mcp") {
+      cachedHelperServers ??= new Map(
+        discoverHelperMcps({ stateDir: deps.stateDir, userHome }).servers.map((server) => [server.name, server]),
+      );
+      if (cachedHelperServers.has(action.name)) {
+        return {
+          ok: false,
+          code: "repo-mcp-catalog-collision",
+          error: `Repo MCP "${action.name}" collides with a machine-catalog Helper MCP; the machine catalog owns "${action.name}" and cannot be approved as a Repo MCP.`,
+        };
+      }
+      cachedRepoMcps ??= new Map(
+        discoverRepoMcps(project.root).map((entry) => [entry.name, entry]),
+      );
+      const live = cachedRepoMcps.get(action.name);
+      if (!live) {
+        return {
+          ok: false,
+          code: "repo-mcp-unknown",
+          error: `Repo MCP "${action.name}" was not found in .mcp.json or .pi/mcp.json for this Project.`,
+        };
+      }
+      if (live.sha256 !== action.sha256) {
+        return {
+          ok: false,
+          code: "repo-mcp-sha-mismatch",
+          error: `Repo MCP "${action.name}" SHA-256 mismatch (expected ${action.sha256}, live ${live.sha256}); re-inspect to get the current digest.`,
         };
       }
     }

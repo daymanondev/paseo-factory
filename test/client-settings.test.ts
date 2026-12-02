@@ -443,3 +443,194 @@ test("SettingsScreen force-opens requested section and VaultSyncBar displays per
     }
   });
 });
+
+test("ADR 0080 Wave 6: SkillHubCard renders Repo provenance badge (with overridesGlobal), Read-only pill, Role Matrix repo flag, and zero buttons inside badge on Mobile", async () => {
+  const { SkillHubCard } = await loadClientModule("plugin/client/factory/skill-hub.tsx");
+  const repoHub = {
+    ...healthyView().skillHub!,
+    totalInstalled: 3,
+    upToDateCount: 1,
+    localCustomCount: 2,
+    installedSkills: [
+      { name: "codebase-design", origin: "global", pack: "core", packs: ["core"], source: "core", revision: null, freshness: "up_to_date", harnesses: [{ name: "Pi", healthy: true, available: true }], roles: ["lead", "peer"] },
+      { name: "tdd", origin: "repo", repoSource: "claude", repoRelativePath: ".claude/skills/tdd", overridesGlobal: true, pack: "repo", packs: ["core", "repo"], source: "Repo (.claude/skills/tdd)", revision: null, freshness: "local", harnesses: [], roles: ["peer"] },
+      { name: "my.skill_v2-beta", origin: "repo", repoSource: "agents", repoRelativePath: ".agents/skills/my.skill_v2-beta", pack: "repo", packs: ["repo"], source: "Repo (.agents/skills/my.skill_v2-beta)", revision: null, freshness: "local", harnesses: [], roles: ["peer"] },
+    ],
+    projectPacks: [{ id: "core", label: "Core", kind: "builtin", installedCount: 2, skills: ["codebase-design", "tdd"], enabled: true, autoDetected: false }],
+    repoSkills: [
+      { name: "tdd", source: "claude", relativePath: ".claude/skills/tdd", overridesGlobal: true },
+      { name: "my.skill_v2-beta", source: "agents", relativePath: ".agents/skills/my.skill_v2-beta", overridesGlobal: false },
+    ],
+    roleMatrix: [
+      { role: "lead", skills: ["codebase-design", "domain-modeling", "tdd"] },
+      { role: "peer", skills: ["codebase-design", "tdd", "my.skill_v2-beta"] },
+    ],
+  };
+
+  const html = renderToStaticMarkup(createElement(SkillHubCard, { theme, hub: repoHub as never, busy: false, projectRoot: "/repo/app", defaultOpen: true }));
+  assert.match(html, /data-testid="skill-hub-repo-badge-tdd"/);
+  assert.match(html, /data-testid="skill-hub-repo-badge-my\.skill_v2-beta"/);
+  assert.doesNotMatch(html, /data-testid="skill-hub-repo-badge-codebase-design"/);
+
+  const tddStart = html.indexOf('data-testid="skill-hub-skill-tdd"');
+  const tddNext = html.indexOf('data-testid="skill-hub-skill-my.skill_v2-beta"');
+  const tddCard = html.slice(tddStart, tddNext);
+  assert.match(tddCard, /Repo\s*·\s*overrides global/);
+  assert.match(tddCard, /Core/);
+  assert.match(tddCard, /Read-only/);
+  assert.doesNotMatch(tddCard, /0\/0 linked/);
+  assert.doesNotMatch(tddCard, />repo</i, "duplicate lowercase repo pack pill is filtered out");
+
+  await mountUnderNativeWindow(async (createRoot, container, act) => {
+    const root = createRoot(container);
+    try {
+      await act(() => root.render(createElement(SkillHubCard, { theme, hub: repoHub as never, busy: false, projectRoot: "/repo/app", defaultOpen: true })));
+      const badge = container.querySelector('[data-testid="skill-hub-repo-badge-my.skill_v2-beta"]');
+      assert.ok(badge, "repo badge renders under nativeWindow");
+      assert.equal(badge!.querySelectorAll("button").length, 0, "repo badge contains zero buttons");
+
+      const matrixChip = [...container.querySelectorAll("button")].find((b) => (b.textContent ?? "").includes("Role ↔ Skill Matrix"));
+      assert.ok(matrixChip);
+      await act(() => matrixChip!.click());
+      assert.match(container.textContent ?? "", /my\.skill_v2-beta \(Repo\)/);
+      assert.equal(container.querySelector('[data-testid="skill-hub-repo-badge-tdd"]'), null, "matrix does not duplicate skill-hub-repo-badge-tdd");
+    } finally {
+      await act(() => root.unmount());
+    }
+  });
+});
+
+test("ADR 0080 Wave 6: Role Matrix tags colliding overridesGlobal repo skills as (Repo) ONLY on Peer (not Supervisor or Lead)", async () => {
+  const { SkillHubCard } = await loadClientModule("plugin/client/factory/skill-hub.tsx");
+  const matrixHub = {
+    ...healthyView().skillHub!,
+    totalInstalled: 5,
+    upToDateCount: 2,
+    localCustomCount: 3,
+    installedSkills: [
+      { name: "codebase-design", origin: "global", pack: "core", packs: ["core"], source: "core", revision: null, freshness: "up_to_date", harnesses: [], roles: ["supervisor", "lead", "peer"] },
+      { name: "domain-modeling", origin: "global", pack: "core", packs: ["core"], source: "core", revision: null, freshness: "up_to_date", harnesses: [], roles: ["supervisor", "lead", "peer"] },
+      { name: "tdd", origin: "repo", repoSource: "claude", repoRelativePath: ".claude/skills/tdd", overridesGlobal: true, pack: "repo", packs: ["core", "repo"], source: "Repo (.claude/skills/tdd)", revision: null, freshness: "local", harnesses: [], roles: ["peer"] },
+      { name: "grilling", origin: "repo", repoSource: "claude", repoRelativePath: ".claude/skills/grilling", overridesGlobal: true, pack: "repo", packs: ["core", "repo"], source: "Repo (.claude/skills/grilling)", revision: null, freshness: "local", harnesses: [], roles: ["peer"] },
+      { name: "my.skill_v2-beta", origin: "repo", repoSource: "agents", repoRelativePath: ".agents/skills/my.skill_v2-beta", overridesGlobal: false, pack: "repo", packs: ["repo"], source: "Repo (.agents/skills/my.skill_v2-beta)", revision: null, freshness: "local", harnesses: [], roles: ["peer"] },
+    ],
+    projectPacks: [{ id: "core", label: "Core", kind: "builtin", installedCount: 4, skills: ["codebase-design", "domain-modeling", "tdd", "grilling"], enabled: true, autoDetected: false }],
+    repoSkills: [
+      { name: "tdd", source: "claude", relativePath: ".claude/skills/tdd", overridesGlobal: true },
+      { name: "grilling", source: "claude", relativePath: ".claude/skills/grilling", overridesGlobal: true },
+      { name: "my.skill_v2-beta", source: "agents", relativePath: ".agents/skills/my.skill_v2-beta", overridesGlobal: false },
+    ],
+    roleMatrix: [
+      { role: "supervisor", skills: ["codebase-design", "domain-modeling", "tdd", "grilling"] },
+      { role: "lead", skills: ["codebase-design", "domain-modeling", "tdd"] },
+      { role: "peer", skills: ["codebase-design", "domain-modeling", "tdd", "grilling", "my.skill_v2-beta"] },
+    ],
+  };
+
+  await mountUnderNativeWindow(async (createRoot, container, act) => {
+    const root = createRoot(container);
+    try {
+      await act(() => root.render(createElement(SkillHubCard, { theme, hub: matrixHub as never, busy: false, projectRoot: "/repo/app", defaultOpen: true })));
+      const matrixChip = [...container.querySelectorAll("button")].find((b) => (b.textContent ?? "").includes("Role ↔ Skill Matrix"));
+      assert.ok(matrixChip, "Role ↔ Skill Matrix chip exists");
+      await act(() => matrixChip!.click());
+
+      const textAll = container.textContent ?? "";
+      const supIdx = textAll.indexOf("Supervisor (Owner Interface)");
+      const leadIdx = textAll.indexOf("Lead (Verification & Contracts)");
+      const peerIdx = textAll.indexOf("Peer (Implementation Seat)");
+      assert.ok(supIdx >= 0 && leadIdx > supIdx && peerIdx > leadIdx, "all 3 role sections render in order");
+
+      const supText = textAll.slice(supIdx, leadIdx);
+      const leadText = textAll.slice(leadIdx, peerIdx);
+      const peerText = textAll.slice(peerIdx);
+
+      assert.doesNotMatch(supText, /\(Repo\)/, "Supervisor uses global skills and must never tag colliding skills as (Repo)");
+      assert.match(supText, /tdd/);
+      assert.match(supText, /grilling/);
+
+      assert.doesNotMatch(leadText, /\(Repo\)/, "Lead stays pinned and must never tag colliding skills as (Repo)");
+      assert.match(leadText, /tdd/);
+
+      assert.match(peerText, /tdd \(Repo\)/);
+      assert.match(peerText, /grilling \(Repo\)/);
+      assert.match(peerText, /my\.skill_v2-beta \(Repo\)/);
+      assert.doesNotMatch(peerText, /codebase-design \(Repo\)/);
+    } finally {
+      await act(() => root.unmount());
+    }
+  });
+});
+
+test("ADR 0080 Wave 6: SkillHubCard guards packCounts and static record lookups against Object.prototype collisions", async () => {
+  const { SkillHubCard } = await loadClientModule("plugin/client/factory/skill-hub.tsx");
+  const protoHub = {
+    ...healthyView().skillHub!,
+    totalInstalled: 3,
+    upToDateCount: 3,
+    localCustomCount: 0,
+    installedSkills: [
+      { name: "proto-one", origin: "global", pack: "toString", packs: ["toString", "constructor", "valueOf"], source: "custom", revision: null, freshness: "up_to_date", harnesses: [], roles: ["toString", "constructor", "valueOf"] },
+      { name: "proto-two", origin: "global", pack: "constructor", packs: ["constructor"], source: "custom", revision: null, freshness: "up_to_date", harnesses: [], roles: ["toString"] },
+      { name: "proto-three", origin: "global", pack: "valueOf", packs: ["valueOf"], source: "custom", revision: null, freshness: "up_to_date", harnesses: [], roles: ["valueOf"] },
+    ],
+    projectPacks: [
+      { id: "toString", label: "Proto String", kind: "custom", installedCount: 1, skills: ["proto-one"], enabled: false, autoDetected: false },
+      { id: "constructor", label: "Proto Ctor", kind: "custom", installedCount: 1, skills: ["proto-two"], enabled: false, autoDetected: false },
+      { id: "valueOf", label: "Proto Value", kind: "custom", installedCount: 1, skills: ["proto-three"], enabled: false, autoDetected: false },
+      { id: "hasOwnProperty", label: "Proto Own", kind: "custom", installedCount: 0, skills: [], enabled: false, autoDetected: false },
+    ],
+    roleMatrix: [
+      { role: "toString", skills: ["proto-one"] },
+      { role: "constructor", skills: ["proto-two"] },
+      { role: "valueOf", skills: ["proto-three"] },
+    ],
+  };
+
+  // Unmatched pack IDs (not in projectPacks) also exercise PACK_BADGE[id] directly
+  const orphanProtoHub = {
+    ...protoHub,
+    projectPacks: [
+      { id: "toString", label: "Proto String", kind: "custom", installedCount: 1, skills: ["proto-one"], enabled: false, autoDetected: false },
+    ],
+  };
+
+  const errors: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    errors.push(args.map((a) => String(a)).join(" "));
+  };
+
+  try {
+    const ssrHtml = renderToStaticMarkup(createElement(SkillHubCard, { theme, hub: orphanProtoHub as never, busy: false, projectRoot: "/repo/app", defaultOpen: true }));
+    assert.doesNotMatch(ssrHtml, /undefined installed/, "PACK_META lookup must not collide with Object.prototype.toString");
+    assert.match(ssrHtml, /1 installed/);
+    assert.match(ssrHtml, />constructor</, "PACK_BADGE and ROLES must fall back to literal key instead of Object.prototype.constructor");
+    assert.match(ssrHtml, />valueOf</, "PACK_BADGE and ROLES must fall back to literal key instead of Object.prototype.valueOf");
+    assert.match(ssrHtml, />toString</, "ROLES must fall back to literal key instead of Object.prototype.toString");
+
+    await mountUnderNativeWindow(async (createRoot, container, act) => {
+      const root = createRoot(container);
+      try {
+        await act(() => root.render(createElement(SkillHubCard, { theme, hub: orphanProtoHub as never, busy: false, projectRoot: "/repo/app", defaultOpen: true })));
+        const matrixChip = [...container.querySelectorAll("button")].find((b) => (b.textContent ?? "").includes("Role ↔ Skill Matrix"));
+        assert.ok(matrixChip);
+        await act(() => matrixChip!.click());
+        const textAll = container.textContent ?? "";
+        assert.match(textAll, /toString/);
+        assert.match(textAll, /constructor/);
+        assert.match(textAll, /valueOf/);
+      } finally {
+        await act(() => root.unmount());
+      }
+    });
+
+    assert.equal(
+      errors.filter((e) => /Functions are not valid as a React child/i.test(e)).length,
+      0,
+      `Expected zero React function-child errors, got: ${errors.join(" | ")}`,
+    );
+  } finally {
+    console.error = origError;
+  }
+});

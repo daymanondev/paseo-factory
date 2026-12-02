@@ -11,7 +11,7 @@ import type { AttemptState } from "./core/task-state.ts";
  */
 import { basename } from "node:path";
 import { FACTORY_VIEW_VERSION } from "../shared/view.ts";
-import type { AgentView, AttemptView, CompanionPluginView, CompanionStatus, FactoryView, Lanes, ProjectUsageView, ProjectView, TaskView, VaultStatusView } from "../shared/view.ts";
+import type { AgentView, AttemptView, CompanionPluginView, CompanionStatus, FactoryView, Lanes, ProjectHelperMcpOrigin, ProjectHelperMcpView, ProjectUsageView, ProjectView, TaskView, VaultStatusView } from "../shared/view.ts";
 import { foldProjectUsageSummary } from "./core/usage-status.ts";
 import type { ProjectUsageFile } from "./core/usage-status.ts";
 import { COMPANION_CATALOG, CORE_PLUGIN_DEFAULT_VERSION, CORE_PLUGIN_ENTRY } from "../shared/companions.ts";
@@ -19,6 +19,9 @@ import type { CompanionCatalogEntry, CorePluginCatalogEntry } from "../shared/co
 import { readPluginVersionFromDisk } from "./daemon-cli.ts";
 import type { DaemonPluginSourceStatus } from "./daemon-cli.ts";
 import type { LedgerEvent } from "./core/events.ts";
+import { READ_ONLY_HELPER_MCPS, UNIVERSAL_HELPER_MCPS, detectProjectHelperMcps } from "./core/helper-mcp-sync.ts";
+import type { ClassifiedRepoMcp, HelperMcpServerEntry } from "./core/helper-mcp-sync.ts";
+import type { ProjectSettings } from "./core/project-settings.ts";
 import { foldPanel } from "./panel.ts";
 import type { PanelInput } from "./panel.ts";
 
@@ -522,6 +525,85 @@ export function foldCompanions(
     const update = updates?.get(entry.id) ?? null;
     return foldPluginCard(entry, listed, update, "not_installed", false, null);
   });
+}
+
+const UNIVERSAL_HELPER_MCP_SET: ReadonlySet<string> = new Set(UNIVERSAL_HELPER_MCPS);
+const STACK_HELPER_MCP_SET: ReadonlySet<string> = new Set([
+  "expo-mcp",
+  "supabase",
+  "firebase",
+  "chrome-devtools-mcp",
+]);
+
+/**
+ * Pure per-Project Helper MCP projection (ADR 0080 Wave 5): combines machine-level
+ * catalog discovery with Project settings (auto-detected or explicit) and repo MCP
+ * trust classification while stripping all secret-bearing fields.
+ */
+export function foldProjectHelperMcps(input: {
+  project: ProjectView | null;
+  catalogServers: readonly HelperMcpServerEntry[];
+  projectSettings?: ProjectSettings;
+  classifiedRepoMcps?: readonly ClassifiedRepoMcp[];
+}): { projectHelperMcps: ProjectHelperMcpView[]; projectHelperMcpsExplicit: boolean } {
+  if (input.project === null) {
+    return { projectHelperMcps: [], projectHelperMcpsExplicit: false };
+  }
+  const projectHelperMcpsExplicit = input.projectSettings?.helperMcps !== undefined;
+  const selectedNames = new Set(
+    input.projectSettings?.helperMcps ??
+      detectProjectHelperMcps(
+        input.project.missingRoot ? undefined : input.project.root,
+        input.projectSettings,
+      ),
+  );
+  const seenNames = new Set<string>();
+  const projectHelperMcps: ProjectHelperMcpView[] = input.catalogServers.map((server) => {
+    seenNames.add(server.name);
+    const origin: ProjectHelperMcpOrigin =
+      UNIVERSAL_HELPER_MCP_SET.has(server.name) ||
+      (server.name === "open-design" && Boolean(input.projectSettings?.openDesignLink))
+        ? "universal"
+        : STACK_HELPER_MCP_SET.has(server.name)
+          ? "stack"
+          : "explicit";
+    return {
+      name: server.name,
+      transport: server.transport,
+      origin,
+      enabled: server.enabled && selectedNames.has(server.name),
+      machineEnabled: server.enabled,
+      status: server.status,
+      ...(server.statusDetail ? { statusDetail: server.statusDetail } : {}),
+      ...(server.authMode ? { authMode: server.authMode } : {}),
+      trustState: "n/a",
+      readOnlySafe: READ_ONLY_HELPER_MCPS.has(server.name),
+    };
+  });
+
+  for (const repoMcp of input.classifiedRepoMcps ?? []) {
+    if (seenNames.has(repoMcp.name)) continue;
+    seenNames.add(repoMcp.name);
+    projectHelperMcps.push({
+      name: repoMcp.name,
+      transport: repoMcp.transport,
+      origin: "repo",
+      enabled: repoMcp.enabled && repoMcp.trustState === "trusted",
+      machineEnabled: false,
+      status: !repoMcp.enabled
+        ? "disabled"
+        : repoMcp.trustState === "trusted"
+          ? "connected"
+          : "approval_required",
+      authMode: "none",
+      trustState: repoMcp.trustState,
+      repoSha256: repoMcp.sha256,
+      sourceFile: repoMcp.sourceFile,
+      readOnlySafe: false,
+    });
+  }
+
+  return { projectHelperMcps, projectHelperMcpsExplicit };
 }
 
 /**

@@ -7,7 +7,7 @@ import type { ImportStatus } from "./history-stage.ts";
 import { parseLedgerJsonl } from "./ledger-validation.ts";
 import { listProjectRegistrations } from "./project.ts";
 import { vaultStateDir } from "./vault-config.ts";
-import { resolveVaultApps, readVaultManifestAt, parseVaultManifest } from "./vault-materialization.ts";
+import { resolveVaultApps, readContainedRuntimeVaultManifest, parseVaultManifest } from "./vault-materialization.ts";
 import { mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -26,7 +26,7 @@ export function reconcileVaultLedgerState(paseoHome: string): ImportStatus[] {
   const stateDir = vaultStateDir(paseoHome);
   const runtimeRoot = join(paseoHome, "vault-runtime");
   const imports = mergeLedgerFile(join(stateDir, "ledger.jsonl"), nodeLedgerSourcesAt(runtimeRoot, ["global-ledger.jsonl"]));
-  for (const app of resolveVaultApps(paseoHome, readVaultManifestAt(runtimeRoot))) {
+  for (const app of resolveVaultApps(paseoHome, readContainedRuntimeVaultManifest(paseoHome))) {
     if (app.projectSlug === null) continue; // no local Project behind this key — nothing to reconcile into
     imports.push(...mergeLedgerFile(
       projectHistoryTarget(stateDir, app.projectSlug),
@@ -91,7 +91,7 @@ export function stageFetchedVaultHistory(paseoHome: string, files: ReadonlyMap<s
   const upgrade = pendingUpgradeFor(stateDir);
   if (upgrade !== undefined) throw new FactoryError("upgrade-recovery-required", `Upgrade ${upgrade} is incomplete; resume or restore before staging new Vault history`);
   const manifestBytes = files.get("vault.manifest.json");
-  const manifest = manifestBytes === undefined ? readVaultManifestAt(join(paseoHome, "vault-runtime")) : parseVaultManifest(manifestBytes.toString("utf8"));
+  const manifest = manifestBytes === undefined ? readContainedRuntimeVaultManifest(paseoHome) : parseVaultManifest(manifestBytes.toString("utf8"));
   const snapshots = (relative: string): VaultLedgerSource[] => [...files].flatMap(([path, bytes]) => {
     const match = /^state\/nodes\/([^/]+)\/(.+)$/.exec(path);
     return match?.[2] === relative ? [{ nodeId: match[1]!, lines: bytes.toString("utf8"), bytes }] : [];

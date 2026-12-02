@@ -69,7 +69,7 @@ test("policy generation is byte-stable, checks stale output without rewriting, a
   assert.equal(run().status, 0);
   assert.equal(run(true).status, 0);
   assert.deepEqual(files.map((file) => readFileSync(join(dir, "plugin/bin", file), "utf8")), before);
-  for (const [file, marker] of [["bridge.mjs", "// BEGIN GENERATED TASK STATUS POLICY"], ["bridge.mjs", "// BEGIN GENERATED STORE RELEASE CAPABILITY POLICY"], ["bridge.mjs", "// BEGIN GENERATED PEER PROMPT POLICY"], ["driver.mjs", "// BEGIN GENERATED PEER PROMPT POLICY"], ["agy-pre-tool-hook.mjs", "// BEGIN GENERATED SCOPE POLICY"], ["agy-pre-tool-hook.mjs", "// BEGIN GENERATED SHELL HEREDOC POLICY"], ["agy-pre-tool-hook.mjs", "// BEGIN GENERATED AGY MCP SCHEMA HEAL POLICY"]]) {
+  for (const [file, marker] of [["bridge.mjs", "// BEGIN GENERATED TASK STATUS POLICY"], ["bridge.mjs", "// BEGIN GENERATED STORE RELEASE CAPABILITY POLICY"], ["bridge.mjs", "// BEGIN GENERATED PEER PROMPT POLICY"], ["driver.mjs", "// BEGIN GENERATED PEER PROMPT POLICY"], ["agy-pre-tool-hook.mjs", "// BEGIN GENERATED SCOPE POLICY"], ["agy-pre-tool-hook.mjs", "// BEGIN GENERATED SHELL HEREDOC POLICY"], ["agy-pre-tool-hook.mjs", "// BEGIN GENERATED AGY MCP SCHEMA HEAL POLICY"], ["agy-pre-tool-hook.mjs", "// BEGIN GENERATED AGY CAPABILITY POLICY"]]) {
     const path = join(dir, "plugin/bin", file!);
     const original = readFileSync(path, "utf8");
     const damaged = original.replace(marker!, `${marker}\n// simulated inline policy drift`);
@@ -112,4 +112,89 @@ test("policy generation is byte-stable, checks stale output without rewriting, a
   `;
   const installed = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 10_000, env: { ...process.env, NODE_PATH: "" } });
   assert.equal(installed.status, 7, installed.stderr);
+});
+
+test("M7 Gap 4: agy-pre-tool-hook enforces Read/read aliases, stringified toolCall.args, and fast-path invariant", (t) => {
+  const dir = makeTempDir("agy-hook-gap4-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  const repo = join(dir, "repo");
+  const outside = join(dir, "outside");
+  mkdirSync(join(repo, ".claude", "skills", "escape-dir"), { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(join(repo, "pyproject.toml"), "[project]\nname='py'\n");
+  writeFileSync(join(outside, "secret.md"), "# outside secret\n");
+  symlinkSync(join(outside, "secret.md"), join(repo, ".claude", "skills", "escape-dir", "SKILL.md"));
+  writeFileSync(join(repo, ".mcp.json"), JSON.stringify({ mcpServers: { "unapproved-repo": { command: process.execPath, args: ["-e", "0"] } } }));
+
+  const hookPath = join(repoRoot, "plugin", "bin", "agy-pre-tool-hook.mjs");
+
+  // 1. Non-factory fast-path still returns allow with empty seat/correlation
+  const fast = spawnSync(process.execPath, [hookPath], {
+    input: "",
+    encoding: "utf8",
+    env: { HOME: userHome, PATH: process.env.PATH ?? "" },
+  });
+  assert.equal(fast.status, 0, fast.stderr);
+  assert.deepEqual(JSON.parse(fast.stdout.trim()), { decision: "allow" });
+
+  const env = {
+    HOME: userHome,
+    PATH: process.env.PATH ?? "",
+    PASEO_FACTORY_SEAT: "agent",
+    PASEO_FACTORY_STATE_DIR: stateDir,
+    PASEO_FACTORY_PROJECT_ROOT: repo,
+  };
+
+  // 2. "Read" and "read" tool aliases deny escaping skill symlinks
+  for (const toolName of ["Read", "read"]) {
+    const res = spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({
+        tool_name: toolName,
+        tool_input: { file_path: join(repo, ".claude", "skills", "escape-dir", "SKILL.md") },
+      }),
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(JSON.parse(res.stdout.trim()).decision, "deny", `${toolName} must deny escaping skill`);
+  }
+
+  // 3. Stringified JSON args on call_mcp_tool deny unapproved repo MCP
+  const stringifiedMcp = spawnSync(process.execPath, [hookPath], {
+    input: JSON.stringify({
+      toolCall: {
+        name: "call_mcp_tool",
+        args: JSON.stringify({ ServerName: "unapproved-repo", ToolName: "run" }),
+      },
+      workspacePaths: [repo],
+    }),
+    encoding: "utf8",
+    env,
+  });
+  assert.equal(stringifiedMcp.status, 0, stringifiedMcp.stderr);
+  assert.equal(JSON.parse(stringifiedMcp.stdout.trim()).decision, "deny");
+
+  // 4. "null" JSON stdin on active seat does not crash and returns exit 0 allow
+  const nullJson = spawnSync(process.execPath, [hookPath], {
+    input: "null",
+    encoding: "utf8",
+    env,
+  });
+  assert.equal(nullJson.status, 0, nullJson.stderr);
+  assert.deepEqual(JSON.parse(nullJson.stdout.trim()), { decision: "allow" });
+
+  // 5. Empty-string toolCall.args does not shadow payload.tool_input
+  const emptyArgsShadow = spawnSync(process.execPath, [hookPath], {
+    input: JSON.stringify({
+      toolCall: { name: "call_mcp_tool", args: "" },
+      tool_input: { ServerName: "unapproved-repo", ToolName: "run" },
+      workspacePaths: [repo],
+    }),
+    encoding: "utf8",
+    env,
+  });
+  assert.equal(emptyArgsShadow.status, 0, emptyArgsShadow.stderr);
+  assert.equal(JSON.parse(emptyArgsShadow.stdout.trim()).decision, "deny");
 });

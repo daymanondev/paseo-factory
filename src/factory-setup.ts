@@ -15,7 +15,7 @@ import { atomicJson, readOptionalJson, stateMutation } from "./json-store.ts";
 import { projectStateDir } from "./project.ts";
 import { PROJECT_RELEASE_MODES, PROJECT_STORE_RELEASE_MODES } from "./project-settings.ts";
 import type { ProjectReleaseMode, ProjectStoreReleaseMode } from "./project-settings.ts";
-import { safeId } from "./safe-id.ts";
+import { MCP_NAME_MAX_CHARS, normalizeMcpName, safeId } from "./safe-id.ts";
 
 export const FACTORY_SETUP_TIER1_COMPANIONS = ["factory-skills-pack"] as const;
 export const FACTORY_SETUP_TIER2_COMPANIONS = ["factory-release-lab"] as const;
@@ -26,7 +26,7 @@ export const FACTORY_SETUP_COMPANION_IDS = [
 
 export const FACTORY_SETUP_MAX_ACTIONS = 16;
 export const FACTORY_SETUP_MAX_REASON_CHARS = 500;
-export const FACTORY_SETUP_MAX_HELPER_MCP_NAME_CHARS = 128;
+export const FACTORY_SETUP_MAX_HELPER_MCP_NAME_CHARS = MCP_NAME_MAX_CHARS;
 export const FACTORY_SETUP_MAX_DIAGNOSTIC_CHARS = 500;
 export const FACTORY_SETUP_RECOVERED_APPLYING_ERROR =
   "Daemon restarted while applying setup proposal — safe to Retry or Dismiss";
@@ -38,6 +38,8 @@ export const FACTORY_SETUP_CANONICAL_ORDER = [
   "set_store_release_mode",
   "set_skill_pack",
   "set_helper_mcp",
+  "set_project_helper_mcp",
+  "approve_repo_mcp",
   "sync_open_design",
 ] as const;
 
@@ -50,6 +52,8 @@ export type FactorySetupAction =
   | { kind: "set_store_release_mode"; mode: ProjectStoreReleaseMode }
   | { kind: "set_skill_pack"; pack: string; enabled: boolean }
   | { kind: "set_helper_mcp"; name: string; enabled: boolean }
+  | { kind: "set_project_helper_mcp"; name: string; enabled: boolean }
+  | { kind: "approve_repo_mcp"; name: string; sha256: string }
   | { kind: "sync_open_design"; projectId: string }
   | { kind: "vault_hydrate" };
 
@@ -107,6 +111,7 @@ const ASCII_CONTROL_GLOBAL_RE = /[\u0000-\u001f\u007f]/g;
 const NON_NEWLINE_REASON_CONTROL_GLOBAL_RE = /[\u0000-\u0008\u000b-\u001f\u007f\u0085]/g;
 const MULTI_PARAGRAPH_RE = /\n[ \t]*\n/;
 const FORBIDDEN_GIT_BRANCH_CHARS_RE = /[~^:?*\[]/;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 
 const CANONICAL_ORDER_RANK: Record<FactorySetupActionKind, number> = {
   vault_hydrate: 0,
@@ -115,7 +120,9 @@ const CANONICAL_ORDER_RANK: Record<FactorySetupActionKind, number> = {
   set_store_release_mode: 3,
   set_skill_pack: 4,
   set_helper_mcp: 5,
-  sync_open_design: 6,
+  set_project_helper_mcp: 6,
+  approve_repo_mcp: 7,
+  sync_open_design: 8,
 };
 
 const ALLOWED_KEYS_BY_KIND: Record<FactorySetupActionKind, ReadonlySet<string>> = {
@@ -124,6 +131,8 @@ const ALLOWED_KEYS_BY_KIND: Record<FactorySetupActionKind, ReadonlySet<string>> 
   set_store_release_mode: new Set(["kind", "mode"]),
   set_skill_pack: new Set(["kind", "pack", "enabled"]),
   set_helper_mcp: new Set(["kind", "name", "enabled"]),
+  set_project_helper_mcp: new Set(["kind", "name", "enabled"]),
+  approve_repo_mcp: new Set(["kind", "name", "sha256"]),
   sync_open_design: new Set(["kind", "projectId"]),
   vault_hydrate: new Set(["kind"]),
 };
@@ -299,17 +308,65 @@ function validateActionAtIndex(raw: unknown, index: number): FactorySetupAction 
           `${prefix}set_helper_mcp.name must be a string without control characters`,
         );
       }
-      const trimmed = raw.name.trim();
-      if (trimmed.length === 0 || trimmed.length > FACTORY_SETUP_MAX_HELPER_MCP_NAME_CHARS) {
+      const normalizedName = normalizeMcpName(raw.name);
+      if (normalizedName === null) {
         throw new FactoryError(
           "invalid-setup-action",
-          `${prefix}set_helper_mcp.name must be 1..${FACTORY_SETUP_MAX_HELPER_MCP_NAME_CHARS} characters`,
+          `${prefix}set_helper_mcp.name must be a safe MCP identifier (1..${FACTORY_SETUP_MAX_HELPER_MCP_NAME_CHARS} chars)`,
         );
       }
       if (typeof raw.enabled !== "boolean") {
         throw new FactoryError("invalid-setup-action", `${prefix}set_helper_mcp.enabled must be a boolean`);
       }
-      return { kind: "set_helper_mcp", name: trimmed, enabled: raw.enabled };
+      return { kind: "set_helper_mcp", name: normalizedName, enabled: raw.enabled };
+    }
+    case "set_project_helper_mcp": {
+      if (typeof raw.name !== "string" || ASCII_CONTROL_RE.test(raw.name)) {
+        throw new FactoryError(
+          "invalid-setup-action",
+          `${prefix}set_project_helper_mcp.name must be a string without control characters`,
+        );
+      }
+      const normalizedName = normalizeMcpName(raw.name);
+      if (normalizedName === null) {
+        throw new FactoryError(
+          "invalid-setup-action",
+          `${prefix}set_project_helper_mcp.name must be a safe MCP identifier (1..${FACTORY_SETUP_MAX_HELPER_MCP_NAME_CHARS} chars)`,
+        );
+      }
+      if (typeof raw.enabled !== "boolean") {
+        throw new FactoryError("invalid-setup-action", `${prefix}set_project_helper_mcp.enabled must be a boolean`);
+      }
+      return { kind: "set_project_helper_mcp", name: normalizedName, enabled: raw.enabled };
+    }
+    case "approve_repo_mcp": {
+      if (typeof raw.name !== "string" || ASCII_CONTROL_RE.test(raw.name)) {
+        throw new FactoryError(
+          "invalid-setup-action",
+          `${prefix}approve_repo_mcp.name must be a string without control characters`,
+        );
+      }
+      const normalizedName = normalizeMcpName(raw.name);
+      if (normalizedName === null) {
+        throw new FactoryError(
+          "invalid-setup-action",
+          `${prefix}approve_repo_mcp.name must be a safe MCP identifier (1..${FACTORY_SETUP_MAX_HELPER_MCP_NAME_CHARS} chars)`,
+        );
+      }
+      if (typeof raw.sha256 !== "string" || ASCII_CONTROL_RE.test(raw.sha256)) {
+        throw new FactoryError(
+          "invalid-setup-action",
+          `${prefix}approve_repo_mcp.sha256 must be a 64-character hex SHA-256 digest`,
+        );
+      }
+      const sha256 = raw.sha256.trim().toLowerCase();
+      if (!SHA256_HEX_RE.test(sha256)) {
+        throw new FactoryError(
+          "invalid-setup-action",
+          `${prefix}approve_repo_mcp.sha256 must be a 64-character hex SHA-256 digest`,
+        );
+      }
+      return { kind: "approve_repo_mcp", name: normalizedName, sha256 };
     }
     case "sync_open_design": {
       if (typeof raw.projectId !== "string" || !safeId(raw.projectId)) {
@@ -340,6 +397,10 @@ function actionTargetKey(action: FactorySetupAction): string {
       return `set_skill_pack:${action.pack}`;
     case "set_helper_mcp":
       return `set_helper_mcp:${action.name}`;
+    case "set_project_helper_mcp":
+      return `set_project_helper_mcp:${action.name}`;
+    case "approve_repo_mcp":
+      return `approve_repo_mcp:${action.name}`;
     case "sync_open_design":
       return "sync_open_design";
   }
@@ -352,6 +413,8 @@ function actionTieBreakKey(action: FactorySetupAction): string {
     case "set_skill_pack":
       return action.pack;
     case "set_helper_mcp":
+    case "set_project_helper_mcp":
+    case "approve_repo_mcp":
       return action.name;
     case "sync_open_design":
       return action.projectId;
@@ -374,6 +437,10 @@ function normalizeSetupAction(action: FactorySetupAction): FactorySetupAction {
       return { kind: "set_skill_pack", pack: action.pack, enabled: action.enabled };
     case "set_helper_mcp":
       return { kind: "set_helper_mcp", name: action.name, enabled: action.enabled };
+    case "set_project_helper_mcp":
+      return { kind: "set_project_helper_mcp", name: action.name, enabled: action.enabled };
+    case "approve_repo_mcp":
+      return { kind: "approve_repo_mcp", name: action.name, sha256: action.sha256 };
     case "sync_open_design":
       return { kind: "sync_open_design", projectId: action.projectId };
     case "vault_hydrate":
@@ -444,6 +511,7 @@ export function classifySetupActionTier(action: FactorySetupAction): FactorySetu
   switch (action.kind) {
     case "vault_hydrate":
     case "set_skill_pack":
+    case "set_project_helper_mcp":
     case "sync_open_design":
       return 1;
     case "install_companion":
@@ -451,6 +519,7 @@ export function classifySetupActionTier(action: FactorySetupAction): FactorySetu
     case "set_release_mode":
     case "set_store_release_mode":
     case "set_helper_mcp":
+    case "approve_repo_mcp":
       return 2;
   }
 }
@@ -468,6 +537,8 @@ export function classifySetupActionScope(action: FactorySetupAction): FactorySet
     case "set_release_mode":
     case "set_store_release_mode":
     case "set_skill_pack":
+    case "set_project_helper_mcp":
+    case "approve_repo_mcp":
     case "sync_open_design":
       return "project-scoped";
   }
@@ -491,6 +562,10 @@ export function formatSetupActionLabel(action: FactorySetupAction): string {
       return `${action.enabled ? "Enable" : "Disable"} skill pack "${action.pack}"`;
     case "set_helper_mcp":
       return `${action.enabled ? "Enable" : "Disable"} Helper MCP "${action.name}"`;
+    case "set_project_helper_mcp":
+      return `${action.enabled ? "Enable" : "Disable"} Project Helper MCP "${action.name}"`;
+    case "approve_repo_mcp":
+      return `Approve Repo MCP "${action.name}" (${action.sha256.slice(0, 12)})`;
     case "sync_open_design":
       return `Sync Open Design (${action.projectId})`;
     case "vault_hydrate":

@@ -40,9 +40,13 @@
  */
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { discoverHelperMcps, materializeHelperOAuth, readHelperOAuth, resolveRoleScopedMcpServers } from "./helper-mcp-sync.ts";
+import { dirname, join, resolve } from "node:path";
+import { isReadOnlyPeerDisposition, type PeerDisposition } from "./events.ts";
+import { classifyRepoMcps, discoverHelperMcps, materializeHelperOAuth, readHelperOAuth, resolveProjectHelperMcps, resolveRoleScopedMcpServers } from "./helper-mcp-sync.ts";
 import type { HelperMcpOptions } from "./helper-mcp-sync.ts";
+import { readProjectSettings } from "./project-settings.ts";
+import { discoverRepoMcps, discoverRepoSkills, hasUntrustedPiMcp, inspectPiMcpFile, inspectRepoMcps } from "./repo-capabilities.ts";
+import type { RepoSkillEntry } from "./repo-capabilities.ts";
 import { resolveRoleSkillsForProject } from "./skill-hub.ts";
 import { projectStateDir } from "./project.ts";
 import { renderRoleAppendSystem } from "./roles-contract.ts";
@@ -61,8 +65,12 @@ export interface ProvisionPiHomeOptions {
   role: PiAgentRole;
   /** Identity for per-Project Peer isolation and skill-pack resolution. */
   project?: { root: string; slug: string };
+  /** Active Task worktree root, when distinct from `project.root`. */
+  worktreeRoot?: string;
   /** Task identity isolates one-off Contract skills beneath the Project Peer home. */
   task?: string;
+  /** Peer disposition least-privilege filter (engineer, scout, architect, reviewer). */
+  disposition?: PeerDisposition;
   configuredPacks?: string[];
   contractSkills?: string[];
   /** Explicit isolated destination for opt-in execution adapters. */
@@ -170,7 +178,60 @@ export function provisionPiAgentHome(input: ProvisionPiHomeOptions): string {
     userHome: input.helperMcpSources?.userHome, configuredPacks: input.configuredPacks,
     contractSkills: input.contractSkills,
   }) : undefined;
-  writeSettingsJson(sourceAgentDir, roleHome, input.role, input.agentsSkillsDir ?? "~/.agents/skills", peerSkills);
+  const repoSkills = input.role === "agent" ? discoverRepoSkills(input.project?.root) : [];
+  const helperMcpOptions: HelperMcpOptions = {
+    stateDir: input.stateDir,
+    piAgentDir: sourceAgentDir,
+    piOnly: input.sourceAgentDir !== undefined && input.helperMcpSources === undefined,
+    ...input.helperMcpSources,
+    roleHome,
+  };
+  let defaultProjectTrust: "always" | "never" = "always";
+  const trustRoots = Array.from(
+    new Set(
+      [input.project?.root, input.worktreeRoot]
+        .map((r) => (typeof r === "string" ? r.trim() : ""))
+        .filter((r) => r !== ""),
+    ),
+  );
+  if (input.role !== "agent") {
+    defaultProjectTrust = "never";
+  } else if (trustRoots.length > 0) {
+    try {
+      const piInspections = trustRoots.map((root) => inspectPiMcpFile(root));
+      if (piInspections.some((info) => info.exists)) {
+        if (isReadOnlyPeerDisposition(input.disposition)) {
+          defaultProjectTrust = "never";
+        } else {
+          const projectSettings =
+            input.project?.slug && input.project.slug.trim() !== ""
+              ? readProjectSettings(input.stateDir, input.project.slug)
+              : undefined;
+          if (trustRoots.some((root) => hasUntrustedPiMcp(root, projectSettings?.repoMcpTrust))) {
+            defaultProjectTrust = "never";
+          } else {
+            const catalogNames = new Set(
+              discoverHelperMcps(helperMcpOptions).servers.map((server) => server.name),
+            );
+            if (
+              piInspections.some(
+                (info) =>
+                  info.hasInvalidFile ||
+                  info.hasSkippedEntries ||
+                  info.hasDisabledWithoutEnabledFalse ||
+                  info.entries.some((entry) => entry.enabled && catalogNames.has(entry.name)),
+              )
+            ) {
+              defaultProjectTrust = "never";
+            }
+          }
+        }
+      }
+    } catch {
+      defaultProjectTrust = "never";
+    }
+  }
+  writeSettingsJson(sourceAgentDir, roleHome, input.role, input.agentsSkillsDir ?? "~/.agents/skills", peerSkills, repoSkills, defaultProjectTrust);
   syncMcpJson(sourceAgentDir, roleHome, input.role, input.stateDir, input);
   for (const name of SHARED_STATE_NAMES) {
     const source = join(sourceAgentDir, name);
@@ -226,7 +287,15 @@ function writeAppendSystemMd(roleHome: string, role: PiAgentRole, appendSystemPr
  * `~/.agents/skills`; `headless` denies every skill and every interactive
  * builtin extension on top of the CLI's own `--no-*` flags.
  */
-function writeSettingsJson(sourceAgentDir: string, roleHome: string, role: PiAgentRole, agentsSkillsDir: string, peerSkills?: string[]): void {
+function writeSettingsJson(
+  sourceAgentDir: string,
+  roleHome: string,
+  role: PiAgentRole,
+  agentsSkillsDir: string,
+  peerSkills?: string[],
+  repoSkills: readonly RepoSkillEntry[] = [],
+  defaultProjectTrust: "always" | "never" = "always",
+): void {
   const settings: Record<string, unknown> = {};
   const source = readJsonObject(join(sourceAgentDir, "settings.json"));
   if (source !== undefined) {
@@ -241,14 +310,21 @@ function writeSettingsJson(sourceAgentDir: string, roleHome: string, role: PiAge
       ? ["-builtin:llama.cpp", "-builtin:mcp", "-builtin:codemode", "-builtin:tool-search"]
       : ["-builtin:llama.cpp"];
   settings.quietStartup = true;
-  settings.defaultProjectTrust = "always";
+  settings.defaultProjectTrust = defaultProjectTrust;
   if (role === "supervisor" || role === "lead") {
     settings.defaultTools = ["read", "bash", "grep", "find", "ls"];
   }
   if (role === "lead") {
     settings.skills = ["!*", ...CORE_LEAD_SKILLS.map((skill) => `+${join(agentsSkillsDir, skill)}`)];
   } else if (role === "agent") {
-    settings.skills = ["!*", ...(peerSkills ?? []).map(skill => `+${join(agentsSkillsDir, skill)}`)];
+    const repoSkillByName = new Map(repoSkills.map((s) => [s.name, s]));
+    settings.skills = [
+      "!*",
+      ...(peerSkills ?? []).map((skill) => {
+        const repoSkill = repoSkillByName.get(skill);
+        return `+${repoSkill ? repoSkill.path : join(agentsSkillsDir, skill)}`;
+      }),
+    ];
   } else if (role === "headless") {
     settings.skills = ["!*"];
     settings.defaultThinkingLevel = "off";
@@ -272,8 +348,40 @@ function syncMcpJson(sourceAgentDir: string, roleHome: string, role: PiAgentRole
   const target = join(roleHome, "mcp.json");
   if (role === "headless") return;
   const options: HelperMcpOptions = { stateDir, piAgentDir: sourceAgentDir, piOnly: input.sourceAgentDir !== undefined && input.helperMcpSources === undefined, ...input.helperMcpSources, roleHome };
-  if (role === "agent") materializeHelperOAuth(options, readHelperOAuth(options, discoverHelperMcps(options).servers.filter(s => s.enabled)));
-  const mcpServers = resolveRoleScopedMcpServers({ ...options, role, pi: true });
+  const scopedOptions = {
+    ...options,
+    ...(input.project?.slug ? { projectSlug: input.project.slug } : {}),
+    ...(input.project?.root ? { projectRoot: input.project.root } : {}),
+    ...(input.disposition !== undefined ? { disposition: input.disposition } : {}),
+  };
+  if (role === "agent") {
+    materializeHelperOAuth(options, readHelperOAuth(options, resolveProjectHelperMcps(scopedOptions)));
+  }
+  const mcpServers = resolveRoleScopedMcpServers({ ...scopedOptions, role, pi: true });
+  if (
+    role === "agent" &&
+    input.worktreeRoot &&
+    input.worktreeRoot.trim() !== "" &&
+    (!input.project?.root || resolve(input.worktreeRoot) !== resolve(input.project.root))
+  ) {
+    const wtInspection = inspectRepoMcps(input.worktreeRoot);
+    if (wtInspection.hasInvalidFile || wtInspection.hasSkippedEntries) {
+      for (const r of discoverRepoMcps(input.project?.root)) {
+        delete mcpServers[r.name];
+      }
+    } else if (wtInspection.entries.length > 0) {
+      const wtClassified = classifyRepoMcps({
+        stateDir,
+        projectSlug: input.project?.slug,
+        projectRoot: input.worktreeRoot,
+      });
+      for (const r of wtClassified) {
+        if (r.trustState !== "trusted" || !r.enabled) {
+          delete mcpServers[r.name];
+        }
+      }
+    }
+  }
   mcpServers.paseo_factory = {
     command: process.execPath,
     args: [join(stateDir, "bin", "bridge.mjs"), "--role", role, "--state-dir", stateDir],

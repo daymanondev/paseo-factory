@@ -118,6 +118,29 @@ test("ADR 0065: onboardingStart and onboardingStatus are registered alongside on
   assert.equal(names.includes("factory.lead.start"), false);
 });
 
+test("ADR 0080 Wave 5: factory.helper_mcps.{set_project,reset_project,approve_repo} are registered while retired doors remain absent", (t) => {
+  const names = registeredMethods(t);
+  for (const required of [
+    "factory.helper_mcps.set_project",
+    "factory.helper_mcps.reset_project",
+    "factory.helper_mcps.approve_repo",
+  ]) {
+    assert.ok(names.includes(required), `${required} must be registered`);
+  }
+  for (const gone of [
+    "factory.retro",
+    "factory.retro.ratify",
+    "factory.accept",
+    "factory.task.detail",
+    "factory.project.add",
+    "factory.lead.start",
+    "factory.lead.rotate",
+  ]) {
+    assert.equal(names.includes(gone), false, `retired door ${gone} must stay unregistered`);
+  }
+});
+
+
 test("ADR 0066: storeReleaseRead and storeReleaseWrite are registered on the surface", (t) => {
   const names = registeredMethods(t);
   assert.ok(names.includes("factory.store_release.read"), "factory.store_release.read must be registered");

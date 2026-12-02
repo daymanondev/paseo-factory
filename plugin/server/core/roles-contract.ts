@@ -1,6 +1,6 @@
 import { linkedDesignSpecification } from "./linked-design.ts";
-import { renderHelperMcpRoster } from "./helper-mcp-sync.ts";
-import type { HelperMcpServerEntry } from "./helper-mcp-sync.ts";
+import { filterHelperMcpRosterForProject, renderHelperMcpRoster, resolveProjectHelperMcpRoster } from "./helper-mcp-sync.ts";
+import type { ProjectHelperMcpRosterEntry } from "./helper-mcp-sync.ts";
 /**
  * Unified role contracts and seat bootstrap prompts (v0.0.23, ADR 0015 §1–§4):
  * the single pure-Node source of truth shared by `plugin/server/roles.ts`
@@ -14,6 +14,8 @@ import type { HelperMcpServerEntry } from "./helper-mcp-sync.ts";
 import { join } from "node:path";
 import { projectStateDir } from "./project.ts";
 import type { ProjectResolution } from "./project.ts";
+import { readProjectSettings } from "./project-settings.ts";
+import type { ProjectSettings } from "./project-settings.ts";
 import type { StoreReleaseCapability } from "./store-release-capability.ts";
 import type { PeerDisposition } from "./events.ts";
 import { PEER_DISPOSITION_CONTRACTS } from "./disposition-prompt.ts";
@@ -110,7 +112,7 @@ export const LEAD_STORE_RELEASE_LAW =
 
 /** Context-triggered Factory Operator rules for Supervisor (ADR 0073). */
 export const SUPERVISOR_FACTORY_OPERATOR_BOUNDARY =
-  "Factory Operator Boundary (context-triggered — never Turn-1 code): `supervisor_inspect_factory` only for capability/setup/missing-vault requests. `supervisor_setup_factory`: local (`set_skill_pack`,`sync_open_design`—ask if ambiguous, project `vault_hydrate`,`factory-skills-pack`, 1-line report) or atomic `Needs you` (`factory-release-lab`,`set_release_mode`,`set_store_release_mode`, machine `set_helper_mcp`). Hydrate vault before missing-key reports; if `ghAuth` false without `factory-release-lab`, tell Owner to auth `gh`.";
+  "Factory Operator Boundary (context-triggered — never Turn-1 code): `supervisor_inspect_factory` only for capability/setup/missing-vault requests. `supervisor_setup_factory`: local (`set_skill_pack`,`set_project_helper_mcp`,`sync_open_design`—ask if ambiguous, project `vault_hydrate`,`factory-skills-pack`, 1-line report) or atomic `Needs you` (`factory-release-lab`,`set_release_mode`,`set_store_release_mode`, machine `set_helper_mcp`,`approve_repo_mcp`). Hydrate vault before missing-key reports; if `ghAuth` false without `factory-release-lab`, tell Owner to auth `gh`.";
 
 export const SUPERVISOR_OUTCOME_BOUNDARY = [
   "Outcome & Architecture Boundary (neutral intent — framing is the Lead's): Relay outcomes/boundaries neutrally (not a second project Lead); keep multi-file architecture unless Owner confirms single-file `index.html` (grill anti-patterns first).",
@@ -151,7 +153,7 @@ function renderSeatCommandBlock(seat: SeatName, cmdPrefix: string, storeRelease?
         ? ['  paseo-factory_supervisor_record_store_note({ target: "<lessons|app>", content: "<markdown>", appKey?: "<canonical-app>", workspace: "<project-root>" })  (or supervisor_record_store_note)']
         : []),
       '  paseo-factory_supervisor_inspect_factory({ workspace?: "<project-root>" })  (or supervisor_inspect_factory — context-triggered Factory readiness check)',
-      '  paseo-factory_supervisor_setup_factory({ actions: [{ kind: "<install_companion|set_release_mode|set_store_release_mode|set_skill_pack|set_helper_mcp|sync_open_design|vault_hydrate>", ... }], reason: "<single-paragraph reason>", workspace?: "<project-root>" })  (or supervisor_setup_factory — Tier 1 local plumbing or Tier 2 Setup Proposal)',
+      '  paseo-factory_supervisor_setup_factory({ actions: [{ kind: "<install_companion|set_release_mode|set_store_release_mode|set_skill_pack|set_helper_mcp|set_project_helper_mcp|approve_repo_mcp|sync_open_design|vault_hydrate>", ... }], reason: "<single-paragraph reason>", workspace?: "<project-root>" })  (or supervisor_setup_factory — Tier 1 local plumbing or Tier 2 Setup Proposal)',
       '  paseo-factory_supervisor_end_cycle({})  (or supervisor_end_cycle)',
       '  paseo-factory_supervisor_read_ledger({ workspace: "<project-root>" })  (or supervisor_read_ledger)',
       "",
@@ -403,12 +405,53 @@ export function renderRoleAppendSystem(role: RoleName, options?: RoleContractOpt
 }
 
 /** Dynamic, credential-free capabilities accompany the immutable role contract. */
-export function buildRoleKickoffPrompt(role: RoleName, options: RoleContractOptions & { helperMcps?: Array<Pick<HelperMcpServerEntry, "name" | "transport" | "enabled" | "status">> } = {}): string {
+export function buildRoleKickoffPrompt(
+  role: RoleName,
+  options: RoleContractOptions & {
+    helperMcps?: ProjectHelperMcpRosterEntry[];
+    stateDir?: string;
+    userHome?: string;
+    projectSettings?: ProjectSettings;
+  } = {},
+): string {
   // renderRoleContract("lead") already embeds linkedDesignSpecification, so the
   // outer prepend runs only for the other roles — the Open Design Linked
   // Specification must appear exactly once per kickoff (v0.0.97, ADR 0047 §1).
   const linkedDesignPrefix = role === "lead" ? [] : [linkedDesignSpecification(options.project?.root)];
-  return [...linkedDesignPrefix, renderRoleContract(role, options), ...(role === "lead" || role === "agent" ? [renderHelperMcpRoster(options.helperMcps ?? [])] : [])].join("\n\n");
+  let effectiveHelperMcps: ProjectHelperMcpRosterEntry[] = [];
+  if (role === "lead" || role === "agent") {
+    if (options.helperMcps !== undefined) {
+      if (options.projectSettings !== undefined || options.stateDir !== undefined) {
+        const settings =
+          options.projectSettings ??
+          (options.stateDir && options.project?.slug
+            ? readProjectSettings(options.stateDir, options.project.slug)
+            : undefined);
+        effectiveHelperMcps = filterHelperMcpRosterForProject(options.helperMcps, {
+          projectRoot: options.project?.root,
+          ...(settings !== undefined ? { projectSettings: settings } : {}),
+          ...(role === "agent" ? { disposition: options.disposition ?? "engineer" } : {}),
+        });
+      } else {
+        effectiveHelperMcps = options.helperMcps;
+      }
+    } else if (options.stateDir !== undefined && options.userHome !== undefined) {
+      effectiveHelperMcps = resolveProjectHelperMcpRoster({
+        stateDir: options.stateDir,
+        userHome: options.userHome,
+        ...(options.project?.slug ? { projectSlug: options.project.slug } : {}),
+        ...(options.project?.root ? { projectRoot: options.project.root } : {}),
+        ...(role === "agent"
+          ? { disposition: options.disposition ?? "engineer", includeApprovalRequiredRepoMcps: false }
+          : { includeApprovalRequiredRepoMcps: true }),
+      });
+    }
+  }
+  return [
+    ...linkedDesignPrefix,
+    renderRoleContract(role, options),
+    ...(role === "lead" || role === "agent" ? [renderHelperMcpRoster(effectiveHelperMcps)] : []),
+  ].join("\n\n");
 }
 
 

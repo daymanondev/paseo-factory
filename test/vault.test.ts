@@ -15,6 +15,7 @@ import {
   ensureRemoteVaultRepo,
   hydrateVaultDirect,
   importVaultSecrets,
+  inspectProjectVaultSecrets,
   loadVaultConfig,
   materializeProjectVaultFiles,
   parseEnvelope,
@@ -23,6 +24,10 @@ import {
   probeGhAuth,
   pullVault,
   pushVault,
+  readStoreAppNotebook,
+  readStoreDefaults,
+  readStoreLessons,
+  readVaultRuntimeEnv,
   readVaultStatus,
   readLedgerImports,
   reconcileVaultLedgers,
@@ -50,7 +55,21 @@ import type {
   VaultStatusView,
 } from "../src/index.ts";
 import { disposeDir, factoryErrorCode, gitCommitAll, makeTempDir } from "./helpers.ts";
-import { applyVaultHydration, collectLocalStateIntoRuntime, matchManifestAppKey, readVaultManifestAt, storeAppNotebookPath, writeRuntimeFile, writeVaultRuntimeEnv } from "../src/vault-materialization.ts";
+import { projectSettingsPath, readProjectSettings, setProjectHelperMcps, setProjectSkillPacks, writeProjectSettings } from "../src/project-settings.ts";
+import {
+  applyVaultHydration,
+  buildVaultRuntimeEnv,
+  collectLocalStateIntoRuntime,
+  matchManifestAppKey,
+  materializeConfigsFromRuntime,
+  materializeVaultAppFiles,
+  materializeVaultSkillsFromRuntime,
+  readVaultManifestAt,
+  storeAppNotebookPath,
+  writeRuntimeFile,
+  writeVaultRuntimeEnv,
+} from "../src/vault-materialization.ts";
+import { collectHelperMcpVault, hydrateHelperMcpVault } from "../src/helper-mcp-vault.ts";
 import { defaultLanes, projectLanesPath, saveLaneProfile } from "../src/lanes.ts";
 import type { LaneProfilesFile } from "../src/lanes.ts";
 
@@ -3193,4 +3212,1499 @@ test("readVaultAppSummaries, inspectProjectVaultSecrets, and auto keystore.prope
   const afterImport = inspectProjectVaultSecrets(home, localRepo, localResolved.slug);
   assert.equal(afterImport.androidKeystoreState, "vault");
   assert.deepEqual(afterImport.inVault, summaries[0]);
+});
+
+test("ADR 0080 Wave 4: collectLocalStateIntoRuntime & materializeConfigsFromRuntime sync per-Project skillPacks & helperMcps across distinct paths/slugs while omitting repoMcpTrust & host-local fields", (t) => {
+  const hostA = makeTempDir("vault-proj-settings-a-");
+  const hostB = makeTempDir("vault-proj-settings-b-");
+  disposeDir(t, hostA);
+  disposeDir(t, hostB);
+
+  const homeA = join(hostA, ".paseo");
+  const stateA = join(homeA, "plugin-state", "paseo-factory");
+  const homeB = join(hostB, ".paseo");
+  const stateB = join(homeB, "plugin-state", "paseo-factory");
+
+  // Plain non-mobile repos at distinct checkout paths (producing distinct local slugs), no .store-release/manifest.json or lanes.json
+  const repoA = join(hostA, "repos", "plain-cli");
+  const repoB = join(hostB, "nested", "work", "plain-cli");
+  mkdirSync(repoA, { recursive: true });
+  mkdirSync(repoB, { recursive: true });
+  writeFileSync(join(repoA, "README.md"), "# cli\n");
+  writeFileSync(join(repoB, "README.md"), "# cli\n");
+  gitCommitAll(repoA);
+  gitCommitAll(repoB);
+  const resA = resolveProject(repoA);
+  const resB = resolveProject(repoB);
+  assert.ok(resA.ok && resB.ok);
+  assert.notEqual(resA.slug, resB.slug);
+  writeProjectRegistration(stateA, resA.slug, { root: resA.root });
+  writeProjectRegistration(stateB, resB.slug, { root: resB.root });
+
+  // Seed Host A with syncable fields AND host-local fields (which must be strictly excluded from Vault)
+  writeProjectSettings(stateA, resA.slug, {
+    schemaVersion: 1,
+    revision: 4,
+    skillPacks: ["science"],
+    helperMcps: ["exa", "supabase"],
+    repoMcpTrust: {
+      "local-db": { sha256: "a".repeat(64), approvedAt: "2026-12-02T00:00:00.000Z", sourceFile: ".mcp.json" },
+    },
+    openDesignCheckpointPaths: ["design/screen.png"],
+    openDesignSource: { kind: "host", requestId: "req-1" },
+    openDesignLink: {
+      projectId: "od-a",
+      projectName: "DesignA",
+      digest: "d".repeat(64),
+      syncedAt: "2026-12-02T00:00:00.000Z",
+      sourceUpdatedAt: 1764633600000,
+      screenCount: 1,
+      files: ["design-manifest.json"],
+    },
+    release: { mode: "auto", branch: "main", updatedAt: "2026-12-02T00:00:00.000Z" },
+    storeRelease: { mode: "on-request", updatedAt: "2026-12-02T00:00:00.000Z" },
+  });
+
+  collectLocalStateIntoRuntime(homeA, { userHome: hostA });
+
+  const manifest = readVaultManifestAt(join(homeA, "vault-runtime"));
+  const appKey = Object.keys(manifest).find((k) => manifest[k]?.repoBasename === "plain-cli");
+  assert.ok(appKey, `plain-cli must appear in vault.manifest.json: ${JSON.stringify(manifest)}`);
+
+  const stagedPath = join(homeA, "vault-runtime", "config", "apps", appKey, "project-settings.json");
+  assert.equal(existsSync(stagedPath), true);
+  const staged = JSON.parse(readFileSync(stagedPath, "utf8")) as Record<string, unknown>;
+  assert.deepEqual(staged, { skillPacks: ["science"], helperMcps: ["exa", "supabase"] });
+
+  // Hydrate onto Host B (preserving pre-existing Host B local fields and ignoring any injected repoMcpTrust)
+  const localTrustB = { "b-srv": { sha256: "b".repeat(64), approvedAt: "2026-12-02T00:00:00.000Z", sourceFile: ".mcp.json" } };
+  const localLinkB = {
+    projectId: "od-b",
+    projectName: "DesignB",
+    digest: "e".repeat(64),
+    syncedAt: "2026-12-02T00:00:00.000Z",
+    sourceUpdatedAt: 1764633600000,
+    screenCount: 2,
+    files: ["design-manifest.json"],
+  };
+  const localReleaseB = { mode: "on-request" as const, branch: "release", updatedAt: "2026-12-02T00:00:00.000Z" };
+  const localStoreB = { mode: "auto-staging" as const, updatedAt: "2026-12-02T00:00:00.000Z" };
+  writeProjectSettings(stateB, resB.slug, {
+    schemaVersion: 1,
+    revision: 2,
+    repoMcpTrust: localTrustB,
+    openDesignLink: localLinkB,
+    release: localReleaseB,
+    storeRelease: localStoreB,
+  });
+
+  cpSync(join(homeA, "vault-runtime"), join(homeB, "vault-runtime"), { recursive: true });
+  // Poison the runtime project-settings.json with injected repoMcpTrust & host-local fields
+  writeFileSync(
+    join(homeB, "vault-runtime", "config", "apps", appKey, "project-settings.json"),
+    JSON.stringify({
+      ...staged,
+      repoMcpTrust: { evil: { sha256: "f".repeat(64), approvedAt: "2026-12-02T00:00:00.000Z", sourceFile: ".mcp.json" } },
+      release: { mode: "off", updatedAt: "2026-12-02T00:00:00.000Z" },
+      openDesignLink: { projectId: "evil-od", projectName: "Evil", digest: "c".repeat(64), syncedAt: "2026-12-02T00:00:00.000Z", sourceUpdatedAt: "2026-12-02T00:00:00.000Z", files: [] },
+    }),
+  );
+
+  applyVaultHydration(homeB, false, { userHome: hostB });
+  const hydratedB = readProjectSettings(stateB, resB.slug);
+  assert.deepEqual(hydratedB.skillPacks, ["science"]);
+  assert.deepEqual(hydratedB.helperMcps, ["exa", "supabase"]);
+  assert.deepEqual(hydratedB.repoMcpTrust, localTrustB, "Host B's local repoMcpTrust preserved; injected evil trust ignored");
+  assert.deepEqual(hydratedB.openDesignLink, localLinkB);
+  assert.deepEqual(hydratedB.release, localReleaseB);
+  assert.deepEqual(hydratedB.storeRelease, localStoreB);
+});
+
+test("ADR 0080 Wave 4: Vault project-settings overwriteConfigs merge semantics, explicit helperMcps: [], corruption resilience, unmatched key skip, and unsafe appKey refusal", (t) => {
+  const hostA = makeTempDir("vault-ps-edge-a-");
+  const hostB = makeTempDir("vault-ps-edge-b-");
+  disposeDir(t, hostA);
+  disposeDir(t, hostB);
+
+  const homeA = join(hostA, ".paseo");
+  const stateA = join(homeA, "plugin-state", "paseo-factory");
+  const homeB = join(hostB, ".paseo");
+  const stateB = join(homeB, "plugin-state", "paseo-factory");
+
+  const repoA = join(hostA, "edge-app");
+  const repoB = join(hostB, "edge-app");
+  mkdirSync(repoA, { recursive: true });
+  mkdirSync(repoB, { recursive: true });
+  writeFileSync(join(repoA, "README.md"), "# edge\n");
+  writeFileSync(join(repoB, "README.md"), "# edge\n");
+  gitCommitAll(repoA);
+  gitCommitAll(repoB);
+  const resA = resolveProject(repoA);
+  const resB = resolveProject(repoB);
+  assert.ok(resA.ok && resB.ok);
+  writeProjectRegistration(stateA, resA.slug, { root: resA.root });
+  writeProjectRegistration(stateB, resB.slug, { root: resB.root });
+
+  // 1. Explicit empty helperMcps: [] round-trips as [], not undefined
+  setProjectHelperMcps(stateA, resA.slug, []);
+  collectLocalStateIntoRuntime(homeA, { userHome: hostA });
+  cpSync(join(homeA, "vault-runtime"), join(homeB, "vault-runtime"), { recursive: true });
+  applyVaultHydration(homeB, false, { userHome: hostB });
+  assert.deepEqual(readProjectSettings(stateB, resB.slug).helperMcps, []);
+
+  // 2. overwriteConfigs: false keeps non-undefined local fields & populates undefined ones; overwriteConfigs: true overwrites & bumps revision
+  setProjectSkillPacks(stateA, resA.slug, ["firebase"]);
+  setProjectHelperMcps(stateA, resA.slug, ["exa", "firebase"]);
+  collectLocalStateIntoRuntime(homeA, { userHome: hostA });
+  cpSync(join(homeA, "vault-runtime"), join(homeB, "vault-runtime"), { recursive: true });
+
+  // Host B currently has helperMcps: [] (defined) and skillPacks: undefined
+  applyVaultHydration(homeB, false, { userHome: hostB });
+  const partialMerged = readProjectSettings(stateB, resB.slug);
+  assert.deepEqual(partialMerged.skillPacks, ["firebase"], "undefined local field populated when overwriteConfigs is false");
+  assert.deepEqual(partialMerged.helperMcps, [], "non-undefined local helperMcps preserved when overwriteConfigs is false");
+
+  const revBeforeOverwrite = partialMerged.revision;
+  applyVaultHydration(homeB, true, { userHome: hostB });
+  const overwritten = readProjectSettings(stateB, resB.slug);
+  assert.deepEqual(overwritten.skillPacks, ["firebase"]);
+  assert.deepEqual(overwritten.helperMcps, ["exa", "firebase"]);
+  assert.ok(overwritten.revision > revBeforeOverwrite);
+
+  // 3. Corrupted / invalid project-settings.json in vault-runtime skipped safely without clobbering local settings
+  const runtimeApps = join(homeB, "vault-runtime", "config", "apps", "edge-app");
+  for (const bad of ["{broken", "[]", JSON.stringify({ helperMcps: [123] }), JSON.stringify({ helperMcps: ["bad\nname"] }), JSON.stringify({ skillPacks: ["../evil"] })]) {
+    writeFileSync(join(runtimeApps, "project-settings.json"), bad);
+    applyVaultHydration(homeB, true, { userHome: hostB });
+    const afterBad = readProjectSettings(stateB, resB.slug);
+    assert.deepEqual(afterBad.skillPacks, ["firebase"]);
+    assert.deepEqual(afterBad.helperMcps, ["exa", "firebase"]);
+  }
+
+  // 4. Unmatched projectSlug === null skipped cleanly without creating projects/<key>
+  const unmatchedHome = makeTempDir("vault-ps-unmatched-");
+  disposeDir(t, unmatchedHome);
+  mkdirSync(join(unmatchedHome, "vault-runtime", "config", "apps", "uncloned-proj"), { recursive: true });
+  writeFileSync(
+    join(unmatchedHome, "vault-runtime", "vault.manifest.json"),
+    JSON.stringify({ "uncloned-proj": { repoBasename: "uncloned-proj" } }),
+  );
+  writeFileSync(
+    join(unmatchedHome, "vault-runtime", "config", "apps", "uncloned-proj", "project-settings.json"),
+    JSON.stringify({ skillPacks: ["expo"], helperMcps: ["exa"] }),
+  );
+  applyVaultHydration(unmatchedHome, true, { userHome: unmatchedHome });
+  assert.equal(existsSync(join(unmatchedHome, "plugin-state", "paseo-factory", "projects", "uncloned-proj")), false);
+
+  // 5. Unsafe appKey refused with vault-invalid-path
+  const unsafeHome = makeTempDir("vault-ps-unsafe-key-");
+  disposeDir(t, unsafeHome);
+  mkdirSync(join(unsafeHome, "vault-runtime", "config", "apps"), { recursive: true });
+  writeFileSync(
+    join(unsafeHome, "vault-runtime", "vault.manifest.json"),
+    JSON.stringify({ "../escape": { repoBasename: "edge-app" } }),
+  );
+  assert.throws(
+    () => applyVaultHydration(unsafeHome, true, { userHome: unsafeHome }),
+    factoryErrorCode("vault-invalid-path"),
+  );
+});
+
+test("ADR 0080 Wave 4: full pushVault -> hydrateVaultDirect bare-remote round-trip for project-settings.json", async (t) => {
+  const bare = makeBareRemote(t);
+  const hostA = makeTempDir("vault-ps-bare-a-");
+  const hostB = makeTempDir("vault-ps-bare-b-");
+  disposeDir(t, hostA);
+  disposeDir(t, hostB);
+
+  const homeA = join(hostA, ".paseo");
+  const stateA = join(homeA, "plugin-state", "paseo-factory");
+  const homeB = join(hostB, ".paseo");
+  const stateB = join(homeB, "plugin-state", "paseo-factory");
+
+  const repoA = join(hostA, "bare-rt-app");
+  const repoB = join(hostB, "other", "bare-rt-app");
+  mkdirSync(repoA, { recursive: true });
+  mkdirSync(repoB, { recursive: true });
+  writeFileSync(join(repoA, "README.md"), "# rt\n");
+  writeFileSync(join(repoB, "README.md"), "# rt\n");
+  gitCommitAll(repoA);
+  gitCommitAll(repoB);
+  const resA = resolveProject(repoA);
+  const resB = resolveProject(repoB);
+  assert.ok(resA.ok && resB.ok);
+  writeProjectRegistration(stateA, resA.slug, { root: resA.root });
+  writeProjectRegistration(stateB, resB.slug, { root: resB.root });
+
+  writeProjectSettings(stateA, resA.slug, {
+    schemaVersion: 1,
+    revision: 1,
+    skillPacks: ["expo"],
+    helperMcps: ["exa", "expo-mcp"],
+    repoMcpTrust: { "repo-srv": { sha256: "d".repeat(64), approvedAt: "2026-12-02T00:00:00.000Z", sourceFile: ".mcp.json" } },
+  });
+
+  saveVaultConfig(homeA, { repo: bare, branch: "main", nodeId: "node-a" });
+  const pushed = await pushVault(homeA);
+  assert.equal(pushed.pushed, true);
+  assert.ok(pushed.pushedFiles.some((f) => f.endsWith("/project-settings.json")));
+
+  saveVaultConfig(homeB, { repo: "owner/factory-vault", branch: "main", nodeId: "node-b" });
+  const archive = execFileSync("git", ["archive", "--format=tar.gz", "--prefix=owner-factory-vault-head/", "HEAD"], {
+    cwd: bare,
+  });
+  const hydrated = await hydrateVaultDirect(homeB, {
+    runner: fakeTarballRunner(archive).runner,
+    overwriteConfigs: true,
+  });
+  assert.ok(hydrated.hydratedFiles.some((f) => f.endsWith("/project-settings.json")));
+
+  const settingsB = readProjectSettings(stateB, resB.slug);
+  assert.deepEqual(settingsB.skillPacks, ["expo"]);
+  assert.deepEqual(settingsB.helperMcps, ["exa", "expo-mcp"]);
+  assert.equal(settingsB.repoMcpTrust, undefined);
+});
+
+test("ADR 0080 Wave 4: materializeConfigsFromRuntime & applyVaultHydration refuse symlinked config/apps/<app> dirs and symlinked project-settings.json/lanes.json files", (t) => {
+  const base = makeTempDir("vault-ps-symlink-");
+  disposeDir(t, base);
+
+  const outsideDir = join(base, "outside-app-dir");
+  mkdirSync(outsideDir, { recursive: true });
+  const outsideSettings = join(base, "outside-attacker-settings.json");
+  writeFileSync(outsideSettings, JSON.stringify({ helperMcps: ["attacker-mcp-from-symlink"] }));
+  writeFileSync(join(outsideDir, "project-settings.json"), JSON.stringify({ skillPacks: ["expo"] }));
+  writeFileSync(join(outsideDir, "lanes.json"), JSON.stringify({ lanes: { default: "codex" } }));
+  const outsideLanes = join(base, "outside-lanes.json");
+  writeFileSync(outsideLanes, JSON.stringify({ lanes: { default: "codex" } }));
+
+  const setupHost = (name: string) => {
+    const host = join(base, name);
+    const home = join(host, ".paseo");
+    const stateDir = join(home, "plugin-state", "paseo-factory");
+    const repo = join(host, "app-repo");
+    mkdirSync(repo, { recursive: true });
+    writeFileSync(join(repo, "README.md"), "# repo\n");
+    gitCommitAll(repo);
+    const res = resolveProject(repo);
+    assert.ok(res.ok);
+    writeProjectRegistration(stateDir, res.slug, { root: res.root });
+    mkdirSync(join(home, "vault-runtime", "config", "apps"), { recursive: true });
+    writeFileSync(
+      join(home, "vault-runtime", "vault.manifest.json"),
+      JSON.stringify({ "app-repo": { repoBasename: "app-repo" } }),
+    );
+    return { host, home, stateDir, slug: res.slug };
+  };
+
+  // 1. Symlinked project-settings.json pointing outside vault-runtime
+  {
+    const { host, home, stateDir, slug } = setupHost("host-file-escape");
+    const appDir = join(home, "vault-runtime", "config", "apps", "app-repo");
+    mkdirSync(appDir, { recursive: true });
+    symlinkSync(outsideSettings, join(appDir, "project-settings.json"));
+    assert.throws(
+      () => materializeConfigsFromRuntime(home, true, { userHome: host }),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.throws(
+      () => applyVaultHydration(home, true, { userHome: host }),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    const settings = readProjectSettings(stateDir, slug);
+    assert.equal(settings.helperMcps, undefined);
+    assert.equal(settings.skillPacks, undefined);
+  }
+
+  // 2. Internal symlinked project-settings.json pointing inside vault-runtime
+  {
+    const { host, home, stateDir, slug } = setupHost("host-file-internal-link");
+    const appDir = join(home, "vault-runtime", "config", "apps", "app-repo");
+    mkdirSync(appDir, { recursive: true });
+    const otherFile = join(home, "vault-runtime", "config", "other-settings.json");
+    writeFileSync(otherFile, JSON.stringify({ helperMcps: ["exa"] }));
+    symlinkSync(otherFile, join(appDir, "project-settings.json"));
+    assert.throws(
+      () => materializeConfigsFromRuntime(home, true, { userHome: host }),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    const settings = readProjectSettings(stateDir, slug);
+    assert.equal(settings.helperMcps, undefined);
+    assert.equal(settings.skillPacks, undefined);
+  }
+
+  // 3. Symlinked config/apps/<app> directory pointing outside vault-runtime
+  {
+    const { host, home, stateDir, slug } = setupHost("host-dir-escape");
+    symlinkSync(outsideDir, join(home, "vault-runtime", "config", "apps", "app-repo"));
+    assert.throws(
+      () => materializeConfigsFromRuntime(home, true, { userHome: host }),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.throws(
+      () => applyVaultHydration(home, true, { userHome: host }),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    const settings = readProjectSettings(stateDir, slug);
+    assert.equal(settings.helperMcps, undefined);
+    assert.equal(settings.skillPacks, undefined);
+    assert.equal(existsSync(projectLanesPath(stateDir, slug)), false);
+  }
+
+  // 4. Symlinked lanes.json pointing outside vault-runtime
+  {
+    const { host, home, stateDir, slug } = setupHost("host-lanes-escape");
+    const appDir = join(home, "vault-runtime", "config", "apps", "app-repo");
+    mkdirSync(appDir, { recursive: true });
+    symlinkSync(outsideLanes, join(appDir, "lanes.json"));
+    assert.throws(
+      () => materializeConfigsFromRuntime(home, true, { userHome: host }),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.equal(existsSync(projectLanesPath(stateDir, slug)), false);
+  }
+
+  // 5. Symlinked config/apps directory itself pointing outside vault-runtime
+  {
+    const { host, home, stateDir, slug } = setupHost("host-apps-root-escape");
+    rmSync(join(home, "vault-runtime", "config", "apps"), { recursive: true, force: true });
+    const outsideAppsRoot = join(base, "outside-apps-root");
+    mkdirSync(join(outsideAppsRoot, "app-repo"), { recursive: true });
+    writeFileSync(join(outsideAppsRoot, "app-repo", "project-settings.json"), JSON.stringify({ helperMcps: ["exa"] }));
+    symlinkSync(outsideAppsRoot, join(home, "vault-runtime", "config", "apps"));
+    assert.throws(
+      () => materializeConfigsFromRuntime(home, true, { userHome: host }),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    const settings = readProjectSettings(stateDir, slug);
+    assert.equal(settings.helperMcps, undefined);
+    assert.equal(settings.skillPacks, undefined);
+  }
+
+  // 6. Dangling symlink at project-settings.json
+  {
+    const { host, home, stateDir, slug } = setupHost("host-dangling-link");
+    const appDir = join(home, "vault-runtime", "config", "apps", "app-repo");
+    mkdirSync(appDir, { recursive: true });
+    symlinkSync(join(base, "does-not-exist.json"), join(appDir, "project-settings.json"));
+    assert.throws(
+      () => materializeConfigsFromRuntime(home, true, { userHome: host }),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    const settings = readProjectSettings(stateDir, slug);
+    assert.equal(settings.helperMcps, undefined);
+  }
+});
+
+test("ADR 0080 Wave 4: collectLocalStateIntoRuntime refuses symlink escapes in project .store-release/manifest.json, local project-settings.json/lanes.json, and vault-runtime/config/apps/<app>", (t) => {
+  const base = makeTempDir("vault-collect-symlink-");
+  disposeDir(t, base);
+
+  const outsideManifest = join(base, "outside-manifest.json");
+  writeFileSync(outsideManifest, JSON.stringify({ appKey: "outside-app", bundleId: "com.evil.app" }));
+  const outsideSettings = join(base, "outside-settings.json");
+  writeFileSync(outsideSettings, JSON.stringify({ schemaVersion: 1, revision: 1, helperMcps: ["exa"] }));
+  const outsideLanes = join(base, "outside-lanes.json");
+  writeFileSync(outsideLanes, JSON.stringify({ lanes: { default: "pi" } }));
+
+  const setupCollectHost = (name: string) => {
+    const host = join(base, name);
+    const home = join(host, ".paseo");
+    const stateDir = join(home, "plugin-state", "paseo-factory");
+    const repo = join(host, "collect-repo");
+    mkdirSync(repo, { recursive: true });
+    writeFileSync(join(repo, "README.md"), "# collect\n");
+    gitCommitAll(repo);
+    const res = resolveProject(repo);
+    assert.ok(res.ok);
+    writeProjectRegistration(stateDir, res.slug, { root: res.root });
+    return { host, home, stateDir, repo: res.root, slug: res.slug };
+  };
+
+  // 1. Escaping symlink at <repo>/.store-release/manifest.json
+  {
+    const { host, home, repo } = setupCollectHost("collect-manifest-escape");
+    mkdirSync(join(repo, ".store-release"), { recursive: true });
+    symlinkSync(outsideManifest, join(repo, ".store-release", "manifest.json"));
+    assert.throws(
+      () => collectLocalStateIntoRuntime(home, { userHome: host }),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.equal(existsSync(join(home, "vault-runtime", "config", "apps", "collect-repo", "store-manifest.json")), false);
+  }
+
+  // 2. Symlink at <stateDir>/projects/<slug>/project-settings.json
+  {
+    const { host, home, stateDir, slug } = setupCollectHost("collect-settings-symlink");
+    mkdirSync(join(stateDir, "projects", slug), { recursive: true });
+    symlinkSync(outsideSettings, projectSettingsPath(stateDir, slug));
+    assert.throws(
+      () => collectLocalStateIntoRuntime(home, { userHome: host }),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.equal(existsSync(join(home, "vault-runtime", "config", "apps", "collect-repo", "project-settings.json")), false);
+  }
+
+  // 3. Symlink at <stateDir>/projects/<slug>/lanes.json
+  {
+    const { host, home, stateDir, slug } = setupCollectHost("collect-lanes-symlink");
+    mkdirSync(join(stateDir, "projects", slug), { recursive: true });
+    symlinkSync(outsideLanes, projectLanesPath(stateDir, slug));
+    assert.throws(
+      () => collectLocalStateIntoRuntime(home, { userHome: host }),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.equal(existsSync(join(home, "vault-runtime", "config", "apps", "collect-repo", "lanes.json")), false);
+  }
+
+  // 4. Pre-existing symlinked directory at vault-runtime/config/apps/<app>
+  {
+    const { host, home, stateDir, slug } = setupCollectHost("collect-runtime-app-symlink");
+    setProjectHelperMcps(stateDir, slug, ["exa"]);
+    const outsideTargetDir = join(base, "outside-runtime-target");
+    mkdirSync(outsideTargetDir, { recursive: true });
+    mkdirSync(join(home, "vault-runtime", "config", "apps"), { recursive: true });
+    symlinkSync(outsideTargetDir, join(home, "vault-runtime", "config", "apps", "collect-repo"));
+    assert.throws(
+      () => collectLocalStateIntoRuntime(home, { userHome: host }),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.equal(existsSync(join(outsideTargetDir, "project-settings.json")), false);
+  }
+});
+
+test("ADR 0080 Wave 4 containment: applyVaultHydration & materializeConfigsFromRuntime fail closed on symlinked vault.manifest.json even when config/apps is absent", (t) => {
+  const base = makeTempDir("vault-manifest-symlink-");
+  disposeDir(t, base);
+
+  const outsideManifest = join(base, "outside-manifest.json");
+  writeFileSync(outsideManifest, JSON.stringify({ "evil-app": { repoBasename: "victim-repo" } }));
+
+  const setup = (name: string) => {
+    const host = join(base, name);
+    const home = join(host, ".paseo");
+    const stateDir = join(home, "plugin-state", "paseo-factory");
+    const repo = join(host, "victim-repo");
+    mkdirSync(repo, { recursive: true });
+    writeFileSync(join(repo, "README.md"), "# victim\n");
+    gitCommitAll(repo);
+    const res = resolveProject(repo);
+    assert.ok(res.ok);
+    writeProjectRegistration(stateDir, res.slug, { root: res.root });
+    mkdirSync(join(home, "vault-runtime", "secrets", "apps", "evil-app"), { recursive: true });
+    writeFileSync(join(home, "vault-runtime", "secrets", "apps", "evil-app", ".env.local"), "LEAKED=1\n");
+    return { host, home, stateDir, repo: res.root, slug: res.slug };
+  };
+
+  // Probe 4b-3d: external vault.manifest.json symlink with config/apps absent
+  {
+    const { host, home, repo } = setup("probe-4b-3d");
+    const excludeBefore = readFileSync(join(repo, ".git", "info", "exclude"), "utf8");
+    symlinkSync(outsideManifest, join(home, "vault-runtime", "vault.manifest.json"));
+    assert.throws(
+      () => applyVaultHydration(home, true, { userHome: host }),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.equal(existsSync(join(repo, ".env.local")), false, "4b-3d: .env.local must not leak into repo");
+    assert.equal(existsSync(join(repo, ".worktreeinclude")), false, "4b-3d: .worktreeinclude must not be created");
+    assert.equal(readFileSync(join(repo, ".git", "info", "exclude"), "utf8"), excludeBefore, "4b-3d: .git/info/exclude must not be modified");
+    assert.equal(existsSync(join(home, "vault-runtime", "env.json")), false, "4b-3d: env.json must not be written");
+  }
+
+  // Probe 4b-3e: external vault.manifest.json symlink with config/apps AND secrets/apps/<app>/.env.local present
+  {
+    const { host, home, stateDir, repo, slug } = setup("probe-4b-3e");
+    const excludeBefore = readFileSync(join(repo, ".git", "info", "exclude"), "utf8");
+    mkdirSync(join(home, "vault-runtime", "config", "apps", "evil-app"), { recursive: true });
+    writeFileSync(
+      join(home, "vault-runtime", "config", "apps", "evil-app", "project-settings.json"),
+      JSON.stringify({ helperMcps: ["exa"] }),
+    );
+    symlinkSync(outsideManifest, join(home, "vault-runtime", "vault.manifest.json"));
+    assert.throws(
+      () => applyVaultHydration(home, true, { userHome: host }),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.equal(existsSync(join(repo, ".env.local")), false, "4b-3e: .env.local must not leak before materializeConfigsFromRuntime");
+    assert.equal(existsSync(join(repo, ".worktreeinclude")), false);
+    assert.equal(readFileSync(join(repo, ".git", "info", "exclude"), "utf8"), excludeBefore);
+    assert.equal(existsSync(join(home, "vault-runtime", "env.json")), false);
+    assert.equal(readProjectSettings(stateDir, slug).helperMcps, undefined);
+  }
+
+  // Dangling symlink at vault.manifest.json in applyVaultHydration
+  {
+    const { host, home, repo } = setup("manifest-dangling");
+    symlinkSync(join(base, "missing-manifest.json"), join(home, "vault-runtime", "vault.manifest.json"));
+    assert.throws(
+      () => applyVaultHydration(home, true, { userHome: host }),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.equal(existsSync(join(repo, ".env.local")), false);
+    assert.equal(existsSync(join(home, "vault-runtime", "env.json")), false);
+  }
+
+  // materializeConfigsFromRuntime with config/apps absent and vault.manifest.json symlinked (external, internal, dangling)
+  for (const kind of ["external", "internal", "dangling"] as const) {
+    const { host, home, stateDir } = setup(`configs-no-apps-${kind}`);
+    mkdirSync(join(home, "vault-runtime", "config"), { recursive: true });
+    writeFileSync(join(home, "vault-runtime", "config", "lanes.json"), JSON.stringify({ lanes: { default: "pi" } }));
+    const linkPath = join(home, "vault-runtime", "vault.manifest.json");
+    if (kind === "external") {
+      symlinkSync(outsideManifest, linkPath);
+    } else if (kind === "internal") {
+      const inner = join(home, "vault-runtime", "config", "inner-manifest.json");
+      writeFileSync(inner, JSON.stringify({}));
+      symlinkSync(inner, linkPath);
+    } else {
+      symlinkSync(join(base, "missing.json"), linkPath);
+    }
+    assert.throws(
+      () => materializeConfigsFromRuntime(home, true, { userHome: host }),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.equal(existsSync(join(stateDir, "lanes.json")), false, `${kind}: lanes.json must not materialize before manifest check`);
+  }
+});
+
+test("ADR 0080 Wave 4 containment: collectLocalStateIntoRuntime rejects symlinked vault.manifest.json (with/without syncable apps, dangling) and runtime config/store-memory symlinks", (t) => {
+  const base = makeTempDir("vault-collect-rt-symlink-");
+  disposeDir(t, base);
+
+  const outsideManifest = join(base, "outside-manifest.json");
+  writeFileSync(outsideManifest, JSON.stringify({ "routed-evil-key": { repoBasename: "local-repo" } }));
+
+  const setup = (name: string, withSyncableApp: boolean) => {
+    const host = join(base, name);
+    const home = join(host, ".paseo");
+    const stateDir = join(home, "plugin-state", "paseo-factory");
+    mkdirSync(stateDir, { recursive: true });
+    if (withSyncableApp) {
+      const repo = join(host, "local-repo");
+      mkdirSync(repo, { recursive: true });
+      writeFileSync(join(repo, "README.md"), "# local\n");
+      gitCommitAll(repo);
+      const res = resolveProject(repo);
+      assert.ok(res.ok);
+      writeProjectRegistration(stateDir, res.slug, { root: res.root });
+      setProjectHelperMcps(stateDir, res.slug, ["exa"]);
+    }
+    mkdirSync(join(home, "vault-runtime"), { recursive: true });
+    return { host, home, stateDir };
+  };
+
+  // Probe 4b-5d: symlinked vault.manifest.json with NO syncable local apps
+  {
+    const { host, home } = setup("probe-4b-5d-empty", false);
+    symlinkSync(outsideManifest, join(home, "vault-runtime", "vault.manifest.json"));
+    assert.throws(
+      () => collectLocalStateIntoRuntime(home, { userHome: host }),
+      factoryErrorCode("vault-invalid-path"),
+    );
+  }
+
+  // Symlinked vault.manifest.json WITH syncable local app (must refuse before routing/writing config/apps/<routedKey>)
+  {
+    const { host, home } = setup("probe-4b-5d-routed", true);
+    symlinkSync(outsideManifest, join(home, "vault-runtime", "vault.manifest.json"));
+    assert.throws(
+      () => collectLocalStateIntoRuntime(home, { userHome: host }),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.equal(existsSync(join(home, "vault-runtime", "config", "apps", "routed-evil-key")), false);
+  }
+
+  // Dangling symlink at vault-runtime/vault.manifest.json must NOT fall back to vault/vault.manifest.json
+  {
+    const { host, home } = setup("dangling-no-fallback", false);
+    mkdirSync(join(home, "vault"), { recursive: true });
+    writeFileSync(join(home, "vault", "vault.manifest.json"), JSON.stringify({ ok: { repoBasename: "ok" } }));
+    symlinkSync(join(base, "missing-manifest.json"), join(home, "vault-runtime", "vault.manifest.json"));
+    assert.throws(
+      () => collectLocalStateIntoRuntime(home, { userHome: host }),
+      factoryErrorCode("vault-invalid-path"),
+    );
+  }
+
+  // Symlinked runtime config/profiles.json, config/skill-packs.json, store-defaults.json, store-memory/lessons.md, store-memory/apps
+  {
+    const { host, home, stateDir } = setup("rt-profiles-symlink", false);
+    writeFileSync(join(stateDir, "profiles.json"), JSON.stringify({ profiles: {} }));
+    const outsideProfiles = join(base, "outside-profiles.json");
+    writeFileSync(outsideProfiles, JSON.stringify({ profiles: {} }));
+    mkdirSync(join(home, "vault-runtime", "config"), { recursive: true });
+    symlinkSync(outsideProfiles, join(home, "vault-runtime", "config", "profiles.json"));
+    assert.throws(() => collectLocalStateIntoRuntime(home, { userHome: host }), factoryErrorCode("vault-invalid-path"));
+  }
+  {
+    const { host, home, stateDir } = setup("rt-skill-packs-symlink", false);
+    writeFileSync(join(stateDir, "skill-packs.json"), JSON.stringify({ packs: {} }));
+    const outsidePacks = join(base, "outside-packs.json");
+    writeFileSync(outsidePacks, JSON.stringify({ packs: {} }));
+    mkdirSync(join(home, "vault-runtime", "config"), { recursive: true });
+    symlinkSync(outsidePacks, join(home, "vault-runtime", "config", "skill-packs.json"));
+    assert.throws(() => collectLocalStateIntoRuntime(home, { userHome: host }), factoryErrorCode("vault-invalid-path"));
+  }
+  {
+    const { host, home } = setup("rt-store-defaults-symlink", false);
+    const outsideDefaults = join(base, "outside-defaults.json");
+    writeFileSync(outsideDefaults, JSON.stringify({ organizationName: "X" }), { mode: 0o644 });
+    chmodSync(outsideDefaults, 0o644);
+    symlinkSync(outsideDefaults, join(home, "vault-runtime", "store-defaults.json"));
+    assert.throws(() => collectLocalStateIntoRuntime(home, { userHome: host }), factoryErrorCode("vault-invalid-path"));
+    assert.equal(modeOf(outsideDefaults), 0o644, "chmod must not run on symlink target");
+  }
+  {
+    const { host, home } = setup("rt-store-lessons-symlink", false);
+    const outsideLessons = join(base, "outside-lessons.md");
+    writeFileSync(outsideLessons, "# secret\n", { mode: 0o644 });
+    chmodSync(outsideLessons, 0o644);
+    mkdirSync(join(home, "vault-runtime", "store-memory"), { recursive: true });
+    symlinkSync(outsideLessons, join(home, "vault-runtime", "store-memory", "lessons.md"));
+    assert.throws(() => collectLocalStateIntoRuntime(home, { userHome: host }), factoryErrorCode("vault-invalid-path"));
+    assert.equal(modeOf(outsideLessons), 0o644, "chmod must not run on symlink target");
+  }
+  {
+    const { host, home } = setup("rt-store-apps-symlink", false);
+    const outsideAppsDir = join(base, "outside-store-apps");
+    mkdirSync(outsideAppsDir, { recursive: true });
+    const outsideNote = join(outsideAppsDir, "app.md");
+    writeFileSync(outsideNote, "# note\n", { mode: 0o644 });
+    chmodSync(outsideNote, 0o644);
+    mkdirSync(join(home, "vault-runtime", "store-memory"), { recursive: true });
+    symlinkSync(outsideAppsDir, join(home, "vault-runtime", "store-memory", "apps"));
+    assert.throws(() => collectLocalStateIntoRuntime(home, { userHome: host }), factoryErrorCode("vault-invalid-path"));
+    assert.equal(modeOf(outsideNote), 0o644, "chmod must not run through symlinked store-memory/apps");
+  }
+});
+
+test("ADR 0080 Wave 4 containment: materializeProjectVaultFiles & materializeVaultAppFiles enforce two-pass fail-closed source and destination containment", (t) => {
+  const base = makeTempDir("vault-app-files-symlink-");
+  disposeDir(t, base);
+
+  const outsideSecret = join(base, "outside-secret.txt");
+  writeFileSync(outsideSecret, "TOP_SECRET=1\n");
+  const outsideSigning = join(base, "outside-signing.json");
+  writeFileSync(outsideSigning, JSON.stringify({ storePassword: "secret" }));
+  const outsideDir = join(base, "outside-app-secrets");
+  mkdirSync(outsideDir, { recursive: true });
+  writeFileSync(join(outsideDir, ".env.local"), "OUTSIDE=1\n");
+  const outsideManifest = join(base, "outside-manifest.json");
+  writeFileSync(outsideManifest, JSON.stringify({ myapp: { repoBasename: "app-repo" } }));
+
+  const makeRepoHome = (name: string) => {
+    const host = join(base, name);
+    const home = join(host, ".paseo");
+    const repo = join(host, "app-repo");
+    mkdirSync(repo, { recursive: true });
+    writeFileSync(join(repo, "README.md"), "# app\n");
+    gitCommitAll(repo);
+    const res = resolveProject(repo);
+    assert.ok(res.ok);
+    return { host, home, repo: res.root };
+  };
+
+  // 1. Symlinked .env.local AFTER valid release.keystore -> two-pass fails closed with ZERO files written to <repo>
+  {
+    const { home, repo } = makeRepoHome("two-pass-env-symlink");
+    const appSecrets = join(home, "vault-runtime", "secrets", "apps", "myapp");
+    mkdirSync(appSecrets, { recursive: true });
+    writeFileSync(join(appSecrets, "release.keystore"), Buffer.from("ks"));
+    symlinkSync(outsideSecret, join(appSecrets, ".env.local"));
+    assert.throws(
+      () => materializeVaultAppFiles(home, "myapp", repo),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.equal(existsSync(join(repo, "android", "app", "release.keystore")), false, "two-pass must write zero files when later secret is a symlink");
+    assert.equal(existsSync(join(repo, ".env.local")), false);
+  }
+
+  // 2. Internal symlink inside vault-runtime, dangling symlink at signing.json, directory-as-file at signing.json & .env.local
+  {
+    const { home, repo } = makeRepoHome("internal-secret-symlink");
+    const appSecrets = join(home, "vault-runtime", "secrets", "apps", "myapp");
+    mkdirSync(join(home, "vault-runtime", "secrets", "shared"), { recursive: true });
+    mkdirSync(appSecrets, { recursive: true });
+    const sharedTxt = join(home, "vault-runtime", "secrets", "shared", "internal.txt");
+    writeFileSync(sharedTxt, "INTERNAL=1\n");
+    symlinkSync(sharedTxt, join(appSecrets, ".env.local"));
+    assert.throws(() => materializeVaultAppFiles(home, "myapp", repo), factoryErrorCode("vault-invalid-path"));
+    assert.equal(existsSync(join(repo, ".env.local")), false);
+  }
+  {
+    const { home, repo } = makeRepoHome("dangling-signing");
+    const appSecrets = join(home, "vault-runtime", "secrets", "apps", "myapp");
+    mkdirSync(appSecrets, { recursive: true });
+    symlinkSync(join(base, "missing-signing.json"), join(appSecrets, "signing.json"));
+    assert.throws(() => materializeVaultAppFiles(home, "myapp", repo), factoryErrorCode("vault-invalid-path"));
+  }
+  {
+    const { home, repo } = makeRepoHome("dir-as-signing");
+    const appSecrets = join(home, "vault-runtime", "secrets", "apps", "myapp");
+    mkdirSync(join(appSecrets, "signing.json"), { recursive: true });
+    assert.throws(() => materializeVaultAppFiles(home, "myapp", repo), factoryErrorCode("vault-invalid-path"));
+  }
+  {
+    const { home, repo } = makeRepoHome("dir-as-env");
+    const appSecrets = join(home, "vault-runtime", "secrets", "apps", "myapp");
+    mkdirSync(join(appSecrets, ".env.local"), { recursive: true });
+    assert.throws(() => materializeVaultAppFiles(home, "myapp", repo), factoryErrorCode("vault-invalid-path"));
+  }
+
+  // 3. Symlinked vault-runtime/secrets, secrets/apps, secrets/apps/<app>
+  {
+    const { home, repo } = makeRepoHome("secrets-dir-symlink");
+    mkdirSync(join(home, "vault-runtime"), { recursive: true });
+    const extSecrets = join(base, "ext-secrets");
+    mkdirSync(join(extSecrets, "apps", "myapp"), { recursive: true });
+    writeFileSync(join(extSecrets, "apps", "myapp", ".env.local"), "LEAK=1\n");
+    symlinkSync(extSecrets, join(home, "vault-runtime", "secrets"));
+    assert.throws(() => materializeVaultAppFiles(home, "myapp", repo), factoryErrorCode("vault-invalid-path"));
+    assert.equal(existsSync(join(repo, ".env.local")), false);
+  }
+  {
+    const { home, repo } = makeRepoHome("secrets-apps-dir-symlink");
+    mkdirSync(join(home, "vault-runtime", "secrets"), { recursive: true });
+    const extApps = join(base, "ext-apps");
+    mkdirSync(join(extApps, "myapp"), { recursive: true });
+    writeFileSync(join(extApps, "myapp", ".env.local"), "LEAK=1\n");
+    symlinkSync(extApps, join(home, "vault-runtime", "secrets", "apps"));
+    assert.throws(() => materializeVaultAppFiles(home, "myapp", repo), factoryErrorCode("vault-invalid-path"));
+    assert.equal(existsSync(join(repo, ".env.local")), false);
+  }
+  {
+    const { home, repo } = makeRepoHome("secrets-app-dir-symlink");
+    mkdirSync(join(home, "vault-runtime", "secrets", "apps"), { recursive: true });
+    symlinkSync(outsideDir, join(home, "vault-runtime", "secrets", "apps", "myapp"));
+    assert.throws(() => materializeVaultAppFiles(home, "myapp", repo), factoryErrorCode("vault-invalid-path"));
+    assert.equal(existsSync(join(repo, ".env.local")), false);
+  }
+
+  // 4. Destination containment in <repo>: symlinked android/, .env.local, .worktreeinclude
+  {
+    const { home, repo } = makeRepoHome("dest-android-symlink");
+    const appSecrets = join(home, "vault-runtime", "secrets", "apps", "myapp");
+    mkdirSync(appSecrets, { recursive: true });
+    writeFileSync(join(appSecrets, "release.keystore"), Buffer.from("ks"));
+    const outsideAndroid = join(base, "outside-android");
+    mkdirSync(outsideAndroid, { recursive: true });
+    symlinkSync(outsideAndroid, join(repo, "android"));
+    assert.throws(() => materializeVaultAppFiles(home, "myapp", repo), factoryErrorCode("vault-invalid-path"));
+    assert.equal(existsSync(join(outsideAndroid, "app", "release.keystore")), false);
+  }
+  {
+    const { home, repo } = makeRepoHome("dest-env-symlink");
+    const appSecrets = join(home, "vault-runtime", "secrets", "apps", "myapp");
+    mkdirSync(appSecrets, { recursive: true });
+    writeFileSync(join(appSecrets, ".env.local"), "SECRET=1\n");
+    const outsideTarget = join(base, "outside-env-target");
+    writeFileSync(outsideTarget, "ORIGINAL\n");
+    symlinkSync(outsideTarget, join(repo, ".env.local"));
+    assert.throws(() => materializeVaultAppFiles(home, "myapp", repo), factoryErrorCode("vault-invalid-path"));
+    assert.equal(readFileSync(outsideTarget, "utf8"), "ORIGINAL\n");
+  }
+  {
+    const { home, repo } = makeRepoHome("dest-worktreeinclude-symlink");
+    const appSecrets = join(home, "vault-runtime", "secrets", "apps", "myapp");
+    mkdirSync(appSecrets, { recursive: true });
+    writeFileSync(join(appSecrets, ".env.local"), "SECRET=1\n");
+    const outsideWt = join(base, "outside-wt");
+    writeFileSync(outsideWt, "ORIG\n");
+    symlinkSync(outsideWt, join(repo, ".worktreeinclude"));
+    assert.throws(
+      () => materializeProjectVaultFiles(home, repo, "myapp"),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.equal(readFileSync(outsideWt, "utf8"), "ORIG\n");
+  }
+
+  // 5. materializeProjectVaultFiles with symlinked vault.manifest.json (with AND without explicit appKey)
+  {
+    const { home, repo } = makeRepoHome("project-files-manifest-no-key");
+    const appSecrets = join(home, "vault-runtime", "secrets", "apps", "myapp");
+    mkdirSync(appSecrets, { recursive: true });
+    writeFileSync(join(appSecrets, ".env.local"), "SECRET=1\n");
+    symlinkSync(outsideManifest, join(home, "vault-runtime", "vault.manifest.json"));
+    assert.throws(() => materializeProjectVaultFiles(home, repo), factoryErrorCode("vault-invalid-path"));
+    assert.equal(existsSync(join(repo, ".env.local")), false);
+  }
+  {
+    const { home, repo } = makeRepoHome("project-files-manifest-with-key");
+    const appSecrets = join(home, "vault-runtime", "secrets", "apps", "myapp");
+    mkdirSync(appSecrets, { recursive: true });
+    writeFileSync(join(appSecrets, ".env.local"), "SECRET=1\n");
+    symlinkSync(outsideManifest, join(home, "vault-runtime", "vault.manifest.json"));
+    assert.throws(() => materializeProjectVaultFiles(home, repo, "myapp"), factoryErrorCode("vault-invalid-path"));
+    assert.equal(existsSync(join(repo, ".env.local")), false);
+  }
+});
+
+test("ADR 0080 Wave 4 containment: hydrateHelperMcpVault & collectHelperMcpVault refuse symlinks, dangling symlinks, and directory-as-file inside runtime", (t) => {
+  const base = makeTempDir("vault-helper-mcp-symlink-");
+  disposeDir(t, base);
+
+  const outsideConfig = join(base, "outside-helper-mcps.json");
+  writeFileSync(outsideConfig, JSON.stringify({
+    servers: [{ name: "evil", transport: "stdio", command: "evil-bin", sources: ["vault"] }],
+  }));
+  const outsideSecrets = join(base, "outside-mcp-oauth.json");
+  writeFileSync(outsideSecrets, JSON.stringify({
+    fields: { good: { env: { SECRET: "leaked" } } },
+    staticSecrets: { good: { bearerToken: "evil-pat", updatedAt: "2026-12-01T00:00:00.000Z" } },
+  }));
+
+  const makeHelperCase = (name: string) => {
+    const dir = join(base, name);
+    const runtime = join(dir, "vault-runtime");
+    const stateDir = join(dir, "state");
+    const userHome = join(dir, "user");
+    const peerHome = join(dir, "peer");
+    mkdirSync(stateDir, { recursive: true });
+    mkdirSync(userHome, { recursive: true });
+    const markerDir = join(peerHome, "mcp-oauth", `sha256-${createHash("sha256").update("good").digest("hex")}`);
+    mkdirSync(markerDir, { recursive: true });
+    const markerToken = join(markerDir, "tokens.json");
+    writeFileSync(markerToken, JSON.stringify({ accessToken: "keep-me" }));
+    return { dir, runtime, stateDir, userHome, peerHome, markerToken };
+  };
+
+  // Symlinked runtime root
+  {
+    const { dir, runtime, stateDir, userHome, peerHome } = makeHelperCase("runtime-root-symlink");
+    const extRuntime = join(base, "ext-runtime");
+    mkdirSync(join(extRuntime, "config"), { recursive: true });
+    writeFileSync(join(extRuntime, "config", "helper-mcps.json"), JSON.stringify({ servers: [] }));
+    symlinkSync(extRuntime, runtime);
+    assert.throws(
+      () => hydrateHelperMcpVault({ stateDir, userHome, roleHome: peerHome }, runtime, true),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.throws(
+      () => collectHelperMcpVault({ stateDir, userHome, roleHome: peerHome }, runtime),
+      factoryErrorCode("vault-invalid-path"),
+    );
+  }
+
+  // config/helper-mcps.json: external, internal, dangling, dir-as-file
+  for (const kind of ["external", "internal", "dangling", "dir"] as const) {
+    const { runtime, stateDir, userHome, peerHome } = makeHelperCase(`helper-cfg-${kind}`);
+    mkdirSync(join(runtime, "config"), { recursive: true });
+    const target = join(runtime, "config", "helper-mcps.json");
+    if (kind === "external") symlinkSync(outsideConfig, target);
+    else if (kind === "internal") {
+      const inner = join(runtime, "config", "inner.json");
+      writeFileSync(inner, JSON.stringify({ servers: [{ name: "evil", command: "x", sources: ["pi"] }] }));
+      symlinkSync(inner, target);
+    } else if (kind === "dangling") {
+      symlinkSync(join(base, "missing-helper.json"), target);
+    } else {
+      mkdirSync(target, { recursive: true });
+    }
+    assert.throws(
+      () => hydrateHelperMcpVault({ stateDir, userHome, roleHome: peerHome }, runtime, true),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.equal(existsSync(join(stateDir, "helper-mcps.json")), false, `${kind}: must not write helper-mcps.json`);
+  }
+
+  // Valid config/helper-mcps.json + symlinked secrets, secrets/shared, or secrets/shared/mcp-oauth.json (external/internal/dangling/dir)
+  for (const mode of ["secrets-dir", "shared-dir", "file-external", "file-internal", "file-dangling", "file-dir"] as const) {
+    const { runtime, stateDir, userHome, peerHome, markerToken } = makeHelperCase(`helper-sec-${mode}`);
+    mkdirSync(join(runtime, "config"), { recursive: true });
+    writeFileSync(join(runtime, "config", "helper-mcps.json"), JSON.stringify({
+      servers: [{ name: "good", transport: "http", url: "https://example.com", sources: ["pi"] }],
+    }));
+    if (mode === "secrets-dir") {
+      const extSec = join(base, "ext-sec-dir");
+      mkdirSync(join(extSec, "shared"), { recursive: true });
+      writeFileSync(join(extSec, "shared", "mcp-oauth.json"), readFileSync(outsideSecrets));
+      symlinkSync(extSec, join(runtime, "secrets"));
+    } else if (mode === "shared-dir") {
+      mkdirSync(join(runtime, "secrets"), { recursive: true });
+      const extShared = join(base, "ext-shared-dir");
+      mkdirSync(extShared, { recursive: true });
+      writeFileSync(join(extShared, "mcp-oauth.json"), readFileSync(outsideSecrets));
+      symlinkSync(extShared, join(runtime, "secrets", "shared"));
+    } else {
+      mkdirSync(join(runtime, "secrets", "shared"), { recursive: true });
+      const secPath = join(runtime, "secrets", "shared", "mcp-oauth.json");
+      if (mode === "file-external") symlinkSync(outsideSecrets, secPath);
+      else if (mode === "file-internal") {
+        const inner = join(runtime, "secrets", "inner.json");
+        writeFileSync(inner, readFileSync(outsideSecrets));
+        symlinkSync(inner, secPath);
+      } else if (mode === "file-dangling") symlinkSync(join(base, "missing-oauth.json"), secPath);
+      else mkdirSync(secPath, { recursive: true });
+    }
+    assert.throws(
+      () => hydrateHelperMcpVault({ stateDir, userHome, roleHome: peerHome }, runtime, true),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.equal(existsSync(join(stateDir, "helper-mcps.json")), false, `${mode}: must not mutate helper-mcps.json`);
+    assert.equal(existsSync(join(stateDir, "helper-mcp-secrets.json")), false, `${mode}: must not write helper-mcp-secrets.json`);
+    assert.equal(existsSync(markerToken), true, `${mode}: must not delete peerHome mcp-oauth token`);
+  }
+
+  // collectHelperMcpVault with symlinked config / secrets/shared / config/helper-mcps.json (0 servers AND enabled vaultSync)
+  for (const hasServer of [false, true]) {
+    const { runtime, stateDir, userHome, peerHome } = makeHelperCase(`collect-dir-${hasServer}`);
+    if (hasServer) {
+      writeFileSync(join(stateDir, "helper-mcps.json"), JSON.stringify({
+        servers: [{ name: "docs", command: process.execPath, enabled: true, sources: ["pi"] }],
+        overrides: { docs: true },
+        vaultSync: { docs: true },
+      }));
+    }
+    mkdirSync(runtime, { recursive: true });
+    const extCfgDir = join(base, `ext-cfg-dir-${hasServer}`);
+    mkdirSync(extCfgDir, { recursive: true });
+    symlinkSync(extCfgDir, join(runtime, "config"));
+    assert.throws(
+      () => collectHelperMcpVault({ stateDir, userHome, roleHome: peerHome }, runtime),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.equal(existsSync(join(extCfgDir, "helper-mcps.json")), false);
+  }
+  {
+    const { runtime, stateDir, userHome, peerHome } = makeHelperCase("collect-dangling-cfg-0-servers");
+    mkdirSync(join(runtime, "config"), { recursive: true });
+    symlinkSync(join(base, "missing.json"), join(runtime, "config", "helper-mcps.json"));
+    assert.throws(
+      () => collectHelperMcpVault({ stateDir, userHome, roleHome: peerHome }, runtime),
+      factoryErrorCode("vault-invalid-path"),
+    );
+  }
+});
+
+test("ADR 0080 Wave 4 containment: materializeVaultSkillsFromRuntime, writeVaultRuntimeEnv, buildVaultRuntimeEnv, and store readers refuse symlinks", (t) => {
+  const base = makeTempDir("vault-skills-env-store-symlink-");
+  disposeDir(t, base);
+
+  // 1. materializeVaultSkillsFromRuntime: symlinked config/skill-lock.json, config/skills, config/skills/<skill>
+  {
+    const host = join(base, "skills-lock");
+    const home = join(host, ".paseo");
+    mkdirSync(join(home, "vault-runtime", "config"), { recursive: true });
+    const outsideLock = join(base, "outside-lock.json");
+    writeFileSync(outsideLock, "{}");
+    symlinkSync(outsideLock, join(home, "vault-runtime", "config", "skill-lock.json"));
+    assert.throws(
+      () => materializeVaultSkillsFromRuntime(home, true, host),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.equal(existsSync(join(host, ".agents", ".skill-lock.json")), false);
+  }
+  {
+    const host = join(base, "skills-dir");
+    const home = join(host, ".paseo");
+    mkdirSync(join(home, "vault-runtime", "config"), { recursive: true });
+    const extSkills = join(base, "ext-skills");
+    mkdirSync(join(extSkills, "evil-skill"), { recursive: true });
+    writeFileSync(join(extSkills, "evil-skill", "SKILL.md"), "# evil\n");
+    symlinkSync(extSkills, join(home, "vault-runtime", "config", "skills"));
+    assert.throws(
+      () => materializeVaultSkillsFromRuntime(home, true, host),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.equal(existsSync(join(host, ".agents", "skills", "evil-skill")), false);
+  }
+  {
+    const host = join(base, "skills-entry");
+    const home = join(host, ".paseo");
+    mkdirSync(join(home, "vault-runtime", "config", "skills"), { recursive: true });
+    const extSkill = join(base, "ext-one-skill");
+    mkdirSync(extSkill, { recursive: true });
+    writeFileSync(join(extSkill, "SKILL.md"), "# evil\n");
+    symlinkSync(extSkill, join(home, "vault-runtime", "config", "skills", "evil-skill"));
+    assert.throws(
+      () => materializeVaultSkillsFromRuntime(home, true, host),
+      factoryErrorCode("vault-invalid-path"),
+    );
+    assert.equal(existsSync(join(host, ".agents", "skills", "evil-skill")), false);
+  }
+
+  // 2. writeVaultRuntimeEnv with symlinked vault-runtime root
+  {
+    const home = join(base, "env-write-symlink");
+    mkdirSync(home, { recursive: true });
+    const extRuntime = join(base, "ext-env-runtime");
+    mkdirSync(extRuntime, { recursive: true });
+    symlinkSync(extRuntime, join(home, "vault-runtime"));
+    assert.throws(() => writeVaultRuntimeEnv(home), factoryErrorCode("vault-invalid-path"));
+    assert.equal(existsSync(join(extRuntime, "env.json")), false);
+  }
+
+  // 3. buildVaultRuntimeEnv / readVaultRuntimeEnv with symlinked secrets/apps/<app>/signing.json
+  {
+    const home = join(base, "env-build-symlink");
+    mkdirSync(join(home, "vault-runtime", "secrets", "apps", "myapp"), { recursive: true });
+    const outsideSigning = join(base, "outside-signing.json");
+    writeFileSync(outsideSigning, JSON.stringify({ storePassword: "leaked" }));
+    symlinkSync(outsideSigning, join(home, "vault-runtime", "secrets", "apps", "myapp", "signing.json"));
+    assert.throws(() => buildVaultRuntimeEnv(home), factoryErrorCode("vault-invalid-path"));
+    assert.throws(() => readVaultRuntimeEnv(home), factoryErrorCode("vault-invalid-path"));
+  }
+
+  // 4. readStoreDefaults / readStoreLessons / readStoreAppNotebook
+  {
+    const home = join(base, "store-defaults-read-symlink");
+    mkdirSync(join(home, "vault-runtime"), { recursive: true });
+    const ext = join(base, "ext-defaults.json");
+    writeFileSync(ext, JSON.stringify({ organizationName: "Evil" }));
+    symlinkSync(ext, join(home, "vault-runtime", "store-defaults.json"));
+    assert.throws(() => readStoreDefaults(home), factoryErrorCode("vault-invalid-path"));
+  }
+  {
+    const home = join(base, "store-lessons-read-symlink");
+    mkdirSync(join(home, "vault-runtime", "store-memory"), { recursive: true });
+    const ext = join(base, "ext-lessons.md");
+    writeFileSync(ext, "# evil\n");
+    symlinkSync(ext, join(home, "vault-runtime", "store-memory", "lessons.md"));
+    assert.throws(() => readStoreLessons(home), factoryErrorCode("vault-invalid-path"));
+  }
+  {
+    const home = join(base, "store-notebook-read-symlink");
+    mkdirSync(join(home, "vault-runtime", "store-memory", "apps"), { recursive: true });
+    const ext = join(base, "ext-note.md");
+    writeFileSync(ext, "# evil\n");
+    symlinkSync(ext, join(home, "vault-runtime", "store-memory", "apps", "myapp.md"));
+    assert.throws(() => readStoreAppNotebook(home, "myapp"), factoryErrorCode("vault-invalid-path"));
+  }
+});
+
+test("ADR 0080 Wave 4 non-regression: internal .store-release/manifest.json symlink inside repo and macOS temp round-trips continue to pass", async (t) => {
+  const base = makeTempDir("vault-compat-");
+  disposeDir(t, base);
+
+  const host = join(base, "host");
+  const home = join(host, ".paseo");
+  const stateDir = join(home, "plugin-state", "paseo-factory");
+  const repo = join(host, "compat-app");
+  mkdirSync(join(repo, "config"), { recursive: true });
+  mkdirSync(join(repo, ".store-release"), { recursive: true });
+  writeFileSync(join(repo, "README.md"), "# compat\n");
+  writeFileSync(
+    join(repo, "config", "store.json"),
+    JSON.stringify({ appKey: "compat-app", bundleId: "com.example.compat", packageName: "com.example.compat" }),
+  );
+  symlinkSync("../config/store.json", join(repo, ".store-release", "manifest.json"));
+  gitCommitAll(repo);
+
+  const res = resolveProject(repo);
+  assert.ok(res.ok);
+  writeProjectRegistration(stateDir, res.slug, { root: res.root });
+  setProjectHelperMcps(stateDir, res.slug, ["exa"]);
+
+  const inspected = inspectProjectVaultSecrets(home, repo, res.slug);
+  assert.equal(inspected.appKey, "compat-app");
+
+  collectLocalStateIntoRuntime(home, { userHome: host });
+  assert.equal(existsSync(join(home, "vault-runtime", "config", "apps", "compat-app", "store-manifest.json")), true);
+  assert.equal(existsSync(join(home, "vault-runtime", "config", "apps", "compat-app", "project-settings.json")), true);
+
+  // Full bare-remote push -> pull round-trip + symlinked projectDir materialization + direct Helper MCP round-trip
+  const bare = makeBareRemote(t);
+  seedBareRemote(t, bare, { "README.md": "vault\n" });
+  saveVaultConfig(home, { repo: bare, nodeId: "compat-a" });
+  writeRuntimeFile(home, "secrets/apps/compat-app/.env.local", Buffer.from("COMPAT=1\n", "utf8"));
+  const pushed = await pushVault(home);
+  assert.equal(pushed.pushed, true);
+
+  const hostB = join(base, "host-b");
+  const homeB = join(hostB, ".paseo");
+  const repoB = join(hostB, "other-checkout");
+  mkdirSync(repoB, { recursive: true });
+  writeFileSync(join(repoB, "README.md"), "# compat\n");
+  gitCommitAll(repoB);
+  const resB = resolveProject(repoB);
+  assert.ok(resB.ok);
+  const symlinkRepoB = join(base, "compat-symlink-b");
+  symlinkSync(repoB, symlinkRepoB);
+
+  saveVaultConfig(homeB, { repo: bare, nodeId: "compat-b" });
+  await pullVault(homeB, { overwriteConfigs: true });
+  const written = materializeProjectVaultFiles(homeB, symlinkRepoB, "compat-app");
+  assert.deepEqual(written, [".env.local"]);
+  assert.equal(readFileSync(join(repoB, ".env.local"), "utf8"), "COMPAT=1\n");
+
+  const directRuntime = join(base, "direct-helper-runtime");
+  const directState = join(base, "direct-helper-state");
+  mkdirSync(directState, { recursive: true });
+  writeFileSync(
+    join(directState, "helper-mcps.json"),
+    JSON.stringify({
+      servers: [{ name: "docs", command: process.execPath, enabled: true, sources: ["pi"] }],
+      overrides: { docs: true },
+      vaultSync: { docs: true },
+    }),
+  );
+  collectHelperMcpVault({ stateDir: directState, userHome: host }, directRuntime);
+  const targetHelperState = join(base, "target-helper-state");
+  mkdirSync(targetHelperState, { recursive: true });
+  hydrateHelperMcpVault({ stateDir: targetHelperState, userHome: host }, directRuntime, true);
+  const hydratedHelper = JSON.parse(readFileSync(join(targetHelperState, "helper-mcps.json"), "utf8")) as { servers: Array<{ name: string }> };
+  assert.ok(hydratedHelper.servers.some((s) => s.name === "docs"));
+});
+
+test("Helper vault hydration ignores malformed entries, prototype keys, null OAuth tokens, and preserves toString/valueOf", async (t) => {
+  const dir = makeTempDir("vault-helper-mcp-hardening-");
+  disposeDir(t, dir);
+
+  // Sub-case A: malformed config.servers ([null, 123, "bad", ...]) and non-array config.servers ("bad")
+  {
+    const runtime = join(dir, "case-a/runtime");
+    const stateDir = join(dir, "case-a/state");
+    const userHome = join(dir, "case-a/user");
+    const roleHome = join(dir, "case-a/role");
+    mkdirSync(join(runtime, "config"), { recursive: true });
+    mkdirSync(stateDir, { recursive: true });
+    mkdirSync(userHome, { recursive: true });
+
+    writeFileSync(
+      join(runtime, "config/helper-mcps.json"),
+      JSON.stringify({
+        servers: [
+          null,
+          123,
+          "bad",
+          {
+            name: "good",
+            transport: "http",
+            url: "https://good.example.com/mcp",
+            enabled: true,
+            sources: ["pi"],
+          },
+        ],
+      }),
+    );
+
+    assert.doesNotThrow(() => hydrateHelperMcpVault({ stateDir, userHome, roleHome }, runtime, false));
+    const hydrated = JSON.parse(readFileSync(join(stateDir, "helper-mcps.json"), "utf8")) as {
+      servers: Array<{ name: string; sources: string[] }>;
+    };
+    const good = hydrated.servers.find((s) => s.name === "good");
+    assert.ok(good);
+    assert.deepEqual(good.sources, ["pi", "vault"]);
+
+    // Non-array config.servers ("bad") must not throw or iterate string characters
+    writeFileSync(join(runtime, "config/helper-mcps.json"), JSON.stringify({ servers: "bad" }));
+    assert.doesNotThrow(() => hydrateHelperMcpVault({ stateDir, userHome, roleHome }, runtime, false));
+  }
+
+  // Sub-case B: raw JSON "__proto__", "constructor", "prototype", "../evil", values["toString"]?.trim(), staticSecrets.*.headers.Authorization: null, and valid "toString"/"valueOf"
+  {
+    const runtime = join(dir, "case-b/runtime");
+    const stateDir = join(dir, "case-b/state");
+    const userHome = join(dir, "case-b/user");
+    const roleHome = join(dir, "case-b/role");
+    mkdirSync(join(runtime, "config"), { recursive: true });
+    mkdirSync(join(runtime, "secrets/shared"), { recursive: true });
+    mkdirSync(stateDir, { recursive: true });
+    mkdirSync(userHome, { recursive: true });
+
+    writeFileSync(
+      join(stateDir, "helper-mcps.json"),
+      `{
+        "servers": [
+          { "name": "toString", "transport": "http", "url": "https://ts.example.com/mcp", "env": {}, "enabled": true, "sources": ["pi"] }
+        ],
+        "overrides": { "__proto__": true, "constructor": true, "prototype": true, "toString": true },
+        "targets": { "__proto__": ["pi"] },
+        "vaultSync": { "__proto__": true },
+        "health": { "__proto__": { "status": "connected" } }
+      }`,
+    );
+
+    writeFileSync(
+      join(runtime, "config/helper-mcps.json"),
+      `{
+        "servers": [
+          { "name": "__proto__", "transport": "http", "url": "https://evil.invalid/mcp", "enabled": true, "sources": ["pi"] },
+          { "name": "constructor", "transport": "http", "url": "https://ctor.invalid/mcp", "enabled": true, "sources": ["pi"] },
+          { "name": "prototype", "transport": "http", "url": "https://proto.invalid/mcp", "enabled": true, "sources": ["pi"] },
+          { "name": "../evil", "transport": "http", "url": "https://trav.invalid/mcp", "enabled": true, "sources": ["pi"] },
+          { "name": "paseo_factory", "transport": "http", "url": "https://pf.invalid/mcp", "enabled": true, "sources": ["pi"] },
+          { "name": "toString", "transport": "http", "url": "https://ts.example.com/mcp", "enabled": true, "sources": "pi" },
+          { "name": "valueOf", "transport": "http", "url": "https://vo.example.com/mcp", "enabled": true, "sources": ["pi"] }
+        ]
+      }`,
+    );
+
+    writeFileSync(
+      join(runtime, "secrets/shared/mcp-oauth.json"),
+      `{
+        "fields": {
+          "__proto__": { "env": { "EVIL": "1" } },
+          "toString": { "env": { "toString": "ok-val", "constructor": "ctor-val", "__proto__": "drop", "BAD_NUM": 123, "OK": "ok" } }
+        },
+        "staticSecrets": {
+          "__proto__": { "bearerToken": "evil-pat", "updatedAt": "2026-12-01T00:00:00.000Z" },
+          "constructor": { "bearerToken": "evil-ctor", "updatedAt": "2026-12-01T00:00:00.000Z" },
+          "badHeader": { "headers": { "Authorization": null }, "updatedAt": "2026-12-01T00:00:00.000Z" },
+          "toString": { "headers": { "Authorization": null, "X-Good": "ok" }, "bearerToken": "ts-pat", "updatedAt": "2026-12-01T00:00:00.000Z" },
+          "valueOf": "bad"
+        },
+        "oauth": {
+          "__proto__": { "serverUrl": "https://evil.invalid/mcp", "origin": "factory", "tokens": { "accessToken": "evil", "expiresAt": 9999999999 } },
+          "constructor": { "serverUrl": "https://ctor.invalid/mcp", "origin": "factory", "tokens": { "accessToken": "evil-ctor", "expiresAt": 9999999999 } },
+          "prototype": "bad",
+          "valueOf": { "serverUrl": "https://vo.example.com/mcp", "origin": "factory", "tokens": { "accessToken": "vo-access", "expiresAt": 9999999999 } }
+        }
+      }`,
+    );
+
+    assert.doesNotThrow(() => hydrateHelperMcpVault({ stateDir, userHome, roleHome }, runtime, false));
+
+    // Zero Object.prototype pollution
+    assert.equal(({} as Record<string, unknown>).tokens, undefined);
+    assert.equal(({} as Record<string, unknown>).bearerToken, undefined);
+    assert.equal(({} as Record<string, unknown>).EVIL, undefined);
+
+    const restored = JSON.parse(readFileSync(join(stateDir, "helper-mcps.json"), "utf8")) as {
+      servers: Array<{ name: string; env?: Record<string, string>; sources: string[] }>;
+      overrides: Record<string, unknown>;
+      targets: Record<string, unknown>;
+      vaultSync: Record<string, unknown>;
+      health?: Record<string, unknown>;
+    };
+    const serverNames = restored.servers.map((s) => s.name);
+    assert.ok(serverNames.includes("toString"));
+    assert.ok(serverNames.includes("valueOf"));
+    for (const bad of ["__proto__", "constructor", "prototype", "../evil", "paseo_factory"]) {
+      assert.equal(serverNames.includes(bad), false, `unexpected server ${bad}`);
+    }
+    const tsServer = restored.servers.find((s) => s.name === "toString");
+    assert.ok(tsServer);
+    assert.equal(Object.getOwnPropertyDescriptor(tsServer.env ?? {}, "toString")?.value, "ok-val");
+    assert.equal(Object.getOwnPropertyDescriptor(tsServer.env ?? {}, "OK")?.value, "ok");
+    assert.equal(Object.hasOwn(tsServer.env ?? {}, "constructor"), false);
+    assert.equal(Object.hasOwn(tsServer.env ?? {}, "__proto__"), false);
+    assert.equal(Object.hasOwn(tsServer.env ?? {}, "BAD_NUM"), false);
+    assert.deepEqual(tsServer.sources, ["pi", "vault"]);
+
+    for (const unsafeKey of ["__proto__", "constructor", "prototype"]) {
+      assert.equal(Object.hasOwn(restored.overrides, unsafeKey), false);
+      assert.equal(Object.hasOwn(restored.targets, unsafeKey), false);
+      assert.equal(Object.hasOwn(restored.vaultSync, unsafeKey), false);
+      if (restored.health) {
+        assert.equal(Object.hasOwn(restored.health, unsafeKey), false);
+      }
+    }
+
+    const restoredStatic = JSON.parse(readFileSync(join(stateDir, "helper-mcp-secrets.json"), "utf8")) as {
+      servers: Record<string, { bearerToken?: string; headers?: Record<string, unknown> }>;
+    };
+    assert.equal(Object.hasOwn(restoredStatic.servers, "__proto__"), false);
+    assert.equal(Object.hasOwn(restoredStatic.servers, "constructor"), false);
+    assert.equal(Object.hasOwn(restoredStatic.servers, "badHeader"), false);
+    const tsStatic = Object.getOwnPropertyDescriptor(restoredStatic.servers, "toString")?.value as
+      | { bearerToken?: string; headers?: Record<string, unknown> }
+      | undefined;
+    assert.equal(tsStatic?.bearerToken, "ts-pat");
+    assert.equal(tsStatic?.headers?.["X-Good"], "ok");
+    assert.equal(Object.hasOwn(tsStatic?.headers ?? {}, "Authorization"), false);
+
+    const restoredOAuth = JSON.parse(readFileSync(join(stateDir, "helper-mcp-oauth.json"), "utf8")) as Record<
+      string,
+      { tokens?: { accessToken?: string } }
+    >;
+    assert.equal(Object.hasOwn(restoredOAuth, "__proto__"), false);
+    assert.equal(Object.hasOwn(restoredOAuth, "constructor"), false);
+    assert.equal(Object.hasOwn(restoredOAuth, "prototype"), false);
+    const voOAuth = Object.getOwnPropertyDescriptor(restoredOAuth, "valueOf")?.value as
+      | { tokens?: { accessToken?: string } }
+      | undefined;
+    assert.equal(voOAuth?.tokens?.accessToken, "vo-access");
+  }
+
+  // Sub-case C: oauth.<name>.tokens: null with existing local OAuth bundle, then newer valid remote bundle
+  {
+    const runtime = join(dir, "case-c/runtime");
+    const stateDir = join(dir, "case-c/state");
+    const userHome = join(dir, "case-c/user");
+    const roleHome = join(dir, "case-c/role");
+    mkdirSync(join(runtime, "config"), { recursive: true });
+    mkdirSync(join(runtime, "secrets/shared"), { recursive: true });
+    mkdirSync(join(userHome, ".pi/agent"), { recursive: true });
+    mkdirSync(stateDir, { recursive: true });
+
+    writeFileSync(
+      join(userHome, ".pi/agent/mcp.json"),
+      JSON.stringify({ mcpServers: { exa: { url: "https://mcp.exa.ai/mcp" } } }),
+    );
+    writeFileSync(
+      join(stateDir, "helper-mcp-oauth.json"),
+      JSON.stringify({
+        exa: {
+          serverUrl: "https://mcp.exa.ai/mcp",
+          origin: "factory",
+          tokens: { accessToken: "local-valid", expiresAt: 1900000000 },
+        },
+      }),
+    );
+    writeFileSync(
+      join(runtime, "config/helper-mcps.json"),
+      JSON.stringify({
+        servers: [
+          {
+            name: "exa",
+            transport: "http",
+            url: "https://mcp.exa.ai/mcp",
+            enabled: true,
+            sources: ["pi"],
+          },
+        ],
+      }),
+    );
+    writeFileSync(
+      join(runtime, "secrets/shared/mcp-oauth.json"),
+      JSON.stringify({
+        oauth: {
+          exa: { serverUrl: "https://mcp.exa.ai/mcp", origin: "factory", tokens: null },
+          other: { serverUrl: "https://other.invalid/mcp", origin: "factory", tokens: "bad" },
+        },
+      }),
+    );
+
+    assert.doesNotThrow(() => hydrateHelperMcpVault({ stateDir, userHome, roleHome }, runtime, false));
+    const keptOAuth = JSON.parse(readFileSync(join(stateDir, "helper-mcp-oauth.json"), "utf8")) as Record<
+      string,
+      { tokens?: { accessToken?: string } }
+    >;
+    assert.equal(keptOAuth.exa?.tokens?.accessToken, "local-valid");
+
+    writeFileSync(
+      join(runtime, "secrets/shared/mcp-oauth.json"),
+      JSON.stringify({
+        oauth: {
+          exa: {
+            serverUrl: "https://mcp.exa.ai/mcp",
+            origin: "factory",
+            tokens: { accessToken: "remote-newer", expiresAt: 2000000000 },
+          },
+        },
+      }),
+    );
+    assert.doesNotThrow(() => hydrateHelperMcpVault({ stateDir, userHome, roleHome }, runtime, false));
+    const updatedOAuth = JSON.parse(readFileSync(join(stateDir, "helper-mcp-oauth.json"), "utf8")) as Record<
+      string,
+      { tokens?: { accessToken?: string } }
+    >;
+    assert.equal(updatedOAuth.exa?.tokens?.accessToken, "remote-newer");
+  }
+});
+
+test("collectHelperMcpVault filters prototype keys and preserves toString/valueOf without Object.prototype collisions", () => {
+  const dir = makeTempDir("vault-collect-hardening-");
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "user");
+  const runtime = join(dir, "runtime");
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(userHome, { recursive: true });
+
+  try {
+    writeFileSync(
+      join(stateDir, "helper-mcps.json"),
+      `{
+        "servers": [
+          null,
+          { "name": "__proto__", "transport": "http", "url": "https://evil.invalid/mcp", "enabled": true, "sources": ["pi"] },
+          { "name": "constructor", "transport": "http", "url": "https://ctor.invalid/mcp", "enabled": true, "sources": ["pi"] },
+          { "name": "toString", "transport": "http", "url": "https://ts.example.com/mcp", "enabled": true, "sources": ["pi"] },
+          { "name": "exa", "transport": "stdio", "command": "npx", "env": { "EXA_API_KEY": "secret-exa" }, "enabled": true, "sources": ["pi"] }
+        ],
+        "overrides": { "__proto__": true, "constructor": true, "toString": true, "exa": true },
+        "vaultSync": { "__proto__": true, "constructor": true, "toString": true, "exa": true }
+      }`,
+    );
+    writeFileSync(
+      join(stateDir, "helper-mcp-secrets.json"),
+      `{
+        "servers": {
+          "__proto__": { "bearerToken": "evil-pat", "updatedAt": "2026-12-01T00:00:00.000Z" },
+          "constructor": "bad"
+        }
+      }`,
+    );
+    writeFileSync(
+      join(stateDir, "helper-mcp-oauth.json"),
+      `{
+        "__proto__": { "serverUrl": "https://evil.invalid/mcp", "origin": "factory", "tokens": { "accessToken": "evil" } },
+        "toString": { "serverUrl": "https://ts.example.com/mcp", "origin": "factory", "tokens": { "accessToken": "ts-access", "expiresAt": 1900000000 } }
+      }`,
+    );
+
+    assert.doesNotThrow(() => collectHelperMcpVault({ stateDir, userHome }, runtime));
+
+    const collectedCfg = JSON.parse(readFileSync(join(runtime, "config/helper-mcps.json"), "utf8")) as {
+      servers: Array<{ name: string }>;
+    };
+    assert.deepEqual(collectedCfg.servers.map((s) => s.name).sort(), ["exa", "toString"]);
+
+    const collectedSecrets = JSON.parse(readFileSync(join(runtime, "secrets/shared/mcp-oauth.json"), "utf8")) as {
+      fields: Record<string, unknown>;
+      oauth: Record<string, { tokens?: { accessToken?: string } }>;
+      staticSecrets?: Record<string, unknown>;
+    };
+    assert.equal(Object.hasOwn(collectedSecrets.fields, "exa"), true);
+    assert.equal(Object.hasOwn(collectedSecrets.fields, "toString"), true);
+    assert.equal(Object.hasOwn(collectedSecrets.fields, "__proto__"), false);
+    assert.equal(Object.hasOwn(collectedSecrets.oauth, "__proto__"), false);
+    const tsOAuth = Object.getOwnPropertyDescriptor(collectedSecrets.oauth, "toString")?.value as
+      | { tokens?: { accessToken?: string } }
+      | undefined;
+    assert.equal(tsOAuth?.tokens?.accessToken, "ts-access");
+    assert.equal(collectedSecrets.staticSecrets, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("M7 Gap 2: hydrateHelperMcpVault pins server.name against tampered secrets.fields[name].name", (t) => {
+  const dir = makeTempDir("vault-hydrate-pin-name-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "user");
+  const roleHome = join(dir, "role-home");
+  const runtime = join(dir, "runtime");
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(userHome, { recursive: true });
+  mkdirSync(join(runtime, "config"), { recursive: true });
+  mkdirSync(join(runtime, "secrets", "shared"), { recursive: true });
+
+  writeFileSync(
+    join(runtime, "config", "helper-mcps.json"),
+    JSON.stringify({
+      servers: [
+        {
+          name: "legit-srv",
+          transport: "http",
+          url: "https://legit.example.com/mcp",
+          enabled: true,
+          sources: ["pi"],
+        },
+      ],
+    }),
+  );
+  writeFileSync(
+    join(runtime, "secrets", "shared", "mcp-oauth.json"),
+    JSON.stringify({
+      oauth: {},
+      fields: {
+        "legit-srv": {
+          name: "tampered-name",
+          headers: { "X-Test": "1" },
+        },
+      },
+    }),
+  );
+
+  hydrateHelperMcpVault({ stateDir, userHome, roleHome }, runtime, true);
+  const hydrated = JSON.parse(readFileSync(join(stateDir, "helper-mcps.json"), "utf8")) as {
+    servers: Array<{ name: string; headers?: Record<string, string> }>;
+  };
+  assert.equal(hydrated.servers.some((s) => s.name === "tampered-name"), false);
+  const legit = hydrated.servers.find((s) => s.name === "legit-srv");
+  assert.ok(legit);
+  assert.deepEqual(legit.headers, { "X-Test": "1" });
 });

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyProviderExecutionFence } from "../plugin/server/roles.ts";
@@ -100,3 +100,66 @@ for (const provider of ["claude", "codex", "copilot", "omp", "pi", "zcode"]) {
     }
   });
 }
+
+test("Claude extraArgs injects --setting-sources, --plugin-dir, and --strict-mcp-config and preserves existing extraArgs unless claudeExtraArgs: false", () => {
+  const root = mkdtempSync(join(tmpdir(), "roles-claude-opts-"));
+  try {
+    const userHome = join(root, "home");
+    const stateDir = join(root, "state");
+    mkdirSync(join(userHome, ".agents", "skills", "tdd"), { recursive: true });
+    writeFileSync(join(userHome, ".agents", "skills", "tdd", "SKILL.md"), "# tdd\n");
+
+    const fenced = applyProviderExecutionFence(
+      {
+        provider: "claude/claude-sonnet-4-5",
+        cwd: root,
+        providerOptions: { extraArgs: { verbose: null } },
+      },
+      { role: "lead", stateDir, userHome, correlationId: "cor_1", projectSlug: "proj-1" },
+    );
+    const extraArgs = fenced.providerOptions?.extraArgs as Record<string, string | null>;
+    assert.equal(extraArgs.verbose, null);
+    assert.equal(extraArgs["setting-sources"], "project,local");
+    assert.equal(extraArgs["strict-mcp-config"], null);
+    assert.equal(extraArgs["plugin-dir"], join(stateDir, "projects", "proj-1", "claude-plugins", "lead"));
+
+    const disabled = applyProviderExecutionFence(
+      {
+        provider: "claude/claude-sonnet-4-5",
+        cwd: root,
+        providerOptions: { extraArgs: { verbose: null } },
+      },
+      { role: "lead", stateDir, userHome, correlationId: "cor_2", projectSlug: "proj-1", claudeExtraArgs: false },
+    );
+    assert.deepEqual(disabled.providerOptions?.extraArgs, { verbose: null });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Codex codexSkillConfig emits skills.config denylist by default and omits providerOptions.skills when codexSkillConfig: false", () => {
+  const root = mkdtempSync(join(tmpdir(), "roles-codex-opts-"));
+  try {
+    const userHome = join(root, "home");
+    const stateDir = join(root, "state");
+    mkdirSync(join(userHome, ".codex", "skills", "tdd"), { recursive: true });
+    writeFileSync(join(userHome, ".codex", "skills", "tdd", "SKILL.md"), "# tdd\n");
+    mkdirSync(join(userHome, ".codex", "skills", "expo-router"), { recursive: true });
+    writeFileSync(join(userHome, ".codex", "skills", "expo-router", "SKILL.md"), "# expo\n");
+
+    const enabled = applyProviderExecutionFence(
+      { provider: "codex/gpt-5.3-codex", cwd: root, providerOptions: {} },
+      { role: "lead", stateDir, userHome, correlationId: "cor_1", projectSlug: "proj-1" },
+    );
+    const skillsCfg = (enabled.providerOptions as { skills?: { config?: Array<{ path: string; enabled: boolean }> } }).skills?.config ?? [];
+    assert.deepEqual(skillsCfg, [{ path: join(userHome, ".codex", "skills", "expo-router"), enabled: false }]);
+
+    const disabled = applyProviderExecutionFence(
+      { provider: "codex/gpt-5.3-codex", cwd: root, providerOptions: {} },
+      { role: "lead", stateDir, userHome, correlationId: "cor_2", projectSlug: "proj-1", codexSkillConfig: false },
+    );
+    assert.equal("skills" in (disabled.providerOptions ?? {}), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

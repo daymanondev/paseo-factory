@@ -6,6 +6,7 @@ import type { VaultConfig, VaultStoreDefaults } from "./vault-config.ts";
 import { loadVaultConfig, stampVaultConfig, nowIso, requiredVaultConfig, vaultStateDir, saveVaultConfig, withConfigDefaults } from "./vault-config.ts";
 import { resolveVaultPassphrase, unsealVaultBuffer, stageRuntimeFileIntoCheckout } from "./vault-envelope.ts";
 import { snapshotVaultLedger, refreshVaultImports, stageFetchedVaultHistory, listDirNames } from "./vault-history.ts";
+import { assertContainedDirectoryRoot, assertContainedRuntimeRoot } from "./vault-containment.ts";
 import {
   isProjectDesignVaultPath,
   writeRuntimeFile,
@@ -304,10 +305,13 @@ async function pullConfiguredVault(paseoHome: string, config: VaultConfig, optio
     await ensureVaultCheckout(runner, config, vaultDir);
   }
 
+  const vaultReal = assertContainedDirectoryRoot(vaultDir, "vault");
   const files = new Map<string, Buffer>();
-  for (const path of walkFiles(vaultDir, isProjectDesignVaultPath)) {
-    assertSafeVaultPath(path);
-    files.set(path, unsealVaultBuffer(readFileSync(join(vaultDir, path)), resolveVaultPassphrase(config.passphrase)));
+  if (vaultReal !== null) {
+    for (const path of walkFiles(vaultReal, isProjectDesignVaultPath)) {
+      assertSafeVaultPath(path);
+      files.set(path, unsealVaultBuffer(readFileSync(join(vaultReal, path)), resolveVaultPassphrase(config.passphrase)));
+    }
   }
   return materializeFetchedVault(paseoHome, files, options, () => {
     if (configure) saveVaultConfig(paseoHome, config);
@@ -334,11 +338,11 @@ export async function pushVault(paseoHome: string, options: PushVaultOptions = {
   const pushedFiles = await LedgerAdmission.withStateMaintenance(vaultStateDir(paseoHome), () => {
     collectLocalStateIntoRuntime(paseoHome);
 
-    const runtimeRoot = join(paseoHome, "vault-runtime");
-    const staged = existsSync(runtimeRoot) ? walkFiles(runtimeRoot, (rel) => rel === "env.json" || isProjectDesignVaultPath(rel)) : [];
+    const runtimeRootReal = assertContainedRuntimeRoot(paseoHome);
+    const staged = runtimeRootReal !== null ? walkFiles(runtimeRootReal, (rel) => rel === "env.json" || isProjectDesignVaultPath(rel)) : [];
     const passphrase = resolveVaultPassphrase(config.passphrase);
     for (const rel of staged) {
-      stageRuntimeFileIntoCheckout(join(runtimeRoot, rel), join(vaultDir, rel), passphrase, rel, options.sealPaths?.has(rel) === true);
+      stageRuntimeFileIntoCheckout(join(runtimeRootReal!, rel), join(vaultDir, rel), passphrase, rel, options.sealPaths?.has(rel) === true);
     }
     const pushedFiles = new Set(staged);
     if (options.includeLedger) {

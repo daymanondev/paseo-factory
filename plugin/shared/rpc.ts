@@ -12,7 +12,7 @@ import { OpenDesignProjectLinkSchema } from "./view.ts";
  */
 import * as paseoPlugin from "@getpaseo/plugin";
 import { z } from "zod";
-import { FactoryOverviewViewSchema, GateQueueViewSchema, GitHubPublishPreflightViewSchema, HelperMcpViewSchema, ImportMaterializationSchema, ImportStatusSchema, FactoryViewSchema, LaneNameSchema, LaneProfileViewSchema, LanesSchema, LanesUpdateSchema, ProjectDirectoryEntrySchema, ProjectViewSchema, ReleaseModeSchema, ReleaseSettingsViewSchema, SeatDirectoryEntrySchema, StoreReleaseModeSchema, StoreReleaseViewSchema, VaultProjectInspectSchema, VaultStatusViewSchema } from "./view.ts";
+import { FactoryOverviewViewSchema, GateQueueViewSchema, GitHubPublishPreflightViewSchema, HelperMcpViewSchema, ImportMaterializationSchema, ImportStatusSchema, FactoryViewSchema, LaneNameSchema, LaneProfileViewSchema, LanesSchema, LanesUpdateSchema, ProjectDirectoryEntrySchema, ProjectHelperMcpViewSchema, ProjectViewSchema, ReleaseModeSchema, ReleaseSettingsViewSchema, SeatDirectoryEntrySchema, StoreReleaseModeSchema, StoreReleaseViewSchema, VaultProjectInspectSchema, VaultStatusViewSchema } from "./view.ts";
 
 const { defineRpc } = paseoPlugin;
 
@@ -841,6 +841,58 @@ export const helperMcpsOAuthStatus = defineRpc({
   ]),
 });
 
+export const helperMcpsSetProject = defineRpc({
+  name: "factory.helper_mcps.set_project",
+  input: z.object({
+    projectRoot: z.string().min(1),
+    name: z.string().min(1),
+    enabled: z.boolean(),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      summary: z.string(),
+      projectHelperMcps: z.array(ProjectHelperMcpViewSchema).optional(),
+      projectHelperMcpsExplicit: z.boolean().optional(),
+    }),
+    Failure,
+  ]),
+});
+
+export const helperMcpsResetProject = defineRpc({
+  name: "factory.helper_mcps.reset_project",
+  input: z.object({
+    projectRoot: z.string().min(1),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      summary: z.string(),
+      projectHelperMcps: z.array(ProjectHelperMcpViewSchema).optional(),
+      projectHelperMcpsExplicit: z.boolean().optional(),
+    }),
+    Failure,
+  ]),
+});
+
+export const helperMcpsApproveRepo = defineRpc({
+  name: "factory.helper_mcps.approve_repo",
+  input: z.object({
+    projectRoot: z.string().min(1),
+    name: z.string().min(1),
+    sha256: z.string().regex(/^[a-fA-F0-9]{64}$/),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      summary: z.string(),
+      projectHelperMcps: z.array(ProjectHelperMcpViewSchema).optional(),
+      projectHelperMcpsExplicit: z.boolean().optional(),
+    }),
+    Failure,
+  ]),
+});
+
 const OpenDesignProjectSchema = OpenDesignProjectLinkSchema.omit({ syncedAt: true, files: true });
 const OpenDesignBundleSchema = z.object({ project: OpenDesignProjectSchema, files: z.array(z.object({ path: z.string(), contentBase64: z.string() })) });
 export const openDesignCatalog = defineRpc({ name: 'factory.open_design.catalog', input: z.object({}), output: z.union([z.object({ ok: z.literal(true), projects: z.array(OpenDesignProjectSchema.extend({ files: z.array(z.string()), hasIndexHtml: z.boolean(), hasScreensHtml: z.boolean() })) }), Failure]) });
@@ -961,6 +1013,8 @@ export const SetupProposalActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("set_store_release_mode"), mode: StoreReleaseModeSchema }),
   z.object({ kind: z.literal("set_skill_pack"), pack: z.string(), enabled: z.boolean() }),
   z.object({ kind: z.literal("set_helper_mcp"), name: z.string(), enabled: z.boolean() }),
+  z.object({ kind: z.literal("set_project_helper_mcp"), name: z.string(), enabled: z.boolean() }),
+  z.object({ kind: z.literal("approve_repo_mcp"), name: z.string(), sha256: z.string() }),
   z.object({ kind: z.literal("sync_open_design"), projectId: z.string() }),
   z.object({ kind: z.literal("vault_hydrate") }),
 ]);

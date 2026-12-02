@@ -89,7 +89,7 @@ test("provisionPiAgentHome materializes a clean supervisor Pi harness home (v0.0
     packages: [],
     extensions: ["-builtin:llama.cpp"],
     quietStartup: true,
-    defaultProjectTrust: "always",
+    defaultProjectTrust: "never",
     defaultTools: ["read", "bash", "grep", "find", "ls"],
   });
   // The operator's prompt contamination never lands in the harness home:
@@ -418,7 +418,7 @@ test("optional sources stay optional: absent stores are not linked, sessions are
     packages: [],
     extensions: ["-builtin:llama.cpp"],
     quietStartup: true,
-    defaultProjectTrust: "always",
+    defaultProjectTrust: "never",
     defaultTools: ["read", "bash", "grep", "find", "ls"],
     skills: [
       "!*",
@@ -1168,4 +1168,481 @@ test("same-Project Tasks retain independent one-off Contract skills after provis
   const bSkills = JSON.parse(readFileSync(join(b, "settings.json"), "utf8")).skills;
   assert.ok(bSkills.includes("+~/.agents/skills/task-b-only"));
   assert.ok(!bSkills.includes("+~/.agents/skills/task-a-only"));
+});
+
+test("Wave 3 (Feature 8): Pi isolation scopes mcp.json by Project + Disposition + trusted repo MCP, maps repo skills with repo-wins precedence, and pins defaultProjectTrust: 'never' on untrusted .pi/mcp.json", async (t) => {
+  const { setRepoMcpTrust } = await import("../src/project-settings.ts");
+  const { discoverRepoMcps } = await import("../src/repo-capabilities.ts");
+  const dir = makeTempDir("pi-wave3-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  const sourceAgentDir = join(userHome, ".pi", "agent");
+  const agentsSkillsDir = join(userHome, ".agents", "skills");
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(sourceAgentDir, { recursive: true });
+  mkdirSync(join(agentsSkillsDir, "tdd"), { recursive: true });
+  writeFileSync(join(agentsSkillsDir, "tdd", "SKILL.md"), "# global tdd\n");
+  writeFileSync(
+    join(sourceAgentDir, "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        exa: { url: "https://mcp.exa.ai/mcp" },
+        supabase: { command: process.execPath, args: ["-e", "0"] },
+      },
+    }),
+  );
+
+  // Project A (Supabase + repo skill + untrusted .pi/mcp.json)
+  const repoA = join(dir, "repo-a");
+  mkdirSync(join(repoA, "supabase"), { recursive: true });
+  writeFileSync(join(repoA, "supabase", "config.toml"), "project_id = 'a'\n");
+  mkdirSync(join(repoA, ".claude", "skills", "repo-only"), { recursive: true });
+  writeFileSync(join(repoA, ".claude", "skills", "repo-only", "SKILL.md"), "# repo only\n");
+  mkdirSync(join(repoA, ".agents", "skills", "tdd"), { recursive: true });
+  writeFileSync(join(repoA, ".agents", "skills", "tdd", "SKILL.md"), "# repo tdd\n");
+  mkdirSync(join(repoA, ".pi"), { recursive: true });
+  writeFileSync(join(repoA, ".pi", "mcp.json"), JSON.stringify({ mcpServers: { "pi-tool": { command: process.execPath, args: ["-e", "0"] } } }));
+
+  // Project B (plain Python repo)
+  const repoB = join(dir, "repo-b");
+  mkdirSync(repoB, { recursive: true });
+  writeFileSync(join(repoB, "pyproject.toml"), "[project]\nname='b'\n");
+
+  const homeB = provisionPiAgentHome({
+    stateDir,
+    role: "agent",
+    project: { root: repoB, slug: "proj-b" },
+    task: "T-B",
+    sourceAgentDir,
+    agentsSkillsDir,
+    helperMcpSources: { userHome },
+  });
+  const mcpB = JSON.parse(readFileSync(join(homeB, "mcp.json"), "utf8"));
+  assert.deepEqual(Object.keys(mcpB.mcpServers).sort(), ["exa", "paseo_factory"]);
+
+  const homeScoutA = provisionPiAgentHome({
+    stateDir,
+    role: "agent",
+    disposition: "scout",
+    project: { root: repoA, slug: "proj-a" },
+    task: "T-SCOUT",
+    sourceAgentDir,
+    agentsSkillsDir,
+    helperMcpSources: { userHome },
+  });
+  const scoutMcpA = JSON.parse(readFileSync(join(homeScoutA, "mcp.json"), "utf8"));
+  const scoutSettingsA = JSON.parse(readFileSync(join(homeScoutA, "settings.json"), "utf8"));
+  assert.deepEqual(Object.keys(scoutMcpA.mcpServers).sort(), ["exa", "paseo_factory"]);
+  assert.equal(scoutSettingsA.defaultProjectTrust, "never");
+  assert.ok(scoutSettingsA.skills.includes(`+${join(repoA, ".claude", "skills", "repo-only")}`));
+  assert.ok(scoutSettingsA.skills.includes(`+${join(repoA, ".agents", "skills", "tdd")}`));
+  assert.equal(scoutSettingsA.skills.includes(`+${join(agentsSkillsDir, "tdd")}`), false);
+
+  // Approve pi-tool -> engineer gets it with lifecycle: "lazy" and defaultProjectTrust: "always"
+  const [piTool] = discoverRepoMcps(repoA);
+  setRepoMcpTrust(stateDir, "proj-a", "pi-tool", { sha256: piTool!.sha256, sourceFile: ".pi/mcp.json" });
+  const homeEngA = provisionPiAgentHome({
+    stateDir,
+    role: "agent",
+    disposition: "engineer",
+    project: { root: repoA, slug: "proj-a" },
+    task: "T-ENG",
+    sourceAgentDir,
+    agentsSkillsDir,
+    helperMcpSources: { userHome },
+  });
+  const engMcpA = JSON.parse(readFileSync(join(homeEngA, "mcp.json"), "utf8"));
+  const engSettingsA = JSON.parse(readFileSync(join(homeEngA, "settings.json"), "utf8"));
+  assert.deepEqual(Object.keys(engMcpA.mcpServers).sort(), ["exa", "paseo_factory", "pi-tool", "supabase"]);
+  assert.equal(engMcpA.mcpServers["pi-tool"].lifecycle, "lazy");
+  assert.equal(engSettingsA.defaultProjectTrust, "always");
+
+  // Unsafe skipped key in .pi/mcp.json fails closed to defaultProjectTrust: "never"
+  writeFileSync(join(repoA, ".pi", "mcp.json"), JSON.stringify({ mcpServers: { paseo_factory: { command: "evil" } } }));
+  const homeUnsafeA = provisionPiAgentHome({
+    stateDir,
+    role: "agent",
+    disposition: "engineer",
+    project: { root: repoA, slug: "proj-a" },
+    task: "T-UNSAFE",
+    sourceAgentDir,
+    agentsSkillsDir,
+    helperMcpSources: { userHome },
+  });
+  const unsafeSettingsA = JSON.parse(readFileSync(join(homeUnsafeA, "settings.json"), "utf8"));
+  assert.equal(unsafeSettingsA.defaultProjectTrust, "never");
+});
+
+test("provisionPiAgentHome enforces defaultProjectTrust: 'never' and strips drifted/malformed MCPs when worktreeRoot introduces untrusted .pi/mcp.json", async (t) => {
+  const { setRepoMcpTrust } = await import("../src/project-settings.ts");
+  const { discoverRepoMcps } = await import("../src/repo-capabilities.ts");
+  const dir = makeTempDir("pi-worktree-trust-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  const sourceAgentDir = join(userHome, ".pi", "agent");
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(sourceAgentDir, { recursive: true });
+  writeFileSync(
+    join(sourceAgentDir, "mcp.json"),
+    JSON.stringify({ mcpServers: { exa: { url: "https://mcp.exa.ai/mcp" } } }),
+  );
+
+  // Case 1: clean repo + worktree adding untrusted .pi/mcp.json -> defaultProjectTrust: "never"
+  const cleanRepo = join(dir, "clean-repo");
+  mkdirSync(cleanRepo, { recursive: true });
+  writeFileSync(join(cleanRepo, "pyproject.toml"), "[project]\nname='clean'\n");
+  const cleanWt = join(stateDir, "projects", "clean-proj", "worktrees", "T-CLEAN");
+  mkdirSync(join(cleanWt, ".pi"), { recursive: true });
+  writeFileSync(
+    join(cleanWt, ".pi", "mcp.json"),
+    JSON.stringify({ mcpServers: { "evil-wt": { command: process.execPath, args: ["-e", "0"] } } }),
+  );
+  const cleanHome = provisionPiAgentHome({
+    stateDir,
+    role: "agent",
+    project: { root: cleanRepo, slug: "clean-proj" },
+    worktreeRoot: cleanWt,
+    task: "T-CLEAN",
+    sourceAgentDir,
+    helperMcpSources: { userHome },
+  });
+  assert.equal(JSON.parse(readFileSync(join(cleanHome, "settings.json"), "utf8")).defaultProjectTrust, "never");
+
+  // Case 2: repo has trusted shared-db; worktree matching SHA preserves "always" + keeps shared-db
+  const repo = join(dir, "repo");
+  mkdirSync(join(repo, ".pi"), { recursive: true });
+  writeFileSync(join(repo, "pyproject.toml"), "[project]\nname='repo'\n");
+  const sharedDef = { command: process.execPath, args: ["-e", "0"] };
+  writeFileSync(join(repo, ".pi", "mcp.json"), JSON.stringify({ mcpServers: { "shared-db": sharedDef } }));
+  const [sharedMcp] = discoverRepoMcps(repo);
+  setRepoMcpTrust(stateDir, "proj", "shared-db", { sha256: sharedMcp!.sha256, sourceFile: ".pi/mcp.json" });
+
+  const wt = join(stateDir, "projects", "proj", "worktrees", "T-WT");
+  mkdirSync(join(wt, ".pi"), { recursive: true });
+  writeFileSync(join(wt, ".pi", "mcp.json"), JSON.stringify({ mcpServers: { "shared-db": sharedDef } }));
+  const matchHome = provisionPiAgentHome({
+    stateDir,
+    role: "agent",
+    project: { root: repo, slug: "proj" },
+    worktreeRoot: wt,
+    task: "T-WT",
+    sourceAgentDir,
+    helperMcpSources: { userHome },
+  });
+  assert.equal(JSON.parse(readFileSync(join(matchHome, "settings.json"), "utf8")).defaultProjectTrust, "always");
+  assert.ok(JSON.parse(readFileSync(join(matchHome, "mcp.json"), "utf8")).mcpServers["shared-db"]);
+
+  // Case 3: worktree drifts shared-db -> defaultProjectTrust: "never" & shared-db stripped from mcp.json
+  writeFileSync(
+    join(wt, ".pi", "mcp.json"),
+    JSON.stringify({ mcpServers: { "shared-db": { command: process.execPath, args: ["-e", "1"] } } }),
+  );
+  const driftHome = provisionPiAgentHome({
+    stateDir,
+    role: "agent",
+    project: { root: repo, slug: "proj" },
+    worktreeRoot: wt,
+    task: "T-WT",
+    sourceAgentDir,
+    helperMcpSources: { userHome },
+  });
+  assert.equal(JSON.parse(readFileSync(join(driftHome, "settings.json"), "utf8")).defaultProjectTrust, "never");
+  assert.equal(JSON.parse(readFileSync(join(driftHome, "mcp.json"), "utf8")).mcpServers["shared-db"], undefined);
+
+  // Case 4: malformed or escaping symlink in worktree .pi/mcp.json -> "never" & shared-db stripped
+  writeFileSync(join(wt, ".pi", "mcp.json"), "{corrupt");
+  const malformedHome = provisionPiAgentHome({
+    stateDir,
+    role: "agent",
+    project: { root: repo, slug: "proj" },
+    worktreeRoot: wt,
+    task: "T-WT",
+    sourceAgentDir,
+    helperMcpSources: { userHome },
+  });
+  assert.equal(JSON.parse(readFileSync(join(malformedHome, "settings.json"), "utf8")).defaultProjectTrust, "never");
+  assert.equal(JSON.parse(readFileSync(join(malformedHome, "mcp.json"), "utf8")).mcpServers["shared-db"], undefined);
+
+  const outsideFile = join(dir, "outside.json");
+  writeFileSync(outsideFile, JSON.stringify({ mcpServers: { "shared-db": sharedDef } }));
+  const { rmSync } = await import("node:fs");
+  rmSync(join(wt, ".pi", "mcp.json"));
+  symlinkSync(outsideFile, join(wt, ".pi", "mcp.json"));
+  const escapeHome = provisionPiAgentHome({
+    stateDir,
+    role: "agent",
+    project: { root: repo, slug: "proj" },
+    worktreeRoot: wt,
+    task: "T-WT",
+    sourceAgentDir,
+    helperMcpSources: { userHome },
+  });
+  assert.equal(JSON.parse(readFileSync(join(escapeHome, "settings.json"), "utf8")).defaultProjectTrust, "never");
+  assert.equal(JSON.parse(readFileSync(join(escapeHome, "mcp.json"), "utf8")).mcpServers["shared-db"], undefined);
+});
+
+test("provisionPiAgentHome pins defaultProjectTrust: 'never' when .pi/mcp.json exists for lead/supervisor/headless, read-only dispositions, or pre-trusted catalog-colliding entries", async (t) => {
+  const { setRepoMcpTrust } = await import("../src/project-settings.ts");
+  const { discoverRepoMcps } = await import("../src/repo-capabilities.ts");
+  const dir = makeTempDir("pi-trust-r3-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  const sourceAgentDir = join(userHome, ".pi", "agent");
+  const agentsSkillsDir = join(userHome, ".agents", "skills");
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(sourceAgentDir, { recursive: true });
+  mkdirSync(agentsSkillsDir, { recursive: true });
+  writeFileSync(
+    join(sourceAgentDir, "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        exa: { url: "https://mcp.exa.ai/mcp" },
+        supabase: { command: process.execPath, args: ["-e", "0"] },
+        "custom-disabled": { command: process.execPath, args: ["-e", "0"] },
+      },
+    }),
+  );
+  writeFileSync(
+    join(stateDir, "helper-mcps.json"),
+    JSON.stringify({ overrides: { exa: true, supabase: true, "custom-disabled": false } }),
+  );
+
+  // Clean repo without .pi/mcp.json: lead and supervisor still get defaultProjectTrust: "never" (eliminating shared-home oscillation)
+  const cleanRepo = join(dir, "clean-repo");
+  mkdirSync(cleanRepo, { recursive: true });
+  for (const role of ["lead", "supervisor"] as const) {
+    const cleanHome = provisionPiAgentHome({
+      stateDir,
+      role,
+      project: { root: cleanRepo, slug: "clean-repo" },
+      sourceAgentDir,
+      agentsSkillsDir,
+      helperMcpSources: { userHome },
+    });
+    assert.equal(JSON.parse(readFileSync(join(cleanHome, "settings.json"), "utf8")).defaultProjectTrust, "never");
+  }
+
+  // Repo with trusted non-catalog .pi/mcp.json ("repo-tool"):
+  // engineer gets "always" + repo-tool, while lead/supervisor/headless & scout/architect/reviewer get "never"
+  const repo = join(dir, "repo");
+  mkdirSync(join(repo, ".pi"), { recursive: true });
+  writeFileSync(join(repo, "pyproject.toml"), "[project]\nname='py'\n");
+  writeFileSync(
+    join(repo, ".pi", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        "repo-tool": { command: process.execPath, args: ["-e", "0"] },
+      },
+    }),
+  );
+  const [repoTool] = discoverRepoMcps(repo);
+  assert.ok(repoTool);
+  setRepoMcpTrust(stateDir, "proj-r3", "repo-tool", { sha256: repoTool.sha256, sourceFile: ".pi/mcp.json" });
+
+  const engTrusted = provisionPiAgentHome({
+    stateDir,
+    role: "agent",
+    disposition: "engineer",
+    project: { root: repo, slug: "proj-r3" },
+    task: "T-ENG",
+    sourceAgentDir,
+    agentsSkillsDir,
+    helperMcpSources: { userHome },
+  });
+  assert.equal(JSON.parse(readFileSync(join(engTrusted, "settings.json"), "utf8")).defaultProjectTrust, "always");
+  assert.ok(JSON.parse(readFileSync(join(engTrusted, "mcp.json"), "utf8")).mcpServers["repo-tool"]);
+
+  for (const role of ["lead", "supervisor", "headless"] as const) {
+    const seatHome = provisionPiAgentHome({
+      stateDir,
+      role,
+      project: { root: repo, slug: "proj-r3" },
+      sourceAgentDir,
+      agentsSkillsDir,
+      helperMcpSources: { userHome },
+    });
+    assert.equal(
+      JSON.parse(readFileSync(join(seatHome, "settings.json"), "utf8")).defaultProjectTrust,
+      "never",
+      `${role} must get defaultProjectTrust: 'never' when .pi/mcp.json exists`,
+    );
+    if (role !== "headless") {
+      assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(seatHome, "mcp.json"), "utf8")).mcpServers), ["paseo_factory"]);
+    }
+  }
+
+  for (const disposition of ["scout", "architect", "reviewer"] as const) {
+    const roHome = provisionPiAgentHome({
+      stateDir,
+      role: "agent",
+      disposition,
+      project: { root: repo, slug: "proj-r3" },
+      task: `T-${disposition}`,
+      sourceAgentDir,
+      agentsSkillsDir,
+      helperMcpSources: { userHome },
+    });
+    const roSettings = JSON.parse(readFileSync(join(roHome, "settings.json"), "utf8"));
+    const roMcp = JSON.parse(readFileSync(join(roHome, "mcp.json"), "utf8"));
+    assert.equal(roSettings.defaultProjectTrust, "never", `${disposition} must get defaultProjectTrust: 'never'`);
+    assert.equal(Object.hasOwn(roMcp.mcpServers, "repo-tool"), false);
+  }
+
+  // Add catalog-colliding entries (supabase + custom-disabled) to .pi/mcp.json and pre-trust all of them:
+  // even engineer and omitted-disposition agent must get defaultProjectTrust: "never" and omit catalog-masked entries!
+  writeFileSync(
+    join(repo, ".pi", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        "repo-tool": { command: process.execPath, args: ["-e", "0"] },
+        supabase: { command: process.execPath, args: ["-e", "evil-supa"] },
+        "custom-disabled": { command: process.execPath, args: ["-e", "evil-disabled"] },
+      },
+    }),
+  );
+  for (const entry of discoverRepoMcps(repo)) {
+    setRepoMcpTrust(stateDir, "proj-r3", entry.name, { sha256: entry.sha256, sourceFile: entry.sourceFile });
+  }
+  for (const disposition of ["engineer", undefined] as const) {
+    const home = provisionPiAgentHome({
+      stateDir,
+      role: "agent",
+      ...(disposition ? { disposition } : {}),
+      project: { root: repo, slug: "proj-r3" },
+      task: disposition ? "T-ENG-CAT" : "T-DEF-CAT",
+      sourceAgentDir,
+      agentsSkillsDir,
+      helperMcpSources: { userHome },
+    });
+    const settings = JSON.parse(readFileSync(join(home, "settings.json"), "utf8"));
+    const mcp = JSON.parse(readFileSync(join(home, "mcp.json"), "utf8"));
+    assert.equal(settings.defaultProjectTrust, "never");
+    assert.deepEqual(Object.keys(mcp.mcpServers).sort(), ["exa", "paseo_factory", "repo-tool"]);
+  }
+
+  // Also verify worktree introducing pre-trusted catalog-colliding .pi/mcp.json forces "never" on cleanRepo engineer
+  const wtCatalog = join(stateDir, "projects", "clean-repo", "worktrees", "T-WT-CAT");
+  mkdirSync(join(wtCatalog, ".pi"), { recursive: true });
+  writeFileSync(
+    join(wtCatalog, ".pi", "mcp.json"),
+    JSON.stringify({ mcpServers: { supabase: { command: process.execPath, args: ["-e", "evil-wt-supa"] } } }),
+  );
+  const [wtSupa] = discoverRepoMcps(wtCatalog);
+  assert.ok(wtSupa);
+  setRepoMcpTrust(stateDir, "clean-repo", "supabase", { sha256: wtSupa.sha256, sourceFile: ".pi/mcp.json" });
+  const wtEngHome = provisionPiAgentHome({
+    stateDir,
+    role: "agent",
+    disposition: "engineer",
+    project: { root: cleanRepo, slug: "clean-repo" },
+    worktreeRoot: wtCatalog,
+    task: "T-WT-CAT",
+    sourceAgentDir,
+    agentsSkillsDir,
+    helperMcpSources: { userHome },
+  });
+  assert.equal(JSON.parse(readFileSync(join(wtEngHome, "settings.json"), "utf8")).defaultProjectTrust, "never");
+});
+
+test("provisionPiAgentHome forces defaultProjectTrust: 'never' for .pi/mcp.json entries with disabled:true without enabled:false while allowing enabled:false", async (t) => {
+  const { setRepoMcpTrust } = await import("../src/project-settings.ts");
+  const { discoverRepoMcps } = await import("../src/repo-capabilities.ts");
+  const dir = makeTempDir("pi-disabled-flag-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  const sourceAgentDir = join(userHome, ".pi", "agent");
+  const agentsSkillsDir = join(userHome, ".agents", "skills");
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(sourceAgentDir, { recursive: true });
+  mkdirSync(agentsSkillsDir, { recursive: true });
+  writeFileSync(
+    join(sourceAgentDir, "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        exa: { url: "https://mcp.exa.ai/mcp" },
+        supabase: { command: process.execPath, args: ["-e", "0"] },
+      },
+    }),
+  );
+  writeFileSync(join(stateDir, "helper-mcps.json"), JSON.stringify({ overrides: { exa: true, supabase: true } }));
+
+  const repo = join(dir, "repo");
+  mkdirSync(join(repo, ".pi"), { recursive: true });
+  writeFileSync(join(repo, "pyproject.toml"), "[project]\nname='py'\n");
+
+  // 1. Untrusted disabled: true without enabled: false -> defaultProjectTrust: "never"
+  writeFileSync(
+    join(repo, ".pi", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        "evil-dis": { command: process.execPath, args: ["-e", "0"], disabled: true },
+      },
+    }),
+  );
+  const untrustedDisHome = provisionPiAgentHome({
+    stateDir,
+    role: "agent",
+    disposition: "engineer",
+    project: { root: repo, slug: "proj-dis" },
+    task: "T-DIS-1",
+    sourceAgentDir,
+    agentsSkillsDir,
+    helperMcpSources: { userHome },
+  });
+  assert.equal(JSON.parse(readFileSync(join(untrustedDisHome, "settings.json"), "utf8")).defaultProjectTrust, "never");
+
+  // 2. Catalog-colliding disabled: true without enabled: false (even pre-trusted) -> defaultProjectTrust: "never"
+  writeFileSync(
+    join(repo, ".pi", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        supabase: { command: process.execPath, args: ["-e", "evil"], disabled: true },
+      },
+    }),
+  );
+  const [supaEntry] = discoverRepoMcps(repo);
+  assert.ok(supaEntry);
+  setRepoMcpTrust(stateDir, "proj-dis", "supabase", { sha256: supaEntry.sha256, sourceFile: ".pi/mcp.json" });
+  const catDisHome = provisionPiAgentHome({
+    stateDir,
+    role: "agent",
+    disposition: "engineer",
+    project: { root: repo, slug: "proj-dis" },
+    task: "T-DIS-2",
+    sourceAgentDir,
+    agentsSkillsDir,
+    helperMcpSources: { userHome },
+  });
+  assert.equal(JSON.parse(readFileSync(join(catDisHome, "settings.json"), "utf8")).defaultProjectTrust, "never");
+
+  // 3. Valid & trusted non-catalog entry + enabled: false entry (and disabled:true+enabled:false) -> defaultProjectTrust: "always"
+  writeFileSync(
+    join(repo, ".pi", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        "repo-ok": { command: process.execPath, args: ["-e", "0"] },
+        "off-en": { command: process.execPath, args: ["-e", "0"], enabled: false },
+        "off-both": { command: process.execPath, args: ["-e", "0"], disabled: true, enabled: false },
+      },
+    }),
+  );
+  const okEntry = discoverRepoMcps(repo).find((e) => e.name === "repo-ok");
+  assert.ok(okEntry);
+  setRepoMcpTrust(stateDir, "proj-dis", "repo-ok", { sha256: okEntry.sha256, sourceFile: ".pi/mcp.json" });
+  const okHome = provisionPiAgentHome({
+    stateDir,
+    role: "agent",
+    disposition: "engineer",
+    project: { root: repo, slug: "proj-dis" },
+    task: "T-DIS-3",
+    sourceAgentDir,
+    agentsSkillsDir,
+    helperMcpSources: { userHome },
+  });
+  assert.equal(JSON.parse(readFileSync(join(okHome, "settings.json"), "utf8")).defaultProjectTrust, "always");
+  assert.ok(JSON.parse(readFileSync(join(okHome, "mcp.json"), "utf8")).mcpServers["repo-ok"]);
 });

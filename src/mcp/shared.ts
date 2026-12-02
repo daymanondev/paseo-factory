@@ -351,7 +351,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
   supervisor_setup_factory: {
     name: "supervisor_setup_factory",
     description:
-      "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, sync_open_design; Tier 2 external/daemon/machine-wide changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, set_release_mode, set_store_release_mode, set_helper_mcp).",
+      "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, set_project_helper_mcp, sync_open_design; Tier 2 external/daemon/machine-wide/repo-trust changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, set_release_mode, set_store_release_mode, set_helper_mcp, approve_repo_mcp).",
     inputSchema: {
       type: "object",
       properties: {
@@ -369,6 +369,8 @@ export const sharedTools: Record<string, ToolDefinition> = {
                   "set_store_release_mode",
                   "set_skill_pack",
                   "set_helper_mcp",
+                  "set_project_helper_mcp",
+                  "approve_repo_mcp",
                   "sync_open_design",
                   "vault_hydrate",
                 ],
@@ -393,11 +395,15 @@ export const sharedTools: Record<string, ToolDefinition> = {
               },
               enabled: {
                 type: "boolean",
-                description: "Enable/disable flag for `set_skill_pack` or `set_helper_mcp`.",
+                description: "Enable/disable flag for `set_skill_pack`, `set_helper_mcp`, or `set_project_helper_mcp`.",
               },
               name: {
                 type: "string",
-                description: "Helper MCP name for `set_helper_mcp` (machine-wide, Tier 2).",
+                description: "Helper MCP or repo MCP server name for `set_helper_mcp`, `set_project_helper_mcp`, or `approve_repo_mcp`.",
+              },
+              sha256: {
+                type: "string",
+                description: "64-hex SHA-256 digest of the repo MCP server config for `approve_repo_mcp`.",
               },
               projectId: {
                 type: "string",

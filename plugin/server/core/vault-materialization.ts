@@ -7,6 +7,13 @@ import { LedgerAdmission } from "./history-admission.ts";
 import { mergeLaneProfilesFiles, projectLanesPath, readLaneProfilesFile } from "./lanes.ts";
 import type { LaneProfile, LaneProfilesFile } from "./lanes.ts";
 import { listProjectRegistrations, discoverProjects, resolveProject } from "./project.ts";
+import { safeId } from "./safe-id.ts";
+import {
+  hydrateProjectSettingsFromVault,
+  parseVaultProjectSettings,
+  projectSettingsPath,
+  readProjectSettings,
+} from "./project-settings.ts";
 import { vaultStateDir, sharedSecretExists, SHARED_SECRET_FILES, STORE_DEFAULTS_FILE, loadVaultConfig } from "./vault-config.ts";
 import type { VaultRuntimeEnv, VaultStoreDefaults } from "./vault-config.ts";
 import { unsealVaultBuffer, resolveVaultPassphrase } from "./vault-envelope.ts";
@@ -14,8 +21,21 @@ import { expandImportPath } from "./vault-secrets.ts";
 import { buildVaultPath } from "./vault-transport.ts";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { readFileSync, mkdirSync, chmodSync, writeFileSync, readdirSync, existsSync, copyFileSync, statSync, renameSync, rmSync } from "node:fs";
+import { readFileSync, mkdirSync, chmodSync, writeFileSync, readdirSync, existsSync, copyFileSync, lstatSync, realpathSync, statSync, renameSync, rmSync } from "node:fs";
 import { join, basename, isAbsolute, resolve as resolvePath, dirname } from "node:path";
+import {
+  assertContainedDirectoryRoot,
+  assertContainedNonSymlinkEntry,
+  assertContainedProjectFile,
+  assertContainedProjectWritableTarget,
+  assertContainedRuntimeEntry,
+  assertContainedRuntimeRoot,
+  assertContainedStateWritableTarget,
+  assertSafeVaultPath,
+  isPathStrictlyInside,
+} from "./vault-containment.ts";
+
+export { assertSafeVaultPath };
 
 function writeAtomicRuntimeFile(target: string, data: Buffer | string, mode: number): void {
   const temp = `${target}.${process.pid}.${randomUUID()}.tmp`;
@@ -35,9 +55,11 @@ function writeAtomicRuntimeFile(target: string, data: Buffer | string, mode: num
 
 /** Hydrates `<paseoHome>/vault-runtime/` from a vault tree on disk (the sync-mode checkout). */
 export function hydrateRuntimeFromTree(paseoHome: string, treeRoot: string, passphrase: string | undefined): string[] {
+  const treeReal = assertContainedDirectoryRoot(treeRoot, "vault");
+  if (treeReal === null) return [];
   const written: string[] = [];
-  for (const rel of walkFiles(treeRoot, isProjectDesignVaultPath)) {
-    writeRuntimeFile(paseoHome, rel, unsealVaultBuffer(readFileSync(join(treeRoot, rel)), passphrase));
+  for (const rel of walkFiles(treeReal, isProjectDesignVaultPath)) {
+    writeRuntimeFile(paseoHome, rel, unsealVaultBuffer(readFileSync(join(treeReal, rel)), passphrase));
     written.push(rel);
   }
   return written.sort();
@@ -48,7 +70,15 @@ export function writeRuntimeFile(paseoHome: string, vaultPath: string, data: Buf
   assertSafeVaultPath(vaultPath);
   if (isProjectDesignVaultPath(vaultPath)) throw new FactoryError('vault-project-design-excluded', 'Project designs belong in the Project repository');
   const runtimeRoot = join(paseoHome, "vault-runtime");
-  mkdirSync(runtimeRoot, { recursive: true });
+  const runtimeRootStat = lstatSync(runtimeRoot, { throwIfNoEntry: false });
+  if (runtimeRootStat !== undefined) {
+    if (runtimeRootStat.isSymbolicLink() || !runtimeRootStat.isDirectory()) {
+      throw new FactoryError("vault-invalid-path", `refusing unsafe vault-runtime root for "${vaultPath}"`);
+    }
+  } else {
+    mkdirSync(runtimeRoot, { recursive: true });
+  }
+  const runtimeRootReal = realpathSync(runtimeRoot);
   const segments = vaultPath.split("/");
   const isPrivateDir = segments[0] === "secrets" || segments[0] === "store-memory";
   let acc = runtimeRoot;
@@ -56,10 +86,21 @@ export function writeRuntimeFile(paseoHome: string, vaultPath: string, data: Buf
   for (const segment of segments.slice(0, -1)) {
     acc = join(acc, segment);
     insidePrivate = insidePrivate || isPrivateDir;
-    mkdirSync(acc, { recursive: true });
+    const segStat = lstatSync(acc, { throwIfNoEntry: false });
+    if (segStat !== undefined) {
+      if (segStat.isSymbolicLink() || !segStat.isDirectory() || !isPathStrictlyInside(runtimeRootReal, realpathSync(acc))) {
+        throw new FactoryError("vault-invalid-path", `refusing unsafe vault directory for "${vaultPath}"`);
+      }
+    } else {
+      mkdirSync(acc, { recursive: true });
+    }
     if (insidePrivate) chmodSync(acc, 0o700);
   }
   const target = join(runtimeRoot, vaultPath);
+  const targetStat = lstatSync(target, { throwIfNoEntry: false });
+  if (targetStat !== undefined && (targetStat.isSymbolicLink() || !targetStat.isFile())) {
+    throw new FactoryError("vault-invalid-path", `refusing unsafe target at "${vaultPath}"`);
+  }
   const mode =
     segments[0] === "store-memory"
       ? 0o400
@@ -72,12 +113,6 @@ export function writeRuntimeFile(paseoHome: string, vaultPath: string, data: Buf
 /** A vault path is `/`-separated relative segments, none of them `.`/`..`/empty — archive traversal is refused, not written. */
 export function isProjectDesignVaultPath(path: string): boolean {
   return path.split('/').some(segment => ['design', 'mockups', '.od-frames'].includes(segment)) || /(?:^|\/)(?:design-manifest|open-design-link)\.json$/.test(path);
-}
-export function assertSafeVaultPath(vaultPath: string): void {
-  const segments = vaultPath.split("/");
-  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
-    throw new FactoryError("vault-invalid-path", `refusing unsafe vault path "${vaultPath}"`);
-  }
 }
 
 const UNSAFE_VAULT_APP_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -186,12 +221,34 @@ export function parseVaultManifest(raw: string): VaultManifest {
 
 /** Reads `<root>/vault.manifest.json`; a missing file is an empty mapping (a vault with no routing). */
 export function readVaultManifestAt(root: string): VaultManifest {
+  const rootReal = assertContainedDirectoryRoot(root, root);
+  if (rootReal === null) return {};
+  const manifestReal = assertContainedNonSymlinkEntry(rootReal, join(rootReal, "vault.manifest.json"), "file", "vault.manifest.json");
+  if (manifestReal === null) return {};
   try {
-    return parseVaultManifest(readFileSync(join(root, "vault.manifest.json"), "utf8"));
+    return parseVaultManifest(readFileSync(manifestReal, "utf8"));
   } catch (err) {
-    if (err instanceof FactoryError && err.code === "corrupted-vault-manifest") throw err;
+    if (err instanceof FactoryError && (err.code === "corrupted-vault-manifest" || err.code === "vault-invalid-path")) {
+      throw err;
+    }
     return {}; // ENOENT and read damage degrade to no routing, never a crash
   }
+}
+
+/** Reads `<paseoHome>/vault-runtime/vault.manifest.json` after validating `vault-runtime` and `vault.manifest.json` containment. */
+export function readContainedRuntimeVaultManifest(paseoHome: string): VaultManifest {
+  const manifestReal = assertContainedRuntimeEntry(paseoHome, "vault.manifest.json", "file");
+  if (manifestReal === null) return {};
+  return parseVaultManifest(readFileSync(manifestReal, "utf8"));
+}
+
+/** Reads `vault-runtime/vault.manifest.json` if present (never falling back past symlinks/damage), else `vault/vault.manifest.json`. */
+export function readPreferredVaultManifest(paseoHome: string): VaultManifest {
+  const runtimeManifestReal = assertContainedRuntimeEntry(paseoHome, "vault.manifest.json", "file");
+  if (runtimeManifestReal !== null) {
+    return parseVaultManifest(readFileSync(runtimeManifestReal, "utf8"));
+  }
+  return readVaultManifestAt(join(paseoHome, "vault"));
 }
 
 /** The match legs of one local checkout, probed once per resolution run, with its resolved identity. */
@@ -234,7 +291,10 @@ export function inspectProjectRootFacts(root: string): RootFacts | null {
   if (root.trim() === "") return null;
   const resolved = resolveProject(root);
   if (!resolved.ok) return null;
-  const storeManifest = readJsonFile(join(resolved.root, ".store-release", "manifest.json"));
+  const storeManifestPath = join(resolved.root, ".store-release", "manifest.json");
+  const storeManifest = assertContainedProjectFile(resolved.root, storeManifestPath, ".store-release/manifest.json")
+    ? readJsonFile(storeManifestPath)
+    : null;
   return {
     root: resolved.root,
     slug: resolved.slug,
@@ -395,11 +455,13 @@ export function ensureLocalGitExcludeAndWorktreeInclude(projectRoot: string, rel
     throw new FactoryError("vault-project-not-git", `${projectRoot} does not resolve to a git checkout — vault hygiene has nothing to register against`);
   }
   const gitCommonDir = isAbsolute(commonDirRaw) ? commonDirRaw : resolvePath(projectRoot, commonDirRaw);
+  const excludePath = assertContainedStateWritableTarget(gitCommonDir, "info/exclude", ".git/info/exclude");
+  const worktreeIncludePath = assertContainedProjectWritableTarget(projectRoot, ".worktreeinclude", ".worktreeinclude");
   // `.worktreeinclude` itself is machine-local (it names local secret paths), so
   // it hides in the exclude alongside the files it lists — otherwise the tree
   // dirties on the very file that keeps it clean.
-  appendUniqueLines(join(gitCommonDir, "info", "exclude"), [...relPaths, ".worktreeinclude"]);
-  appendUniqueLines(join(projectRoot, ".worktreeinclude"), relPaths);
+  appendUniqueLines(excludePath, [...relPaths, ".worktreeinclude"]);
+  appendUniqueLines(worktreeIncludePath, relPaths);
 }
 
 /** Appends the lines a file does not already carry — one line per path, trailing newline kept honest. */
@@ -435,23 +497,35 @@ export const APP_FILE_TARGETS: ReadonlyArray<{ vaultFile: string; projectRel: st
 /** Materializes one canonical app's per-app files from `vault-runtime` into its resolved local checkout (`0o600`). */
 export function materializeVaultAppFiles(paseoHome: string, canonicalAppKey: string, projectRoot: string): string[] {
   assertSafeVaultAppKey(canonicalAppKey);
-  const appSecrets = join(paseoHome, "vault-runtime", "secrets", "apps", canonicalAppKey);
-  const written: string[] = [];
+  const appSecretsReal = assertContainedRuntimeEntry(paseoHome, `secrets/apps/${canonicalAppKey}`, "dir");
+  if (appSecretsReal === null) return [];
+
+  const stagedWrites: Array<{ projectRel: string; destPath: string; data: Buffer }> = [];
   for (const target of APP_FILE_TARGETS) {
-    const source = join(appSecrets, target.vaultFile);
-    if (!existsSync(source)) continue;
+    const sourceReal = assertContainedNonSymlinkEntry(
+      appSecretsReal,
+      join(appSecretsReal, target.vaultFile),
+      "file",
+      `secrets/apps/${canonicalAppKey}/${target.vaultFile}`,
+    );
+    if (sourceReal === null) continue;
     let data: Buffer;
     if (target.vaultFile === "signing.json") {
-      const rendered = renderKeystoreProperties(readJsonFile(source));
+      const rendered = renderKeystoreProperties(readJsonFile(sourceReal));
       if (rendered === null) continue; // a damaged signing.json skips its file, never fails the hydration
       data = Buffer.from(rendered, "utf8");
     } else {
-      data = readFileSync(source);
+      data = readFileSync(sourceReal);
     }
-    const dest = join(projectRoot, target.projectRel);
-    mkdirSync(dirname(dest), { recursive: true });
-    writeAtomicRuntimeFile(dest, data, 0o600);
-    written.push(target.projectRel);
+    const destPath = assertContainedProjectWritableTarget(projectRoot, target.projectRel, target.projectRel);
+    stagedWrites.push({ projectRel: target.projectRel, destPath, data });
+  }
+
+  const written: string[] = [];
+  for (const entry of stagedWrites) {
+    mkdirSync(dirname(entry.destPath), { recursive: true });
+    writeAtomicRuntimeFile(entry.destPath, entry.data, 0o600);
+    written.push(entry.projectRel);
   }
   return written;
 }
@@ -469,9 +543,10 @@ export function materializeProjectVaultFiles(paseoHome: string, projectDir: stri
   if (appKey !== undefined) {
     const trimmed = appKey.trim();
     assertSafeVaultAppKey(trimmed === "" ? appKey : trimmed);
+    readContainedRuntimeVaultManifest(paseoHome);
     canonicalAppKey = trimmed;
   } else {
-    const manifest = readVaultManifestAt(join(paseoHome, "vault-runtime"));
+    const manifest = readContainedRuntimeVaultManifest(paseoHome);
     canonicalAppKey = matchManifestAppKey(manifest, facts);
     if (canonicalAppKey === null) return [];
     assertSafeVaultAppKey(canonicalAppKey);
@@ -606,41 +681,70 @@ export function materializeVaultSkillsFromRuntime(
   explicitUserHome?: string,
 ): string[] {
   const userHome = resolveVaultUserHome(paseoHome, explicitUserHome);
-  const runtimeSkillsDir = join(paseoHome, "vault-runtime", "config", "skills");
-  const runtimeLockPath = join(paseoHome, "vault-runtime", "config", "skill-lock.json");
-  if (existsSync(runtimeLockPath)) {
-    const destLockPath = join(userHome, ".agents", ".skill-lock.json");
-    if (overwriteConfigs || !existsSync(destLockPath)) {
-      mkdirSync(dirname(destLockPath), { recursive: true });
-      copyFileSync(runtimeLockPath, destLockPath);
-    }
-  }
-  if (!existsSync(runtimeSkillsDir)) return [];
+  if (assertContainedRuntimeRoot(paseoHome) === null) return [];
+  const runtimeLockReal = assertContainedRuntimeEntry(paseoHome, "config/skill-lock.json", "file");
+  const runtimeSkillsReal = assertContainedRuntimeEntry(paseoHome, "config/skills", "dir");
 
-  const agentsSkillsDir = join(userHome, ".agents", "skills");
+  const lockCopy: { src: string; dest: string } | null =
+    runtimeLockReal !== null
+      ? (() => {
+          const destLockPath = assertContainedStateWritableTarget(userHome, ".agents/.skill-lock.json", ".agents/.skill-lock.json");
+          return overwriteConfigs || !existsSync(destLockPath) ? { src: runtimeLockReal, dest: destLockPath } : null;
+        })()
+      : null;
+
   const materializedSkills: string[] = [];
-  let skillNames: string[] = [];
-  try {
-    skillNames = readdirSync(runtimeSkillsDir).sort();
-  } catch {
-    return [];
+  const skillCopies: Array<{ src: string; dest: string }> = [];
+  if (runtimeSkillsReal !== null) {
+    const collectContainedSkillFiles = (parentReal: string, skillName: string, relDir: string): void => {
+      for (const entry of readdirSync(parentReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        const childRel = relDir === "" ? entry.name : `${relDir}/${entry.name}`;
+        const label = `config/skills/${skillName}/${childRel}`;
+        const fullPath = join(parentReal, entry.name);
+        const st = lstatSync(fullPath, { throwIfNoEntry: false });
+        if (st === undefined) continue;
+        if (st.isSymbolicLink()) {
+          throw new FactoryError("vault-invalid-path", `refusing symlink at "${label}"`);
+        }
+        if (st.isDirectory()) {
+          if (entry.name === ".git") continue;
+          const dirReal = assertContainedNonSymlinkEntry(parentReal, fullPath, "dir", label);
+          if (dirReal !== null) collectContainedSkillFiles(dirReal, skillName, childRel);
+        } else if (st.isFile()) {
+          const fileReal = assertContainedNonSymlinkEntry(parentReal, fullPath, "file", label);
+          if (fileReal === null) continue;
+          const destPath = assertContainedStateWritableTarget(userHome, `.agents/skills/${skillName}/${childRel}`, `.agents/skills/${skillName}/${childRel}`);
+          if (overwriteConfigs || !existsSync(destPath)) {
+            skillCopies.push({ src: fileReal, dest: destPath });
+          }
+        } else {
+          throw new FactoryError("vault-invalid-path", `refusing non-regular entry at "${label}"`);
+        }
+      }
+    };
+
+    const skillNames = readdirSync(runtimeSkillsReal).sort();
+    for (const skillName of skillNames) {
+      if (skillName.startsWith(".") || /^impeccable/i.test(skillName)) continue;
+      const srcSkillReal = assertContainedNonSymlinkEntry(
+        runtimeSkillsReal,
+        join(runtimeSkillsReal, skillName),
+        "dir",
+        `config/skills/${skillName}`,
+      );
+      if (srcSkillReal === null) continue;
+      collectContainedSkillFiles(srcSkillReal, skillName, "");
+      materializedSkills.push(skillName);
+    }
   }
-  for (const skillName of skillNames) {
-    if (skillName.startsWith(".") || /^impeccable/i.test(skillName)) continue;
-    const srcSkillDir = join(runtimeSkillsDir, skillName);
-    try {
-      if (!statSync(srcSkillDir).isDirectory()) continue;
-    } catch {
-      continue;
-    }
-    for (const rel of walkFiles(srcSkillDir, () => false)) {
-      const src = join(srcSkillDir, rel);
-      const dest = join(agentsSkillsDir, skillName, rel);
-      if (!overwriteConfigs && existsSync(dest)) continue;
-      mkdirSync(dirname(dest), { recursive: true });
-      copyFileSync(src, dest);
-    }
-    materializedSkills.push(skillName);
+
+  if (lockCopy !== null) {
+    mkdirSync(dirname(lockCopy.dest), { recursive: true });
+    copyFileSync(lockCopy.src, lockCopy.dest);
+  }
+  for (const { src, dest } of skillCopies) {
+    mkdirSync(dirname(dest), { recursive: true });
+    copyFileSync(src, dest);
   }
   if (materializedSkills.length > 0) {
     ensureProviderSkillSymlinks(userHome);
@@ -649,6 +753,8 @@ export function materializeVaultSkillsFromRuntime(
 }
 
 export function collectLocalStateIntoRuntime(paseoHome: string, options?: { userHome?: string }): void {
+  assertContainedRuntimeRoot(paseoHome);
+  const manifest = readPreferredVaultManifest(paseoHome);
   const stateDir = vaultStateDir(paseoHome);
   collectHelperMcpVault({ stateDir, userHome: resolveVaultUserHome(paseoHome, options?.userHome) }, join(paseoHome, "vault-runtime"));
   collectVaultSkillsIntoRuntime(paseoHome, options?.userHome);
@@ -669,99 +775,142 @@ export function collectLocalStateIntoRuntime(paseoHome: string, options?: { user
   const localProfilesPath = join(stateDir, "profiles.json");
   if (existsSync(localProfilesPath)) {
     const local = readLaneProfilesFile(stateDir);
-    const runtimeProfilesPath = join(paseoHome, "vault-runtime", "config", "profiles.json");
-    const existing = readLaneProfilesCacheOrNull(runtimeProfilesPath) ?? { profiles: {} };
+    const runtimeProfilesReal = assertContainedRuntimeEntry(paseoHome, "config/profiles.json", "file");
+    const existing = (runtimeProfilesReal !== null ? readLaneProfilesCacheOrNull(runtimeProfilesReal) : null) ?? { profiles: {} };
     const merged = mergeLaneProfilesFiles(existing, local, { preferRemote: true });
     writeRuntimeFile(paseoHome, "config/profiles.json", Buffer.from(`${JSON.stringify(merged, null, 2)}\n`, "utf8"));
   }
 
   if (existsSync(join(stateDir, 'skill-packs.json'))) {
     const local = readSkillPackStore(stateDir);
-    const runtimeDir = join(paseoHome, 'vault-runtime', 'config');
+    const runtimeSkillPacksReal = assertContainedRuntimeEntry(paseoHome, "config/skill-packs.json", "file");
     let existing = { packs: {} };
-    try { existing = readSkillPackStore(runtimeDir); } catch { /* rebuild damaged cache from durable local state */ }
+    if (runtimeSkillPacksReal !== null) {
+      try { existing = readSkillPackStore(dirname(runtimeSkillPacksReal)); } catch { /* rebuild damaged cache from durable local state */ }
+    }
     const merged = mergeSkillPackStores(existing, local, true);
     writeRuntimeFile(paseoHome, 'config/skill-packs.json', Buffer.from(JSON.stringify(merged, null, 2) + '\n'));
   }
 
+  const hasContainedSharedSecret = (name: string): boolean =>
+    assertContainedRuntimeEntry(paseoHome, `secrets/${name}`, "file") !== null ||
+    assertContainedRuntimeEntry(paseoHome, `secrets/shared/${name}`, "file") !== null;
+
   const localEye = join(stateDir, "eye.json");
-  if (existsSync(localEye) && !sharedSecretExists(paseoHome, SHARED_SECRET_FILES.eyeConfig)) {
+  if (existsSync(localEye) && !hasContainedSharedSecret(SHARED_SECRET_FILES.eyeConfig)) {
     writeRuntimeFile(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.eyeConfig}`, readFileSync(localEye));
   }
 
   const localStoreDefaults = join(stateDir, STORE_DEFAULTS_FILE);
-  const runtimeStoreDefaults = storeDefaultsPath(paseoHome);
-  if (existsSync(localStoreDefaults) && !existsSync(runtimeStoreDefaults)) {
+  const runtimeDefaultsReal = assertContainedRuntimeEntry(paseoHome, STORE_DEFAULTS_FILE, "file");
+  if (existsSync(localStoreDefaults) && runtimeDefaultsReal === null) {
     const parsedDefaults = parseStoreDefaults(readFileSync(localStoreDefaults, "utf8"), localStoreDefaults);
     writeRuntimeFile(paseoHome, STORE_DEFAULTS_FILE, Buffer.from(`${JSON.stringify(parsedDefaults, null, 2)}\n`, "utf8"));
-  } else if (existsSync(runtimeStoreDefaults)) {
-    chmodSync(runtimeStoreDefaults, 0o600);
+  } else if (runtimeDefaultsReal !== null) {
+    chmodSync(runtimeDefaultsReal, 0o600);
   }
 
   const localStoreMemoryDir = join(stateDir, STORE_MEMORY_DIR);
   const localLessonsPath = join(localStoreMemoryDir, "lessons.md");
-  const runtimeLessonsPath = storeLessonsPath(paseoHome);
-  if (existsSync(localLessonsPath) && !existsSync(runtimeLessonsPath)) {
+  const runtimeLessonsReal = assertContainedRuntimeEntry(paseoHome, `${STORE_MEMORY_DIR}/lessons.md`, "file");
+  if (existsSync(localLessonsPath) && runtimeLessonsReal === null) {
     const lessonsText = readFileSync(localLessonsPath, "utf8");
     assertStoreLessonsWithinLimit(lessonsText, localLessonsPath);
     writeRuntimeFile(paseoHome, `${STORE_MEMORY_DIR}/lessons.md`, Buffer.from(lessonsText, "utf8"));
-  } else if (existsSync(runtimeLessonsPath)) {
-    assertStoreLessonsWithinLimit(readFileSync(runtimeLessonsPath, "utf8"), runtimeLessonsPath);
-    chmodSync(runtimeLessonsPath, 0o400);
+  } else if (runtimeLessonsReal !== null) {
+    assertStoreLessonsWithinLimit(readFileSync(runtimeLessonsReal, "utf8"), storeLessonsPath(paseoHome));
+    chmodSync(runtimeLessonsReal, 0o400);
   }
+  assertContainedRuntimeEntry(paseoHome, `${STORE_MEMORY_DIR}/apps`, "dir");
   const localAppsMemoryDir = join(localStoreMemoryDir, "apps");
   if (existsSync(localAppsMemoryDir)) {
     for (const file of walkFiles(localAppsMemoryDir, () => false)) {
       const vaultRel = `${STORE_MEMORY_DIR}/apps/${file}`;
-      if (!existsSync(join(paseoHome, "vault-runtime", vaultRel))) {
+      if (assertContainedRuntimeEntry(paseoHome, vaultRel, "file") === null) {
         writeRuntimeFile(paseoHome, vaultRel, readFileSync(join(localAppsMemoryDir, file)));
       }
     }
   }
-  const runtimeAppsMemoryDir = join(storeMemoryDir(paseoHome), "apps");
-  if (existsSync(runtimeAppsMemoryDir)) {
-    for (const file of walkFiles(runtimeAppsMemoryDir, () => false)) {
-      chmodSync(join(runtimeAppsMemoryDir, file), 0o400);
-    }
+  const runtimeAppsMemoryReal = assertContainedRuntimeEntry(paseoHome, `${STORE_MEMORY_DIR}/apps`, "dir");
+  if (runtimeAppsMemoryReal !== null) {
+    const chmodContainedAppMemoryTree = (dirReal: string, relPrefix: string): void => {
+      for (const entry of readdirSync(dirReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        const rel = relPrefix === "" ? entry.name : `${relPrefix}/${entry.name}`;
+        const label = `${STORE_MEMORY_DIR}/apps/${rel}`;
+        const full = join(dirReal, entry.name);
+        const st = lstatSync(full, { throwIfNoEntry: false });
+        if (st === undefined) continue;
+        if (st.isSymbolicLink()) {
+          throw new FactoryError("vault-invalid-path", `refusing symlink at "${label}"`);
+        }
+        if (st.isDirectory()) {
+          const subReal = assertContainedNonSymlinkEntry(dirReal, full, "dir", label);
+          if (subReal !== null) chmodContainedAppMemoryTree(subReal, rel);
+        } else if (st.isFile()) {
+          const fileReal = assertContainedNonSymlinkEntry(dirReal, full, "file", label);
+          if (fileReal !== null) chmodSync(fileReal, 0o400);
+        } else {
+          throw new FactoryError("vault-invalid-path", `refusing non-regular entry at "${label}"`);
+        }
+      }
+    };
+    chmodContainedAppMemoryTree(runtimeAppsMemoryReal, "");
   }
 
   const config = loadVaultConfig(paseoHome);
   const passphrase = resolveVaultPassphrase(config?.passphrase);
   const envAscPath = process.env.ASC_KEY_PATH?.trim();
-  if (envAscPath && !sharedSecretExists(paseoHome, SHARED_SECRET_FILES.ascKey)) {
+  if (envAscPath && !hasContainedSharedSecret(SHARED_SECRET_FILES.ascKey)) {
     const expanded = expandImportPath(envAscPath);
     if (existsSync(expanded)) {
       writeRuntimeFile(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.ascKey}`, unsealVaultBuffer(readFileSync(expanded), passphrase));
     }
   }
   const envGplayPath = process.env.GPLAY_KEY_PATH?.trim();
-  if (envGplayPath && !sharedSecretExists(paseoHome, SHARED_SECRET_FILES.gplayServiceAccount)) {
+  if (envGplayPath && !hasContainedSharedSecret(SHARED_SECRET_FILES.gplayServiceAccount)) {
     const expanded = expandImportPath(envGplayPath);
     if (existsSync(expanded)) {
       writeRuntimeFile(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.gplayServiceAccount}`, unsealVaultBuffer(readFileSync(expanded), passphrase));
     }
   }
 
-  const runtimeRoot = join(paseoHome, "vault-runtime");
-  const vaultDir = join(paseoHome, "vault");
-  const manifest = existsSync(join(runtimeRoot, "vault.manifest.json"))
-    ? readVaultManifestAt(runtimeRoot)
-    : readVaultManifestAt(vaultDir);
   let manifestUpdated = false;
   const seenRoots = new Set<string>();
+
+  const stateProjectsDir = join(stateDir, "projects");
+  const stateProjectsReal = existsSync(stateDir)
+    ? assertContainedNonSymlinkEntry(realpathSync(stateDir), stateProjectsDir, "dir", "projects")
+    : null;
 
   for (const candidateRoot of collectCandidateProjectRoots(paseoHome)) {
     const facts = inspectProjectRootFacts(candidateRoot);
     if (facts === null || seenRoots.has(facts.root)) continue;
     seenRoots.add(facts.root);
     const storeManifestPath = join(facts.root, ".store-release", "manifest.json");
-    const hasStoreManifest = existsSync(storeManifestPath);
+    const hasStoreManifest = assertContainedProjectFile(facts.root, storeManifestPath, ".store-release/manifest.json");
     // The per-Project lanes.json override rides the same per-app routing as
     // store manifests (v0.0.38, ADR 0026 §4): keyed by canonical app key so
     // another machine's DIFFERENT local slug still finds its checkout.
     const projectLanes = projectLanesPath(stateDir, facts.slug);
-    const hasProjectLanes = existsSync(projectLanes);
-    if (!hasStoreManifest && !hasProjectLanes) continue;
+    const localSettingsPath = safeId(facts.slug) ? projectSettingsPath(stateDir, facts.slug) : null;
+    const projectStateReal =
+      stateProjectsReal !== null && safeId(facts.slug)
+        ? assertContainedNonSymlinkEntry(stateProjectsReal, join(stateProjectsDir, facts.slug), "dir", `projects/${facts.slug}`)
+        : null;
+    const hasProjectLanes =
+      projectStateReal !== null &&
+      assertContainedNonSymlinkEntry(projectStateReal, projectLanes, "file", `projects/${facts.slug}/lanes.json`) !== null;
+    const hasLocalSettingsFile =
+      projectStateReal !== null &&
+      localSettingsPath !== null &&
+      assertContainedNonSymlinkEntry(projectStateReal, localSettingsPath, "file", `projects/${facts.slug}/project-settings.json`) !== null;
+    const localSettings = hasLocalSettingsFile
+      ? readProjectSettings(stateDir, facts.slug)
+      : undefined;
+    const hasSyncableProjectSettings =
+      localSettings !== undefined &&
+      (localSettings.skillPacks !== undefined || localSettings.helperMcps !== undefined);
+    if (!hasStoreManifest && !hasProjectLanes && !hasSyncableProjectSettings) continue;
 
     let canonicalAppKey = matchManifestAppKey(manifest, facts);
     if (canonicalAppKey === null && hasStoreManifest) {
@@ -776,6 +925,20 @@ export function collectLocalStateIntoRuntime(paseoHome: string, options?: { user
     }
     if (hasProjectLanes) {
       writeRuntimeFile(paseoHome, `config/apps/${canonicalAppKey}/lanes.json`, readFileSync(projectLanes));
+    }
+    if (hasSyncableProjectSettings && localSettings !== undefined) {
+      const stagedSettings: { skillPacks?: string[]; helperMcps?: string[] } = {};
+      if (localSettings.skillPacks !== undefined) {
+        stagedSettings.skillPacks = [...localSettings.skillPacks];
+      }
+      if (localSettings.helperMcps !== undefined) {
+        stagedSettings.helperMcps = [...localSettings.helperMcps];
+      }
+      writeRuntimeFile(
+        paseoHome,
+        `config/apps/${canonicalAppKey}/project-settings.json`,
+        Buffer.from(`${JSON.stringify(stagedSettings, null, 2)}\n`, "utf8"),
+      );
     }
     const priorEntry = Object.hasOwn(manifest, canonicalAppKey) ? manifest[canonicalAppKey]! : {};
     manifest[canonicalAppKey] = {
@@ -839,56 +1002,107 @@ export function materializeConfigsFromRuntime(
   overwriteConfigs = false,
   options?: { userHome?: string },
 ): void {
-  const runtimeConfigDir = join(paseoHome, "vault-runtime", "config");
-  hydrateHelperMcpVault({ stateDir: vaultStateDir(paseoHome), userHome: resolveVaultUserHome(paseoHome, options?.userHome) }, join(paseoHome, "vault-runtime"), overwriteConfigs);
+  const runtimeRootReal = assertContainedRuntimeRoot(paseoHome);
+  const manifest = readContainedRuntimeVaultManifest(paseoHome);
+  const runtimeConfigReal = assertContainedRuntimeEntry(paseoHome, "config", "dir");
+  const stateDir = vaultStateDir(paseoHome);
+
+  hydrateHelperMcpVault({ stateDir, userHome: resolveVaultUserHome(paseoHome, options?.userHome) }, join(paseoHome, "vault-runtime"), overwriteConfigs);
   materializeVaultSkillsFromRuntime(paseoHome, overwriteConfigs, options?.userHome);
-  const targets: ReadonlyArray<{ src: string; dest: string }> = [
-    { src: join(runtimeConfigDir, "lanes.json"), dest: join(vaultStateDir(paseoHome), "lanes.json") },
+  const targets: ReadonlyArray<{ rel: string; destRel: string; label: string }> = [
+    { rel: "config/lanes.json", destRel: "lanes.json", label: "config/lanes.json" },
   ];
-  for (const { src, dest } of targets) {
-    if (!existsSync(src)) continue;
+  for (const { rel, destRel, label } of targets) {
+    if (runtimeConfigReal === null) continue;
+    const srcReal = assertContainedRuntimeEntry(paseoHome, rel, "file");
+    if (srcReal === null) continue;
+    const dest = assertContainedStateWritableTarget(stateDir, destRel, destRel);
     if (!overwriteConfigs && existsSync(dest)) continue;
     mkdirSync(dirname(dest), { recursive: true });
-    copyFileSync(src, dest);
+    copyFileSync(srcReal, dest);
   }
 
   // Lane profiles: a key-level merge, never a blind copy — the local file's
   // own newer edits survive a hydration that carries an older remote copy.
-  const stateDir = vaultStateDir(paseoHome);
-  const runtimeProfiles = join(runtimeConfigDir, "profiles.json");
-  if (existsSync(runtimeProfiles)) {
+  const runtimeProfilesReal = runtimeConfigReal !== null ? assertContainedRuntimeEntry(paseoHome, "config/profiles.json", "file") : null;
+  if (runtimeProfilesReal !== null) {
+    const destProfiles = assertContainedStateWritableTarget(stateDir, "profiles.json", "profiles.json");
     const local = readLaneProfilesFile(stateDir); // a damaged local file is a named refusal, never silently replaced
-    const remote = readLaneProfilesCacheOrNull(runtimeProfiles);
+    const remote = readLaneProfilesCacheOrNull(runtimeProfilesReal);
     if (remote !== null) {
       const merged = mergeLaneProfilesFiles(local, remote, { preferRemote: overwriteConfigs });
-      mkdirSync(dirname(join(stateDir, "profiles.json")), { recursive: true });
-      writeFileSync(join(stateDir, "profiles.json"), `${JSON.stringify(merged, null, 2)}\n`);
+      mkdirSync(dirname(destProfiles), { recursive: true });
+      writeFileSync(destProfiles, `${JSON.stringify(merged, null, 2)}\n`);
     }
   }
 
-  if (existsSync(join(runtimeConfigDir, 'skill-packs.json'))) {
+  const runtimeSkillPacksReal = runtimeConfigReal !== null ? assertContainedRuntimeEntry(paseoHome, "config/skill-packs.json", "file") : null;
+  if (runtimeSkillPacksReal !== null) {
+    const destSkillPacks = assertContainedStateWritableTarget(stateDir, "skill-packs.json", "skill-packs.json");
     const local = readSkillPackStore(stateDir);
     try {
-      const remote = readSkillPackStore(runtimeConfigDir);
-      atomicJson(join(stateDir, 'skill-packs.json'), mergeSkillPackStores(local, remote, overwriteConfigs));
+      const remote = readSkillPackStore(dirname(runtimeSkillPacksReal));
+      atomicJson(destSkillPacks, mergeSkillPackStores(local, remote, overwriteConfigs));
     } catch (error) {
       if (!(error instanceof FactoryError) || error.code !== 'skill-packs-invalid') throw error;
       // A damaged remote cache cannot erase the local registry.
     }
   }
 
-  // Per-app lanes overrides: route each staged canonical key back to its
-  // local Project and materialize the override beside its own state tree.
-  if (existsSync(join(runtimeConfigDir, "apps"))) {
-    const manifest = readVaultManifestAt(join(paseoHome, "vault-runtime"));
+  // Per-app lanes overrides and project-settings (skillPacks/helperMcps only):
+  // route each staged canonical key back to its local Project and materialize
+  // beside its own state tree, strictly ignoring repoMcpTrust & host-local fields.
+  const runtimeAppsReal = runtimeConfigReal !== null ? assertContainedRuntimeEntry(paseoHome, "config/apps", "dir") : null;
+  if (runtimeRootReal !== null && runtimeAppsReal !== null) {
     for (const app of resolveVaultApps(paseoHome, manifest)) {
+      assertSafeVaultAppKey(app.canonicalAppKey);
       if (app.projectSlug === null) continue; // no local checkout behind this key on this machine
-      const src = join(runtimeConfigDir, "apps", app.canonicalAppKey, "lanes.json");
-      if (!existsSync(src)) continue;
-      const dest = projectLanesPath(stateDir, app.projectSlug);
-      if (!overwriteConfigs && existsSync(dest)) continue;
-      mkdirSync(dirname(dest), { recursive: true });
-      copyFileSync(src, dest);
+      const appDirReal = assertContainedNonSymlinkEntry(
+        runtimeAppsReal,
+        join(runtimeAppsReal, app.canonicalAppKey),
+        "dir",
+        `config/apps/${app.canonicalAppKey}`,
+      );
+      if (appDirReal === null) continue;
+      const lanesSrcReal = assertContainedNonSymlinkEntry(
+        appDirReal,
+        join(appDirReal, "lanes.json"),
+        "file",
+        `config/apps/${app.canonicalAppKey}/lanes.json`,
+      );
+      if (lanesSrcReal !== null) {
+        const lanesDest = assertContainedStateWritableTarget(
+          stateDir,
+          `projects/${app.projectSlug}/lanes.json`,
+          `projects/${app.projectSlug}/lanes.json`,
+        );
+        if (overwriteConfigs || !existsSync(lanesDest)) {
+          mkdirSync(dirname(lanesDest), { recursive: true });
+          copyFileSync(lanesSrcReal, lanesDest);
+        }
+      }
+      const settingsSrcReal = assertContainedNonSymlinkEntry(
+        appDirReal,
+        join(appDirReal, "project-settings.json"),
+        "file",
+        `config/apps/${app.canonicalAppKey}/project-settings.json`,
+      );
+      if (settingsSrcReal !== null) {
+        assertContainedStateWritableTarget(
+          stateDir,
+          `projects/${app.projectSlug}/project-settings.json`,
+          `projects/${app.projectSlug}/project-settings.json`,
+        );
+        let parsedRemote: ReturnType<typeof parseVaultProjectSettings> = null;
+        try {
+          parsedRemote = parseVaultProjectSettings(readFileSync(settingsSrcReal, "utf8"));
+        } catch {
+          parsedRemote = null;
+        }
+        if (parsedRemote !== null) {
+          hydrateProjectSettingsFromVault(stateDir, app.projectSlug, parsedRemote, overwriteConfigs);
+        }
+      }
     }
   }
 }
@@ -911,7 +1125,7 @@ export function applyVaultHydration(
   if (options?.projectDir !== undefined) {
     materializedProjectFiles = materializeProjectVaultFiles(paseoHome, options.projectDir, options.appKey);
   } else {
-    const manifest = readVaultManifestAt(join(paseoHome, "vault-runtime"));
+    const manifest = readContainedRuntimeVaultManifest(paseoHome);
     for (const app of resolveVaultApps(paseoHome, manifest)) {
       if (app.projectRoot === null) continue; // no local checkout behind this canonical key on this machine
       const written = materializeVaultAppFiles(paseoHome, app.canonicalAppKey, app.projectRoot);
@@ -925,10 +1139,8 @@ export function applyVaultHydration(
 
 /** Writes the `VaultRuntimeEnv` pointer index at `<paseoHome>/vault-runtime/env.json`, `0o600`. */
 export function writeVaultRuntimeEnv(paseoHome: string): void {
-  const runtimeRoot = join(paseoHome, "vault-runtime");
-  mkdirSync(runtimeRoot, { recursive: true });
-  const target = join(runtimeRoot, "env.json");
-  writeAtomicRuntimeFile(target, `${JSON.stringify(buildVaultRuntimeEnv(paseoHome), null, 2)}\n`, 0o600);
+  const env = buildVaultRuntimeEnv(paseoHome);
+  writeRuntimeFile(paseoHome, "env.json", Buffer.from(`${JSON.stringify(env, null, 2)}\n`, "utf8"));
 }
 
 /**
@@ -940,11 +1152,15 @@ export function writeVaultRuntimeEnv(paseoHome: string): void {
  * stays silent (§User Story 7).
  */
 export function buildVaultRuntimeEnv(paseoHome: string): VaultRuntimeEnv {
+  if (assertContainedRuntimeRoot(paseoHome) === null) return {};
   const shared = join(paseoHome, "vault-runtime", "secrets", "shared");
   const env: VaultRuntimeEnv = {};
-  const ascKey = join(shared, SHARED_SECRET_FILES.ascKey);
-  if (existsSync(ascKey)) env.ASC_KEY_PATH = ascKey;
-  const ascCredentials = readJsonFile(join(shared, SHARED_SECRET_FILES.ascCredentials));
+  const ascKeyRel = `secrets/shared/${SHARED_SECRET_FILES.ascKey}`;
+  if (assertContainedRuntimeEntry(paseoHome, ascKeyRel, "file") !== null) {
+    env.ASC_KEY_PATH = join(shared, SHARED_SECRET_FILES.ascKey);
+  }
+  const ascCredsReal = assertContainedRuntimeEntry(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.ascCredentials}`, "file");
+  const ascCredentials = ascCredsReal !== null ? readJsonFile(ascCredsReal) : null;
   const keyId = jsonStringField(ascCredentials, "keyId") ?? jsonStringField(ascCredentials, "key_id");
   const issuerId = jsonStringField(ascCredentials, "issuerId") ?? jsonStringField(ascCredentials, "issuer_id");
   const teamId =
@@ -955,17 +1171,20 @@ export function buildVaultRuntimeEnv(paseoHome: string): VaultRuntimeEnv {
   if (keyId !== null) env.ASC_KEY_ID = keyId;
   if (issuerId !== null) env.ASC_ISSUER = issuerId;
   if (teamId !== null) env.APPLE_TEAM_ID = teamId;
-  const gplay = join(shared, SHARED_SECRET_FILES.gplayServiceAccount);
-  if (existsSync(gplay)) env.GPLAY_KEY_PATH = gplay;
+  const gplayRel = `secrets/shared/${SHARED_SECRET_FILES.gplayServiceAccount}`;
+  if (assertContainedRuntimeEntry(paseoHome, gplayRel, "file") !== null) {
+    env.GPLAY_KEY_PATH = join(shared, SHARED_SECRET_FILES.gplayServiceAccount);
+  }
   for (const canonicalAppKey of hydratedAppKeys(paseoHome)) {
-    const appSecrets = join(paseoHome, "vault-runtime", "secrets", "apps", canonicalAppKey);
-    if (env.RELEASE_LAB_KEYSTORE_STOREPASS === undefined) {
-      const signing = readJsonFile(join(appSecrets, "signing.json"));
+    const signingReal = assertContainedRuntimeEntry(paseoHome, `secrets/apps/${canonicalAppKey}/signing.json`, "file");
+    if (env.RELEASE_LAB_KEYSTORE_STOREPASS === undefined && signingReal !== null) {
+      const signing = readJsonFile(signingReal);
       const storePass = jsonStringField(signing, "storePassword") ?? jsonStringField(signing, "storePass");
       if (storePass !== null) env.RELEASE_LAB_KEYSTORE_STOREPASS = storePass;
     }
-    if (env.FIREBASE_PROJECT_ID === undefined) {
-      const googleServices = readJsonFile(join(appSecrets, "google-services.json"));
+    const googleServicesReal = assertContainedRuntimeEntry(paseoHome, `secrets/apps/${canonicalAppKey}/google-services.json`, "file");
+    if (env.FIREBASE_PROJECT_ID === undefined && googleServicesReal !== null) {
+      const googleServices = readJsonFile(googleServicesReal);
       const projectId = nestedJsonStringField(googleServices, ["project_info", "project_id"]) ?? jsonStringField(googleServices, "project_id");
       if (projectId !== null) env.FIREBASE_PROJECT_ID = projectId;
     }
@@ -1023,11 +1242,8 @@ export function parseKeystoreProperties(propsPath: string): { storePassword?: st
 }
 
 function safeReadVaultManifest(paseoHome: string): VaultManifest {
-  const runtimeRoot = join(paseoHome, "vault-runtime");
-  const vaultRoot = join(paseoHome, "vault");
-  const root = existsSync(join(runtimeRoot, "vault.manifest.json")) ? runtimeRoot : vaultRoot;
   try {
-    return readVaultManifestAt(root);
+    return readPreferredVaultManifest(paseoHome);
   } catch {
     return {};
   }
@@ -1037,15 +1253,14 @@ function safeReadVaultManifest(paseoHome: string): VaultManifest {
 export function readVaultAppSummaries(paseoHome: string): VaultAppSummary[] {
   const manifest = safeReadVaultManifest(paseoHome);
   return hydratedAppKeys(paseoHome).map((appKey) => {
-    const appDir = join(paseoHome, "vault-runtime", "secrets", "apps", appKey);
     const meta = Object.hasOwn(manifest, appKey) ? manifest[appKey] : undefined;
     return {
       appKey,
-      keystore: existsSync(join(appDir, "release.keystore")),
-      signing: existsSync(join(appDir, "signing.json")),
-      googleServices: existsSync(join(appDir, "google-services.json")),
-      googleServiceInfoPlist: existsSync(join(appDir, "GoogleService-Info.plist")),
-      envLocal: existsSync(join(appDir, ".env.local")),
+      keystore: assertContainedRuntimeEntry(paseoHome, `secrets/apps/${appKey}/release.keystore`, "file") !== null,
+      signing: assertContainedRuntimeEntry(paseoHome, `secrets/apps/${appKey}/signing.json`, "file") !== null,
+      googleServices: assertContainedRuntimeEntry(paseoHome, `secrets/apps/${appKey}/google-services.json`, "file") !== null,
+      googleServiceInfoPlist: assertContainedRuntimeEntry(paseoHome, `secrets/apps/${appKey}/GoogleService-Info.plist`, "file") !== null,
+      envLocal: assertContainedRuntimeEntry(paseoHome, `secrets/apps/${appKey}/.env.local`, "file") !== null,
       ...(meta?.repoBasename !== undefined ? { repoBasename: meta.repoBasename } : {}),
       ...(meta?.packageName !== undefined ? { packageName: meta.packageName } : {}),
       ...(meta?.bundleId !== undefined ? { bundleId: meta.bundleId } : {}),
@@ -1074,7 +1289,10 @@ export function inspectProjectVaultSecrets(
   const facts = inspectProjectRootFacts(projectRoot);
   const effectiveRoot = facts?.root ?? resolvePath(projectRoot);
   const effectiveSlug = facts?.slug ?? projectSlug ?? basename(effectiveRoot);
-  const storeManifest = readJsonFile(join(effectiveRoot, ".store-release", "manifest.json"));
+  const storeManifestPath = join(effectiveRoot, ".store-release", "manifest.json");
+  const storeManifest = assertContainedProjectFile(effectiveRoot, storeManifestPath, ".store-release/manifest.json")
+    ? readJsonFile(storeManifestPath)
+    : null;
   const manifest = safeReadVaultManifest(paseoHome);
 
   let appKey = facts !== null ? matchManifestAppKey(manifest, facts) : null;
@@ -1150,7 +1368,8 @@ export function inspectProjectVaultSecrets(
 /** Reads `<paseoHome>/vault-runtime/env.json` (when present) merged over `buildVaultRuntimeEnv(paseoHome)`. */
 export function readVaultRuntimeEnv(paseoHome: string): VaultRuntimeEnv {
   const derived = buildVaultRuntimeEnv(paseoHome);
-  const disk = readJsonFile(join(paseoHome, "vault-runtime", "env.json"));
+  const envReal = assertContainedRuntimeEntry(paseoHome, "env.json", "file");
+  const disk = envReal !== null ? readJsonFile(envReal) : null;
   if (disk === null) return derived;
   const merged: VaultRuntimeEnv = { ...derived };
   for (const key of [
@@ -1181,14 +1400,22 @@ export function readVaultStoreReadiness(paseoHome: string): VaultStoreReadiness 
 
 /** Canonical keys with any hydrated app secret — the `hydratedApps` source, sorted. */
 export function hydratedAppKeys(paseoHome: string): string[] {
-  try {
-    return readdirSync(join(paseoHome, "vault-runtime", "secrets", "apps"), { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name)
-      .sort();
-  } catch {
-    return []; // no apps dir yet — nothing hydrated
+  const appsReal = assertContainedRuntimeEntry(paseoHome, "secrets/apps", "dir");
+  if (appsReal === null) return [];
+  const keys: string[] = [];
+  for (const entry of readdirSync(appsReal, { withFileTypes: true })) {
+    const full = join(appsReal, entry.name);
+    const st = lstatSync(full, { throwIfNoEntry: false });
+    if (st === undefined) continue;
+    if (st.isSymbolicLink()) {
+      throw new FactoryError("vault-invalid-path", `refusing symlink at "secrets/apps/${entry.name}"`);
+    }
+    if (st.isDirectory()) {
+      assertContainedNonSymlinkEntry(appsReal, full, "dir", `secrets/apps/${entry.name}`);
+      keys.push(entry.name);
+    }
   }
+  return keys.sort();
 }
 
 export function storeDefaultsPath(paseoHome: string): string {
@@ -1211,15 +1438,10 @@ export function parseStoreDefaults(raw: string, pathLabel = STORE_DEFAULTS_FILE)
 
 /** Reads `<paseoHome>/vault-runtime/store-defaults.json`; returns `null` when absent. */
 export function readStoreDefaults(paseoHome: string): VaultStoreDefaults | null {
+  const targetReal = assertContainedRuntimeEntry(paseoHome, STORE_DEFAULTS_FILE, "file");
+  if (targetReal === null) return null;
   const target = storeDefaultsPath(paseoHome);
-  let raw: string;
-  try {
-    raw = readFileSync(target, "utf8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw err;
-  }
-  return parseStoreDefaults(raw, target);
+  return parseStoreDefaults(readFileSync(targetReal, "utf8"), target);
 }
 
 /** Writes `<paseoHome>/vault-runtime/store-defaults.json` (`0o600`) under the Vault state mutation lock. */
@@ -1272,12 +1494,9 @@ export function assertStoreLessonsWithinLimit(content: string, pathLabel = `${ST
 }
 
 export function readStoreLessons(paseoHome: string): string | null {
-  try {
-    return readFileSync(storeLessonsPath(paseoHome), "utf8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw err;
-  }
+  const targetReal = assertContainedRuntimeEntry(paseoHome, `${STORE_MEMORY_DIR}/lessons.md`, "file");
+  if (targetReal === null) return null;
+  return readFileSync(targetReal, "utf8");
 }
 
 export function writeStoreLessons(paseoHome: string, content: string): string {
@@ -1289,13 +1508,11 @@ export function writeStoreLessons(paseoHome: string, content: string): string {
 }
 
 export function readStoreAppNotebook(paseoHome: string, canonicalAppKey: string): string | null {
-  const target = storeAppNotebookPath(paseoHome, canonicalAppKey);
-  try {
-    return readFileSync(target, "utf8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw err;
-  }
+  storeAppNotebookPath(paseoHome, canonicalAppKey);
+  const key = canonicalAppKey.trim();
+  const targetReal = assertContainedRuntimeEntry(paseoHome, `${STORE_MEMORY_DIR}/apps/${key}.md`, "file");
+  if (targetReal === null) return null;
+  return readFileSync(targetReal, "utf8");
 }
 
 export function writeStoreAppNotebook(paseoHome: string, canonicalAppKey: string, content: string): string {

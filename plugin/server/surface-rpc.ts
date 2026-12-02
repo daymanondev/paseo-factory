@@ -3,23 +3,25 @@ import { recentSeatModels } from "./seat-model-history.ts";
 import { readPeerHandover } from "./peer-handoff.ts";
 import { parseHandoffFile } from "./handoff-text.ts";
 import { readHandoffProgress, laneRef } from "./handoff-progress.ts";
-import type { GateQueueAheadEntryView, GateQueueEntryView, GateQueueView, LastReleaseView, OverviewLatestGate, OverviewProjectEntry, OverviewStoreReleaseEntry, PanelGateQueueEntry, PanelView, ReleaseOriginView, ReleaseSettingsView, ScopedLaneRef, StoreReleaseRunnerStatus, StoreReleaseView, TaskView } from "../shared/view.ts";
+import type { GateQueueAheadEntryView, GateQueueEntryView, GateQueueView, LastReleaseView, OverviewLatestGate, OverviewProjectEntry, OverviewStoreReleaseEntry, PanelGateQueueEntry, PanelView, ProjectHelperMcpView, ReleaseOriginView, ReleaseSettingsView, RepoSkillView, ScopedLaneRef, StoreReleaseRunnerStatus, StoreReleaseView, TaskView } from "../shared/view.ts";
 import type { HandoffProgress, HandoffAction, HandoffRequest, HandoffReply } from "../shared/handoff.ts";
-import { clearReleaseRequest, clearStoreReleaseRequest, readProjectSettings, readReleaseRequest, readReleaseSettings, readStoreReleaseRequest, readStoreReleaseSettings, setProjectReleaseSettings, setProjectSkillPacks, setProjectStoreReleaseSettings, resetProjectSkillPacks } from "./core/project-settings.ts";
+import { HELPER_MCP_NAME_MAX_CHARS, clearReleaseRequest, clearStoreReleaseRequest, readProjectSettings, readReleaseRequest, readReleaseSettings, readStoreReleaseRequest, readStoreReleaseSettings, resetProjectHelperMcps, resetProjectSkillPacks, setProjectHelperMcps, setProjectReleaseSettings, setProjectSkillPacks, setProjectStoreReleaseSettings, setRepoMcpTrust } from "./core/project-settings.ts";
+import type { ProjectReleaseMode, ProjectSettings, ProjectStoreReleaseMode } from "./core/project-settings.ts";
 import { appendSetupAudit, classifySetupActionScope, clearSetupAudit, clearSetupProposal, formatSetupActionLabel, recoverInterruptedSetupProposal, writeSetupProposal } from "./core/factory-setup.ts";
 import type { SetupProposalRecord } from "./core/factory-setup.ts";
 import { SUPERVISOR_STORE_RELEASE_BOUNDARY } from "./core/roles-contract.ts";
 import { applySetupProposalSteps } from "./factory-setup-runner.ts";
 import type { FactorySetupRunnerDeps } from "./factory-setup-runner.ts";
-import type { ProjectReleaseMode, ProjectStoreReleaseMode } from "./core/project-settings.ts";
+import { discoverRepoMcps, discoverRepoSkills } from "./core/repo-capabilities.ts";
+import { normalizeMcpName } from "./core/safe-id.ts";
 import { detectMobilePlatforms, readLatestStoreReleaseRun, reconcileStoreReleaseRunStatus } from "./core/store-release-probe.ts";
 import { resolveStoreReleaseCapability } from "./core/store-release-capability.ts";
 import { hasActiveStoreReleaseForProject, resolveReleaseLabWithDaemon } from "./store-release.ts";
 import { linkedPreviewBundle } from "./core/open-design/preview-bundle.ts";
 import { serveLinkedPreview } from "./core/open-design/preview-server.ts";
 import { discoverOpenDesignProjects, exportOpenDesignProject, syncOpenDesignLink, readOpenDesignLink, unlinkOpenDesign, prepareOpenDesignDispatch } from "./core/open-design/open-design-link.ts";
-import type { HelperMcpConfigUpdate } from "./core/helper-mcp-sync.ts";
-import { clearHelperMcpAuth, discoverHelperMcps, helperMcpRoster, setHelperMcpEnabled, setHelperMcpStaticToken, syncHelperMcps } from "./core/helper-mcp-sync.ts";
+import type { HelperMcpConfigUpdate, HelperMcpServerEntry } from "./core/helper-mcp-sync.ts";
+import { classifyRepoMcps, clearHelperMcpAuth, detectProjectHelperMcps, discoverHelperMcps, helperMcpRoster, resolveProjectHelperMcpRoster, setHelperMcpEnabled, setHelperMcpStaticToken, syncHelperMcps } from "./core/helper-mcp-sync.ts";
 import { getFactoryOAuthSession, startFactoryOAuthFlow } from "./core/helper-mcp-oauth-flow.ts";
 import { provisionAgyPlugin } from "./core/agy-home.ts";
 import { provisionPiAgentHome } from "./core/pi-home.ts";
@@ -81,7 +83,7 @@ import {
 } from "./core/companion-tools.ts";
 import type { CompanionToolRunner, CompanionToolUpdateStatus } from "./core/companion-tools.ts";
 import { basename, dirname, join, resolve } from "node:path";
-import { foldView, foldTasks } from "./view.ts";
+import { foldProjectHelperMcps, foldTasks, foldView } from "./view.ts";
 import { foldPanel, inspectGitReadiness, probeOpenDesign } from "./panel.ts";
 import { handoffMarkTokens } from "./handoff-limits.ts";
 import { readLeadContextTokens } from "./context-tokens.ts";
@@ -115,6 +117,9 @@ import {
   helperMcpsClearAuth,
   helperMcpsStartOAuth,
   helperMcpsOAuthStatus,
+  helperMcpsSetProject,
+  helperMcpsResetProject,
+  helperMcpsApproveRepo,
   pluginsCheckUpdates,
   skillsImport, skillsTogglePack, skillsPackSave, skillsPackDelete, skillsPackReset,
   releaseSettingsRead, releaseSettingsWrite,
@@ -1310,6 +1315,47 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       : { ok: false, code: "unknown-project" as const, error: `project root ${projectRoot} does not resolve to a git repository — ${project.reason}` };
   };
 
+  const ASCII_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+  const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+
+  const validateHelperMcpNameForSurface = (
+    rawName: unknown,
+  ): { ok: true; name: string } | { ok: false; error: string } => {
+    if (typeof rawName !== "string" || ASCII_CONTROL_RE.test(rawName)) {
+      return { ok: false, error: "Helper MCP name must be a string without control characters" };
+    }
+    const normalized = normalizeMcpName(rawName);
+    if (normalized === null) {
+      return { ok: false, error: `Helper MCP name must be a safe identifier (1..${HELPER_MCP_NAME_MAX_CHARS} chars)` };
+    }
+    return { ok: true, name: normalized };
+  };
+
+  const projectHelperMcpProjection = (project: {
+    slug: string;
+    root: string;
+  }): { projectHelperMcps: ProjectHelperMcpView[]; projectHelperMcpsExplicit: boolean } => {
+    let projectSettings: ProjectSettings = { schemaVersion: 1, revision: 0 };
+    try {
+      projectSettings = readProjectSettings(deps.stateDir, project.slug);
+    } catch {
+      projectSettings = { schemaVersion: 1, revision: 0 };
+    }
+    const catalogServers = discoverHelperMcps({ stateDir: deps.stateDir, userHome: resolveSurfaceUserHome() }).servers;
+    const classifiedRepoMcps = classifyRepoMcps({
+      stateDir: deps.stateDir,
+      projectSlug: project.slug,
+      projectRoot: project.root,
+      projectSettings,
+    });
+    return foldProjectHelperMcps({
+      project: { slug: project.slug, root: project.root, name: project.slug, supervisorId: null, leadId: null },
+      catalogServers,
+      projectSettings,
+      classifiedRepoMcps,
+    });
+  };
+
   /**
    * The ADR 0017 §2 identity fallback (the lead-mailbox `liveSeatAgentByIdentity`
    * precedent): a seat started from Paseo's native New Chat picker carries no
@@ -1846,7 +1892,13 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       projectSlug: project.slug,
       projectRoot: project.root,
       ledgerEvents: projectLedgerEventsOf(project.slug, project.root),
-      helperMcps: discoverHelperMcps({ stateDir: deps.stateDir, userHome: resolveSurfaceUserHome() }).servers,
+      helperMcps: resolveProjectHelperMcpRoster({
+        stateDir: deps.stateDir,
+        userHome: resolveSurfaceUserHome(),
+        projectSlug: project.slug,
+        projectRoot: project.root,
+        includeApprovalRequiredRepoMcps: true,
+      }),
       ...(lanes !== undefined ? { lanes } : {}),
       stateDir: deps.stateDir,
       omitSystemPromptDuplicates: true,
@@ -2226,7 +2278,13 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
               projectSlug: project.slug,
               projectRoot: project.root,
               ledgerEvents: projectLedgerEventsOf(project.slug, project.root),
-              helperMcps: discoverHelperMcps({ stateDir: deps.stateDir, userHome: resolveSurfaceUserHome() }).servers,
+              helperMcps: resolveProjectHelperMcpRoster({
+                stateDir: deps.stateDir,
+                userHome: resolveSurfaceUserHome(),
+                projectSlug: project.slug,
+                projectRoot: project.root,
+                includeApprovalRequiredRepoMcps: true,
+              }),
               lanes: normalizeLanesWithProviders(lanes.lanes, providers),
               stateDir: deps.stateDir,
               omitSystemPromptDuplicates: true,
@@ -3963,8 +4021,44 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       // so the view carries the Owner's profile library and the scope's
       // active-profile / override state without the fold learning files.
       let configuredPacks: string[] | undefined;
-      try { configuredPacks = enrichedProject ? readProjectSettings(deps.stateDir, enrichedProject.slug).skillPacks : undefined; }
-      catch { configuredPacks = []; } // a damaged settings record does not widen skills.
+      let projectSettings: ProjectSettings = { schemaVersion: 1, revision: 0 };
+      if (enrichedProject !== null) {
+        try {
+          projectSettings = readProjectSettings(deps.stateDir, enrichedProject.slug);
+          configuredPacks = projectSettings.skillPacks;
+        } catch {
+          configuredPacks = []; // a damaged settings record does not widen skills.
+          projectSettings = { schemaVersion: 1, revision: 0 };
+        }
+      }
+      let catalogServers: HelperMcpServerEntry[] = [];
+      try {
+        catalogServers = discoverHelperMcps({ stateDir: deps.stateDir, userHome: resolveSurfaceUserHome() }).servers;
+      } catch {
+        catalogServers = [];
+      }
+      const canScanRepo = enrichedProject !== null && enrichedProject.missingRoot !== true;
+      const classifiedRepoMcps = canScanRepo
+        ? classifyRepoMcps({
+            stateDir: deps.stateDir,
+            projectSlug: enrichedProject.slug,
+            projectRoot: enrichedProject.root,
+            projectSettings,
+          })
+        : [];
+      const repoSkills: RepoSkillView[] = canScanRepo
+        ? discoverRepoSkills(enrichedProject.root).map(({ name, source, relativePath }) => ({
+            name,
+            source,
+            relativePath,
+          }))
+        : [];
+      const { projectHelperMcps, projectHelperMcpsExplicit } = foldProjectHelperMcps({
+        project: enrichedProject,
+        catalogServers,
+        projectSettings,
+        classifiedRepoMcps,
+      });
       return {
         ok: true as const,
         view: {
@@ -3972,7 +4066,10 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           machineLanes: effectiveMachineLanes,
           skillHub: inspectSkillHub({ stateDir: deps.stateDir, paseoHome: deps.home, slpLanes: effectiveLanes, userHome: resolveSurfaceUserHome(), projectRoot: enrichedProject?.root, configuredPacks }),
           companionTools: buildCompanionToolsView(),
-          helperMcps: helperMcpRoster(discoverHelperMcps({ stateDir: deps.stateDir, userHome: resolveSurfaceUserHome() }).servers),
+          helperMcps: helperMcpRoster(catalogServers),
+          projectHelperMcps,
+          projectHelperMcpsExplicit,
+          repoSkills,
           gateQueueConcurrency: currentGateQueueSnapshot().concurrency,
           ...profileInfo,
         },
@@ -5516,6 +5613,124 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         ...(session.servers ? { helperMcps: helperMcpRoster(session.servers) } : {}),
       };
     },
+    async helperMcpsSetProject(input: { projectRoot: string; name: string; enabled: boolean }) {
+      const project = projectOrRefusal(input.projectRoot);
+      if (!project.ok) return project;
+      const nameCheck = validateHelperMcpNameForSurface(input.name);
+      if (!nameCheck.ok) return failure("invalid-helper-mcp", nameCheck.error);
+      if (typeof input.enabled !== "boolean") {
+        return failure("invalid-helper-mcp", "Helper MCP enabled flag must be a boolean");
+      }
+      return serializeSeat(`helper-mcps:${project.slug}`, async () => {
+        try {
+          const userHome = resolveSurfaceUserHome();
+          const catalog = discoverHelperMcps({ stateDir: deps.stateDir, userHome });
+          const server = catalog.servers.find((candidate) => candidate.name === nameCheck.name);
+          if (!server) {
+            return failure(
+              "helper-mcp-unknown",
+              `Helper MCP "${nameCheck.name}" was not found in host discovery; verify its name first.`,
+            );
+          }
+          if (input.enabled) {
+            if (!server.enabled) {
+              return failure(
+                "helper-mcp-machine-disabled",
+                `Helper MCP "${nameCheck.name}" is disabled at the machine level; enable it in Settings -> Plugins first.`,
+              );
+            }
+            if (server.status === "auth_expired" || server.status === "missing_env") {
+              return failure(
+                "helper-mcp-auth-required",
+                `Helper MCP "${nameCheck.name}" requires authentication or environment setup (${server.status}).`,
+              );
+            }
+          }
+          const machineEnabledNames = new Set(
+            catalog.servers.filter((candidate) => candidate.enabled).map((candidate) => candidate.name),
+          );
+          const settings = readProjectSettings(deps.stateDir, project.slug);
+          const current =
+            settings.helperMcps ??
+            detectProjectHelperMcps(project.root, settings).filter((name) => machineEnabledNames.has(name));
+          const next = input.enabled
+            ? [...new Set([...current, nameCheck.name])]
+            : current.filter((name) => name !== nameCheck.name);
+          setProjectHelperMcps(deps.stateDir, project.slug, next);
+          return {
+            ok: true as const,
+            summary: `Project Helper MCP ${nameCheck.name} ${input.enabled ? "enabled" : "disabled"} for Project`,
+            ...projectHelperMcpProjection(project),
+          };
+        } catch (error) {
+          return failure(codeOf(error), messageOf(error));
+        }
+      });
+    },
+    async helperMcpsResetProject(input: { projectRoot: string }) {
+      const project = projectOrRefusal(input.projectRoot);
+      if (!project.ok) return project;
+      return serializeSeat(`helper-mcps:${project.slug}`, async () => {
+        try {
+          resetProjectHelperMcps(deps.stateDir, project.slug);
+          return {
+            ok: true as const,
+            summary: "Project Helper MCPs follow auto-detection",
+            ...projectHelperMcpProjection(project),
+          };
+        } catch (error) {
+          return failure(codeOf(error), messageOf(error));
+        }
+      });
+    },
+    async helperMcpsApproveRepo(input: { projectRoot: string; name: string; sha256: string }) {
+      const project = projectOrRefusal(input.projectRoot);
+      if (!project.ok) return project;
+      const nameCheck = validateHelperMcpNameForSurface(input.name);
+      if (!nameCheck.ok) return failure("invalid-repo-mcp-trust", nameCheck.error);
+      const normalizedSha = typeof input.sha256 === "string" ? input.sha256.trim().toLowerCase() : "";
+      if (!SHA256_HEX_RE.test(normalizedSha)) {
+        return failure("invalid-repo-mcp-sha256", "Repo MCP sha256 must be a 64-character hex digest");
+      }
+      return serializeSeat(`helper-mcps:${project.slug}`, async () => {
+        try {
+          const userHome = resolveSurfaceUserHome();
+          const catalogNames = new Set(
+            discoverHelperMcps({ stateDir: deps.stateDir, userHome }).servers.map((server) => server.name),
+          );
+          if (catalogNames.has(nameCheck.name)) {
+            return failure(
+              "repo-mcp-catalog-collision",
+              `Repo MCP "${nameCheck.name}" collides with a machine-catalog Helper MCP; the machine catalog owns "${nameCheck.name}" and cannot be approved as a Repo MCP.`,
+            );
+          }
+          const live = discoverRepoMcps(project.root).find((entry) => entry.name === nameCheck.name);
+          if (!live) {
+            return failure(
+              "repo-mcp-unknown",
+              `Repo MCP "${nameCheck.name}" was not found in .mcp.json or .pi/mcp.json for this Project.`,
+            );
+          }
+          if (live.sha256 !== normalizedSha) {
+            return failure(
+              "repo-mcp-sha-mismatch",
+              `Repo MCP "${nameCheck.name}" SHA-256 changed on disk (expected ${normalizedSha}, found ${live.sha256}); approval aborted.`,
+            );
+          }
+          setRepoMcpTrust(deps.stateDir, project.slug, nameCheck.name, {
+            sha256: live.sha256,
+            sourceFile: live.sourceFile,
+          });
+          return {
+            ok: true as const,
+            summary: `Approved Repo MCP "${nameCheck.name}" (${live.sourceFile}, ${live.sha256.slice(0, 12)})`,
+            ...projectHelperMcpProjection(project),
+          };
+        } catch (error) {
+          return failure(codeOf(error), messageOf(error));
+        }
+      });
+    },
 
     async pluginsCheckUpdates(
       _input: Record<string, never>,
@@ -6506,6 +6721,9 @@ export function registerSurfaceRpc(
   server.handle(helperMcpsClearAuth, (input, context) => { pass(context); return handlers.helperMcpsClearAuth(input); });
   server.handle(helperMcpsStartOAuth, (input, context) => { pass(context); return handlers.helperMcpsStartOAuth(input); });
   server.handle(helperMcpsOAuthStatus, (input, context) => { pass(context); return handlers.helperMcpsOAuthStatus(input); });
+  server.handle(helperMcpsSetProject, (input, context) => { pass(context); return handlers.helperMcpsSetProject(input); });
+  server.handle(helperMcpsResetProject, (input, context) => { pass(context); return handlers.helperMcpsResetProject(input); });
+  server.handle(helperMcpsApproveRepo, (input, context) => { pass(context); return handlers.helperMcpsApproveRepo(input); });
   server.handle(pluginsCheckUpdates, (input, context) => handlers.pluginsCheckUpdates(input, pass(context)));
   server.handle(selfUpdateStatus, (input, context) => handlers.selfUpdateStatus(input, pass(context)));
   server.handle(selfUpdateApply, (input, context) => handlers.selfUpdateApply(input, pass(context)));

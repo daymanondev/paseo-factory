@@ -102,7 +102,7 @@ const noopActions = () => ({
   openAgent() {}, installPrerequisites() {}, handoffStart() {}, handoffReplaceNow() {}, handoffCancel() {}, handoffRetry() {}, viewHandover() {}, startSupervisor() {}, syncOpenDesign() {}, adoptSupervisor() {}, busy: false,
 });
 
-async function render(panel: PanelView, props: { theme?: typeof theme; mobile?: boolean; openDesignActions?: unknown; menu?: unknown; initialUi?: Record<string, unknown>; actions?: Record<string, unknown>; width?: number; skillPacks?: unknown[]; selfUpdate?: unknown; release?: ReleaseSettingsView | null; publishPreflight?: Record<string, unknown> | null; releaseFeedback?: { text: string; tone: "info" | "error" } | null; releaseActions?: Record<string, unknown>; storeRelease?: StoreReleaseView | null; storeReleaseBusy?: boolean; storeReleaseFeedback?: { text: string; tone: "info" | "success" | "error" } | null; storeReleaseActions?: Record<string, unknown>; onOpenReleaseLab?: () => void; onOpenSettings?: () => void } = {}): Promise<string> {
+async function render(panel: PanelView, props: { theme?: typeof theme; mobile?: boolean; openDesignActions?: unknown; menu?: unknown; initialUi?: Record<string, unknown>; actions?: Record<string, unknown>; width?: number; skillPacks?: unknown[]; projectHelperMcps?: unknown[]; projectHelperMcpsExplicit?: boolean; selfUpdate?: unknown; release?: ReleaseSettingsView | null; publishPreflight?: Record<string, unknown> | null; releaseFeedback?: { text: string; tone: "info" | "error" } | null; releaseActions?: Record<string, unknown>; storeRelease?: StoreReleaseView | null; storeReleaseBusy?: boolean; storeReleaseFeedback?: { text: string; tone: "info" | "success" | "error" } | null; storeReleaseActions?: Record<string, unknown>; onOpenReleaseLab?: () => void; onOpenSettings?: () => void } = {}): Promise<string> {
   const { ProjectPanel } = await loadPanel();
   const { createElement } = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
@@ -111,6 +111,8 @@ async function render(panel: PanelView, props: { theme?: typeof theme; mobile?: 
       theme: props.theme ?? theme, panel, mobile: props.mobile ?? false, now: Date.now(), daemonError: null,
       actions: { ...noopActions(), ...(props.actions ?? {}) },
       width: props.width, skillPacks: props.skillPacks,
+      ...(props.projectHelperMcps === undefined ? {} : { projectHelperMcps: props.projectHelperMcps }),
+      ...(props.projectHelperMcpsExplicit === undefined ? {} : { projectHelperMcpsExplicit: props.projectHelperMcpsExplicit }),
       ...(props.openDesignActions === undefined ? {} : { openDesignActions: props.openDesignActions }),
       ...(props.menu === undefined ? {} : { menu: props.menu }),
       ...(props.initialUi === undefined ? {} : { initialUi: props.initialUi }),
@@ -4467,4 +4469,351 @@ test("Team tab NowRunningSection & StoreReleaseCard stepper render live progress
   );
   assert.ok(hasHook(idleHtml, "factory-panel-last-activity"));
   assert.match(elementOf(idleHtml, "factory-panel-last-activity"), /GP-V12 landed/);
+});
+
+test("ADR 0080 Wave 5/6: ProjectHelperMcps renders on Desktop (interactive controls) & Mobile (read-only zero-button) with all origin, status, explicit/auto, and readOnlySafe invariants", async () => {
+  const mcps = [
+    { name: "exa", transport: "http", origin: "universal", enabled: true, machineEnabled: true, status: "connected", trustState: "n/a", readOnlySafe: true },
+    { name: "supabase", transport: "stdio", origin: "stack", enabled: false, machineEnabled: true, status: "missing_env", statusDetail: "Missing SUPABASE_ACCESS_TOKEN", trustState: "n/a", readOnlySafe: false },
+    { name: "notion-mcp-server", transport: "http", origin: "explicit", enabled: true, machineEnabled: true, status: "auth_expired", trustState: "n/a", readOnlySafe: false },
+    { name: "unreach", transport: "http", origin: "stack", enabled: true, machineEnabled: true, status: "unreachable", trustState: "n/a", readOnlySafe: false },
+    { name: "dis", transport: "stdio", origin: "explicit", enabled: false, machineEnabled: false, status: "disabled", trustState: "n/a", readOnlySafe: false },
+    { name: "my.repo_mcp-v2", transport: "stdio", origin: "repo", enabled: false, machineEnabled: false, status: "approval_required", statusDetail: "D".repeat(200), trustState: "approval_required", repoSha256: "a".repeat(64), sourceFile: ".mcp.json", readOnlySafe: false },
+    { name: "repo-ok", transport: "http", origin: "repo", enabled: true, machineEnabled: false, status: "connected", trustState: "trusted", repoSha256: "b".repeat(64), sourceFile: ".pi/mcp.json", readOnlySafe: false },
+    { name: "partial-repo", transport: "stdio", origin: "repo", enabled: false, machineEnabled: false, status: "approval_required", trustState: "approval_required", readOnlySafe: false },
+  ];
+
+  // Desktop & Mobile parity, openDesign: null and linked, wide and narrow
+  for (const [mobile, width, openDesign] of [
+    [false, 960, makePanel().openDesign],
+    [false, 320, null],
+    [true, 390, makePanel().openDesign],
+  ] as const) {
+    const html = await render(makePanel({ openDesign }), {
+      mobile,
+      width,
+      initialUi: { tab: "project" },
+      skillPacks: [{ id: "expo", label: "Expo", enabled: true, autoDetected: true }],
+      projectHelperMcps: mcps,
+      projectHelperMcpsExplicit: true,
+      actions: { setProjectHelperMcp() {}, resetProjectHelperMcps() {}, approveRepoHelperMcp() {} },
+    });
+    assert.ok(hasHook(html, "factory-skill-packs"));
+    assert.ok(hasHook(html, "project-helper-mcps-card"), `card renders for mobile=${mobile} width=${width}`);
+    const card = elementOf(html, "project-helper-mcps-card");
+    if (mobile) {
+      assert.doesNotMatch(card, /<button/, "Mobile ProjectHelperMcps card must render zero <button> elements");
+      assert.equal(hasHook(card, "project-helper-mcp-toggle-exa"), false);
+      assert.equal(hasHook(card, "project-helper-mcp-approve-my.repo_mcp-v2"), false);
+      assert.equal(hasHook(card, "project-helper-mcps-reset-btn"), false);
+    } else {
+      assert.ok(hasHook(card, "project-helper-mcp-toggle-exa"), "Desktop renders catalog toggle");
+      assert.ok(hasHook(card, "project-helper-mcp-approve-my.repo_mcp-v2"), "Desktop renders Approve Repo MCP for approval_required");
+      assert.equal(hasHook(card, "project-helper-mcp-approve-repo-ok"), false, "Desktop hides Approve Repo MCP for trusted repo MCP");
+      assert.equal(hasHook(card, "project-helper-mcp-toggle-repo-ok"), false, "Desktop hides catalog toggle for trusted repo MCP");
+      assert.ok(hasHook(card, "project-helper-mcps-reset-btn"), "Desktop renders Reset to auto when explicit");
+    }
+    assert.match(elementOf(card, "project-helper-mcps-explicit-badge"), /Explicit/i);
+
+    assert.match(elementOf(card, "project-helper-mcp-origin-exa"), /Universal/i);
+    assert.match(elementOf(card, "project-helper-mcp-origin-supabase"), /Detected/i);
+    assert.match(elementOf(card, "project-helper-mcp-origin-notion-mcp-server"), /Explicit/i);
+    assert.match(elementOf(card, "project-helper-mcp-origin-my.repo_mcp-v2"), /Repo\s*·\s*Approval required/i);
+    assert.match(elementOf(card, "project-helper-mcp-origin-repo-ok"), /Repo\s*·\s*Trusted/i);
+
+    assert.match(elementOf(card, "project-helper-mcp-status-exa"), /connected/i);
+    assert.match(elementOf(card, "project-helper-mcp-status-supabase"), /missing.?(env|key)/i);
+    assert.match(elementOf(card, "project-helper-mcp-status-notion-mcp-server"), /auth.?expired/i);
+    assert.match(elementOf(card, "project-helper-mcp-status-unreach"), /unreachable/i);
+    assert.match(elementOf(card, "project-helper-mcp-status-dis"), /disabled/i);
+    assert.match(elementOf(card, "project-helper-mcp-status-my.repo_mcp-v2"), /approval.?required/i);
+
+    assert.match(elementOf(card, "project-helper-mcp-row-exa"), /read.?only|safe/i);
+    assert.doesNotMatch(elementOf(card, "project-helper-mcp-row-unreach"), /read.?only|safe/i);
+    assert.ok(hasHook(card, "project-helper-mcp-row-partial-repo"));
+  }
+
+  // Auto badge & empty/undefined resilience
+  const emptyAutoHtml = await render(makePanel(), {
+    mobile: false,
+    width: 960,
+    initialUi: { tab: "project" },
+    projectHelperMcps: [],
+    projectHelperMcpsExplicit: false,
+  });
+  assert.ok(hasHook(emptyAutoHtml, "project-helper-mcps-card"));
+  assert.match(elementOf(emptyAutoHtml, "project-helper-mcps-explicit-badge"), /Auto/i);
+  assert.doesNotMatch(emptyAutoHtml, /data-testid="project-helper-mcp-row-/);
+  assert.equal(hasHook(emptyAutoHtml, "project-helper-mcps-reset-btn"), false);
+
+  // Scoped/namespaced server names (@acme/mcp, my:mcp) render testIDs cleanly (Mobile keeps zero buttons, Desktop renders approve button for approval_required)
+  const scopedMobileHtml = await render(makePanel(), {
+    mobile: true,
+    width: 390,
+    initialUi: { tab: "project" },
+    projectHelperMcps: [
+      { name: "@acme/mcp", transport: "http", origin: "repo", enabled: false, machineEnabled: false, status: "approval_required", trustState: "approval_required", repoSha256: "d".repeat(64), sourceFile: ".mcp.json", readOnlySafe: false },
+      { name: "my:mcp", transport: "stdio", origin: "repo", enabled: true, machineEnabled: false, status: "connected", trustState: "trusted", repoSha256: "e".repeat(64), sourceFile: ".mcp.json", readOnlySafe: false },
+    ],
+    projectHelperMcpsExplicit: false,
+  });
+  const scopedMobileCard = elementOf(scopedMobileHtml, "project-helper-mcps-card");
+  assert.doesNotMatch(scopedMobileCard, /<button/);
+  assert.ok(hasHook(scopedMobileCard, "project-helper-mcp-row-@acme/mcp"));
+  assert.ok(hasHook(scopedMobileCard, "project-helper-mcp-row-my:mcp"));
+  assert.match(elementOf(scopedMobileCard, "project-helper-mcp-origin-@acme/mcp"), /Repo\s*·\s*Approval required/i);
+  assert.match(elementOf(scopedMobileCard, "project-helper-mcp-origin-my:mcp"), /Repo\s*·\s*Trusted/i);
+
+  const scopedDesktopHtml = await render(makePanel(), {
+    mobile: false,
+    width: 960,
+    initialUi: { tab: "project" },
+    projectHelperMcps: [
+      { name: "@acme/mcp", transport: "http", origin: "repo", enabled: false, machineEnabled: false, status: "approval_required", trustState: "approval_required", repoSha256: "d".repeat(64), sourceFile: ".mcp.json", readOnlySafe: false },
+      { name: "my:mcp", transport: "stdio", origin: "repo", enabled: true, machineEnabled: false, status: "connected", trustState: "trusted", repoSha256: "e".repeat(64), sourceFile: ".mcp.json", readOnlySafe: false },
+    ],
+    projectHelperMcpsExplicit: false,
+  });
+  const scopedDesktopCard = elementOf(scopedDesktopHtml, "project-helper-mcps-card");
+  assert.ok(hasHook(scopedDesktopCard, "project-helper-mcp-approve-@acme/mcp"));
+  assert.equal(hasHook(scopedDesktopCard, "project-helper-mcp-approve-my:mcp"), false);
+});
+
+test("ADR 0080 Wave 6: Desktop ProjectHelperMcps write controls, hints, busy/SHA guards & shell.tsx RPC wiring", async () => {
+  const { ProjectPanel } = await loadPanel();
+  const { createElement } = await import("react");
+  const { JSDOM } = (await import(["jsdom"].join(""))) as { JSDOM: new (html: string) => { window: any } };
+  const dom = new JSDOM("<!doctype html><div id=root></div>");
+  const g = globalThis as Record<string, unknown>;
+  const saved = { window: g.window, document: g.document, IS_REACT_ACT_ENVIRONMENT: g.IS_REACT_ACT_ENVIRONMENT };
+  g.window = dom.window; g.document = dom.window.document; g.IS_REACT_ACT_ENVIRONMENT = true;
+  const { createRoot } = await import("react-dom/client");
+  const { act } = await import("react");
+  const container = dom.window.document.getElementById("root")!;
+  const root = createRoot(container);
+  const byId = (id: string) => container.querySelector(`[data-testid="${id}"]`) as HTMLButtonElement | null;
+
+  const fullSha = "0123456789abcdef".repeat(4);
+  const toggles: Array<[string, boolean]> = [];
+  const approvals: Array<[string, string]> = [];
+  let resets = 0;
+
+  const baseMcps = [
+    { name: "exa", transport: "http" as const, origin: "universal" as const, enabled: true, machineEnabled: true, status: "connected" as const, trustState: "n/a" as const, readOnlySafe: true },
+    { name: "supabase", transport: "stdio" as const, origin: "stack" as const, enabled: false, machineEnabled: true, status: "connected" as const, trustState: "n/a" as const, readOnlySafe: false },
+    { name: "s-dis", transport: "stdio" as const, origin: "explicit" as const, enabled: false, machineEnabled: false, status: "disabled" as const, trustState: "n/a" as const, readOnlySafe: false },
+    { name: "s-auth", transport: "http" as const, origin: "stack" as const, enabled: false, machineEnabled: true, status: "auth_expired" as const, trustState: "n/a" as const, readOnlySafe: false },
+    { name: "s-env", transport: "stdio" as const, origin: "stack" as const, enabled: false, machineEnabled: true, status: "missing_env" as const, trustState: "n/a" as const, readOnlySafe: false },
+    { name: "s-unreach", transport: "http" as const, origin: "stack" as const, enabled: true, machineEnabled: true, status: "unreachable" as const, trustState: "n/a" as const, readOnlySafe: false },
+    { name: "local-api", transport: "stdio" as const, origin: "repo" as const, enabled: false, machineEnabled: false, status: "approval_required" as const, trustState: "approval_required" as const, repoSha256: fullSha, sourceFile: ".pi/mcp.json", readOnlySafe: false },
+    { name: "broken-repo", transport: "stdio" as const, origin: "repo" as const, enabled: false, machineEnabled: false, status: "approval_required" as const, trustState: "approval_required" as const, repoSha256: "not-a-sha", sourceFile: ".mcp.json", readOnlySafe: false },
+  ];
+
+  try {
+    // 1. Desktop with callbacks wired
+    await act(() =>
+      root.render(
+        createElement(ProjectPanel, {
+          theme,
+          panel: makePanel(),
+          mobile: false,
+          width: 960,
+          now: Date.now(),
+          daemonError: null,
+          initialUi: { tab: "project" },
+          projectHelperMcps: baseMcps,
+          projectHelperMcpsExplicit: true,
+          actions: {
+            ...noopActions(),
+            setProjectHelperMcp: (name: string, enabled: boolean) => toggles.push([name, enabled]),
+            resetProjectHelperMcps: () => { resets += 1; },
+            approveRepoHelperMcp: (name: string, sha256: string) => approvals.push([name, sha256]),
+          },
+        }),
+      ),
+    );
+
+    await act(() => byId("project-helper-mcp-toggle-supabase")!.click());
+    await act(() => byId("project-helper-mcp-toggle-s-unreach")!.click());
+    assert.deepEqual(toggles, [["supabase", true], ["s-unreach", false]]);
+
+    for (const blocked of ["s-dis", "s-auth", "s-env"]) {
+      const btn = byId(`project-helper-mcp-toggle-${blocked}`);
+      assert.equal(btn?.disabled, true, `${blocked} toggle disabled`);
+      await act(() => btn!.click());
+    }
+    assert.equal(toggles.length, 2, "blocked servers do not invoke callback");
+    assert.match(byId("project-helper-mcps-card")?.textContent ?? "", /Settings|Plugins|machine|configure/i);
+
+    const repoRowText = byId("project-helper-mcp-row-local-api")?.textContent ?? "";
+    assert.match(repoRowText, /\.pi\/mcp\.json/);
+    assert.match(repoRowText, /01234567/);
+    assert.equal(repoRowText.includes(fullSha), false, "UI displays short SHA, not full 64-char block");
+    await act(() => byId("project-helper-mcp-approve-local-api")!.click());
+    assert.deepEqual(approvals, [["local-api", fullSha]]);
+
+    const brokenApprove = byId("project-helper-mcp-approve-broken-repo");
+    assert.equal(brokenApprove?.disabled, true, "malformed SHA disables approve button");
+    await act(() => brokenApprove!.click());
+    assert.equal(approvals.length, 1);
+
+    await act(() => byId("project-helper-mcps-reset-btn")!.click());
+    assert.equal(resets, 1);
+
+    // 2. actions.busy === true disables all Desktop controls
+    await act(() =>
+      root.render(
+        createElement(ProjectPanel, {
+          theme,
+          panel: makePanel(),
+          mobile: false,
+          width: 960,
+          now: Date.now(),
+          daemonError: null,
+          initialUi: { tab: "project" },
+          projectHelperMcps: baseMcps,
+          projectHelperMcpsExplicit: true,
+          actions: {
+            ...noopActions(),
+            busy: true,
+            setProjectHelperMcp: (name: string, enabled: boolean) => toggles.push([name, enabled]),
+            resetProjectHelperMcps: () => { resets += 1; },
+            approveRepoHelperMcp: (name: string, sha256: string) => approvals.push([name, sha256]),
+          },
+        }),
+      ),
+    );
+    for (const id of ["project-helper-mcp-toggle-supabase", "project-helper-mcp-approve-local-api", "project-helper-mcps-reset-btn"]) {
+      assert.equal(byId(id)?.disabled, true, `${id} disabled when busy`);
+      await act(() => byId(id)!.click());
+    }
+    assert.equal(toggles.length, 2);
+    assert.equal(approvals.length, 1);
+    assert.equal(resets, 1);
+
+    // 3. Desktop with omitted optional callbacks renders controls disabled & safe on click
+    await act(() =>
+      root.render(
+        createElement(ProjectPanel, {
+          theme,
+          panel: makePanel(),
+          mobile: false,
+          width: 960,
+          now: Date.now(),
+          daemonError: null,
+          initialUi: { tab: "project" },
+          projectHelperMcps: baseMcps,
+          projectHelperMcpsExplicit: true,
+          actions: noopActions(),
+        }),
+      ),
+    );
+    for (const id of ["project-helper-mcp-toggle-supabase", "project-helper-mcp-approve-local-api", "project-helper-mcps-reset-btn"]) {
+      const el = byId(id);
+      assert.ok(el, `${id} still renders on Desktop when callbacks omitted`);
+      assert.equal(el.disabled, true, `${id} disabled when callback omitted`);
+      await act(() => el.click());
+    }
+
+    // 4. Mobile omits all 3 controls even when callbacks and explicit=true are passed
+    await act(() =>
+      root.render(
+        createElement(ProjectPanel, {
+          key: "mobile-helper-mcps",
+          theme,
+          panel: makePanel(),
+          mobile: true,
+          width: 390,
+          now: Date.now(),
+          daemonError: null,
+          initialUi: { tab: "project" },
+          projectHelperMcps: baseMcps,
+          projectHelperMcpsExplicit: true,
+          actions: {
+            ...noopActions(),
+            setProjectHelperMcp() { assert.fail("mobile must never call setProjectHelperMcp"); },
+            resetProjectHelperMcps() { assert.fail("mobile must never call resetProjectHelperMcps"); },
+            approveRepoHelperMcp() { assert.fail("mobile must never call approveRepoHelperMcp"); },
+          },
+        }),
+      ),
+    );
+    assert.equal(byId("project-helper-mcp-toggle-supabase"), null);
+    assert.equal(byId("project-helper-mcp-approve-local-api"), null);
+    assert.equal(byId("project-helper-mcps-reset-btn"), null);
+    assert.equal(byId("project-helper-mcps-card")?.querySelectorAll("button").length, 0);
+  } finally {
+    await act(() => root.unmount());
+    Object.assign(g, saved);
+    dom.window.close();
+  }
+
+  // Source pins on shell.tsx RPC wiring
+  const shell = read("plugin/client/factory/shell.tsx");
+  for (const rpc of ["helperMcpsSetProject", "helperMcpsResetProject", "helperMcpsApproveRepo"]) {
+    assert.match(shell, new RegExp(`useRpc\\(${rpc}\\)`), `shell.tsx binds useRpc(${rpc})`);
+  }
+  assert.match(shell, /projectHelperMcps=\{view\.projectHelperMcps \?\? \[\]\}/);
+  assert.match(shell, /projectHelperMcpsExplicit=\{view\.projectHelperMcpsExplicit === true\}/);
+});
+
+test("M7 Gap 6: ProjectHelperMcps allows disabling an already-enabled server whose credentials expired or machine toggle disabled", async () => {
+  const { ProjectPanel } = await loadPanel();
+  const { createElement } = await import("react");
+  const { JSDOM } = (await import(["jsdom"].join(""))) as { JSDOM: new (html: string) => { window: any } };
+  const dom = new JSDOM("<!doctype html><div id=root></div>");
+  const g = globalThis as Record<string, unknown>;
+  const saved = { window: g.window, document: g.document, IS_REACT_ACT_ENVIRONMENT: g.IS_REACT_ACT_ENVIRONMENT };
+  g.window = dom.window; g.document = dom.window.document; g.IS_REACT_ACT_ENVIRONMENT = true;
+  const { createRoot } = await import("react-dom/client");
+  const { act } = await import("react");
+  const container = dom.window.document.getElementById("root")!;
+  const root = createRoot(container);
+  const byId = (id: string) => container.querySelector(`[data-testid="${id}"]`) as HTMLButtonElement | null;
+  const toggles: Array<[string, boolean]> = [];
+
+  try {
+    await act(() =>
+      root.render(
+        createElement(ProjectPanel, {
+          theme,
+          panel: makePanel(),
+          mobile: false,
+          width: 960,
+          now: Date.now(),
+          daemonError: null,
+          initialUi: { tab: "project" },
+          projectHelperMcpsExplicit: false,
+          projectHelperMcps: [
+            { name: "supa-enabled-expired", transport: "http", origin: "stack", enabled: true, machineEnabled: true, status: "auth_expired", trustState: "n/a", readOnlySafe: false },
+            { name: "supa-enabled-machine-off", transport: "stdio", origin: "stack", enabled: true, machineEnabled: false, status: "disabled", trustState: "n/a", readOnlySafe: false },
+            { name: "supa-disabled-expired", transport: "http", origin: "stack", enabled: false, machineEnabled: true, status: "auth_expired", trustState: "n/a", readOnlySafe: false },
+          ],
+          actions: {
+            ...noopActions(),
+            setProjectHelperMcp: (name: string, enabled: boolean) => toggles.push([name, enabled]),
+          },
+        }),
+      ),
+    );
+
+    const expiredEnabled = byId("project-helper-mcp-toggle-supa-enabled-expired");
+    const machineOffEnabled = byId("project-helper-mcp-toggle-supa-enabled-machine-off");
+    const expiredDisabled = byId("project-helper-mcp-toggle-supa-disabled-expired");
+    assert.equal(expiredEnabled?.disabled, false);
+    assert.equal(machineOffEnabled?.disabled, false);
+    assert.equal(expiredDisabled?.disabled, true);
+
+    await act(() => expiredEnabled!.click());
+    await act(() => machineOffEnabled!.click());
+    await act(() => expiredDisabled!.click());
+    assert.deepEqual(toggles, [
+      ["supa-enabled-expired", false],
+      ["supa-enabled-machine-off", false],
+    ]);
+  } finally {
+    await act(() => root.unmount());
+    Object.assign(g, saved);
+    dom.window.close();
+  }
 });

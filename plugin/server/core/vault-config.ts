@@ -1,6 +1,7 @@
 import { FactoryError } from "./errors.ts";
 import { LedgerAdmission } from "./history-admission.ts";
 import type { ImportStatus } from "./history-stage.ts";
+import { assertContainedRuntimeEntry } from "./vault-containment.ts";
 import { resolveVaultPassphrase } from "./vault-envelope.ts";
 import { readVaultHistoryStatus } from "./vault-history.ts";
 import { hydratedAppKeys, readVaultAppSummaries } from "./vault-materialization.ts";
@@ -211,8 +212,14 @@ export function withConfigDefaults(config: Partial<VaultConfig> & Pick<VaultConf
 
 /** Probes one shared-secret file under `<paseoHome>/vault-runtime/secrets/` — both the flat and the three-tier `secrets/shared/` spot (ADR 0014 Decision 4). */
 export function sharedSecretExists(paseoHome: string, name: string): boolean {
-  const secrets = join(paseoHome, "vault-runtime", "secrets");
-  return existsSync(join(secrets, name)) || existsSync(join(secrets, "shared", name));
+  try {
+    return (
+      assertContainedRuntimeEntry(paseoHome, `secrets/${name}`, "file") !== null ||
+      assertContainedRuntimeEntry(paseoHome, `secrets/shared/${name}`, "file") !== null
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** The config every sync-transport call needs, or the honest refusal. */

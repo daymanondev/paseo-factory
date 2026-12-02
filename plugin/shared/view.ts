@@ -438,11 +438,55 @@ export const HelperMcpViewSchema = z.object({
 
 export type HelperMcpConfigUpdate = Partial<Pick<z.infer<typeof HelperMcpViewSchema>, "enabled" | "targetProviders" | "vaultSync">>;
 
+export const ProjectHelperMcpOriginSchema = z.enum(["universal", "stack", "explicit", "repo"]);
+export type ProjectHelperMcpOrigin = z.infer<typeof ProjectHelperMcpOriginSchema>;
+export const ProjectHelperMcpTrustStateSchema = z.enum(["n/a", "trusted", "approval_required"]);
+export type ProjectHelperMcpTrustState = z.infer<typeof ProjectHelperMcpTrustStateSchema>;
+export const ProjectHelperMcpStatusSchema = z.enum([
+  "connected",
+  "auth_expired",
+  "missing_env",
+  "unreachable",
+  "disabled",
+  "approval_required",
+]);
+export type ProjectHelperMcpStatus = z.infer<typeof ProjectHelperMcpStatusSchema>;
+
+export const ProjectHelperMcpViewSchema = z.object({
+  name: z.string(),
+  transport: z.enum(["stdio", "http"]),
+  origin: ProjectHelperMcpOriginSchema,
+  enabled: z.boolean(),
+  machineEnabled: z.boolean(),
+  status: ProjectHelperMcpStatusSchema,
+  statusDetail: z.string().optional(),
+  authMode: z.enum(["static_token", "factory_oauth", "host_readonly", "none"]).optional(),
+  trustState: ProjectHelperMcpTrustStateSchema,
+  repoSha256: z.string().optional(),
+  sourceFile: z.string().optional(),
+  readOnlySafe: z.boolean(),
+});
+export type ProjectHelperMcpView = z.infer<typeof ProjectHelperMcpViewSchema>;
+
+export const RepoSkillSourceSchema = z.enum(["claude", "agents", "codex", "skills.json"]);
+export type RepoSkillSource = z.infer<typeof RepoSkillSourceSchema>;
+export const RepoSkillViewSchema = z.object({
+  name: z.string(),
+  source: RepoSkillSourceSchema,
+  relativePath: z.string(),
+});
+export type RepoSkillView = z.infer<typeof RepoSkillViewSchema>;
+
 export const InstalledSkillViewSchema = z.object({
   name: z.string(), pack: z.string(), packs: z.array(z.string()).optional(), source: z.string(), revision: z.string().nullable(),
   freshness: z.enum(['up_to_date', 'update_available', 'local']),
   harnesses: z.array(z.object({ name: z.string(), healthy: z.boolean(), available: z.boolean() })),
   roles: z.array(z.string()),
+  origin: z.enum(["global", "repo"]).optional(),
+  repoSource: RepoSkillSourceSchema.optional(),
+  repoPath: z.string().optional(),
+  repoRelativePath: z.string().optional(),
+  overridesGlobal: z.boolean().optional(),
 });
 export const ProjectSkillPackViewSchema = z.object({
   id: z.string(), label: z.string(), enabled: z.boolean(), autoDetected: z.boolean(),
@@ -463,6 +507,7 @@ export const SkillHubViewSchema = z.object({
   roleMatrix: z.array(z.object({
     role: z.string(), skills: z.array(z.string()),
   })),
+  repoSkills: z.array(RepoSkillViewSchema).optional(),
 });
 export type SkillHubView = z.infer<typeof SkillHubViewSchema>;
 
@@ -970,6 +1015,9 @@ export const FactoryViewSchema = z.object({
   /** Host-level companion tools & skill packs (`factory-skills-pack`) inspected per snapshot (ADR 0036 §5). */
   companionTools: z.array(CompanionPluginViewSchema).optional(),
   helperMcps: z.array(HelperMcpViewSchema).optional(),
+  projectHelperMcps: z.array(ProjectHelperMcpViewSchema).optional(),
+  projectHelperMcpsExplicit: z.boolean().optional(),
+  repoSkills: z.array(RepoSkillViewSchema).optional(),
   /** ISO timestamp of the last on-demand plugin update check for this daemon home — null when not yet checked (v0.0.25, ADR 0012 §4). */
   pluginsCheckedAt: z.string().nullable(),
   /**

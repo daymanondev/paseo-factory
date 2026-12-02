@@ -490,3 +490,33 @@ test("pre-flight: every factory verb and flag the rendered skill names is one th
     assert.ok(verbs.has(verb), `the skill names \`factory ${verb}\``);
   }
 });
+
+
+import { symlinkSync as skillTestSymlinkSync } from "node:fs";
+import { discoverRepoSkills } from "../src/repo-capabilities.ts";
+
+test("Wave 2: repo skill discovery integrates alongside global ensureFactorySkillSafe without mutating projectRoot and rejects symlink escapes", (t) => {
+  const dir = makeTempDir("skill-repo-integration-");
+  disposeDir(t, dir);
+  const globalSkills = join(dir, ".agents", "skills");
+  const repo = join(dir, "repo");
+  const outside = join(dir, "outside");
+
+  const warnings: string[] = [];
+  const path = ensureFactorySkillSafe(globalSkills, { factoryCmd: "factory" }, (msg) => warnings.push(msg));
+  assert.ok(path);
+  assert.equal(warnings.length, 0);
+  mkdirSync(join(repo, ".codex", "skills", "local-lint"), { recursive: true });
+  writeFileSync(join(repo, ".codex", "skills", "local-lint", "SKILL.md"), "# Local Lint\n");
+  mkdirSync(join(outside, "evil"), { recursive: true });
+  writeFileSync(join(outside, "evil", "SKILL.md"), "# Evil\n");
+  skillTestSymlinkSync(join(outside, "evil"), join(repo, ".codex", "skills", "evil"));
+
+  const discovered = discoverRepoSkills(repo);
+  assert.deepEqual(
+    discovered.map((s) => s.name),
+    ["local-lint"],
+  );
+  assert.equal(existsSync(join(repo, ".agents")), false, "discoverRepoSkills never creates .agents in repo");
+  assert.equal(existsSync(join(repo, ".mcp.json")), false);
+});

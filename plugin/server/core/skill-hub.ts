@@ -1,6 +1,7 @@
 import { listSkillPacks } from './skill-packs.ts';
 import { readProjectSettings } from './project-settings.ts';
 import { resolveProject } from './project.ts';
+import { discoverRepoSkills } from './repo-capabilities.ts';
 import { derivePaseoHomeFromStateDir, detectMobilePlatforms, discoverReleaseLabInstall } from './store-release-probe.ts';
 /** Local capability inventory and the shared Project role-skill policy. Discovery never executes host code. */
 import { createHash } from "node:crypto";
@@ -150,8 +151,12 @@ export function resolveRoleSkillsForProject(
     inspectFactorySkillPack(options.userHome).installedSkills.includes("mobile-store-release")
       ? ["mobile-store-release"]
       : [];
+  const repoSkillNames =
+    role === "peer"
+      ? discoverRepoSkills(options.projectRoot).map((s) => s.name)
+      : [];
   return [
-    ...new Set([...baseline, ...domain, ...mobileStoreSkills, ...(options.contractSkills ?? [])]),
+    ...new Set([...baseline, ...domain, ...mobileStoreSkills, ...repoSkillNames, ...(options.contractSkills ?? [])]),
   ].filter((name) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name));
 }
 
@@ -495,6 +500,7 @@ export function ensureCompanionPluginSkills(
 }
 export function buildRoleSkillMatrix(options: ProjectSkillContext = {}) {
   const installed = inspectFactorySkillPack(options.userHome).installedSkills;
+  const repoSkillNames = new Set(discoverRepoSkills(options.projectRoot).map((s) => s.name));
   const roles = ["supervisor", "lead", "peer"] as const;
   return roles.map((role) => {
     const lane =
@@ -510,7 +516,7 @@ export function buildRoleSkillMatrix(options: ProjectSkillContext = {}) {
       role === "supervisor" && isPi
         ? [...installed]
         : role === "peer"
-          ? resolveRoleSkillsForProject({ ...options, role }).filter(s => installed.includes(s))
+          ? resolveRoleSkillsForProject({ ...options, role }).filter(s => installed.includes(s) || repoSkillNames.has(s))
           : resolveRoleSkillsForProject({ ...options, role });
     return { role, skills };
   });
@@ -539,12 +545,42 @@ export function inspectSkillHub(options: ProjectSkillContext = {}) {
   const home = options.userHome ?? homedir(),
     lock = readSkillLockFile(home);
   const installed = inspectFactorySkillPack(home).installedSkills;
+  const installedSet = new Set(installed);
+  const repoSkills = discoverRepoSkills(options.projectRoot);
+  const repoByName = new Map(repoSkills.map((s) => [s.name, s]));
   const projectPacks = projectSkillPackInventory(options);
   const cache =
     json(join(home, ".agents/.skill-updates-cache.json")).remoteCommits ?? {};
   const roleMatrix = buildRoleSkillMatrix(options);
-  const installedSkills = installed.map((name) => {
-    const entry = lock.skills[name];
+  const allNames = [...new Set([...installed, ...repoByName.keys()])].sort((a, b) => a.localeCompare(b));
+  const installedSkills = allNames.map((name) => {
+    const repoSkill = repoByName.get(name);
+    const roles = roleMatrix
+      .filter((r) => r.skills.includes(name))
+      .map((r) => r.role);
+    if (repoSkill) {
+      const matchingPacks = projectPacks.filter((p) => p.skills.includes(name)).map((p) => p.id);
+      return {
+        name,
+        origin: "repo" as const,
+        repoSource: repoSkill.source,
+        repoPath: repoSkill.path,
+        repoRelativePath: repoSkill.relativePath,
+        ...(installedSet.has(name) ? { overridesGlobal: true } : {}),
+        pack: "repo",
+        packs: matchingPacks.includes("repo") ? matchingPacks : [...matchingPacks, "repo"],
+        source: `Repo (${repoSkill.relativePath})`,
+        revision: null,
+        freshness: "local" as const,
+        harnesses: ["Pi", "Claude", "Antigravity", "Codex"].map((harness) => ({
+          name: harness,
+          healthy: false,
+          available: false,
+        })),
+        roles,
+      };
+    }
+    const entry = Object.hasOwn(lock.skills, name) ? lock.skills[name] : undefined;
     const freshness =
       !entry || !/^https?:/.test(entry.sourceUrl)
         ? ("local" as const)
@@ -570,19 +606,18 @@ export function inspectSkillHub(options: ProjectSkillContext = {}) {
     );
     return {
       name,
+      origin: "global" as const,
       pack: skillPack(name, entry?.source),
       packs: projectPacks.filter(p => p.skills.includes(name)).map(p => p.id),
       source: entry?.source ?? "Local/Custom",
       revision: entry?.repoCommitSha ?? null,
       freshness,
       harnesses,
-      roles: roleMatrix
-        .filter((r) => r.skills.includes(name))
-        .map((r) => r.role),
+      roles,
     };
   });
   return {
-    totalInstalled: installed.length,
+    totalInstalled: installedSkills.length,
     upToDateCount: installedSkills.filter((s) => s.freshness === "up_to_date")
       .length,
     updateAvailableCount: installedSkills.filter(
@@ -594,6 +629,7 @@ export function inspectSkillHub(options: ProjectSkillContext = {}) {
       s.harnesses.some((h) => h.available && !h.healthy),
     ).length,
     installedSkills,
+    repoSkills,
     projectPacks,
     skillPacksExplicit: options.configuredPacks !== undefined || !!(options.stateDir && options.projectRoot && (() => { const project = resolveProject(options.projectRoot); return project.ok && readProjectSettings(options.stateDir!, project.slug).skillPacks !== undefined; })()),
     hostCatalog: discoverHostEcosystems(home, resolvePaseoHomeForSkillHub(home, options.paseoHome, options.stateDir)),

@@ -6,21 +6,29 @@ import { disposeDir, makeTempDir } from "./helpers.ts";
 import {
   clearReleaseRequest,
   clearStoreReleaseRequest,
+  HELPER_MCP_NAME_MAX_CHARS,
+  isValidHelperMcpName,
   migrateLegacyExecutionState,
+  projectSettingsAreValid,
   projectSettingsPath,
   readProjectSettings,
   readReleaseRequest,
   readReleaseSettings,
   readStoreReleaseRequest,
   readStoreReleaseSettings,
+  resetProjectHelperMcps,
   resetProjectSkillPacks,
+  setProjectHelperMcps,
   setProjectReleaseSettings,
   setProjectSkillPacks,
   setProjectStoreReleaseSettings,
   setReleaseRequest,
+  setRepoMcpTrust,
   setStoreReleaseRequest,
   storeReleaseRequestPath,
+  type RepoMcpTrustEntry,
 } from "../src/project-settings.ts";
+import { factoryErrorCode } from "./helpers.ts";
 
 /** Per-Project settings (ADR 0056): defaults, skill-pack writes, and the unreadable-legacy-record safety rule. */
 
@@ -169,4 +177,313 @@ test("store release settings default to off, keep legacy settings valid, persist
   assert.equal(clearStoreReleaseRequest(state, "alpha"), true);
   assert.equal(clearStoreReleaseRequest(state, "alpha"), false);
   assert.equal(readStoreReleaseRequest(state, "alpha"), undefined);
+});
+
+
+const VALID_SHA256 = "a".repeat(64);
+const OTHER_SHA256 = "0123456789abcdef".repeat(4);
+
+test("Wave 1: absent and legacy project-settings.json stay backward compatible with helperMcps and repoMcpTrust undefined", (t) => {
+  const state = makeTempDir();
+  disposeDir(t, state);
+
+  const absent = readProjectSettings(state, "alpha");
+  assert.equal(absent.helperMcps, undefined);
+  assert.equal(absent.repoMcpTrust, undefined);
+
+  mkdirSync(join(state, "projects/legacy"), { recursive: true });
+  writeFileSync(
+    projectSettingsPath(state, "legacy"),
+    JSON.stringify({ schemaVersion: 1, revision: 2, skillPacks: ["expo"] }),
+  );
+  const legacy = readProjectSettings(state, "legacy");
+  assert.deepEqual(legacy.skillPacks, ["expo"]);
+  assert.equal(legacy.helperMcps, undefined);
+  assert.equal(legacy.repoMcpTrust, undefined);
+  assert.equal(projectSettingsAreValid([]), false);
+});
+
+test("Wave 1: helperMcps schema validation accepts arbitrary names and empty array, and refuses invalid or prototype-pollution entries", (t) => {
+  const state = makeTempDir();
+  disposeDir(t, state);
+  mkdirSync(join(state, "projects/alpha"), { recursive: true });
+
+  assert.equal(HELPER_MCP_NAME_MAX_CHARS, 128);
+  assert.equal(projectSettingsAreValid({ schemaVersion: 1, revision: 0, helperMcps: [] }), true);
+  assert.equal(
+    projectSettingsAreValid({ schemaVersion: 1, revision: 0, helperMcps: ["exa", "custom-mcp", "@org/server", "github:mcp"] }),
+    true,
+  );
+  assert.equal(
+    projectSettingsAreValid({ schemaVersion: 1, revision: 0, helperMcps: ["x".repeat(128)] }),
+    true,
+  );
+
+  const invalidHelperMcpsPayloads: unknown[] = [
+    "exa",
+    {},
+    null,
+    [123],
+    [null],
+    [""],
+    ["   "],
+    ["exa\x00"],
+    ["exa\n"],
+    ["x".repeat(129)],
+    ["__proto__"],
+    ["constructor"],
+    ["prototype"],
+  ];
+
+  for (const helperMcps of invalidHelperMcpsPayloads) {
+    assert.equal(
+      projectSettingsAreValid({ schemaVersion: 1, revision: 0, helperMcps }),
+      false,
+      `expected helperMcps=${JSON.stringify(helperMcps)} to be invalid`,
+    );
+    writeFileSync(projectSettingsPath(state, "alpha"), JSON.stringify({ schemaVersion: 1, revision: 1, helperMcps }));
+    assert.throws(() => readProjectSettings(state, "alpha"), factoryErrorCode("project-settings-invalid"));
+  }
+});
+
+test("Wave 1: setProjectHelperMcps and resetProjectHelperMcps normalize, persist explicit [], increment revision, and preserve sibling fields", (t) => {
+  const state = makeTempDir();
+  disposeDir(t, state);
+
+  setProjectSkillPacks(state, "alpha", ["expo"]);
+  setProjectReleaseSettings(state, "alpha", { mode: "on-request", branch: "release" }, () => "2026-12-02T00:00:00.000Z");
+  setProjectStoreReleaseSettings(state, "alpha", { mode: "auto-staging" }, () => "2026-12-02T00:00:00.000Z");
+  setRepoMcpTrust(
+    state,
+    "alpha",
+    "repo-db",
+    { sha256: VALID_SHA256, approvedAt: "2026-12-02T00:00:00.000Z", sourceFile: ".mcp.json" },
+  );
+  const seeded = readProjectSettings(state, "alpha");
+  const seededWithLink: typeof seeded = {
+    ...seeded,
+    openDesignLink: {
+      projectId: "od-1",
+      projectName: "Design",
+      sourceUpdatedAt: 100,
+      syncedAt: "2026-12-02T00:00:00.000Z",
+      digest: "d1",
+      screenCount: 1,
+      files: ["home.json"],
+    },
+  };
+  writeFileSync(projectSettingsPath(state, "alpha"), JSON.stringify(seededWithLink));
+  const revBefore = readProjectSettings(state, "alpha").revision;
+
+  const updated = setProjectHelperMcps(state, "alpha", [" exa ", "exa", "@org/custom", "github:mcp"]);
+  assert.deepEqual(updated.helperMcps, ["exa", "@org/custom", "github:mcp"]);
+  assert.equal(updated.revision, revBefore + 1);
+  assert.deepEqual(updated.skillPacks, ["expo"]);
+  assert.equal(updated.openDesignLink?.projectId, "od-1");
+  assert.equal(updated.release?.mode, "on-request");
+  assert.equal(updated.storeRelease?.mode, "auto-staging");
+  assert.equal(updated.repoMcpTrust?.["repo-db"]?.sha256, VALID_SHA256);
+
+  // Refused writes do not mutate disk
+  for (const bad of [["  "], ["__proto__"], ["constructor"], ["prototype"], ["bad\x07"], ["x".repeat(129)], "not-array" as unknown as string[]]) {
+    assert.throws(() => setProjectHelperMcps(state, "alpha", bad), factoryErrorCode("invalid-helper-mcp"));
+  }
+  assert.deepEqual(readProjectSettings(state, "alpha").helperMcps, ["exa", "@org/custom", "github:mcp"]);
+  assert.equal(readProjectSettings(state, "alpha").revision, revBefore + 1);
+
+  // Explicit empty array [] must persist as [] (distinct from undefined)
+  const emptied = setProjectHelperMcps(state, "alpha", []);
+  assert.deepEqual(emptied.helperMcps, []);
+  assert.deepEqual(readProjectSettings(state, "alpha").helperMcps, []);
+  assert.equal(emptied.revision, revBefore + 2);
+
+  // Reset clears helperMcps to undefined while preserving all sibling fields
+  const reset = resetProjectHelperMcps(state, "alpha");
+  assert.equal(reset.helperMcps, undefined);
+  assert.equal("helperMcps" in readProjectSettings(state, "alpha"), false);
+  assert.equal(reset.revision, revBefore + 3);
+  assert.deepEqual(reset.skillPacks, ["expo"]);
+  assert.equal(reset.openDesignLink?.projectId, "od-1");
+  assert.equal(reset.release?.mode, "on-request");
+  assert.equal(reset.storeRelease?.mode, "auto-staging");
+  assert.equal(reset.repoMcpTrust?.["repo-db"]?.sha256, VALID_SHA256);
+});
+
+test("Wave 1: repoMcpTrust schema validation refuses malformed entries, unsafe sourceFile paths, and prototype-pollution keys", (t) => {
+  const state = makeTempDir();
+  disposeDir(t, state);
+  mkdirSync(join(state, "projects/alpha"), { recursive: true });
+
+  const validEntry: RepoMcpTrustEntry = {
+    sha256: VALID_SHA256,
+    approvedAt: "2026-12-02T10:00:00.000Z",
+    sourceFile: ".pi/mcp.json",
+  };
+  assert.equal(projectSettingsAreValid({ schemaVersion: 1, revision: 0, repoMcpTrust: {} }), true);
+  assert.equal(projectSettingsAreValid({ schemaVersion: 1, revision: 0, repoMcpTrust: { "repo-srv": validEntry } }), true);
+
+  // Raw JSON prototype-pollution keys
+  for (const unsafeKey of ["__proto__", "constructor", "prototype"]) {
+    const rawJson = `{"schemaVersion":1,"revision":1,"repoMcpTrust":{${JSON.stringify(unsafeKey)}:${JSON.stringify(validEntry)}}}`;
+    const parsed = JSON.parse(rawJson);
+    assert.equal(projectSettingsAreValid(parsed), false, `expected ${unsafeKey} key to fail projectSettingsAreValid`);
+    writeFileSync(projectSettingsPath(state, "alpha"), rawJson);
+    assert.throws(() => readProjectSettings(state, "alpha"), factoryErrorCode("project-settings-invalid"));
+  }
+
+  const invalidTrustValues: unknown[] = [
+    null,
+    [],
+    "bad",
+    { "srv": null },
+    { "srv": [] },
+    { " srv ": validEntry },
+    { "srv": { ...validEntry, sha256: "not-hex" } },
+    { "srv": { ...validEntry, sha256: "a".repeat(63) } },
+    { "srv": { ...validEntry, sha256: "A".repeat(64) } },
+    { "srv": { ...validEntry, sha256: 123 } },
+    { "srv": { ...validEntry, approvedAt: "" } },
+    { "srv": { ...validEntry, approvedAt: "not-a-date" } },
+    { "srv": { ...validEntry, approvedAt: 123 } },
+    { "srv": { ...validEntry, sourceFile: "" } },
+    { "srv": { ...validEntry, sourceFile: "  .mcp.json  " } },
+    { "srv": { ...validEntry, sourceFile: "/abs/.mcp.json" } },
+    { "srv": { ...validEntry, sourceFile: "\\abs\\.mcp.json" } },
+    { "srv": { ...validEntry, sourceFile: "C:\\repo\\.mcp.json" } },
+    { "srv": { ...validEntry, sourceFile: "../.mcp.json" } },
+    { "srv": { ...validEntry, sourceFile: "./.mcp.json" } },
+    { "srv": { ...validEntry, sourceFile: "a/../.mcp.json" } },
+    { "srv": { ...validEntry, sourceFile: ".mcp\x00.json" } },
+  ];
+
+  for (const repoMcpTrust of invalidTrustValues) {
+    assert.equal(
+      projectSettingsAreValid({ schemaVersion: 1, revision: 0, repoMcpTrust }),
+      false,
+      `expected repoMcpTrust=${JSON.stringify(repoMcpTrust)} to be invalid`,
+    );
+    writeFileSync(projectSettingsPath(state, "alpha"), JSON.stringify({ schemaVersion: 1, revision: 1, repoMcpTrust }));
+    assert.throws(() => readProjectSettings(state, "alpha"), factoryErrorCode("project-settings-invalid"));
+  }
+});
+
+test("Wave 1: setRepoMcpTrust adds, normalizes sha256, uses now(), removes via null, and preserves siblings", (t) => {
+  const state = makeTempDir();
+  disposeDir(t, state);
+
+  setProjectSkillPacks(state, "alpha", ["firebase"]);
+  setProjectHelperMcps(state, "alpha", ["exa"]);
+
+  const added = setRepoMcpTrust(
+    state,
+    "alpha",
+    " custom-repo ",
+    { sha256: OTHER_SHA256.toUpperCase(), sourceFile: ".mcp.json" },
+    () => "2026-12-02T12:34:56.000Z",
+  );
+  assert.deepEqual(added.repoMcpTrust, {
+    "custom-repo": {
+      sha256: OTHER_SHA256.toLowerCase(),
+      approvedAt: "2026-12-02T12:34:56.000Z",
+      sourceFile: ".mcp.json",
+    },
+  });
+  assert.deepEqual(added.skillPacks, ["firebase"]);
+  assert.deepEqual(added.helperMcps, ["exa"]);
+
+  const addedSecond = setRepoMcpTrust(state, "alpha", "pi-tool", {
+    sha256: VALID_SHA256,
+    approvedAt: "2026-12-02T13:00:00.000Z",
+    sourceFile: ".pi/mcp.json",
+  });
+  assert.equal(Object.keys(addedSecond.repoMcpTrust ?? {}).length, 2);
+  assert.equal(addedSecond.repoMcpTrust?.["custom-repo"]?.sha256, OTHER_SHA256);
+  assert.equal(addedSecond.repoMcpTrust?.["pi-tool"]?.sourceFile, ".pi/mcp.json");
+
+  // Refused trust updates do not mutate disk
+  assert.throws(
+    () => setRepoMcpTrust(state, "alpha", "__proto__", { sha256: VALID_SHA256, sourceFile: ".mcp.json" }),
+    factoryErrorCode("invalid-repo-mcp-trust"),
+  );
+  assert.throws(
+    () => setRepoMcpTrust(state, "alpha", "bad", { sha256: "short", sourceFile: ".mcp.json" }),
+    factoryErrorCode("invalid-repo-mcp-trust"),
+  );
+  assert.throws(
+    () => setRepoMcpTrust(state, "alpha", "bad", { sha256: VALID_SHA256, sourceFile: "../.mcp.json" }),
+    factoryErrorCode("invalid-repo-mcp-trust"),
+  );
+  assert.throws(
+    () => setRepoMcpTrust(state, "alpha", "bad", { sha256: VALID_SHA256, sourceFile: ".mcp.json", approvedAt: "invalid" }),
+    factoryErrorCode("invalid-repo-mcp-trust"),
+  );
+  assert.equal(readProjectSettings(state, "alpha").revision, addedSecond.revision);
+
+  // Removing missing server safely increments revision and preserves existing entries
+  const afterMissingRemove = setRepoMcpTrust(state, "alpha", "nonexistent", null);
+  assert.equal(afterMissingRemove.revision, addedSecond.revision + 1);
+  assert.equal(Object.keys(afterMissingRemove.repoMcpTrust ?? {}).length, 2);
+
+  // Removing one entry preserves the other
+  const afterOneRemove = setRepoMcpTrust(state, "alpha", "custom-repo", null);
+  assert.deepEqual(Object.keys(afterOneRemove.repoMcpTrust ?? {}), ["pi-tool"]);
+
+  // Removing last entry omits repoMcpTrust cleanly
+  const afterLastRemove = setRepoMcpTrust(state, "alpha", "pi-tool", null);
+  assert.equal(afterLastRemove.repoMcpTrust, undefined);
+  assert.equal("repoMcpTrust" in readProjectSettings(state, "alpha"), false);
+  assert.deepEqual(afterLastRemove.skillPacks, ["firebase"]);
+  assert.deepEqual(afterLastRemove.helperMcps, ["exa"]);
+});
+
+test("Wave 1 / M5: MCP name validation aligns across helperMcps, setRepoMcpTrust, and projectSettingsAreValid", (t) => {
+  const state = makeTempDir();
+  disposeDir(t, state);
+  const validEntry: RepoMcpTrustEntry = {
+    sha256: VALID_SHA256,
+    approvedAt: "2026-12-02T10:00:00.000Z",
+    sourceFile: ".mcp.json",
+  };
+
+  for (const validName of ["@acme/mcp", "my:mcp", "@org/server", "github:mcp", "my.repo_mcp-v2"]) {
+    assert.equal(isValidHelperMcpName(validName), true, `expected ${validName} valid`);
+    assert.equal(projectSettingsAreValid({ schemaVersion: 1, revision: 0, helperMcps: [validName], repoMcpTrust: { [validName]: validEntry } }), true);
+    const updatedHelpers = setProjectHelperMcps(state, "alpha", [validName]);
+    assert.deepEqual(updatedHelpers.helperMcps, [validName]);
+    const updatedTrust = setRepoMcpTrust(state, "alpha", validName, { sha256: VALID_SHA256, sourceFile: ".mcp.json" });
+    assert.equal(updatedTrust.repoMcpTrust?.[validName]?.sha256, VALID_SHA256);
+  }
+
+  const badNames = [
+    "../evil",
+    "..",
+    ".",
+    "./evil",
+    "/abs",
+    "evil/",
+    "a//b",
+    "a/../b",
+    "\\",
+    "..\\evil",
+    "bad name",
+    "paseo_factory",
+    "paseo-factory",
+    "__proto__",
+    "constructor",
+    "prototype",
+    " exa ",
+    "exa\n",
+    "x".repeat(129),
+  ];
+  for (const badName of badNames) {
+    assert.equal(isValidHelperMcpName(badName), badName === " exa ", `expected isValidHelperMcpName(${JSON.stringify(badName)})`);
+    assert.equal(projectSettingsAreValid({ schemaVersion: 1, revision: 0, helperMcps: [badName] }), false);
+    if (badName !== " exa ") {
+      assert.throws(() => setProjectHelperMcps(state, "alpha", [badName]), factoryErrorCode("invalid-helper-mcp"));
+      assert.throws(() => setRepoMcpTrust(state, "alpha", badName, { sha256: VALID_SHA256, sourceFile: ".mcp.json" }), factoryErrorCode("invalid-repo-mcp-trust"));
+    }
+  }
+  // Persisted untrimmed helperMcps in project-settings.json must be refused on read
+  writeFileSync(projectSettingsPath(state, "alpha"), JSON.stringify({ schemaVersion: 1, revision: 1, helperMcps: [" exa "] }));
+  assert.throws(() => readProjectSettings(state, "alpha"), factoryErrorCode("project-settings-invalid"));
 });

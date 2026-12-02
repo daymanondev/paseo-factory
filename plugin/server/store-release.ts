@@ -52,7 +52,8 @@ import {
   type VaultRunner,
   type VaultStoreReadiness,
 } from "./core/vault.ts";
-import { readVaultManifestAt } from "./core/vault-materialization.ts";
+import { assertContainedProjectFile } from "./core/vault-containment.ts";
+import { readPreferredVaultManifest } from "./core/vault-materialization.ts";
 import { listDaemonPlugins, type DaemonPluginItem } from "./daemon-cli.ts";
 import { checkRepoReleaseIntegrity } from "./release.ts";
 
@@ -1568,14 +1569,13 @@ function resolveAppKeyForStoreNote(input: RecordStoreNoteInput): string | null {
   if (typeof input.appKey === "string" && input.appKey.trim() !== "") {
     return input.appKey.trim();
   }
-  const runtimeRoot = join(input.paseoHome, "vault-runtime");
-  const vaultRoot = join(input.paseoHome, "vault");
-  const manifest = existsSync(join(runtimeRoot, "vault.manifest.json"))
-    ? readVaultManifestAt(runtimeRoot)
-    : readVaultManifestAt(vaultRoot);
+  const manifest = readPreferredVaultManifest(input.paseoHome);
 
   if (input.projectRoot !== undefined && input.projectRoot.trim() !== "") {
-    const storeManifest = readJsonObject(join(input.projectRoot, ".store-release", "manifest.json"));
+    const storeManifestPath = join(input.projectRoot, ".store-release", "manifest.json");
+    const storeManifest = assertContainedProjectFile(input.projectRoot, storeManifestPath, ".store-release/manifest.json")
+      ? readJsonObject(storeManifestPath)
+      : null;
     if (typeof storeManifest?.appKey === "string" && storeManifest.appKey.trim() !== "") {
       return storeManifest.appKey.trim();
     }

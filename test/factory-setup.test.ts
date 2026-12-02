@@ -18,11 +18,14 @@ import {
   SETUP_SECRET_PATTERNS,
   appendSetupAudit,
   canonicalizeSetupActions,
+  classifySetupActionScope,
   classifySetupActionTier,
   classifySetupBundleTier,
   clearSetupAudit,
   clearSetupProposal,
   computeSetupActionsHash,
+  formatSetupActionLabel,
+  isSetupActionMachineWide,
   isValidGitBranchRef,
   isValidSetupBranchName,
   readSetupAudit,
@@ -36,6 +39,8 @@ import {
   writeSetupProposal,
 } from "../src/factory-setup.ts";
 import type { FactorySetupAction, SetupAuditEntry, SetupProposalRecord } from "../src/factory-setup.ts";
+import { sharedTools } from "../src/mcp/shared.ts";
+import { SetupProposalActionSchema } from "../plugin/shared/rpc.ts";
 import { FactoryError } from "../src/errors.ts";
 import { resolveProject } from "../src/project.ts";
 import {
@@ -477,11 +482,17 @@ test("canonicalizeSetupActions sorts in dependency order with deterministic tie-
     "set_store_release_mode",
     "set_skill_pack",
     "set_helper_mcp",
+    "set_project_helper_mcp",
+    "approve_repo_mcp",
     "sync_open_design",
   ]);
 
   const inputA: FactorySetupAction[] = [
     { kind: "sync_open_design", projectId: "design-1" },
+    { kind: "approve_repo_mcp", name: "z-repo", sha256: "b".repeat(64) },
+    { kind: "approve_repo_mcp", name: "a-repo", sha256: "a".repeat(64) },
+    { kind: "set_project_helper_mcp", name: "supabase", enabled: true },
+    { kind: "set_project_helper_mcp", name: "exa", enabled: false },
     { kind: "set_helper_mcp", name: "zendesk", enabled: true },
     { kind: "set_helper_mcp", name: "chrome-devtools", enabled: false },
     { kind: "set_skill_pack", pack: "science", enabled: true },
@@ -504,7 +515,7 @@ test("canonicalizeSetupActions sorts in dependency order with deterministic tie-
         ? `${a.kind}:${a.id}`
         : a.kind === "set_skill_pack"
           ? `${a.kind}:${a.pack}`
-          : a.kind === "set_helper_mcp"
+          : a.kind === "set_helper_mcp" || a.kind === "set_project_helper_mcp" || a.kind === "approve_repo_mcp"
             ? `${a.kind}:${a.name}`
             : a.kind,
     ),
@@ -518,6 +529,10 @@ test("canonicalizeSetupActions sorts in dependency order with deterministic tie-
       "set_skill_pack:science",
       "set_helper_mcp:chrome-devtools",
       "set_helper_mcp:zendesk",
+      "set_project_helper_mcp:exa",
+      "set_project_helper_mcp:supabase",
+      "approve_repo_mcp:a-repo",
+      "approve_repo_mcp:z-repo",
       "sync_open_design",
     ],
   );
@@ -916,8 +931,8 @@ test("src/factory-setup.ts has zero plugin/@getpaseo/import.meta usage, matches 
   assert.equal(typeof core.isSetupActionMachineWide, "function");
 });
 
-// 13. Blast-radius scope classification and skipped-step error hygiene (ADR 0075 R6.3)
-test("classifySetupActionScope & isSetupActionMachineWide partition all 7 action kinds and recoverInterruptedSetupProposal strips stale error from skipped steps", (t) => {
+// 13. Blast-radius scope classification and skipped-step error hygiene (ADR 0075 R6.3, ADR 0080 Wave 4)
+test("classifySetupActionScope & isSetupActionMachineWide partition all 9 action kinds and recoverInterruptedSetupProposal strips stale error from skipped steps", (t) => {
   assert.equal(core.classifySetupActionScope({ kind: "install_companion", id: "factory-release-lab" }), "machine-wide");
   assert.equal(core.classifySetupActionScope({ kind: "install_companion", id: "factory-skills-pack" }), "machine-wide");
   assert.equal(core.classifySetupActionScope({ kind: "set_helper_mcp", name: "github", enabled: true }), "machine-wide");
@@ -929,6 +944,8 @@ test("classifySetupActionScope & isSetupActionMachineWide partition all 7 action
     { kind: "set_release_mode", mode: "on-request" },
     { kind: "set_store_release_mode", mode: "on-request" },
     { kind: "set_skill_pack", pack: "expo", enabled: true },
+    { kind: "set_project_helper_mcp", name: "supabase", enabled: true },
+    { kind: "approve_repo_mcp", name: "repo-db", sha256: "a".repeat(64) },
     { kind: "sync_open_design", projectId: "od-1" },
   ] satisfies FactorySetupAction[]) {
     assert.equal(core.classifySetupActionScope(action), "project-scoped");
@@ -1003,4 +1020,204 @@ test("SETUP_SECRET_PATTERNS are non-global and scanSecretPatterns is stateless, 
   assert.ok(h1.some((h) => h.id === "provider-api-key" && h.count === 1));
   assert.equal(JSON.stringify(h1).includes(rawSecret), false);
   assert.equal(JSON.stringify(h1).includes("sk-svc-"), false);
+});
+
+// 14. ADR 0080 Wave 4: set_project_helper_mcp & approve_repo_mcp validation, schemas, tier/scope, labels
+test("ADR 0080 Wave 4: set_project_helper_mcp & approve_repo_mcp validation, conflict detection, tier/scope, labels, and flat/RPC schemas", () => {
+  const upperSha = "A".repeat(64);
+  const lowerSha = upperSha.toLowerCase();
+
+  // Trimming & sha256 lowercase normalization
+  const projHelper = validateFactorySetupInput(
+    [{ kind: "set_project_helper_mcp", name: "  supabase ", enabled: true }],
+    "Enable supabase for this project",
+  );
+  assert.deepEqual(projHelper.actions[0], { kind: "set_project_helper_mcp", name: "supabase", enabled: true });
+  assert.equal(projHelper.tier, 1);
+  assert.equal(classifySetupActionTier(projHelper.actions[0]!), 1);
+  assert.equal(classifySetupActionScope(projHelper.actions[0]!), "project-scoped");
+  assert.equal(isSetupActionMachineWide(projHelper.actions[0]!), false);
+  assert.equal(formatSetupActionLabel(projHelper.actions[0]!), 'Enable Project Helper MCP "supabase"');
+  assert.equal(
+    formatSetupActionLabel({ kind: "set_project_helper_mcp", name: "supabase", enabled: false }),
+    'Disable Project Helper MCP "supabase"',
+  );
+
+  const approveRepo = validateFactorySetupInput(
+    [{ kind: "approve_repo_mcp", name: "  repo-db ", sha256: upperSha }],
+    "Approve repo-db for this project",
+  );
+  assert.deepEqual(approveRepo.actions[0], { kind: "approve_repo_mcp", name: "repo-db", sha256: lowerSha });
+  assert.equal(approveRepo.tier, 2);
+  assert.equal(classifySetupActionTier(approveRepo.actions[0]!), 2);
+  assert.equal(classifySetupActionScope(approveRepo.actions[0]!), "project-scoped");
+  assert.equal(isSetupActionMachineWide(approveRepo.actions[0]!), false);
+  assert.equal(formatSetupActionLabel(approveRepo.actions[0]!), `Approve Repo MCP "repo-db" (${lowerSha.slice(0, 12)})`);
+
+  // Unsafe MCP name rejections for both new kinds
+  const badNames = [
+    "",
+    "   ",
+    "bad\nname",
+    "bad\x00name",
+    "bad name",
+    "x".repeat(FACTORY_SETUP_MAX_HELPER_MCP_NAME_CHARS + 1),
+    "__proto__",
+    "constructor",
+    "prototype",
+    "../evil",
+    "paseo_factory",
+    "paseo-factory",
+  ];
+  for (const badName of badNames) {
+    assert.throws(
+      () => validateFactorySetupInput([{ kind: "set_project_helper_mcp", name: badName, enabled: true }], "bad name"),
+      (e: unknown) => e instanceof FactoryError && e.code === "invalid-setup-action" && e.message.startsWith("actions[0]: "),
+      `Expected invalid-setup-action for set_project_helper_mcp name=${JSON.stringify(badName)}`,
+    );
+    assert.throws(
+      () => validateFactorySetupInput([{ kind: "approve_repo_mcp", name: badName, sha256: lowerSha }], "bad name"),
+      (e: unknown) => e instanceof FactoryError && e.code === "invalid-setup-action" && e.message.startsWith("actions[0]: "),
+      `Expected invalid-setup-action for approve_repo_mcp name=${JSON.stringify(badName)}`,
+    );
+  }
+
+  // Invalid enabled on set_project_helper_mcp
+  for (const badEnabled of ["true", 1, undefined, null]) {
+    assert.throws(
+      () => validateFactorySetupInput([{ kind: "set_project_helper_mcp", name: "exa", enabled: badEnabled }], "bad enabled"),
+      (e: unknown) => e instanceof FactoryError && e.code === "invalid-setup-action" && e.message.startsWith("actions[0]: "),
+    );
+  }
+
+  // Invalid sha256 on approve_repo_mcp
+  for (const badSha of ["", "a".repeat(63), "a".repeat(65), "g".repeat(64), "a\n" + "a".repeat(62), 12345, undefined, null]) {
+    assert.throws(
+      () => validateFactorySetupInput([{ kind: "approve_repo_mcp", name: "repo-db", sha256: badSha }], "bad sha"),
+      (e: unknown) => e instanceof FactoryError && e.code === "invalid-setup-action" && e.message.startsWith("actions[0]: "),
+      `Expected invalid-setup-action for sha256=${JSON.stringify(badSha)}`,
+    );
+  }
+
+  // Unexpected defined keys rejected
+  assert.throws(
+    () =>
+      validateFactorySetupInput(
+        [{ kind: "set_project_helper_mcp", name: "exa", enabled: true, sha256: lowerSha }],
+        "unexpected sha256",
+      ),
+    (e: unknown) => e instanceof FactoryError && e.code === "invalid-setup-action" && /unexpected field/i.test(e.message),
+  );
+  assert.throws(
+    () =>
+      validateFactorySetupInput(
+        [{ kind: "approve_repo_mcp", name: "repo-db", sha256: lowerSha, enabled: true }],
+        "unexpected enabled",
+      ),
+    (e: unknown) => e instanceof FactoryError && e.code === "invalid-setup-action" && /unexpected field/i.test(e.message),
+  );
+
+  // Conflict detection on duplicate target, while allowing set_helper_mcp + set_project_helper_mcp for the same name
+  assert.throws(
+    () =>
+      validateFactorySetupInput(
+        [
+          { kind: "set_project_helper_mcp", name: "exa", enabled: true },
+          { kind: "set_project_helper_mcp", name: " exa ", enabled: false },
+        ],
+        "duplicate project helper",
+      ),
+    (e: unknown) => e instanceof FactoryError && e.code === "setup-action-conflict" && e.message.startsWith("actions[1]: "),
+  );
+  assert.throws(
+    () =>
+      validateFactorySetupInput(
+        [
+          { kind: "approve_repo_mcp", name: "repo-db", sha256: "a".repeat(64) },
+          { kind: "approve_repo_mcp", name: " repo-db ", sha256: "b".repeat(64) },
+        ],
+        "duplicate repo mcp",
+      ),
+    (e: unknown) => e instanceof FactoryError && e.code === "setup-action-conflict" && e.message.startsWith("actions[1]: "),
+  );
+  const coexisting = validateFactorySetupInput(
+    [
+      { kind: "set_project_helper_mcp", name: "exa", enabled: true },
+      { kind: "set_helper_mcp", name: "exa", enabled: true },
+    ],
+    "Allow machine + project helper MCP actions together",
+  );
+  assert.equal(coexisting.canonicalActions.length, 2);
+  assert.equal(coexisting.tier, 2);
+
+  // Flat MCP schema parity (no oneOf/anyOf) + SetupProposalActionSchema parity
+  const setupInputSchema = sharedTools.supervisor_setup_factory.inputSchema;
+  const serializedSchema = JSON.stringify(setupInputSchema);
+  assert.equal(serializedSchema.includes('"oneOf"'), false);
+  assert.equal(serializedSchema.includes('"anyOf"'), false);
+  const itemProps = (
+    setupInputSchema.properties as {
+      actions: { items: { properties: Record<string, { enum?: string[]; type?: string }> } };
+    }
+  ).actions.items.properties;
+  assert.ok(itemProps.kind?.enum?.includes("set_project_helper_mcp"));
+  assert.ok(itemProps.kind?.enum?.includes("approve_repo_mcp"));
+  assert.equal(itemProps.sha256?.type, "string");
+
+  assert.equal(SetupProposalActionSchema.safeParse({ kind: "set_project_helper_mcp", name: "supabase", enabled: true }).success, true);
+  assert.equal(SetupProposalActionSchema.safeParse({ kind: "approve_repo_mcp", name: "repo-db", sha256: lowerSha }).success, true);
+});
+
+test("ADR 0080 M5: set_helper_mcp, set_project_helper_mcp, and approve_repo_mcp align MCP name validation for scoped/namespaced and unsafe names", () => {
+  const sha = "a".repeat(64);
+  for (const validName of ["@acme/mcp", "  @acme/mcp  ", "my:mcp", "  my:mcp ", "@org/server", "github:mcp", "my.repo_mcp-v2"]) {
+    const trimmed = validName.trim();
+    const res1 = validateFactorySetupInput([{ kind: "set_helper_mcp", name: validName, enabled: true }], "Valid scoped/namespaced name");
+    assert.equal(res1.actions[0]?.kind === "set_helper_mcp" && res1.actions[0].name, trimmed);
+    const res2 = validateFactorySetupInput([{ kind: "set_project_helper_mcp", name: validName, enabled: true }], "Valid scoped/namespaced name");
+    assert.equal(res2.actions[0]?.kind === "set_project_helper_mcp" && res2.actions[0].name, trimmed);
+    const res3 = validateFactorySetupInput([{ kind: "approve_repo_mcp", name: validName, sha256: sha }], "Valid scoped/namespaced name");
+    assert.equal(res3.actions[0]?.kind === "approve_repo_mcp" && res3.actions[0].name, trimmed);
+  }
+
+  const badNames = [
+    "",
+    "   ",
+    "bad\nname",
+    "bad\x00name",
+    "bad name",
+    "../evil",
+    "..",
+    ".",
+    "./evil",
+    "/abs",
+    "evil/",
+    "a//b",
+    "a/../b",
+    "\\",
+    "..\\evil",
+    "__proto__",
+    "constructor",
+    "prototype",
+    "paseo_factory",
+    "paseo-factory",
+    "x".repeat(FACTORY_SETUP_MAX_HELPER_MCP_NAME_CHARS + 1),
+  ];
+  for (const badName of badNames) {
+    assert.throws(
+      () => validateFactorySetupInput([{ kind: "set_helper_mcp", name: badName, enabled: true }], "bad name"),
+      (e: unknown) => e instanceof FactoryError && e.code === "invalid-setup-action" && e.message.startsWith("actions[0]: "),
+      `Expected invalid-setup-action for set_helper_mcp name=${JSON.stringify(badName)}`,
+    );
+    assert.throws(
+      () => validateFactorySetupInput([{ kind: "set_project_helper_mcp", name: badName, enabled: true }], "bad name"),
+      (e: unknown) => e instanceof FactoryError && e.code === "invalid-setup-action" && e.message.startsWith("actions[0]: "),
+      `Expected invalid-setup-action for set_project_helper_mcp name=${JSON.stringify(badName)}`,
+    );
+    assert.throws(
+      () => validateFactorySetupInput([{ kind: "approve_repo_mcp", name: badName, sha256: sha }], "bad name"),
+      (e: unknown) => e instanceof FactoryError && e.code === "invalid-setup-action" && e.message.startsWith("actions[0]: "),
+      `Expected invalid-setup-action for approve_repo_mcp name=${JSON.stringify(badName)}`,
+    );
+  }
 });

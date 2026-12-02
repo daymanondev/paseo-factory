@@ -11,7 +11,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { TextStyle } from "react-native";
-import type { GitHubPublishPreflightView, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelView, ProjectActivityView, Lanes, ReleaseSettingsView, StoreReleaseView } from "../../shared/view.ts";
+import type { GitHubPublishPreflightView, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelView, ProjectActivityView, ProjectHelperMcpView, Lanes, ReleaseSettingsView, StoreReleaseView } from "../../shared/view.ts";
 import { GitHubReleaseCard } from "./github-release-card.tsx";
 import type { GitHubReleaseActions, ReleaseCardFeedback } from "./github-release-card.tsx";
 import { StoreReleaseCard } from "./store-release-card.tsx";
@@ -19,7 +19,7 @@ import type { StoreReleaseActions, StoreReleaseCardFeedback } from "./store-rele
 import { StoreReleaseStepper, formatElapsedDuration, storeReleaseRunStatusColour } from "./store-release-progress.tsx";
 import { AlertRow, Btn, Card, RoleName, SegmentedControl, ToneBadge } from "../kit/pill.tsx";
 import { Tabs } from "../kit/tabs.tsx";
-import { RADIUS, SPACING, dispositionColour, factoryPalette, hoveredOf, statusBadgeColour, text, thinkingColour, tint } from "../kit/theme.ts";
+import { DOT, RADIUS, SPACING, dispositionColour, factoryPalette, hoveredOf, statusBadgeColour, text, thinkingColour, tint } from "../kit/theme.ts";
 import type { Colour } from "../kit/theme.ts";
 import type { SeatEditorRequest } from "./editor-request.ts";
 import type { SettingsOpenInput } from "./settings-request.ts";
@@ -60,6 +60,9 @@ export interface ProjectPanelActions {
   resetProjectLanes?(): void;
   resetSkillPacks?(): void;
   manageSkillPacks?(): void;
+  setProjectHelperMcp?(name: string, enabled: boolean): void;
+  resetProjectHelperMcps?(): void;
+  approveRepoHelperMcp?(name: string, sha256: string): void;
   cancelGateQueueItem?(id: string): void;
   approveSetupProposal?: (proposalId: string, actionsHash: string) => void;
   declineSetupProposal?: (proposalId: string) => void;
@@ -1186,6 +1189,223 @@ export function SkillPacks({ theme, packs, onToggle, onReset, onManage, explicit
   );
 }
 
+function projectHelperMcpOriginMeta(
+  palette: ReturnType<typeof factoryPalette>,
+  server: ProjectHelperMcpView,
+): { label: string; colour: string } {
+  switch (server.origin) {
+    case "universal":
+      return { label: "Universal", colour: palette.peer };
+    case "stack":
+      return { label: "Detected", colour: palette.lead };
+    case "explicit":
+      return { label: "Explicit", colour: palette.supervisor };
+    case "repo":
+      return server.trustState === "trusted"
+        ? { label: "Repo · Trusted", colour: palette.ok }
+        : { label: "Repo · Approval required", colour: palette.wait };
+  }
+}
+
+function projectHelperMcpStatusMeta(
+  palette: ReturnType<typeof factoryPalette>,
+  server: ProjectHelperMcpView,
+): { label: string; colour: string } {
+  switch (server.status) {
+    case "connected":
+      return { label: "Connected", colour: server.enabled ? palette.ok : palette.idle };
+    case "auth_expired":
+      return { label: "Auth expired", colour: palette.bad };
+    case "missing_env":
+      return { label: "Missing env", colour: palette.wait };
+    case "unreachable":
+      return { label: "Unreachable", colour: palette.bad };
+    case "approval_required":
+      return { label: "Approval required", colour: palette.wait };
+    case "disabled":
+      return { label: "Disabled", colour: palette.idle };
+  }
+}
+
+/** Per-Project Helper MCPs card (ADR 0080 Waves 5–6): read-only zero-button on Mobile, interactive controls on Desktop. */
+export function ProjectHelperMcps({
+  theme,
+  servers,
+  explicit = false,
+  mobile = false,
+  busy = false,
+  onToggle,
+  onReset,
+  onApproveRepo,
+}: {
+  theme: PluginTheme;
+  servers: readonly ProjectHelperMcpView[];
+  explicit?: boolean;
+  mobile?: boolean;
+  busy?: boolean;
+  onToggle?: (name: string, enabled: boolean) => void;
+  onReset?: () => void;
+  onApproveRepo?: (name: string, sha256: string) => void;
+}) {
+  const palette = factoryPalette(theme);
+  return (
+    <Card theme={theme} testID="project-helper-mcps-card" gap={SPACING[2]}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: SPACING[2] }}>
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
+          <SectionTitle theme={theme} label="Project helper MCPs" />
+          <ToneBadge
+            theme={theme}
+            testID="project-helper-mcps-explicit-badge"
+            label={explicit ? "Explicit" : "Auto"}
+            colour={explicit ? palette.wait : palette.peer}
+            dot={false}
+          />
+        </View>
+        {!mobile && explicit ? (
+          <Btn
+            theme={theme}
+            small
+            variant="ghost"
+            testID="project-helper-mcps-reset-btn"
+            label="Reset to auto"
+            disabled={busy || onReset === undefined}
+            onPress={() => onReset?.()}
+          />
+        ) : null}
+      </View>
+      {servers.length === 0 ? (
+        <Text style={text(theme, "meta")}>No project helper MCPs configured.</Text>
+      ) : (
+        <View>
+          {servers.map((server, index) => {
+            const origin = projectHelperMcpOriginMeta(palette, server);
+            const status = projectHelperMcpStatusMeta(palette, server);
+            const isRepo = server.origin === "repo";
+            const blockedByMachine =
+              !server.machineEnabled ||
+              server.status === "disabled" ||
+              server.status === "auth_expired" ||
+              server.status === "missing_env";
+            const toggleBlocked = !server.enabled && blockedByMachine;
+            const trimmedSha = typeof server.repoSha256 === "string" ? server.repoSha256.trim() : "";
+            const validRepoSha = /^[a-fA-F0-9]{64}$/.test(trimmedSha);
+            const shortSha = trimmedSha ? trimmedSha.slice(0, 8) : "";
+            const machineHint =
+              !isRepo && toggleBlocked
+                ? !server.machineEnabled || server.status === "disabled"
+                  ? "Enable in Settings → Plugins before toggling for this Project."
+                  : "Configure credentials in Settings → Plugins before enabling."
+                : null;
+            return (
+              <View
+                key={server.name}
+                testID={`project-helper-mcp-row-${server.name}`}
+                style={{
+                  gap: SPACING[1],
+                  paddingVertical: SPACING[2],
+                  borderTopWidth: index > 0 ? 1 : 0,
+                  borderTopColor: theme.colors.border,
+                }}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: SPACING[1.5] }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5], flexShrink: 1, minWidth: 0 }}>
+                    <View style={{ width: DOT, height: DOT, borderRadius: DOT / 2, backgroundColor: status.colour, flexShrink: 0 }} />
+                    <Text style={{ ...text(theme, "code"), flexShrink: 1 }} numberOfLines={1}>
+                      {server.name}
+                    </Text>
+                    <ToneBadge
+                      theme={theme}
+                      testID={`project-helper-mcp-origin-${server.name}`}
+                      label={origin.label}
+                      colour={origin.colour}
+                      dot={false}
+                      pill={false}
+                    />
+                    <ToneBadge
+                      theme={theme}
+                      testID={`project-helper-mcp-status-${server.name}`}
+                      label={status.label}
+                      colour={status.colour}
+                      dot
+                    />
+                    {server.readOnlySafe ? (
+                      <ToneBadge
+                        theme={theme}
+                        label="Read-only"
+                        colour={palette.peer}
+                        dot={false}
+                        pill={false}
+                      />
+                    ) : null}
+                  </View>
+                  {mobile ? (
+                    <ToneBadge
+                      theme={theme}
+                      label={server.enabled ? "On" : "Off"}
+                      colour={server.enabled ? palette.ok : palette.idle}
+                      dot={false}
+                    />
+                  ) : isRepo && server.trustState === "approval_required" ? (
+                    <Btn
+                      theme={theme}
+                      small
+                      variant="primary"
+                      testID={`project-helper-mcp-approve-${server.name}`}
+                      label="Approve Repo MCP"
+                      disabled={busy || !validRepoSha || onApproveRepo === undefined}
+                      onPress={() => {
+                        if (validRepoSha) onApproveRepo?.(server.name, trimmedSha);
+                      }}
+                    />
+                  ) : isRepo ? (
+                    <ToneBadge
+                      theme={theme}
+                      label={server.enabled ? "On" : "Off"}
+                      colour={server.enabled ? palette.ok : palette.idle}
+                      dot={false}
+                    />
+                  ) : (
+                    <Switch
+                      theme={theme}
+                      activeColour={palette.ok}
+                      testID={`project-helper-mcp-toggle-${server.name}`}
+                      label={`${server.enabled ? "Disable" : "Enable"} ${server.name}`}
+                      checked={server.enabled}
+                      disabled={busy || toggleBlocked || onToggle === undefined}
+                      onToggle={() => {
+                        if (!toggleBlocked) onToggle?.(server.name, !server.enabled);
+                      }}
+                    />
+                  )}
+                </View>
+                {server.sourceFile || shortSha ? (
+                  <Text style={text(theme, "meta")} numberOfLines={1}>
+                    {server.sourceFile
+                      ? shortSha
+                        ? `${server.sourceFile} · ${shortSha}`
+                        : server.sourceFile
+                      : shortSha}
+                  </Text>
+                ) : null}
+                {!mobile && machineHint !== null ? (
+                  <Text style={{ ...text(theme, "meta"), flexShrink: 1 }} numberOfLines={2}>
+                    {machineHint}
+                  </Text>
+                ) : null}
+                {server.statusDetail ? (
+                  <Text style={{ ...text(theme, "meta"), flexShrink: 1 }} numberOfLines={2}>
+                    {server.statusDetail}
+                  </Text>
+                ) : null}
+              </View>
+            );
+          })}
+        </View>
+      )}
+    </Card>
+  );
+}
+
 /** One Models-tab row: role name, the seat's chip (opens the modal), and where the value comes from. */
 function ModelRow({ theme, testID, role, name, scope, divider, children }: { theme: PluginTheme; testID?: string; role: "supervisor" | "lead" | "peer"; name: string; scope: ScopedLaneRef["scope"]; divider: boolean; children: ReactNode }) {
   return (
@@ -1800,6 +2020,8 @@ export function ProjectPanel({
   width = 0,
   skillPacks = [],
   skillPacksExplicit = false,
+  projectHelperMcps = [],
+  projectHelperMcpsExplicit = false,
   hasProjectLaneOverride = false,
   machineLanes,
   modelView,
@@ -1845,6 +2067,8 @@ export function ProjectPanel({
   width?: number;
   skillPacks?: readonly MenuSkillPack[];
   skillPacksExplicit?: boolean;
+  projectHelperMcps?: readonly ProjectHelperMcpView[];
+  projectHelperMcpsExplicit?: boolean;
   hasProjectLaneOverride?: boolean;
   machineLanes?: Lanes;
   theme: PluginTheme;
@@ -1907,6 +2131,22 @@ export function ProjectPanel({
     );
   const models = <ModelsTab theme={theme} panel={panel} mobile={mobile} actions={actions} modelView={modelView} machineLanes={machineLanes} hasProjectLaneOverride={hasProjectLaneOverride} />;
   const packs = <SkillPacks theme={theme} packs={skillPacks} explicit={skillPacksExplicit} {...(!mobile ? { onReset: actions.resetSkillPacks, onManage: actions.manageSkillPacks } : {})} initiallyExpanded={initialUi?.expandedSkillPacks ?? []} busy={actions.busy} {...(!mobile && actions.toggleSkillPack !== undefined ? { onToggle: actions.toggleSkillPack } : {})} />;
+  const helperMcpsCard = (
+    <ProjectHelperMcps
+      theme={theme}
+      servers={projectHelperMcps}
+      explicit={projectHelperMcpsExplicit}
+      mobile={mobile}
+      busy={actions.busy}
+      {...(!mobile
+        ? {
+            onToggle: actions.setProjectHelperMcp,
+            onReset: actions.resetProjectHelperMcps,
+            onApproveRepo: actions.approveRepoHelperMcp,
+          }
+        : {})}
+    />
+  );
   const design = panel.openDesign === null ? null : <OpenDesign theme={theme} openDesign={panel.openDesign} now={now} desktopActions={mobile ? null : openDesignActions} />;
   // The header chip names the active profile and jumps to the Models tab, where profiles are applied.
   const profileLabel = `${panel.profile.active?.name ?? "No Lane profile"}${panel.profile.modified ? " (modified)" : ""}`;
@@ -1970,6 +2210,7 @@ export function ProjectPanel({
                     {boundary("Open Design", design)}
                   </>
                 )}
+                {boundary("Project Helper MCPs", helperMcpsCard)}
                 {release === null ? null : boundary("GitHub & Release", <GitHubReleaseCard theme={theme} release={release} publishPreflight={publishPreflight} mobile={mobile} wide={wide} now={now} busy={releaseBusy} feedback={releaseFeedback} copiedLogin={releaseCopiedLogin} {...(releaseActions === undefined ? {} : { actions: releaseActions })} />)}
                 {storeRelease === null ? null : boundary("Store Release", <StoreReleaseCard theme={theme} storeRelease={storeRelease} mobile={mobile} wide={wide} now={now} busy={storeReleaseBusy} feedback={storeReleaseFeedback} {...(storeReleaseActions === undefined ? {} : { actions: storeReleaseActions })} {...(onOpenReleaseLab === undefined ? {} : { onOpenReleaseLab })} {...(onOpenUrl === undefined ? {} : { onOpenUrl })} {...(onOpenSettings === undefined ? {} : { onOpenSettings: () => onOpenSettings({ section: "vault", ...(storeRelease.vault.appKey !== undefined ? { appKey: storeRelease.vault.appKey } : {}), projectRoot: storeRelease.projectRoot, openImport: true }) })} />)}
               </>

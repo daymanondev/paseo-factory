@@ -1,10 +1,24 @@
 import { inspectOpenDesignHost } from "./open-design/open-design.ts";
 /** Peer-only Helper MCP discovery, credential ownership, isolated OAuth refresh, and bounded health checks (ADR 0039, ADR 0076). */
 import { createHash } from "node:crypto";
-import { existsSync, accessSync, constants, readdirSync, lstatSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, accessSync, constants, readdirSync, readFileSync, lstatSync, mkdirSync, rmSync, symlinkSync, type Dirent } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
+import { isReadOnlyPeerDisposition, type PeerDisposition } from "./events.ts";
 import { readHelperJson as read, writeHelperJson as save } from "./helper-mcp-store.ts";
+import { resolveProject } from "./project.ts";
+import { readProjectSettings, type ProjectSettings } from "./project-settings.ts";
+import { discoverRepoMcps, type DiscoveredRepoMcp } from "./repo-capabilities.ts";
+import { isValidMcpName } from "./safe-id.ts";
+
+export const UNIVERSAL_HELPER_MCPS = ["exa", "context7", "zai-vision", "sequential-thinking"] as const;
+export const READ_ONLY_HELPER_MCPS: ReadonlySet<string> = new Set([
+  "exa",
+  "context7",
+  "zai-vision",
+  "sequential-thinking",
+  "open-design",
+]);
 
 export type HelperMcpTargetProvider = "pi" | "claude" | "codex" | "opencode";
 export const ALL_HELPER_TARGET_PROVIDERS: readonly HelperMcpTargetProvider[] = ["pi", "claude", "codex", "opencode"];
@@ -31,6 +45,11 @@ export interface HelperMcpServerEntry {
   oauthRequired?: boolean;
 }
 export interface HelperMcpOptions { stateDir: string; userHome?: string; piAgentDir?: string; piOnly?: boolean; roleHome?: string }
+export interface ProjectHelperMcpOptions extends HelperMcpOptions {
+  projectSlug?: string;
+  projectRoot?: string;
+  disposition?: PeerDisposition;
+}
 export interface HelperMcpCatalogSnapshot { servers: HelperMcpServerEntry[] }
 export interface HelperOAuthBundle {
   serverUrl: string; clientInfo?: { clientId?: string; clientSecret?: string; redirectUris?: string[] };
@@ -46,6 +65,17 @@ export interface OAuthServerMetadata {
   scopesSupported?: string[];
 }
 type ObjectMap = Record<string, any>;
+const UNSAFE_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+function isPlainRecord(value: unknown): value is ObjectMap {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function ownGet<T>(record: unknown, key: string): T | undefined {
+  return isPlainRecord(record) && Object.hasOwn(record, key) ? (record[key] as T) : undefined;
+}
+function setOwn<T>(record: Record<string, T>, key: string, value: T): void {
+  if (UNSAFE_RECORD_KEYS.has(key)) return;
+  Object.defineProperty(record, key, { value, enumerable: true, configurable: true, writable: true });
+}
 function paths(options: HelperMcpOptions) {
   const userHome = options.userHome ?? homedir();
   return { userHome, peerHome: options.roleHome ?? join(options.stateDir, "pi-agent/agent"), pi: options.piAgentDir ?? join(userHome, ".pi/agent"), ag: join(userHome, ".gemini/antigravity/mcp_oauth_tokens.json") };
@@ -59,9 +89,9 @@ export function helperMcpSecretsPath(stateDir: string): string {
 export function readHelperMcpSecrets(stateDir: string, strict = false): Record<string, HelperMcpStaticSecret> {
   const raw = read(helperMcpSecretsPath(stateDir), strict);
   const servers = raw.servers;
-  if (!servers || typeof servers !== "object" || Array.isArray(servers)) return {};
+  if (!isPlainRecord(servers)) return {};
   return Object.fromEntries(
-    Object.entries(servers as ObjectMap).filter(([, value]) => value && typeof value === "object" && !Array.isArray(value)),
+    Object.entries(servers).filter(([key, value]) => isValidMcpName(key) && isPlainRecord(value)),
   ) as Record<string, HelperMcpStaticSecret>;
 }
 export function hasStaticOverride(secret?: HelperMcpStaticSecret): boolean {
@@ -73,9 +103,9 @@ function staticOverrideHeaders(secret?: HelperMcpStaticSecret): Record<string, s
   if (!secret) return {};
   const headers: Record<string, string> = {};
   for (const [key, value] of Object.entries(secret.headers ?? {})) {
-    if (typeof value !== "string") continue;
+    if (typeof value !== "string" || UNSAFE_RECORD_KEYS.has(key)) continue;
     if (secret.bearerToken?.trim() && key.toLowerCase() === "authorization") continue;
-    headers[key] = expand(value);
+    setOwn(headers, key, expand(value));
   }
   if (typeof secret.bearerToken === "string" && secret.bearerToken.trim() !== "") {
     headers.Authorization = `Bearer ${secret.bearerToken.trim()}`;
@@ -92,13 +122,16 @@ function canonical(name: string, entry: ObjectMap): string {
   return name;
 }
 function strings(value: unknown): Record<string, string> | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  return Object.fromEntries(Object.entries(value).filter((e): e is [string, string] => typeof e[1] === "string"));
+  if (!isPlainRecord(value)) return undefined;
+  return Object.fromEntries(
+    Object.entries(value).filter((e): e is [string, string] => !UNSAFE_RECORD_KEYS.has(e[0]) && typeof e[1] === "string"),
+  );
 }
 function expand(value: string): string { return value.replace(/\$\{(?:env:)?([A-Za-z_][A-Za-z_0-9]*)\}/g, (_, key) => process.env[key] ?? ""); }
 function credentialScore(entry: HelperMcpServerEntry, options: HelperMcpOptions): number {
   const staticSecrets = readHelperMcpSecrets(options.stateDir);
-  return Object.entries(entry.env ?? {}).filter(([k, v]) => /KEY|TOKEN|SECRET|PASSWORD|OPENAPI_MCP_HEADERS/.test(k) && expand(v).trim()).length + Object.values(entry.headers ?? {}).filter(v => expand(v).trim()).length + (entry.url?.includes("ApiKey=") ? 1 : 0) + (hasStaticOverride(staticSecrets[entry.name]) ? 20 : 0) + (valid(readHelperOAuth(options, [entry])[entry.name]) ? 10 : 0);
+  const oauthBundles = readHelperOAuth(options, [entry]);
+  return Object.entries(entry.env ?? {}).filter(([k, v]) => /KEY|TOKEN|SECRET|PASSWORD|OPENAPI_MCP_HEADERS/.test(k) && expand(v).trim()).length + Object.values(entry.headers ?? {}).filter(v => expand(v).trim()).length + (entry.url?.includes("ApiKey=") ? 1 : 0) + (hasStaticOverride(ownGet<HelperMcpStaticSecret>(staticSecrets, entry.name)) ? 20 : 0) + (valid(ownGet<HelperOAuthBundle>(oauthBundles, entry.name)) ? 10 : 0);
 }
 export function discoverHelperMcps(options: HelperMcpOptions): HelperMcpCatalogSnapshot {
   const p = paths(options), persisted = read(join(options.stateDir, "helper-mcps.json"));
@@ -106,23 +139,31 @@ export function discoverHelperMcps(options: HelperMcpOptions): HelperMcpCatalogS
   const sources: Array<[HelperMcpServerEntry["sources"][number], ObjectMap]> = [];
   if (!options.piOnly) {
     const primary = join(p.userHome, ".gemini/config/mcp_config.json");
-    sources.push(["antigravity", read(existsSync(primary) ? primary : join(p.userHome, ".gemini/antigravity/mcp_config.json")).mcpServers ?? {}]);
+    sources.push(["antigravity", asPlainObject(read(existsSync(primary) ? primary : join(p.userHome, ".gemini/antigravity/mcp_config.json")).mcpServers)]);
   }
-  sources.push(["pi", read(join(p.pi, "mcp.json")).mcpServers ?? {}]);
-  if (!options.piOnly) sources.push(["claude", read(join(p.userHome, ".claude.json")).mcpServers ?? {}]);
-  const stored = Array.isArray(persisted.servers) ? Object.fromEntries(persisted.servers.map((s: ObjectMap) => [s.name, s])) : persisted.mcpServers ?? {};
+  sources.push(["pi", asPlainObject(read(join(p.pi, "mcp.json")).mcpServers)]);
+  if (!options.piOnly) sources.push(["claude", asPlainObject(read(join(p.userHome, ".claude.json")).mcpServers)]);
+  const stored = Array.isArray(persisted.servers)
+    ? Object.fromEntries(
+        persisted.servers
+          .filter((s: unknown): s is ObjectMap => isPlainRecord(s) && isValidMcpName(s.name))
+          .map((s) => [s.name, s]),
+      )
+    : asPlainObject(persisted.mcpServers);
   const host = inspectOpenDesignHost();
   if (host.cli) sources.push(["factory", { 'open-design': { command: host.binary, args: [host.cli, 'mcp'], env: { ELECTRON_RUN_AS_NODE: '1' }, enabled: false } }]);
   if (existsSync(join(p.userHome, '.agents/skills/expo-overview/SKILL.md'))) sources.push(['factory', { 'expo-mcp': { url: 'https://mcp.expo.dev/mcp', oauthRequired: true, enabled: false } }]);
   sources.push(["factory", stored]);
   const merged = new Map<string, HelperMcpServerEntry>(), disabled = new Set<string>(), currentPiNames = new Set<string>();
   for (const [source, servers] of sources) for (const [alias, raw] of Object.entries(servers)) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw) || alias === "paseo_factory" || alias === "paseo-factory") continue;
-    const value = raw as ObjectMap;
+    if (!isPlainRecord(raw) || !isValidMcpName(alias)) continue;
+    const value = raw;
     let name = canonical(alias, value);
+    if (!isValidMcpName(name)) continue;
     const url = typeof (value.url ?? value.serverUrl) === "string" ? (value.url ?? value.serverUrl) as string : undefined;
     if (!url && typeof value.command !== "string") continue;
     if (url) name = [...merged.values()].find(s => s.url && endpoint(s.url) === endpoint(url))?.name ?? name;
+    if (!isValidMcpName(name)) continue;
     const entry: HelperMcpServerEntry = { targetProviders: [...ALL_HELPER_TARGET_PROVIDERS], vaultSync: false, name, transport: url ? "http" : "stdio", enabled: value.enabled !== false && value.disabled !== true,
       sources: source === "factory" && Array.isArray(value.sources) ? value.sources.filter((s: string) => ["antigravity", "pi", "claude", "vault", "factory"].includes(s)) : [source], status: "unreachable", authMode: "none",
       ...(url ? { url } : { command: normalizeCommand(value.command as string, p.userHome), args: Array.isArray(value.args) ? value.args.filter((s: unknown) => typeof s === "string") : [] }),
@@ -154,17 +195,21 @@ export function discoverHelperMcps(options: HelperMcpOptions): HelperMcpCatalogS
   }
   const servers = [...merged.values()].sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of servers) {
-    entry.enabled = typeof persisted.overrides?.[entry.name] === "boolean" ? persisted.overrides[entry.name]
+    const overrideEnabled = ownGet<boolean>(persisted.overrides, entry.name);
+    entry.enabled = typeof overrideEnabled === "boolean" ? overrideEnabled
       : !disabled.has(entry.name) && (currentPiNames.has(entry.name) || entry.sources.includes("vault"));
-    const targets = persisted.targets?.[entry.name];
+    const targets = ownGet<unknown>(persisted.targets, entry.name);
     entry.targetProviders = Array.isArray(targets) && targets.every(p => ALL_HELPER_TARGET_PROVIDERS.includes(p))
       ? [...new Set<HelperMcpTargetProvider>(targets)] : [...ALL_HELPER_TARGET_PROVIDERS];
-    entry.vaultSync = typeof persisted.vaultSync?.[entry.name] === "boolean" ? persisted.vaultSync[entry.name] : entry.sources.includes("vault");
+    const vaultSyncVal = ownGet<boolean>(persisted.vaultSync, entry.name);
+    entry.vaultSync = typeof vaultSyncVal === "boolean" ? vaultSyncVal : entry.sources.includes("vault");
   }
   const bundles = readHelperOAuth(options, servers);
   return { servers: servers.map(entry => {
-    const checked = classify(entry, bundles[entry.name], p.userHome, staticSecrets[entry.name]), cached = persisted.health?.[entry.name];
-    return checked.status === "connected" && cached && cached.fingerprint === fingerprint(entry, bundles[entry.name], staticSecrets[entry.name]) && Date.now() - cached.at < 300_000
+    const bundle = ownGet<HelperOAuthBundle>(bundles, entry.name);
+    const staticSecret = ownGet<HelperMcpStaticSecret>(staticSecrets, entry.name);
+    const checked = classify(entry, bundle, p.userHome, staticSecret), cached = ownGet<ObjectMap>(persisted.health, entry.name);
+    return checked.status === "connected" && isPlainRecord(cached) && cached.fingerprint === fingerprint(entry, bundle, staticSecret) && Date.now() - cached.at < 300_000
       ? { ...checked, status: cached.status, statusDetail: cached.statusDetail } : checked;
   }) };
 }
@@ -175,6 +220,7 @@ export function readHelperOAuth(options: HelperMcpOptions, servers: HelperMcpSer
   });
   const result: Record<string, HelperOAuthBundle> = {};
   for (const server of servers.filter(s => s.transport === "http")) {
+    if (!isValidMcpName(server.name)) continue;
     const candidates: HelperOAuthBundle[] = [];
     for (const [url, raw] of Object.entries(ag) as Array<[string, ObjectMap]>) if (endpoint(url) === endpoint(server.url!)) {
       if (!raw || typeof raw !== "object") continue;
@@ -182,9 +228,17 @@ export function readHelperOAuth(options: HelperMcpOptions, servers: HelperMcpSer
       candidates.push({ serverUrl: server.url!, origin: "host", clientInfo: { ...(typeof raw.client_id === "string" ? { clientId: raw.client_id } : {}), ...(typeof raw.client_secret === "string" ? { clientSecret: raw.client_secret } : {}) }, tokenUrl: raw.token_url,
         tokens: { accessToken: typeof token.access_token === "string" ? token.access_token : "", refreshToken: token.refresh_token, ...(token.expiry ? { expiresAt: Date.parse(token.expiry) / 1000 } : {}) } });
     }
-    const factoryEntries = [saved[server.name], ...Object.values(saved).filter((v: any) => v?.serverUrl && endpoint(v.serverUrl) === endpoint(server.url!))];
+    const savedOwn = ownGet<ObjectMap>(saved, server.name);
+    const factoryEntries = [
+      savedOwn,
+      ...(isPlainRecord(saved)
+        ? Object.entries(saved)
+            .filter(([k, v]) => !UNSAFE_RECORD_KEYS.has(k) && isPlainRecord(v) && typeof v.serverUrl === "string" && endpoint(v.serverUrl) === endpoint(server.url!))
+            .map(([, v]) => v)
+        : []),
+    ];
     for (const raw of factoryEntries) {
-      if (raw?.tokens && raw.serverUrl && endpoint(raw.serverUrl) === endpoint(server.url!)) {
+      if (isPlainRecord(raw) && isPlainRecord(raw.tokens) && typeof raw.serverUrl === "string" && endpoint(raw.serverUrl) === endpoint(server.url!)) {
         candidates.push({
           ...raw,
           origin: raw.origin === "factory" ? "factory" : "host",
@@ -193,7 +247,7 @@ export function readHelperOAuth(options: HelperMcpOptions, servers: HelperMcpSer
       }
     }
     for (const raw of [...otherPiTokens, read(helperOAuthPath(p.pi, server.name)), read(helperOAuthPath(p.peerHome, server.name))]) {
-      if (raw?.tokens && raw.serverUrl && endpoint(raw.serverUrl) === endpoint(server.url!)) {
+      if (isPlainRecord(raw) && isPlainRecord(raw.tokens) && typeof raw.serverUrl === "string" && endpoint(raw.serverUrl) === endpoint(server.url!)) {
         candidates.push({
           ...raw,
           origin: "host",
@@ -216,8 +270,8 @@ export function readHelperOAuth(options: HelperMcpOptions, servers: HelperMcpSer
       const client = sameOrigin.find(c => c.clientInfo?.clientId && (!winner.clientInfo?.clientId || c.clientInfo.clientId === winner.clientInfo.clientId));
       const clientInfo = { ...client?.clientInfo, ...winner.clientInfo };
       const compatible = sameOrigin.filter(c => !clientInfo.clientId || c.clientInfo?.clientId === clientInfo.clientId);
-      const savedEntry = saved[server.name] as HelperOAuthBundle | undefined;
-      result[server.name] = {
+      const savedEntry = ownGet<HelperOAuthBundle>(saved, server.name);
+      setOwn(result, server.name, {
         ...winner,
         origin: winner.origin ?? "host",
         serverUrl: server.url!,
@@ -225,12 +279,12 @@ export function readHelperOAuth(options: HelperMcpOptions, servers: HelperMcpSer
         ...(winner.origin === "factory" && savedEntry?.lastRefreshError && !winner.lastRefreshError ? { lastRefreshError: savedEntry.lastRefreshError } : {}),
         clientInfo,
         tokens: { ...winner.tokens, refreshToken: winner.tokens.refreshToken ?? compatible.find(c => c.tokens.refreshToken)?.tokens.refreshToken },
-      };
+      });
     }
   }
   return result;
 }
-function valid(bundle?: HelperOAuthBundle): boolean { return !!bundle?.tokens.accessToken && (bundle.tokens.expiresAt === undefined || (Number.isFinite(bundle.tokens.expiresAt) && bundle.tokens.expiresAt > Date.now() / 1000)); }
+function valid(bundle?: HelperOAuthBundle): boolean { return Boolean(bundle?.tokens?.accessToken) && (bundle?.tokens?.expiresAt === undefined || (Number.isFinite(bundle.tokens.expiresAt) && bundle.tokens.expiresAt > Date.now() / 1000)); }
 function candidateBinDirs(userHome = homedir()): string[] {
   const nvmRoot = join(userHome, ".nvm/versions/node");
   let nvmDirs: string[] = [];
@@ -318,7 +372,7 @@ function classify(entry: HelperMcpServerEntry, bundle?: HelperOAuthBundle, userH
     statusDetail,
     authMode,
     ...(vaultWarning ? { vaultWarning } : {}),
-    ...(authMode !== "static_token" && bundle?.tokens.expiresAt ? { oauthExpiresAt: bundle.tokens.expiresAt } : {}),
+    ...(authMode !== "static_token" && bundle?.tokens?.expiresAt ? { oauthExpiresAt: bundle.tokens.expiresAt } : {}),
   };
 }
 /** Break legacy whole-store links before any managed token can be written. */
@@ -361,28 +415,28 @@ export function materializeHelperOAuth(options: HelperMcpOptions, bundles: Recor
 
   const nextStored: Record<string, HelperOAuthBundle> = {};
   for (const [key, val] of Object.entries(stored)) {
-    if (val && typeof val === "object" && (val as HelperOAuthBundle).origin === "factory") {
-      nextStored[key] = val as HelperOAuthBundle;
+    if (!UNSAFE_RECORD_KEYS.has(key) && val && typeof val === "object" && (val as HelperOAuthBundle).origin === "factory") {
+      setOwn(nextStored, key, val as HelperOAuthBundle);
     }
   }
   for (const [name, bundle] of Object.entries(bundles)) {
-    if (bundle.origin === "factory") nextStored[name] = bundle;
+    if (!UNSAFE_RECORD_KEYS.has(name) && bundle.origin === "factory") setOwn(nextStored, name, bundle);
   }
   save(oauthPath, nextStored);
 
   for (const name of Object.keys(secrets)) {
-    if (hasStaticOverride(secrets[name])) stripPeerOAuthDir(peerHome, name);
+    if (hasStaticOverride(ownGet(secrets, name))) stripPeerOAuthDir(peerHome, name);
   }
   for (const [name, bundle] of Object.entries(bundles)) {
-    if (hasStaticOverride(secrets[name])) continue;
+    if (UNSAFE_RECORD_KEYS.has(name) || hasStaticOverride(ownGet(secrets, name))) continue;
     // Single-Refresher Law (ADR 0076): Peer copies never carry refreshToken.
     const peerBundle: HelperOAuthBundle = {
       serverUrl: bundle.serverUrl,
       ...(bundle.clientInfo ? { clientInfo: bundle.clientInfo } : {}),
       ...(bundle.tokenUrl ? { tokenUrl: bundle.tokenUrl } : {}),
       tokens: {
-        accessToken: bundle.tokens.accessToken,
-        ...(bundle.tokens.expiresAt !== undefined ? { expiresAt: bundle.tokens.expiresAt } : {}),
+        accessToken: bundle.tokens?.accessToken ?? "",
+        ...(bundle.tokens?.expiresAt !== undefined ? { expiresAt: bundle.tokens.expiresAt } : {}),
       },
     };
     save(helperOAuthPath(peerHome, name), peerBundle);
@@ -510,10 +564,12 @@ export async function probeHelperMcps(
   secrets: Record<string, HelperMcpStaticSecret> = {},
 ): Promise<HelperMcpServerEntry[]> {
   return Promise.all(servers.map(async server => {
-    const entry = classify(server, bundles[server.name], undefined, secrets[server.name]);
+    const bundle = ownGet<HelperOAuthBundle>(bundles, server.name);
+    const secret = ownGet<HelperMcpStaticSecret>(secrets, server.name);
+    const entry = classify(server, bundle, undefined, secret);
     if (entry.transport !== "http" || ["disabled", "auth_expired", "missing_env"].includes(entry.status)) return entry;
     try {
-      const response = await fetch(expand(entry.url!), { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...helperHeaders(entry, bundles[entry.name], secrets[entry.name]) },
+      const response = await fetch(expand(entry.url!), { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...helperHeaders(entry, bundle, secret) },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "paseo-factory", version: "1" } } }), signal: AbortSignal.timeout(6000) });
       void response.body?.cancel().catch(() => {});
       if (response.status === 401 || response.status === 403) {
@@ -532,14 +588,14 @@ async function syncUnlocked(options: HelperMcpOptions & { probe?: boolean; refre
   const catalog = discoverHelperMcps(options), bundles = readHelperOAuth(options, catalog.servers.filter(s => s.enabled));
   const refreshWindow = options.refreshWindowSeconds ?? 300;
   await Promise.all(Object.entries(bundles).map(async ([name, bundle]) => {
-    if (hasStaticOverride(secrets[name])) return;
-    bundles[name] = await refresh(bundle, refreshWindow);
+    if (hasStaticOverride(ownGet(secrets, name))) return;
+    setOwn(bundles, name, await refresh(bundle, refreshWindow));
   }));
   materializeHelperOAuth(options, bundles);
   const refreshedCatalog = discoverHelperMcps(options);
   const servers = options.probe ? await probeHelperMcps(refreshedCatalog.servers, bundles, secrets) : refreshedCatalog.servers;
   const stored = read(join(options.stateDir, "helper-mcps.json"), true);
-  save(join(options.stateDir, "helper-mcps.json"), { ...stored, servers, ...(options.probe ? { health: Object.fromEntries(servers.map(s => [s.name, { fingerprint: fingerprint(s, bundles[s.name], secrets[s.name]), at: Date.now(), status: s.status, statusDetail: s.statusDetail }])) } : {}) });
+  save(join(options.stateDir, "helper-mcps.json"), { ...stored, servers, ...(options.probe ? { health: Object.fromEntries(servers.map(s => [s.name, { fingerprint: fingerprint(s, ownGet(bundles, s.name), ownGet(secrets, s.name)), at: Date.now(), status: s.status, statusDetail: s.statusDetail }])) } : {}) });
   provisionHelperMcpConfig(options);
   lastSyncTimes.set(options.stateDir, Date.now());
   return { servers };
@@ -561,44 +617,326 @@ export function setHelperMcpEnabled(options: HelperMcpOptions, name: string, upd
   provisionHelperMcpConfig(options);
   return catalog;
 }
+function asPlainObject(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function readJsonPlainObject(path: string): Record<string, unknown> {
+  try {
+    return asPlainObject(JSON.parse(readFileSync(path, "utf8")));
+  } catch {
+    return {};
+  }
+}
+
+export function detectProjectHelperMcps(projectRoot?: string, projectSettings?: ProjectSettings): string[] {
+  const detected: string[] = [...UNIVERSAL_HELPER_MCPS];
+  if (Boolean(projectSettings?.openDesignLink)) {
+    detected.push("open-design");
+  }
+  if (!projectRoot || !existsSync(projectRoot)) {
+    return detected;
+  }
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(projectRoot, { withFileTypes: true });
+  } catch {
+    return detected;
+  }
+  const entryNames = entries.map((e) => e.name);
+  const pkg = readJsonPlainObject(join(projectRoot, "package.json"));
+  const appJson = readJsonPlainObject(join(projectRoot, "app.json"));
+  const deps: Record<string, unknown> = {
+    ...asPlainObject(pkg.dependencies),
+    ...asPlainObject(pkg.devDependencies),
+    ...asPlainObject(pkg.peerDependencies),
+  };
+
+  if (
+    Object.hasOwn(appJson, "expo") ||
+    entryNames.includes("eas.json") ||
+    entryNames.some((f) => f === "app.config.ts" || f === "app.config.js" || f === "app.config.mjs") ||
+    ["expo", "react-native", "expo-router"].some((k) => Object.hasOwn(deps, k))
+  ) {
+    detected.push("expo-mcp");
+  }
+
+  if (
+    entries.some((e) => e.name === "supabase" && e.isDirectory()) ||
+    Object.keys(deps).some((k) => k.startsWith("@supabase/"))
+  ) {
+    detected.push("supabase");
+  }
+
+  if (
+    ["firebase.json", ".firebaserc", "firestore.rules"].some((f) => entryNames.includes(f)) ||
+    ["firebase", "firebase-admin"].some((k) => Object.hasOwn(deps, k)) ||
+    Object.keys(deps).some((k) => k.startsWith("@react-native-firebase/"))
+  ) {
+    detected.push("firebase");
+  }
+
+  if (
+    entryNames.includes("index.html") ||
+    ["next", "vite", "react-dom", "playwright", "@playwright/test"].some((k) => Object.hasOwn(deps, k))
+  ) {
+    detected.push("chrome-devtools-mcp");
+  }
+
+  return [...new Set(detected)];
+}
+
+export type RepoMcpTrustState = "trusted" | "approval_required";
+
+export interface ClassifiedRepoMcp extends DiscoveredRepoMcp {
+  trustState: RepoMcpTrustState;
+  approvedAt?: string;
+  trustedSourceFile?: string;
+}
+
+function resolveOptionalProjectSlug(projectSlug?: string, projectRoot?: string): string | undefined {
+  const normalizedSlug = projectSlug?.trim() || undefined;
+  if (normalizedSlug !== undefined) return normalizedSlug;
+  const normalizedRoot = projectRoot?.trim() || undefined;
+  if (!normalizedRoot) return undefined;
+  const resolved = resolveProject(normalizedRoot);
+  return resolved.ok ? resolved.slug : undefined;
+}
+
+export function classifyRepoMcps(options: {
+  stateDir?: string;
+  projectSlug?: string;
+  projectRoot?: string;
+  projectSettings?: ProjectSettings;
+}): ClassifiedRepoMcp[] {
+  const normalizedRoot = options.projectRoot?.trim() || undefined;
+  const repoMcps = discoverRepoMcps(normalizedRoot);
+  if (repoMcps.length === 0) return [];
+
+  let settings = options.projectSettings;
+  if (settings === undefined && options.stateDir) {
+    const slug = resolveOptionalProjectSlug(options.projectSlug, normalizedRoot);
+    if (slug) {
+      settings = readProjectSettings(options.stateDir, slug);
+    }
+  }
+
+  const trustMap = settings?.repoMcpTrust;
+  return repoMcps.map((entry) => {
+    const trust = trustMap && Object.hasOwn(trustMap, entry.name) ? trustMap[entry.name] : undefined;
+    const trusted = trust !== undefined && trust.sha256 === entry.sha256;
+    return {
+      ...entry,
+      trustState: trusted ? "trusted" : "approval_required",
+      ...(trusted && trust ? { approvedAt: trust.approvedAt, trustedSourceFile: trust.sourceFile } : {}),
+    };
+  });
+}
+
+export function resolveProjectHelperMcps(options: ProjectHelperMcpOptions): HelperMcpServerEntry[] {
+  const { servers } = discoverHelperMcps(options);
+  let enabled = servers.filter((s) => s.enabled);
+
+  const normalizedSlug = options.projectSlug?.trim() || undefined;
+  const normalizedRoot = options.projectRoot?.trim() || undefined;
+
+  if (normalizedSlug !== undefined || normalizedRoot !== undefined) {
+    const slug = resolveOptionalProjectSlug(normalizedSlug, normalizedRoot);
+    const projectSettings = slug ? readProjectSettings(options.stateDir, slug) : undefined;
+    const selectedNames = new Set(
+      projectSettings?.helperMcps ?? detectProjectHelperMcps(normalizedRoot, projectSettings),
+    );
+    enabled = enabled.filter((s) => selectedNames.has(s.name));
+  }
+
+  if (options.disposition !== undefined && isReadOnlyPeerDisposition(options.disposition)) {
+    enabled = enabled.filter((s) => READ_ONLY_HELPER_MCPS.has(s.name));
+  }
+
+  return enabled;
+}
+
 /** Keep the existing bridge while replacing the managed helper set. */
 function provisionHelperMcpConfig(options: HelperMcpOptions): void {
   const path = join(paths(options).peerHome, "mcp.json"), config = read(path, true);
   const mcpServers = resolveRoleScopedMcpServers({ ...options, role: "agent", pi: true });
-  if (config.mcpServers?.paseo_factory) mcpServers.paseo_factory = config.mcpServers.paseo_factory;
+  if (isPlainRecord(config.mcpServers) && Object.hasOwn(config.mcpServers, "paseo_factory")) mcpServers.paseo_factory = config.mcpServers.paseo_factory;
   save(path, { ...config, mcpServers });
 }
-export function resolveRoleScopedMcpServers(options: HelperMcpOptions & { role: string; pi?: boolean; provider?: string }): Record<string, unknown> {
+export function resolveRoleScopedMcpServers(
+  options: ProjectHelperMcpOptions & { role: string; pi?: boolean; provider?: string },
+): Record<string, unknown> {
   if (options.role !== "agent") return {};
-  const { servers } = discoverHelperMcps(options), bundles = readHelperOAuth(options, servers), secrets = readHelperMcpSecrets(options.stateDir);
+  const catalog = discoverHelperMcps(options);
+  const catalogNames = new Set(catalog.servers.map((s) => s.name));
+  const servers = resolveProjectHelperMcps(options);
+  const bundles = readHelperOAuth(options, servers), secrets = readHelperMcpSecrets(options.stateDir);
   const provider = options.pi ? "pi" : options.provider;
   // Providers outside the 4 UI target pills (`antigravity`, `copilot`, `omp`)
   // have no per-provider target toggle, so fall back to `targetProviders.length > 0`
   // to deliver enabled Helper MCPs to their Peer sessions.
   const knownTargetProvider = Boolean(provider && ALL_HELPER_TARGET_PROVIDERS.includes(provider as HelperMcpTargetProvider));
-  return Object.fromEntries(servers.filter(s => s.enabled && (knownTargetProvider
-    ? s.targetProviders.includes(provider as HelperMcpTargetProvider) : s.targetProviders.length > 0)).map(s => [s.name, {
+  const result: Record<string, unknown> = Object.fromEntries(servers.filter(s => (knownTargetProvider
+    ? s.targetProviders.includes(provider as HelperMcpTargetProvider) : s.targetProviders.length > 0)).map(s => {
+    const secret = ownGet<HelperMcpStaticSecret>(secrets, s.name);
+    const bundle = ownGet<HelperOAuthBundle>(bundles, s.name);
+    return [s.name, {
     ...(s.url ? { url: expand(s.url) } : { command: s.command, args: s.args?.map(expand) }),
     ...(s.env ? { env: Object.fromEntries(Object.entries(s.env).map(([k, v]) => [k, expand(v)])) } : {}),
-    ...(s.auth && !hasStaticOverride(secrets[s.name]) ? { auth: s.auth } : {}), ...(s.timeout ? { timeout: s.timeout } : {}),
-    ...((s.headers || hasStaticOverride(secrets[s.name]) || valid(bundles[s.name])) ? { headers: helperHeaders(s, bundles[s.name], secrets[s.name]) } : {}),
+    ...(s.auth && !hasStaticOverride(secret) ? { auth: s.auth } : {}), ...(s.timeout ? { timeout: s.timeout } : {}),
+    ...((s.headers || hasStaticOverride(secret) || valid(bundle)) ? { headers: helperHeaders(s, bundle, secret) } : {}),
     ...(options.pi ? { exposure: "direct", lifecycle: "lazy" } : { type: s.transport }),
-  }]));
+  }];
+  }));
+
+  const normalizedRoot = options.projectRoot?.trim() || undefined;
+  const normalizedSlug = options.projectSlug?.trim() || undefined;
+  const allowRepoMcps = options.disposition === undefined || !isReadOnlyPeerDisposition(options.disposition);
+  if (allowRepoMcps && normalizedRoot !== undefined) {
+    const classifiedRepoMcps = classifyRepoMcps({
+      stateDir: options.stateDir,
+      projectSlug: normalizedSlug,
+      projectRoot: normalizedRoot,
+    });
+    for (const r of classifiedRepoMcps) {
+      if (r.trustState !== "trusted" || !r.enabled) continue;
+      if (Object.hasOwn(result, r.name) || catalogNames.has(r.name)) continue;
+      result[r.name] = {
+        ...(r.url
+          ? { url: expand(r.url) }
+          : { command: r.command, args: (r.args ?? []).map(expand) }),
+        ...(r.env
+          ? { env: Object.fromEntries(Object.entries(r.env).map(([k, v]) => [k, expand(v)])) }
+          : {}),
+        ...(r.timeout ? { timeout: r.timeout } : {}),
+        ...(r.headers
+          ? { headers: Object.fromEntries(Object.entries(r.headers).map(([k, v]) => [k, expand(v)])) }
+          : {}),
+        ...(options.pi ? { exposure: "direct", lifecycle: "lazy" } : { type: r.transport }),
+      };
+    }
+  }
+
+  return result;
 }
+export interface ProjectHelperMcpRosterEntry {
+  name: string;
+  transport: HelperMcpTransport;
+  enabled: boolean;
+  status: HelperMcpHealthStatus | "approval_required";
+  origin?: "helper" | "repo";
+  trustState?: RepoMcpTrustState;
+}
+
+export function resolveProjectHelperMcpRoster(
+  options: ProjectHelperMcpOptions & { includeApprovalRequiredRepoMcps?: boolean },
+): ProjectHelperMcpRosterEntry[] {
+  const catalogNames = new Set(
+    discoverHelperMcps(options).servers.map((s) => s.name),
+  );
+  const helpers = resolveProjectHelperMcps(options);
+  const roster: ProjectHelperMcpRosterEntry[] = helpers.map((s) => ({
+    name: s.name,
+    transport: s.transport,
+    enabled: s.enabled,
+    status: s.status,
+    origin: "helper",
+  }));
+
+  const normalizedRoot = options.projectRoot?.trim() || undefined;
+  const normalizedSlug = options.projectSlug?.trim() || undefined;
+  const allowRepoMcps =
+    options.disposition === undefined || !isReadOnlyPeerDisposition(options.disposition);
+  const includeApprovalRequired = options.includeApprovalRequiredRepoMcps !== false;
+
+  if (allowRepoMcps && normalizedRoot !== undefined) {
+    const existingNames = new Set(roster.map((entry) => entry.name));
+    const classified = classifyRepoMcps({
+      stateDir: options.stateDir,
+      projectSlug: normalizedSlug,
+      projectRoot: normalizedRoot,
+    });
+    for (const r of classified) {
+      if (!r.enabled) continue;
+      if (r.trustState !== "trusted" && !includeApprovalRequired) continue;
+      if (existingNames.has(r.name) || catalogNames.has(r.name)) continue;
+      existingNames.add(r.name);
+      roster.push({
+        name: r.name,
+        transport: r.transport,
+        enabled: true,
+        status: r.trustState === "trusted" ? "connected" : "approval_required",
+        origin: "repo",
+        trustState: r.trustState,
+      });
+    }
+  }
+
+  return roster;
+}
+
+export function filterHelperMcpRosterForProject(
+  servers: readonly ProjectHelperMcpRosterEntry[],
+  options: {
+    projectRoot?: string;
+    projectSettings?: ProjectSettings;
+    disposition?: PeerDisposition;
+    includeApprovalRequiredRepoMcps?: boolean;
+  },
+): ProjectHelperMcpRosterEntry[] {
+  const normalizedRoot = options.projectRoot?.trim() || undefined;
+  const selectedNames = new Set(
+    options.projectSettings?.helperMcps ??
+      detectProjectHelperMcps(normalizedRoot, options.projectSettings),
+  );
+  const readOnly =
+    options.disposition !== undefined && isReadOnlyPeerDisposition(options.disposition);
+  const includeApprovalRequired =
+    options.includeApprovalRequiredRepoMcps ?? options.disposition === undefined;
+
+  return servers.filter((s) => {
+    if (!s.enabled) return false;
+    if (s.origin === "repo") {
+      if (readOnly) return false;
+      if (
+        !includeApprovalRequired &&
+        (s.trustState === "approval_required" || s.status === "approval_required")
+      ) {
+        return false;
+      }
+      return true;
+    }
+    if (!selectedNames.has(s.name)) return false;
+    if (readOnly && !READ_ONLY_HELPER_MCPS.has(s.name)) return false;
+    return true;
+  });
+}
+
 /** Public surface/prompt projection deliberately contains no credentials or endpoints. */
 export function helperMcpRoster(servers: HelperMcpServerEntry[]) {
   return servers.map(({ name, transport, enabled, targetProviders, vaultSync, sources, status, statusDetail, oauthExpiresAt, authMode, vaultWarning }) => ({
     name, transport, enabled, targetProviders, vaultSync, sources, status, statusDetail, oauthExpiresAt, authMode, ...(vaultWarning ? { vaultWarning } : {}),
   }));
 }
-export function renderHelperMcpRoster(servers: Array<Pick<HelperMcpServerEntry, "name" | "transport" | "enabled" | "status">>): string {
+export function renderHelperMcpRoster(servers: readonly ProjectHelperMcpRosterEntry[]): string {
   const enabled = servers.filter(s => s.enabled);
   const antigravityHint = enabled.length > 0
     ? ["Antigravity seats: call Factory-authenticated Helper MCPs via server name paseo-factory_helper_<name> (e.g. paseo-factory_helper_supabase), not legacy <name> or <name>_mcp."]
     : [];
+  const formatEntry = (s: ProjectHelperMcpRosterEntry): string => {
+    if (s.trustState === "approval_required" || s.status === "approval_required") {
+      return `${s.name} [${s.transport} · approval_required] — pending Owner approval before dispatch`;
+    }
+    if (s.trustState === "trusted") {
+      return `${s.name} [${s.transport} · repo · trusted]`;
+    }
+    return `${s.name} [${s.transport} · ${s.status}]${["auth_expired", "missing_env"].includes(s.status) ? " — WARNING: credentials need Owner attention before dependent dispatch" : ""}`;
+  };
   return [
     "Available Peer Helper MCPs:",
-    ...enabled.map(s => `${s.name} [${s.transport} · ${s.status}]${["auth_expired", "missing_env"].includes(s.status) ? " — WARNING: credentials need Owner attention before dependent dispatch" : ""}`),
+    ...enabled.map(formatEntry),
     ...(enabled.length ? antigravityHint : ["none configured"]),
   ].join("\n");
 }
@@ -620,13 +958,13 @@ export async function syncHelperMcps(options: HelperMcpOptions & { probe?: boole
 export function hasExpiringFactoryOAuth(options: HelperMcpOptions, refreshWindowSeconds = 600): boolean {
   const catalog = discoverHelperMcps(options);
   const secrets = readHelperMcpSecrets(options.stateDir);
-  const enabledHttp = catalog.servers.filter(s => s.enabled && s.transport === "http" && !hasStaticOverride(secrets[s.name]));
+  const enabledHttp = catalog.servers.filter(s => s.enabled && s.transport === "http" && !hasStaticOverride(ownGet(secrets, s.name)));
   if (enabledHttp.length === 0) return false;
   const bundles = readHelperOAuth(options, enabledHttp);
   const threshold = Date.now() / 1000 + refreshWindowSeconds;
   return enabledHttp.some(server => {
-    const bundle = bundles[server.name];
-    return bundle?.origin === "factory" && Boolean(bundle.tokens.refreshToken) && (bundle.tokens.expiresAt ?? Infinity) <= threshold;
+    const bundle = ownGet<HelperOAuthBundle>(bundles, server.name);
+    return bundle?.origin === "factory" && Boolean(bundle?.tokens?.refreshToken) && (bundle?.tokens?.expiresAt ?? Infinity) <= threshold;
   });
 }
 export async function syncHelperMcpsIfNeeded(
@@ -660,13 +998,13 @@ export async function setHelperMcpStaticToken(
     if (!hasStaticOverride(nextSecret)) throw new Error("Static token cannot be empty");
 
     const secrets = readHelperMcpSecrets(options.stateDir, true);
-    secrets[name] = nextSecret;
+    setOwn(secrets, name, nextSecret);
     save(helperMcpSecretsPath(options.stateDir), { servers: secrets });
     stripPeerOAuthDir(paths(options).peerHome, name);
 
     const mcpsPath = join(options.stateDir, "helper-mcps.json");
     const stored = read(mcpsPath, true);
-    const health = { ...(stored.health ?? {}) };
+    const health = { ...(isPlainRecord(stored.health) ? stored.health : {}) };
     delete health[name];
     save(mcpsPath, { ...stored, health });
 
@@ -681,7 +1019,7 @@ export async function setHelperMcpStaticToken(
           ...latestStored,
           servers: refreshed.servers.map(s => s.name === name ? probed : s),
           health: {
-            ...(latestStored.health ?? {}),
+            ...(isPlainRecord(latestStored.health) ? latestStored.health : {}),
             [name]: { fingerprint: fingerprint(probed, undefined, nextSecret), at: Date.now(), status: probed.status, statusDetail: probed.statusDetail },
           },
         });
@@ -699,13 +1037,13 @@ export async function clearHelperMcpAuth(options: HelperMcpOptions, name: string
     if (!target) throw new Error("Unknown Helper MCP server");
 
     const secrets = readHelperMcpSecrets(options.stateDir, true);
-    if (name in secrets) {
+    if (Object.hasOwn(secrets, name)) {
       delete secrets[name];
       save(helperMcpSecretsPath(options.stateDir), { servers: secrets });
     }
     const oauthPath = join(options.stateDir, "helper-mcp-oauth.json");
     const storedOAuth = read(oauthPath, true);
-    if (name in storedOAuth) {
+    if (isPlainRecord(storedOAuth) && Object.hasOwn(storedOAuth, name)) {
       delete storedOAuth[name];
       save(oauthPath, storedOAuth);
     }
@@ -713,7 +1051,7 @@ export async function clearHelperMcpAuth(options: HelperMcpOptions, name: string
 
     const mcpsPath = join(options.stateDir, "helper-mcps.json");
     const storedMcps = read(mcpsPath, true);
-    if (storedMcps.health && name in storedMcps.health) {
+    if (isPlainRecord(storedMcps.health) && Object.hasOwn(storedMcps.health, name)) {
       const health = { ...storedMcps.health };
       delete health[name];
       save(mcpsPath, { ...storedMcps, health });
@@ -734,7 +1072,7 @@ export async function saveFactoryOAuthBundle(
 
     // Clear any prior static override for this server so the new Factory OAuth session takes effect cleanly.
     const secrets = readHelperMcpSecrets(options.stateDir, true);
-    if (name in secrets) {
+    if (Object.hasOwn(secrets, name)) {
       delete secrets[name];
       save(helperMcpSecretsPath(options.stateDir), { servers: secrets });
     }
@@ -746,7 +1084,7 @@ export async function saveFactoryOAuthBundle(
 
     const mcpsPath = join(options.stateDir, "helper-mcps.json");
     const storedMcps = read(mcpsPath, true);
-    const health = { ...(storedMcps.health ?? {}) };
+    const health = { ...(isPlainRecord(storedMcps.health) ? storedMcps.health : {}) };
     delete health[name];
     save(mcpsPath, { ...storedMcps, health });
 
@@ -762,8 +1100,8 @@ export async function saveFactoryOAuthBundle(
           ...latestStored,
           servers: refreshed.servers.map(s => s.name === name ? probed : s),
           health: {
-            ...(latestStored.health ?? {}),
-            [name]: { fingerprint: fingerprint(probed, bundles[name], secrets[name]), at: Date.now(), status: probed.status, statusDetail: probed.statusDetail },
+            ...(isPlainRecord(latestStored.health) ? latestStored.health : {}),
+            [name]: { fingerprint: fingerprint(probed, ownGet(bundles, name), ownGet(secrets, name)), at: Date.now(), status: probed.status, statusDetail: probed.statusDetail },
           },
         });
         provisionHelperMcpConfig(options);

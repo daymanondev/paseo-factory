@@ -40,7 +40,7 @@ async function load(entry: string, platformOs = "ios"): Promise<Exports> {
               exports.Icon = () => null;
               exports.useRpc = contract => React.useCallback(input => globalThis.__factoryClientRpc(contract.name, input), [contract]);
               exports.useWorkspace = () => "/project";
-              exports.useToast = () => ({ show() {}, error(message) { globalThis.__factoryClientErrors?.push(message); } });
+              exports.useToast = () => ({ show(message) { globalThis.__factoryClientToasts?.push(message); }, error(message) { globalThis.__factoryClientErrors?.push(message); } });
               exports.Platform = { OS: ${JSON.stringify(platformOs)}, select: (spec) => (spec[${JSON.stringify(platformOs)}] !== undefined ? spec[${JSON.stringify(platformOs)}] : spec.default) };
               exports.DocumentFrame = ({ url }) => React.createElement('section', { 'data-document-frame': url });
               const Modal = ({ children, open, title }) => (open ? React.createElement('div', { 'data-modal-title': title }, children) : null);
@@ -2201,4 +2201,207 @@ test("NowRunningSection and StoreReleaseStepper mount cleanly on RN-like mobile 
   assert.match(html, /data-testid="factory-panel-now-running"/);
   assert.match(html, /data-testid="factory-panel-now-running-stepper"/);
   assert.match(html, /Discovery/);
+});
+
+test("ADR 0080 Wave 5: ProjectHelperMcps mounts cleanly under RN-like nativeWindow on Mobile with zero buttons", async () => {
+  const { ProjectPanel } = await load("plugin/client/factory/project-panel.tsx");
+  const { createElement } = await import("react");
+  const theme = { colors: { surface0: "#fff", surface1: "#f5f5f5", surface2: "#eee", foreground: "#111", foregroundMuted: "#555", accent: "#35a", border: "#ccc", statusSuccess: "#272", statusWarning: "#860", statusDanger: "#a33" } };
+  const seatDefaults = { lane: { provider: "pi", model: "glm-5.3", scope: "machine" }, pendingLane: null, markTokens: 128000, allowedActions: ["switch-model"] };
+  const panel = {
+    handoffs: [], profile: { active: null, list: [], modified: false }, defaultWorker: null,
+    isProject: true, name: "demo-app", summary: "Lead idle", needsYou: [],
+    seats: {
+      supervisor: { ...seatDefaults, role: "supervisor", vacant: false, agentId: "sup-1", statusLabel: "idle", tone: "normal", model: "glm-5.3", hint: null, context: null, handoff: null },
+      lead: { ...seatDefaults, role: "lead", vacant: false, agentId: "lead-1", statusLabel: "idle", tone: "normal", model: "glm-5.3", hint: null, context: null, handoff: null },
+      peers: [], supervisorCandidates: [],
+    },
+    openDesign: null, onboarding: null,
+  };
+  const html = await mountUnderNativeWindow(async (createRoot, container, act) => {
+    const root = createRoot(container);
+    goNative();
+    await act(() => root.render(createElement(ProjectPanel, {
+      theme, panel, mobile: true, width: 390, now: Date.now(), daemonError: null,
+      actions: {
+        openAgent() {}, installPrerequisites() {}, handoffStart() {}, handoffReplaceNow() {},
+        handoffCancel() {}, handoffRetry() {}, viewHandover() {}, startSupervisor() {},
+        syncOpenDesign() {}, adoptSupervisor() {},
+        setProjectHelperMcp() {}, resetProjectHelperMcps() {}, approveRepoHelperMcp() {},
+        busy: false,
+      },
+      initialUi: { tab: "project" },
+      projectHelperMcpsExplicit: true,
+      projectHelperMcps: [
+        { name: "exa", transport: "http", origin: "universal", enabled: true, machineEnabled: true, status: "connected", trustState: "n/a", readOnlySafe: true },
+        { name: "repo-db", transport: "stdio", origin: "repo", enabled: false, machineEnabled: false, status: "approval_required", trustState: "approval_required", repoSha256: "a".repeat(64), sourceFile: ".mcp.json", readOnlySafe: false },
+      ],
+    })));
+    const markup = container.innerHTML;
+    await act(() => root.unmount());
+    return markup;
+  });
+  const { JSDOM } = (await import(["jsdom"].join(""))) as { JSDOM: new (html: string) => { window: any } };
+  const parsedDom = new JSDOM(`<!doctype html><div>${html}</div>`);
+  const card = parsedDom.window.document.querySelector('[data-testid="project-helper-mcps-card"]');
+  assert.ok(card, "project-helper-mcps-card must render under nativeWindow");
+  assert.ok(card.querySelector('[data-testid="project-helper-mcp-row-exa"]'));
+  assert.ok(card.querySelector('[data-testid="project-helper-mcp-row-repo-db"]'));
+  assert.equal(card.querySelectorAll("button").length, 0);
+  parsedDom.window.close();
+});
+
+test("ADR 0080 Wave 6: Desktop FactoryShell dispatches factory.helper_mcps.* RPCs, surfaces errors & ignores empty summaries; Mobile keeps zero buttons & zero RPCs", async () => {
+  const { FactoryShell: DesktopShell } = await load("plugin/client/factory/shell.tsx", "web");
+  const { FactoryShell: MobileShell } = await load("plugin/client/factory/shell.tsx", "ios");
+  const { testTheme } = await import("./client-markup.ts");
+  const { createElement } = await import("react");
+  const sha = "a".repeat(64);
+  const panel = modelPanelFixture();
+
+  const makeView = (explicit: boolean, supaEnabled: boolean, repoTrusted: boolean) => ({
+    ...modelPickerFixture,
+    panel,
+    project: { root: "/project", slug: "my-app", missingRoot: false },
+    kpis: { running: 0, needsHuman: 0 },
+    companionTools: [],
+    corePlugin: {},
+    vault: {},
+    skillHub: { projectPacks: [], skillPacksExplicit: false },
+    daemonError: null,
+    projectHelperMcpsExplicit: explicit,
+    projectHelperMcps: [
+      { name: "supabase", transport: "http", origin: "stack", enabled: supaEnabled, machineEnabled: true, status: "connected", trustState: "n/a", readOnlySafe: false },
+      { name: "local-db", transport: "stdio", origin: "repo", enabled: repoTrusted, machineEnabled: false, status: repoTrusted ? "connected" : "approval_required", trustState: repoTrusted ? "trusted" : "approval_required", repoSha256: sha, sourceFile: ".mcp.json", readOnlySafe: false },
+    ],
+  });
+
+  const globals = globalThis as Record<string, any>;
+  const priorRpc = globals.__factoryClientRpc;
+  const priorErrors = globals.__factoryClientErrors;
+  const priorToasts = globals.__factoryClientToasts;
+
+  const calls: Array<{ method: string; input: any }> = [];
+  const errors: string[] = [];
+  const toasts: string[] = [];
+  let explicit = false;
+  let supaEnabled = false;
+  let repoTrusted = false;
+  let failMode: "none" | "refuse" | "reject" | "empty-summary" = "none";
+
+  globals.__factoryClientErrors = errors;
+  globals.__factoryClientToasts = toasts;
+  globals.__factoryClientRpc = async (method: string, input: any) => {
+    calls.push({ method, input });
+    if (method === "factory.snapshot") return { ok: true, view: makeView(explicit, supaEnabled, repoTrusted) };
+    if (method === "factory.self.update.status") return { ok: true, current: "0.17.0", latest: "0.17.0", updateAvailable: false };
+    if (method === "factory.helper_mcps.set_project") {
+      if (failMode === "reject") throw new Error("Socket closed");
+      if (failMode === "refuse") return { ok: false, code: "helper-mcp-machine-disabled", error: "Disabled on machine" };
+      explicit = true;
+      supaEnabled = input.enabled;
+      return failMode === "empty-summary" ? { ok: true, summary: "" } : { ok: true, summary: "Updated supabase" };
+    }
+    if (method === "factory.helper_mcps.approve_repo") {
+      repoTrusted = true;
+      return { ok: true, summary: "Approved local-db" };
+    }
+    if (method === "factory.helper_mcps.reset_project") {
+      explicit = false;
+      supaEnabled = false;
+      return { ok: true, summary: "" };
+    }
+    return { ok: true };
+  };
+
+  try {
+    // 1. Desktop flow
+    await mountUnderNativeWindow(async (createRoot, container, act) => {
+      const root = createRoot(container);
+      const click = async (id: string) => {
+        const el = container.querySelector(`[data-testid="${id}"]`) as HTMLButtonElement | null;
+        assert.ok(el, id);
+        await act(() => el.click());
+      };
+      try {
+        await act(() => root.render(createElement(DesktopShell, { theme: testTheme, dir: "/project", layout: { compact: false, platform: "web" } })));
+        await click("factory-tab-project");
+
+        await click("project-helper-mcp-toggle-supabase");
+        assert.deepEqual(calls.find((c) => c.method === "factory.helper_mcps.set_project")?.input, { projectRoot: "/project", name: "supabase", enabled: true });
+        assert.ok(toasts.some((m) => /Updated supabase/.test(m)));
+
+        await click("project-helper-mcp-approve-local-db");
+        assert.deepEqual(calls.find((c) => c.method === "factory.helper_mcps.approve_repo")?.input, { projectRoot: "/project", name: "local-db", sha256: sha });
+        assert.equal(container.querySelector('[data-testid="project-helper-mcp-approve-local-db"]'), null);
+
+        // Blank summary emits zero extra success toasts
+        const toastCountBeforeReset = toasts.length;
+        await click("project-helper-mcps-reset-btn");
+        assert.deepEqual(calls.find((c) => c.method === "factory.helper_mcps.reset_project")?.input, { projectRoot: "/project" });
+        assert.equal(toasts.length, toastCountBeforeReset, "empty summary emits no blank toast");
+        assert.equal(container.querySelector('[data-testid="project-helper-mcps-reset-btn"]'), null);
+
+        // Refusal & rejection surface toast.error and clear busy
+        failMode = "refuse";
+        await click("project-helper-mcp-toggle-supabase");
+        assert.ok(errors.some((m) => /Disabled on machine/.test(m)));
+        assert.equal((container.querySelector('[data-testid="project-helper-mcp-toggle-supabase"]') as HTMLButtonElement).disabled, false);
+
+        failMode = "reject";
+        const snapsBeforeReject = calls.filter((c) => c.method === "factory.snapshot").length;
+        await click("project-helper-mcp-toggle-supabase");
+        assert.ok(errors.some((m) => /Socket closed/.test(m)));
+        assert.equal((container.querySelector('[data-testid="project-helper-mcp-toggle-supabase"]') as HTMLButtonElement).disabled, false);
+        assert.ok(calls.filter((c) => c.method === "factory.snapshot").length > snapsBeforeReject);
+      } finally {
+        await act(() => root.unmount());
+      }
+    });
+
+    // 2. Mobile under goNative(): zero buttons and zero factory.helper_mcps.* calls
+    const findByTestId = (node: Element | null, id: string): HTMLElement | null => {
+      if (!node) return null;
+      if (node.getAttribute("data-testid") === id) return node as HTMLElement;
+      for (const child of Array.from(node.children)) {
+        const hit = findByTestId(child, id);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    for (const platform of ["ios", "android"] as const) {
+      calls.length = 0;
+      explicit = true;
+      repoTrusted = false;
+      const { FactoryShell: PlatformShell } = await load("plugin/client/factory/shell.tsx", platform);
+      const markup = await mountUnderNativeWindow(async (createRoot, container, act) => {
+        const root = createRoot(container);
+        goNative();
+        try {
+          await act(() => root.render(createElement(PlatformShell, { theme: testTheme, dir: "/project", layout: { compact: true, platform } })));
+          const projectTab = findByTestId(container, "factory-tab-project");
+          assert.ok(projectTab, `${platform} renders Project tab`);
+          await act(() => projectTab!.click());
+          return container.innerHTML;
+        } finally {
+          await act(() => root.unmount());
+        }
+      });
+      const { JSDOM } = (await import(["jsdom"].join(""))) as { JSDOM: new (html: string) => { window: any } };
+      const parsedDom = new JSDOM(`<!doctype html><div>${markup}</div>`);
+      const card = parsedDom.window.document.querySelector('[data-testid="project-helper-mcps-card"]');
+      assert.ok(card, `${platform} mounts project-helper-mcps-card`);
+      assert.equal(card!.querySelectorAll("button").length, 0, `${platform} renders zero buttons`);
+      assert.equal(parsedDom.window.document.querySelector('[data-testid="project-helper-mcp-toggle-supabase"]'), null);
+      assert.equal(parsedDom.window.document.querySelector('[data-testid="project-helper-mcp-approve-local-db"]'), null);
+      assert.equal(parsedDom.window.document.querySelector('[data-testid="project-helper-mcps-reset-btn"]'), null);
+      assert.equal(calls.some((c) => c.method.startsWith("factory.helper_mcps.")), false);
+      parsedDom.window.close();
+    }
+    void MobileShell;
+  } finally {
+    globals.__factoryClientRpc = priorRpc;
+    globals.__factoryClientErrors = priorErrors;
+    globals.__factoryClientToasts = priorToasts;
+  }
 });

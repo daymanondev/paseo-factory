@@ -814,3 +814,69 @@ test("buildSeatKickoffPacket emits Active store release for both lead and superv
     assert.match(packet, /^- Active store release: runId=sr-99, action=submit, platforms=\[android\], status=running$/m);
   }
 });
+
+test("Wave 3 (Feature 12): buildSeatKickoffPacket and buildRoleKickoffPrompt filter Available Peer Helper MCPs to active Project and surface repo MCP trust without secrets", async (t) => {
+  const { buildRoleKickoffPrompt } = await import("../src/roles-contract.ts");
+  const { discoverRepoMcps } = await import("../src/repo-capabilities.ts");
+  const { setRepoMcpTrust } = await import("../src/project-settings.ts");
+  const dir = makeTempDir("preflight-wave3-roster-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+  writeFileSync(
+    join(userHome, ".pi", "agent", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        exa: { url: "https://mcp.exa.ai/mcp?apiKey=SECRET_EXA" },
+        supabase: { command: process.execPath, args: ["-e", "0"], env: { KEY: "SECRET_SUPA" } },
+      },
+    }),
+  );
+
+  const repo = join(dir, "py-repo");
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, "pyproject.toml"), "[project]\nname='py'\n");
+  writeFileSync(
+    join(repo, ".mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        "trusted-db": { command: process.execPath, args: ["-e", "0"] },
+        "pending-api": { url: "https://repo.invalid/mcp?token=SECRET_URL", headers: { Authorization: "Bearer SECRET_HDR" } },
+      },
+    }),
+  );
+  const [trusted] = discoverRepoMcps(repo).filter((m) => m.name === "trusted-db");
+  setRepoMcpTrust(stateDir, "py-proj", "trusted-db", { sha256: trusted!.sha256, sourceFile: ".mcp.json" });
+
+  const packet = buildSeatKickoffPacket({
+    role: "lead",
+    projectSlug: "py-proj",
+    projectRoot: repo,
+    ledgerEvents: [],
+    stateDir,
+    userHome,
+    omitSystemPromptDuplicates: false,
+  });
+  const roster = packet.slice(packet.indexOf("Available Peer Helper MCPs:"));
+  assert.match(roster, /\bexa\b/);
+  assert.doesNotMatch(roster, /\bsupabase\b/);
+  assert.match(roster, /trusted-db \[stdio · repo · trusted\]/);
+  assert.match(roster, /pending-api \[http · approval_required\]/);
+  assert.equal(packet.includes("SECRET_EXA"), false);
+  assert.equal(packet.includes("SECRET_SUPA"), false);
+  assert.equal(packet.includes("SECRET_URL"), false);
+  assert.equal(packet.includes("SECRET_HDR"), false);
+
+  const scoutPrompt = buildRoleKickoffPrompt("agent", {
+    project: { root: repo, slug: "py-proj" },
+    disposition: "scout",
+    stateDir,
+    userHome,
+  });
+  const scoutRoster = scoutPrompt.slice(scoutPrompt.indexOf("Available Peer Helper MCPs:"));
+  assert.match(scoutRoster, /\bexa\b/);
+  assert.doesNotMatch(scoutRoster, /\bsupabase\b/);
+  assert.doesNotMatch(scoutRoster, /\btrusted-db\b/);
+  assert.doesNotMatch(scoutRoster, /\bpending-api\b/);
+});

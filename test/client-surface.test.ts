@@ -1164,3 +1164,53 @@ test("ADR 0068 (Tickets 06–07): all 8 Factory overview & Gate queue E2E hooks 
   }
   assert.match(shell, /useRpc\(gateQueueCancel\)/, "FactoryShell binds useRpc(gateQueueCancel)");
 });
+
+test("ADR 0080 Wave 6: client presentational boundaries, Wave 6 testIDs, and CONTEXT.md domain glossary alignment", () => {
+  const projectPanel = read("plugin/client/factory/project-panel.tsx");
+  const skillHub = read("plugin/client/factory/skill-hub.tsx");
+  const shell = read("plugin/client/factory/shell.tsx");
+  const contextMd = read("CONTEXT.md");
+
+  assert.ok(!projectPanel.includes("useRpc"), "project-panel.tsx stays free of useRpc");
+  assert.ok(!skillHub.includes("useRpc"), "skill-hub.tsx stays free of useRpc");
+
+  for (const hook of [
+    "project-helper-mcp-toggle-",
+    "project-helper-mcp-approve-",
+    "project-helper-mcps-reset-btn",
+  ]) {
+    assert.ok(projectPanel.includes(hook), `project-panel.tsx exposes ${hook}`);
+  }
+  assert.ok(skillHub.includes("skill-hub-repo-badge-"), "skill-hub.tsx exposes skill-hub-repo-badge-");
+
+  for (const rpc of ["helperMcpsSetProject", "helperMcpsResetProject", "helperMcpsApproveRepo"]) {
+    assert.match(shell, new RegExp(`useRpc\\(${rpc}\\)`), `shell.tsx binds useRpc(${rpc})`);
+  }
+
+  for (const heading of [
+    "**Pi harness home** & **Helper MCP catalog**:",
+    "**Role-scoped MCP bridge**,",
+    "**Companion plugin**, **Companion tool**, **Skill hub**, **Project skill pack**, & **Private vault**:",
+  ]) {
+    assert.equal(contextMd.split(heading).length - 1, 1, `single occurrence of ${heading}`);
+  }
+  for (const term of [
+    "project-settings.json",
+    "helperMcps",
+    "repoMcpTrust",
+    "READ_ONLY_HELPER_MCPS",
+    "SHA-256",
+    "set_project_helper_mcp",
+    "approve_repo_mcp",
+    "defaultProjectTrust",
+    "--strict-mcp-config",
+    "[[skills.config]]",
+    "agy-pre-tool-hook.mjs",
+    ".agents/skills.json",
+    "realpathSync",
+    "Available Peer Helper MCPs",
+  ]) {
+    assert.ok(contextMd.includes(term), `CONTEXT.md documents ${term}`);
+  }
+  assert.match(contextMd, /^### Retired terms/m);
+});

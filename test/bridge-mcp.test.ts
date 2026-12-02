@@ -3879,7 +3879,7 @@ test("ADR 0073 wave 2: supervisor_inspect_factory & supervisor_setup_factory exp
       assert.deepEqual(items.required, ["kind"]);
       assert.deepEqual(
         Object.keys(items.properties).sort(),
-        ["branch", "enabled", "id", "kind", "mode", "name", "pack", "projectId"],
+        ["branch", "enabled", "id", "kind", "mode", "name", "pack", "projectId", "sha256"],
       );
 
       // 2. End-to-end Tier 0 inspection over bridge.mjs -> Spool

@@ -2,14 +2,14 @@
 
 // src/helper-mcp-cli.ts
 import { spawn } from "node:child_process";
-import { readFileSync as readFileSync4 } from "node:fs";
+import { readFileSync as readFileSync8 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { parseArgs } from "node:util";
 
 // src/agy-home.ts
-import { chmodSync as chmodSync2, copyFileSync, existsSync as existsSync4, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync3, rmSync as rmSync3, statSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { chmodSync as chmodSync2, copyFileSync as copyFileSync2, existsSync as existsSync6, mkdirSync as mkdirSync5, readdirSync as readdirSync5, readFileSync as readFileSync7, rmSync as rmSync3, statSync as statSync3, writeFileSync as writeFileSync4 } from "node:fs";
 import { homedir as homedir2, tmpdir } from "node:os";
-import { dirname as dirname4, isAbsolute as isAbsolute2, join as join4, relative, resolve as resolve2, sep } from "node:path";
+import { dirname as dirname5, isAbsolute as isAbsolute4, join as join7, relative as relative2, resolve as resolve4, sep as sep2 } from "node:path";
 
 // src/open-design/open-design.ts
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
@@ -39,10 +39,16 @@ function inspectOpenDesignHost(environment = process.env) {
 }
 
 // src/helper-mcp-sync.ts
-import { createHash } from "node:crypto";
-import { existsSync as existsSync2, accessSync, constants, readdirSync as readdirSync2, lstatSync, mkdirSync as mkdirSync3, rmSync as rmSync2, symlinkSync } from "node:fs";
+import { createHash as createHash3 } from "node:crypto";
+import { existsSync as existsSync5, accessSync, constants, readdirSync as readdirSync4, readFileSync as readFileSync6, lstatSync as lstatSync2, mkdirSync as mkdirSync4, rmSync as rmSync2, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, delimiter, dirname as dirname3, isAbsolute, join as join2 } from "node:path";
+import { basename as basename3, delimiter, dirname as dirname4, isAbsolute as isAbsolute3, join as join6 } from "node:path";
+
+// src/events.ts
+var READ_ONLY_PEER_DISPOSITIONS = ["architect", "reviewer", "scout"];
+function isReadOnlyPeerDisposition(disposition) {
+  return READ_ONLY_PEER_DISPOSITIONS.includes(disposition ?? "");
+}
 
 // src/helper-mcp-store.ts
 import { randomUUID } from "node:crypto";
@@ -70,24 +76,434 @@ function writeHelperJson(path, value) {
   }
 }
 
+// src/project.ts
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync as existsSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync2, readdirSync as readdirSync2, realpathSync, statSync, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { isAbsolute, basename, join as join2, parse, resolve as resolve2 } from "node:path";
+
+// src/errors.ts
+var FactoryError = class extends Error {
+  code;
+  constructor(code, message) {
+    super(message);
+    this.name = "FactoryError";
+    this.code = code;
+  }
+};
+
+// src/project.ts
+var GIT_TIMEOUT_MS = 1e4;
+function resolveProject(cwd) {
+  let stdout;
+  try {
+    stdout = execFileSync("git", ["rev-parse", "--show-toplevel", "--git-common-dir"], {
+      cwd,
+      encoding: "utf8",
+      timeout: GIT_TIMEOUT_MS,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+  } catch (err) {
+    const stderr = err.stderr;
+    const first = typeof stderr === "string" && stderr.trim() !== "" ? stderr.trim().split("\n")[0] : "";
+    return { ok: false, reason: first !== "" ? first : err instanceof Error ? err.message : String(err) };
+  }
+  const lines = stdout.trim().split("\n");
+  const root = lines[0]?.trim() ?? "";
+  const commonDirRaw = lines[1]?.trim() ?? "";
+  if (root === "" || commonDirRaw === "") {
+    return { ok: false, reason: `git did not answer --show-toplevel --git-common-dir for ${cwd}` };
+  }
+  const commonDirAbs = isAbsolute(commonDirRaw) ? commonDirRaw : resolve2(cwd, commonDirRaw);
+  let gitCommonDir;
+  try {
+    gitCommonDir = realpathSync(commonDirAbs);
+  } catch {
+    return { ok: false, reason: `the git common dir ${commonDirAbs} of ${root} does not exist on disk` };
+  }
+  const hash = createHash("sha1").update(gitCommonDir).digest("hex").slice(0, 6);
+  return { ok: true, root, gitCommonDir, slug: `${basename(root)}-${hash}` };
+}
+
+// src/project-settings.ts
+import { join as join4 } from "node:path";
+
+// src/json-store.ts
+import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
+import { readFileSync as readFileSync3 } from "node:fs";
+
+// src/constants.ts
+var DEFAULT_CONTRACT_TIMEOUT_SECONDS = 900;
+var DEFAULT_GATE_TIMEOUT_MS = DEFAULT_CONTRACT_TIMEOUT_SECONDS * 1e3;
+var GATE_OUTPUT_CAP_BYTES = 2 * 1024 * 1024;
+
+// src/history-admission.ts
+import { AsyncLocalStorage } from "node:async_hooks";
+var offlineMaintenance = new AsyncLocalStorage();
+var context = new AsyncLocalStorage();
+
+// src/json-store.ts
+function readOptionalJson(path, code = "state-json-invalid") {
+  try {
+    return JSON.parse(readFileSync3(path, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return void 0;
+    throw new FactoryError(code, `${code}: ${path}: ${String(error)}`);
+  }
+}
+var mutation = new AsyncLocalStorage2();
+
+// src/open-design/open-design-link-state.ts
+import { existsSync as existsSync3, readFileSync as readFileSync4 } from "node:fs";
+import { join as join3 } from "node:path";
+
+// src/safe-id.ts
+function safeId(value) {
+  return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(value) && value !== "..";
+}
+var MCP_NAME_MAX_CHARS = 128;
+var MCP_ASCII_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+var UNSAFE_MCP_NAMES = /* @__PURE__ */ new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  "paseo_factory",
+  "paseo-factory"
+]);
+var MCP_FIRST_SEGMENT_RE = /^@?[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+var MCP_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+function isValidMcpName(value) {
+  if (typeof value !== "string") return false;
+  if (MCP_ASCII_CONTROL_RE.test(value)) return false;
+  if (value !== value.trim()) return false;
+  if (value.length === 0 || value.length > MCP_NAME_MAX_CHARS) return false;
+  if (UNSAFE_MCP_NAMES.has(value) || UNSAFE_MCP_NAMES.has(value.toLowerCase())) return false;
+  if (value.includes("..") || value.includes("\\")) return false;
+  const segments = value.split("/");
+  if (!MCP_FIRST_SEGMENT_RE.test(segments[0] ?? "")) return false;
+  for (let i = 1; i < segments.length; i += 1) {
+    if (!MCP_SEGMENT_RE.test(segments[i] ?? "")) return false;
+  }
+  return true;
+}
+
+// src/open-design/open-design-link-state.ts
+function parseOpenDesignLink(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
+  const link = value;
+  if (typeof link.projectId !== "string" || !safeId(link.projectId) || typeof link.projectName !== "string" || !["designSystemId", "directionId"].every((key) => link[key] == null || typeof link[key] === "string") || typeof link.sourceUpdatedAt !== "number" || !Number.isFinite(link.sourceUpdatedAt) || typeof link.syncedAt !== "string" || !link.syncedAt.trim() || typeof link.digest !== "string" || !link.digest.trim() || typeof link.screenCount !== "number" || !Number.isFinite(link.screenCount) || !Array.isArray(link.files) || !link.files.every((file) => typeof file === "string")) return void 0;
+  return value;
+}
+function readOpenDesignLink(root) {
+  let value;
+  try {
+    value = JSON.parse(readFileSync4(join3(root, "design/open-design-link.json"), "utf8"));
+  } catch (e) {
+    if (e instanceof SyntaxError || e.code === "ENOENT") return void 0;
+    throw e;
+  }
+  return parseOpenDesignLink(value);
+}
+
+// src/project-settings.ts
+var PROJECT_RELEASE_MODES = ["off", "on-request", "auto"];
+var PROJECT_STORE_RELEASE_MODES = ["off", "on-request", "auto-staging"];
+function projectSettingsPath(state, slug) {
+  if (!safeId(slug)) throw new FactoryError("invalid-project-slug", slug);
+  return join4(state, "projects", slug, "project-settings.json");
+}
+var isStringArray = (value) => Array.isArray(value) && value.every((item) => typeof item === "string");
+var ASCII_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+var SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function isValidRepoMcpSourceFile(value) {
+  if (typeof value !== "string" || ASCII_CONTROL_RE.test(value)) return false;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || value !== trimmed) return false;
+  if (trimmed.startsWith("/") || trimmed.startsWith("\\") || /^[a-zA-Z]:/.test(trimmed)) return false;
+  return !trimmed.split(/[\\/]/).some((seg) => seg === "" || seg === "." || seg === "..");
+}
+function repoMcpTrustEntryIsValid(value) {
+  if (!isPlainObject(value)) return false;
+  if (typeof value.sha256 !== "string" || !SHA256_HEX_RE.test(value.sha256)) return false;
+  if (typeof value.approvedAt !== "string" || value.approvedAt.trim() === "" || !Number.isFinite(Date.parse(value.approvedAt))) {
+    return false;
+  }
+  if (!isValidRepoMcpSourceFile(value.sourceFile)) return false;
+  return true;
+}
+function repoMcpTrustIsValid(value) {
+  if (!isPlainObject(value)) return false;
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (!isValidMcpName(key)) return false;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor || !repoMcpTrustEntryIsValid(descriptor.value)) return false;
+  }
+  return true;
+}
+function releaseSettingsAreValid(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const rel = value;
+  if (typeof rel.mode !== "string" || !PROJECT_RELEASE_MODES.includes(rel.mode)) return false;
+  if (rel.branch !== void 0 && (typeof rel.branch !== "string" || rel.branch.trim() === "")) return false;
+  if (typeof rel.updatedAt !== "string" || rel.updatedAt.trim() === "") return false;
+  return true;
+}
+function storeReleaseSettingsAreValid(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const sr = value;
+  if (typeof sr.mode !== "string" || !PROJECT_STORE_RELEASE_MODES.includes(sr.mode)) return false;
+  if (typeof sr.updatedAt !== "string" || sr.updatedAt.trim() === "") return false;
+  return true;
+}
+function projectSettingsAreValid(value) {
+  const v = value;
+  return v !== null && typeof v === "object" && !Array.isArray(v) && v.schemaVersion === 1 && Number.isSafeInteger(v.revision) && v.revision >= 0 && (v.skillPacks === void 0 || isStringArray(v.skillPacks)) && (v.helperMcps === void 0 || Array.isArray(v.helperMcps) && v.helperMcps.every(isValidMcpName)) && (v.repoMcpTrust === void 0 || repoMcpTrustIsValid(v.repoMcpTrust)) && (v.openDesignCheckpointPaths === void 0 || isStringArray(v.openDesignCheckpointPaths)) && (v.release === void 0 || releaseSettingsAreValid(v.release)) && (v.storeRelease === void 0 || storeReleaseSettingsAreValid(v.storeRelease));
+}
+function readProjectSettings(state, slug) {
+  const path = projectSettingsPath(state, slug);
+  const value = readOptionalJson(path, "project-settings-invalid");
+  if (value === void 0) return { schemaVersion: 1, revision: 0 };
+  if (!projectSettingsAreValid(value)) throw new FactoryError("project-settings-invalid", `project-settings-invalid: ${path}`);
+  return value;
+}
+
+// src/repo-capabilities.ts
+import { createHash as createHash2 } from "node:crypto";
+import { existsSync as existsSync4, lstatSync, readdirSync as readdirSync3, readFileSync as readFileSync5, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
+import { basename as basename2, dirname as dirname3, isAbsolute as isAbsolute2, join as join5, relative, resolve as resolve3, sep } from "node:path";
+var ASCII_CONTROL_RE2 = /[\u0000-\u001f\u007f]/;
+function isPlainObject2(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function compareCodeUnits(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function canonicalJson(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  const record = value;
+  return `{${Object.getOwnPropertyNames(record).map((key) => {
+    const desc = Object.getOwnPropertyDescriptor(record, key);
+    return desc?.enumerable ? [key, desc.value] : void 0;
+  }).filter((entry) => entry !== void 0 && entry[1] !== void 0).sort(([a], [b]) => compareCodeUnits(a, b)).map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(",")}}`;
+}
+function computeRepoMcpSha256(entry) {
+  const safe = isPlainObject2(entry) ? entry : {};
+  const payload = {
+    command: safe.command,
+    args: safe.args,
+    env: safe.env,
+    url: safe.url,
+    serverUrl: safe.serverUrl,
+    headers: safe.headers
+  };
+  return createHash2("sha256").update(canonicalJson(payload)).digest("hex");
+}
+function resolveRealRoot(projectRoot) {
+  if (!projectRoot || projectRoot.trim() === "") return null;
+  const resolvedRoot = resolve3(projectRoot);
+  try {
+    const realRoot = realpathSync2(resolvedRoot);
+    if (!statSync2(realRoot).isDirectory()) return null;
+    return { resolvedRoot, realRoot };
+  } catch {
+    return null;
+  }
+}
+function isWithinRoot(realRoot, realTarget) {
+  const rel = relative(realRoot, realTarget);
+  return rel !== "" && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !isAbsolute2(rel);
+}
+function extractStringRecord(value) {
+  if (!isPlainObject2(value)) return void 0;
+  const entries = [];
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+    const desc = Object.getOwnPropertyDescriptor(value, key);
+    if (!desc?.enumerable || typeof desc.value !== "string") continue;
+    entries.push([key, desc.value]);
+  }
+  return Object.fromEntries(entries);
+}
+function isValidRepoMcpName(name) {
+  return isValidMcpName(name);
+}
+function parseRepoMcpFile(resolvedRoot, realRoot, sourceFile) {
+  const candidate = join5(resolvedRoot, sourceFile);
+  try {
+    lstatSync(candidate);
+  } catch (error) {
+    const code = error.code;
+    return { ok: false, missing: code === "ENOENT" };
+  }
+  let realCandidate;
+  try {
+    realCandidate = realpathSync2(candidate);
+    if (!isWithinRoot(realRoot, realCandidate)) return { ok: false, missing: false };
+    if (!statSync2(realCandidate).isFile()) return { ok: false, missing: false };
+  } catch {
+    return { ok: false, missing: false };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync5(realCandidate, "utf8"));
+  } catch {
+    return { ok: false, missing: false };
+  }
+  if (!isPlainObject2(parsed)) return { ok: false, missing: false };
+  if (parsed.mcpServers === void 0) {
+    return { ok: true, entries: [], rawNames: [], hasSkippedEntries: false, hasDisabledWithoutEnabledFalse: false };
+  }
+  if (!isPlainObject2(parsed.mcpServers)) return { ok: false, missing: false };
+  const entries = [];
+  const rawNames = [];
+  let hasSkippedEntries = false;
+  let hasDisabledWithoutEnabledFalse = false;
+  const servers = parsed.mcpServers;
+  for (const name of Object.getOwnPropertyNames(servers).sort(compareCodeUnits)) {
+    const trimmedName = name.trim();
+    if (trimmedName !== "" && trimmedName !== "__proto__" && trimmedName !== "constructor" && trimmedName !== "prototype" && !ASCII_CONTROL_RE2.test(trimmedName)) {
+      rawNames.push(trimmedName);
+    }
+    if (!isValidRepoMcpName(name)) {
+      hasSkippedEntries = true;
+      continue;
+    }
+    const desc = Object.getOwnPropertyDescriptor(servers, name);
+    if (!desc?.enumerable || !isPlainObject2(desc.value)) {
+      hasSkippedEntries = true;
+      continue;
+    }
+    const raw = desc.value;
+    const rawUrlValue = typeof raw.url === "string" && raw.url.trim() !== "" ? raw.url : typeof raw.serverUrl === "string" && raw.serverUrl.trim() !== "" ? raw.serverUrl : void 0;
+    const rawServerUrl = typeof raw.serverUrl === "string" && raw.serverUrl.trim() !== "" ? raw.serverUrl : void 0;
+    const rawCommand = typeof raw.command === "string" && raw.command.trim() !== "" ? raw.command : void 0;
+    if (!rawUrlValue && !rawCommand) {
+      hasSkippedEntries = true;
+      continue;
+    }
+    const sha256 = computeRepoMcpSha256({
+      command: raw.command,
+      args: raw.args,
+      env: raw.env,
+      url: raw.url,
+      serverUrl: raw.serverUrl,
+      headers: raw.headers
+    });
+    const enabled = raw.enabled !== false && raw.disabled !== true;
+    if (raw.disabled === true && raw.enabled !== false) {
+      hasDisabledWithoutEnabledFalse = true;
+    }
+    const args = Array.isArray(raw.args) ? raw.args.filter((item) => typeof item === "string") : void 0;
+    const env = extractStringRecord(raw.env);
+    const headers = extractStringRecord(raw.headers);
+    const timeout = typeof raw.timeout === "number" && Number.isFinite(raw.timeout) && raw.timeout > 0 ? raw.timeout : void 0;
+    entries.push({
+      name,
+      sourceFile,
+      transport: rawUrlValue ? "http" : "stdio",
+      ...rawCommand !== void 0 ? { command: rawCommand } : {},
+      ...args !== void 0 ? { args } : {},
+      ...env !== void 0 ? { env } : {},
+      ...rawUrlValue !== void 0 ? { url: rawUrlValue } : {},
+      ...rawServerUrl !== void 0 ? { serverUrl: rawServerUrl } : {},
+      ...headers !== void 0 ? { headers } : {},
+      ...timeout !== void 0 ? { timeout } : {},
+      enabled,
+      sha256
+    });
+  }
+  return { ok: true, entries, rawNames, hasSkippedEntries, hasDisabledWithoutEnabledFalse };
+}
+function inspectRepoMcps(projectRoot) {
+  if (!projectRoot || projectRoot.trim() === "") {
+    return { entries: [], rawNames: [], hasInvalidFile: false, hasSkippedEntries: false };
+  }
+  const resolvedRoot = resolve3(projectRoot);
+  const root = resolveRealRoot(projectRoot);
+  if (!root) {
+    let hasInvalidFile2 = false;
+    for (const sourceFile of [".mcp.json", ".pi/mcp.json"]) {
+      try {
+        lstatSync(join5(resolvedRoot, sourceFile));
+        hasInvalidFile2 = true;
+      } catch (error) {
+        if (error.code !== "ENOENT") {
+          hasInvalidFile2 = true;
+        }
+      }
+    }
+    return { entries: [], rawNames: [], hasInvalidFile: hasInvalidFile2, hasSkippedEntries: false };
+  }
+  const byName = /* @__PURE__ */ new Map();
+  const rawNameSet = /* @__PURE__ */ new Set();
+  let hasInvalidFile = false;
+  let hasSkippedEntries = false;
+  for (const sourceFile of [".mcp.json", ".pi/mcp.json"]) {
+    const parsed = parseRepoMcpFile(root.resolvedRoot, root.realRoot, sourceFile);
+    if (!parsed.ok) {
+      if (!parsed.missing) hasInvalidFile = true;
+      continue;
+    }
+    if (parsed.hasSkippedEntries) hasSkippedEntries = true;
+    for (const rawName of parsed.rawNames) {
+      rawNameSet.add(rawName);
+    }
+    for (const entry of parsed.entries) {
+      byName.set(entry.name, entry);
+    }
+  }
+  return {
+    entries: [...byName.values()].sort((a, b) => compareCodeUnits(a.name, b.name)),
+    rawNames: [...rawNameSet].sort(compareCodeUnits),
+    hasInvalidFile,
+    hasSkippedEntries
+  };
+}
+function discoverRepoMcps(projectRoot) {
+  return inspectRepoMcps(projectRoot).entries;
+}
+
 // src/helper-mcp-sync.ts
+var UNIVERSAL_HELPER_MCPS = ["exa", "context7", "zai-vision", "sequential-thinking"];
+var READ_ONLY_HELPER_MCPS = /* @__PURE__ */ new Set([
+  "exa",
+  "context7",
+  "zai-vision",
+  "sequential-thinking",
+  "open-design"
+]);
 var ALL_HELPER_TARGET_PROVIDERS = ["pi", "claude", "codex", "opencode"];
+var UNSAFE_RECORD_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+function isPlainRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function ownGet(record, key) {
+  return isPlainRecord(record) && Object.hasOwn(record, key) ? record[key] : void 0;
+}
+function setOwn(record, key, value) {
+  if (UNSAFE_RECORD_KEYS.has(key)) return;
+  Object.defineProperty(record, key, { value, enumerable: true, configurable: true, writable: true });
+}
 function paths(options) {
   const userHome = options.userHome ?? homedir();
-  return { userHome, peerHome: options.roleHome ?? join2(options.stateDir, "pi-agent/agent"), pi: options.piAgentDir ?? join2(userHome, ".pi/agent"), ag: join2(userHome, ".gemini/antigravity/mcp_oauth_tokens.json") };
+  return { userHome, peerHome: options.roleHome ?? join6(options.stateDir, "pi-agent/agent"), pi: options.piAgentDir ?? join6(userHome, ".pi/agent"), ag: join6(userHome, ".gemini/antigravity/mcp_oauth_tokens.json") };
 }
 function helperOAuthPath(agentDir, name) {
-  return join2(agentDir, "mcp-oauth", `sha256-${createHash("sha256").update(name).digest("hex")}`, "tokens.json");
+  return join6(agentDir, "mcp-oauth", `sha256-${createHash3("sha256").update(name).digest("hex")}`, "tokens.json");
 }
 function helperMcpSecretsPath(stateDir) {
-  return join2(stateDir, "helper-mcp-secrets.json");
+  return join6(stateDir, "helper-mcp-secrets.json");
 }
 function readHelperMcpSecrets(stateDir, strict = false) {
   const raw = readHelperJson(helperMcpSecretsPath(stateDir), strict);
   const servers = raw.servers;
-  if (!servers || typeof servers !== "object" || Array.isArray(servers)) return {};
+  if (!isPlainRecord(servers)) return {};
   return Object.fromEntries(
-    Object.entries(servers).filter(([, value]) => value && typeof value === "object" && !Array.isArray(value))
+    Object.entries(servers).filter(([key, value]) => isValidMcpName(key) && isPlainRecord(value))
   );
 }
 function hasStaticOverride(secret) {
@@ -99,9 +515,9 @@ function staticOverrideHeaders(secret) {
   if (!secret) return {};
   const headers = {};
   for (const [key, value] of Object.entries(secret.headers ?? {})) {
-    if (typeof value !== "string") continue;
+    if (typeof value !== "string" || UNSAFE_RECORD_KEYS.has(key)) continue;
     if (secret.bearerToken?.trim() && key.toLowerCase() === "authorization") continue;
-    headers[key] = expand(value);
+    setOwn(headers, key, expand(value));
   }
   if (typeof secret.bearerToken === "string" && secret.bearerToken.trim() !== "") {
     headers.Authorization = `Bearer ${secret.bearerToken.trim()}`;
@@ -125,39 +541,46 @@ function canonical(name, entry) {
   return name;
 }
 function strings(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
-  return Object.fromEntries(Object.entries(value).filter((e) => typeof e[1] === "string"));
+  if (!isPlainRecord(value)) return void 0;
+  return Object.fromEntries(
+    Object.entries(value).filter((e) => !UNSAFE_RECORD_KEYS.has(e[0]) && typeof e[1] === "string")
+  );
 }
 function expand(value) {
   return value.replace(/\$\{(?:env:)?([A-Za-z_][A-Za-z_0-9]*)\}/g, (_, key) => process.env[key] ?? "");
 }
 function credentialScore(entry, options) {
   const staticSecrets = readHelperMcpSecrets(options.stateDir);
-  return Object.entries(entry.env ?? {}).filter(([k, v]) => /KEY|TOKEN|SECRET|PASSWORD|OPENAPI_MCP_HEADERS/.test(k) && expand(v).trim()).length + Object.values(entry.headers ?? {}).filter((v) => expand(v).trim()).length + (entry.url?.includes("ApiKey=") ? 1 : 0) + (hasStaticOverride(staticSecrets[entry.name]) ? 20 : 0) + (valid(readHelperOAuth(options, [entry])[entry.name]) ? 10 : 0);
+  const oauthBundles = readHelperOAuth(options, [entry]);
+  return Object.entries(entry.env ?? {}).filter(([k, v]) => /KEY|TOKEN|SECRET|PASSWORD|OPENAPI_MCP_HEADERS/.test(k) && expand(v).trim()).length + Object.values(entry.headers ?? {}).filter((v) => expand(v).trim()).length + (entry.url?.includes("ApiKey=") ? 1 : 0) + (hasStaticOverride(ownGet(staticSecrets, entry.name)) ? 20 : 0) + (valid(ownGet(oauthBundles, entry.name)) ? 10 : 0);
 }
 function discoverHelperMcps(options) {
-  const p = paths(options), persisted = readHelperJson(join2(options.stateDir, "helper-mcps.json"));
+  const p = paths(options), persisted = readHelperJson(join6(options.stateDir, "helper-mcps.json"));
   const staticSecrets = readHelperMcpSecrets(options.stateDir);
   const sources = [];
   if (!options.piOnly) {
-    const primary = join2(p.userHome, ".gemini/config/mcp_config.json");
-    sources.push(["antigravity", readHelperJson(existsSync2(primary) ? primary : join2(p.userHome, ".gemini/antigravity/mcp_config.json")).mcpServers ?? {}]);
+    const primary = join6(p.userHome, ".gemini/config/mcp_config.json");
+    sources.push(["antigravity", asPlainObject(readHelperJson(existsSync5(primary) ? primary : join6(p.userHome, ".gemini/antigravity/mcp_config.json")).mcpServers)]);
   }
-  sources.push(["pi", readHelperJson(join2(p.pi, "mcp.json")).mcpServers ?? {}]);
-  if (!options.piOnly) sources.push(["claude", readHelperJson(join2(p.userHome, ".claude.json")).mcpServers ?? {}]);
-  const stored = Array.isArray(persisted.servers) ? Object.fromEntries(persisted.servers.map((s) => [s.name, s])) : persisted.mcpServers ?? {};
+  sources.push(["pi", asPlainObject(readHelperJson(join6(p.pi, "mcp.json")).mcpServers)]);
+  if (!options.piOnly) sources.push(["claude", asPlainObject(readHelperJson(join6(p.userHome, ".claude.json")).mcpServers)]);
+  const stored = Array.isArray(persisted.servers) ? Object.fromEntries(
+    persisted.servers.filter((s) => isPlainRecord(s) && isValidMcpName(s.name)).map((s) => [s.name, s])
+  ) : asPlainObject(persisted.mcpServers);
   const host = inspectOpenDesignHost();
   if (host.cli) sources.push(["factory", { "open-design": { command: host.binary, args: [host.cli, "mcp"], env: { ELECTRON_RUN_AS_NODE: "1" }, enabled: false } }]);
-  if (existsSync2(join2(p.userHome, ".agents/skills/expo-overview/SKILL.md"))) sources.push(["factory", { "expo-mcp": { url: "https://mcp.expo.dev/mcp", oauthRequired: true, enabled: false } }]);
+  if (existsSync5(join6(p.userHome, ".agents/skills/expo-overview/SKILL.md"))) sources.push(["factory", { "expo-mcp": { url: "https://mcp.expo.dev/mcp", oauthRequired: true, enabled: false } }]);
   sources.push(["factory", stored]);
   const merged = /* @__PURE__ */ new Map(), disabled = /* @__PURE__ */ new Set(), currentPiNames = /* @__PURE__ */ new Set();
   for (const [source, servers2] of sources) for (const [alias, raw] of Object.entries(servers2)) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw) || alias === "paseo_factory" || alias === "paseo-factory") continue;
+    if (!isPlainRecord(raw) || !isValidMcpName(alias)) continue;
     const value = raw;
     let name = canonical(alias, value);
+    if (!isValidMcpName(name)) continue;
     const url = typeof (value.url ?? value.serverUrl) === "string" ? value.url ?? value.serverUrl : void 0;
     if (!url && typeof value.command !== "string") continue;
     if (url) name = [...merged.values()].find((s) => s.url && endpoint(s.url) === endpoint(url))?.name ?? name;
+    if (!isValidMcpName(name)) continue;
     const entry = {
       targetProviders: [...ALL_HELPER_TARGET_PROVIDERS],
       vaultSync: false,
@@ -182,14 +605,14 @@ function discoverHelperMcps(options) {
     if (!entry.enabled && source !== "factory") disabled.add(name);
     merged.set(name, previous ? { ...credentialScore(entry, options) > credentialScore(previous, options) ? entry : previous, sources: [.../* @__PURE__ */ new Set([...previous.sources, ...entry.sources])] } : entry);
   }
-  const zaiKey = readHelperJson(join2(p.pi, "auth.json")).zai?.key;
+  const zaiKey = readHelperJson(join6(p.pi, "auth.json")).zai?.key;
   if (typeof zaiKey === "string" && zaiKey.trim()) {
     currentPiNames.add("zai-vision");
     const prev = merged.get("zai-vision");
     merged.set("zai-vision", { targetProviders: [...ALL_HELPER_TARGET_PROVIDERS], vaultSync: false, name: "zai-vision", transport: "stdio", command: "npx", args: ["-y", "@z_ai/mcp-server"], enabled: true, status: "unreachable", authMode: "none", ...prev, env: { ...prev?.env, Z_AI_API_KEY: zaiKey.trim(), Z_AI_MODE: prev?.env?.Z_AI_MODE ?? "ZAI" }, sources: [.../* @__PURE__ */ new Set([...prev?.sources ?? [], "pi"])], timeout: 300 });
   }
   if (!currentPiNames.has("exa")) {
-    const key = readHelperJson(join2(p.pi, "web-search.json")).exaApiKey ?? readHelperJson(join2(dirname3(p.pi), "web-search.json")).exaApiKey;
+    const key = readHelperJson(join6(p.pi, "web-search.json")).exaApiKey ?? readHelperJson(join6(dirname4(p.pi), "web-search.json")).exaApiKey;
     if (typeof key === "string" && key.trim()) {
       currentPiNames.add("exa");
       merged.set("exa", {
@@ -207,28 +630,33 @@ function discoverHelperMcps(options) {
   }
   const servers = [...merged.values()].sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of servers) {
-    entry.enabled = typeof persisted.overrides?.[entry.name] === "boolean" ? persisted.overrides[entry.name] : !disabled.has(entry.name) && (currentPiNames.has(entry.name) || entry.sources.includes("vault"));
-    const targets = persisted.targets?.[entry.name];
+    const overrideEnabled = ownGet(persisted.overrides, entry.name);
+    entry.enabled = typeof overrideEnabled === "boolean" ? overrideEnabled : !disabled.has(entry.name) && (currentPiNames.has(entry.name) || entry.sources.includes("vault"));
+    const targets = ownGet(persisted.targets, entry.name);
     entry.targetProviders = Array.isArray(targets) && targets.every((p2) => ALL_HELPER_TARGET_PROVIDERS.includes(p2)) ? [...new Set(targets)] : [...ALL_HELPER_TARGET_PROVIDERS];
-    entry.vaultSync = typeof persisted.vaultSync?.[entry.name] === "boolean" ? persisted.vaultSync[entry.name] : entry.sources.includes("vault");
+    const vaultSyncVal = ownGet(persisted.vaultSync, entry.name);
+    entry.vaultSync = typeof vaultSyncVal === "boolean" ? vaultSyncVal : entry.sources.includes("vault");
   }
   const bundles = readHelperOAuth(options, servers);
   return { servers: servers.map((entry) => {
-    const checked = classify(entry, bundles[entry.name], p.userHome, staticSecrets[entry.name]), cached = persisted.health?.[entry.name];
-    return checked.status === "connected" && cached && cached.fingerprint === fingerprint(entry, bundles[entry.name], staticSecrets[entry.name]) && Date.now() - cached.at < 3e5 ? { ...checked, status: cached.status, statusDetail: cached.statusDetail } : checked;
+    const bundle = ownGet(bundles, entry.name);
+    const staticSecret = ownGet(staticSecrets, entry.name);
+    const checked = classify(entry, bundle, p.userHome, staticSecret), cached = ownGet(persisted.health, entry.name);
+    return checked.status === "connected" && isPlainRecord(cached) && cached.fingerprint === fingerprint(entry, bundle, staticSecret) && Date.now() - cached.at < 3e5 ? { ...checked, status: cached.status, statusDetail: cached.statusDetail } : checked;
   }) };
 }
 function readHelperOAuth(options, servers) {
-  const p = paths(options), ag = options.piOnly ? {} : readHelperJson(p.ag), saved = readHelperJson(join2(options.stateDir, "helper-mcp-oauth.json"));
+  const p = paths(options), ag = options.piOnly ? {} : readHelperJson(p.ag), saved = readHelperJson(join6(options.stateDir, "helper-mcp-oauth.json"));
   const otherPiTokens = [p.pi, p.peerHome].flatMap((agentDir) => {
     try {
-      return readdirSync2(join2(agentDir, "mcp-oauth")).filter((n) => /^sha256-[a-f0-9]+$/.test(n)).map((n) => readHelperJson(join2(agentDir, "mcp-oauth", n, "tokens.json")));
+      return readdirSync4(join6(agentDir, "mcp-oauth")).filter((n) => /^sha256-[a-f0-9]+$/.test(n)).map((n) => readHelperJson(join6(agentDir, "mcp-oauth", n, "tokens.json")));
     } catch {
       return [];
     }
   });
   const result = {};
   for (const server of servers.filter((s) => s.transport === "http")) {
+    if (!isValidMcpName(server.name)) continue;
     const candidates = [];
     for (const [url, raw] of Object.entries(ag)) if (endpoint(url) === endpoint(server.url)) {
       if (!raw || typeof raw !== "object") continue;
@@ -241,9 +669,13 @@ function readHelperOAuth(options, servers) {
         tokens: { accessToken: typeof token.access_token === "string" ? token.access_token : "", refreshToken: token.refresh_token, ...token.expiry ? { expiresAt: Date.parse(token.expiry) / 1e3 } : {} }
       });
     }
-    const factoryEntries = [saved[server.name], ...Object.values(saved).filter((v) => v?.serverUrl && endpoint(v.serverUrl) === endpoint(server.url))];
+    const savedOwn = ownGet(saved, server.name);
+    const factoryEntries = [
+      savedOwn,
+      ...isPlainRecord(saved) ? Object.entries(saved).filter(([k, v]) => !UNSAFE_RECORD_KEYS.has(k) && isPlainRecord(v) && typeof v.serverUrl === "string" && endpoint(v.serverUrl) === endpoint(server.url)).map(([, v]) => v) : []
+    ];
     for (const raw of factoryEntries) {
-      if (raw?.tokens && raw.serverUrl && endpoint(raw.serverUrl) === endpoint(server.url)) {
+      if (isPlainRecord(raw) && isPlainRecord(raw.tokens) && typeof raw.serverUrl === "string" && endpoint(raw.serverUrl) === endpoint(server.url)) {
         candidates.push({
           ...raw,
           origin: raw.origin === "factory" ? "factory" : "host",
@@ -252,7 +684,7 @@ function readHelperOAuth(options, servers) {
       }
     }
     for (const raw of [...otherPiTokens, readHelperJson(helperOAuthPath(p.pi, server.name)), readHelperJson(helperOAuthPath(p.peerHome, server.name))]) {
-      if (raw?.tokens && raw.serverUrl && endpoint(raw.serverUrl) === endpoint(server.url)) {
+      if (isPlainRecord(raw) && isPlainRecord(raw.tokens) && typeof raw.serverUrl === "string" && endpoint(raw.serverUrl) === endpoint(server.url)) {
         candidates.push({
           ...raw,
           origin: "host",
@@ -274,8 +706,8 @@ function readHelperOAuth(options, servers) {
       const client = sameOrigin.find((c) => c.clientInfo?.clientId && (!winner.clientInfo?.clientId || c.clientInfo.clientId === winner.clientInfo.clientId));
       const clientInfo = { ...client?.clientInfo, ...winner.clientInfo };
       const compatible = sameOrigin.filter((c) => !clientInfo.clientId || c.clientInfo?.clientId === clientInfo.clientId);
-      const savedEntry = saved[server.name];
-      result[server.name] = {
+      const savedEntry = ownGet(saved, server.name);
+      setOwn(result, server.name, {
         ...winner,
         origin: winner.origin ?? "host",
         serverUrl: server.url,
@@ -283,38 +715,38 @@ function readHelperOAuth(options, servers) {
         ...winner.origin === "factory" && savedEntry?.lastRefreshError && !winner.lastRefreshError ? { lastRefreshError: savedEntry.lastRefreshError } : {},
         clientInfo,
         tokens: { ...winner.tokens, refreshToken: winner.tokens.refreshToken ?? compatible.find((c) => c.tokens.refreshToken)?.tokens.refreshToken }
-      };
+      });
     }
   }
   return result;
 }
 function valid(bundle) {
-  return !!bundle?.tokens.accessToken && (bundle.tokens.expiresAt === void 0 || Number.isFinite(bundle.tokens.expiresAt) && bundle.tokens.expiresAt > Date.now() / 1e3);
+  return Boolean(bundle?.tokens?.accessToken) && (bundle?.tokens?.expiresAt === void 0 || Number.isFinite(bundle.tokens.expiresAt) && bundle.tokens.expiresAt > Date.now() / 1e3);
 }
 function candidateBinDirs(userHome = homedir()) {
-  const nvmRoot = join2(userHome, ".nvm/versions/node");
+  const nvmRoot = join6(userHome, ".nvm/versions/node");
   let nvmDirs = [];
   try {
-    nvmDirs = readdirSync2(nvmRoot).sort().reverse().map((v) => join2(nvmRoot, v, "bin"));
+    nvmDirs = readdirSync4(nvmRoot).sort().reverse().map((v) => join6(nvmRoot, v, "bin"));
   } catch {
     nvmDirs = [];
   }
-  return [.../* @__PURE__ */ new Set([...(process.env.PATH ?? "").split(delimiter).filter(Boolean), dirname3(process.execPath), ...nvmDirs, "/opt/homebrew/bin", "/usr/local/bin", join2(userHome, ".local/bin")])];
+  return [.../* @__PURE__ */ new Set([...(process.env.PATH ?? "").split(delimiter).filter(Boolean), dirname4(process.execPath), ...nvmDirs, "/opt/homebrew/bin", "/usr/local/bin", join6(userHome, ".local/bin")])];
 }
 function normalizeCommand(command, userHome = homedir()) {
-  if (!command || !isAbsolute(command) && !command.includes("/")) return command;
+  if (!command || !isAbsolute3(command) && !command.includes("/")) return command;
   try {
     accessSync(command, constants.X_OK);
     return command;
   } catch {
-    const base = basename(command);
+    const base = basename3(command);
     if (["npx", "node", "npm", "uvx", "uv", "bunx", "bun"].includes(base) && commandExists(base, userHome)) return base;
     return command;
   }
 }
 function commandExists(command, userHome = homedir()) {
   if (!command) return false;
-  return (isAbsolute(command) || command.includes("/") ? [command] : candidateBinDirs(userHome).map((p) => join2(p, command))).some((p) => {
+  return (isAbsolute3(command) || command.includes("/") ? [command] : candidateBinDirs(userHome).map((p) => join6(p, command))).some((p) => {
     try {
       accessSync(p, constants.X_OK);
       return true;
@@ -392,43 +824,43 @@ function classify(entry, bundle, userHome = homedir(), staticSecret) {
     statusDetail,
     authMode,
     ...vaultWarning ? { vaultWarning } : {},
-    ...authMode !== "static_token" && bundle?.tokens.expiresAt ? { oauthExpiresAt: bundle.tokens.expiresAt } : {}
+    ...authMode !== "static_token" && bundle?.tokens?.expiresAt ? { oauthExpiresAt: bundle.tokens.expiresAt } : {}
   };
 }
 function isolateHelperOAuthDirectory(options, managedNames = []) {
-  const target = join2(paths(options).peerHome, "mcp-oauth");
+  const target = join6(paths(options).peerHome, "mcp-oauth");
   const unlink = (path) => {
     try {
-      if (lstatSync(path).isSymbolicLink()) rmSync2(path);
+      if (lstatSync2(path).isSymbolicLink()) rmSync2(path);
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
   };
   unlink(target);
-  mkdirSync3(target, { recursive: true, mode: 448 });
-  const managed = new Set([...Object.keys(readHelperJson(join2(options.stateDir, "helper-mcp-oauth.json"), true)), ...managedNames].map((name) => basename(dirname3(helperOAuthPath("", name)))));
-  for (const name of managed) unlink(join2(target, name));
-  const source = join2(paths(options).pi, "mcp-oauth");
+  mkdirSync4(target, { recursive: true, mode: 448 });
+  const managed = new Set([...Object.keys(readHelperJson(join6(options.stateDir, "helper-mcp-oauth.json"), true)), ...managedNames].map((name) => basename3(dirname4(helperOAuthPath("", name)))));
+  for (const name of managed) unlink(join6(target, name));
+  const source = join6(paths(options).pi, "mcp-oauth");
   let entries = [];
   try {
-    entries = readdirSync2(source);
+    entries = readdirSync4(source);
   } catch {
   }
   for (const name of entries.filter((name2) => /^sha256-[a-f0-9]+$/.test(name2) && !managed.has(name2))) {
-    const destination = join2(target, name);
+    const destination = join6(target, name);
     try {
-      lstatSync(destination);
+      lstatSync2(destination);
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
-      symlinkSync(join2(source, name), destination);
+      symlinkSync(join6(source, name), destination);
     }
   }
 }
 function stripPeerOAuthDir(peerHome, name) {
-  rmSync2(dirname3(helperOAuthPath(peerHome, name)), { recursive: true, force: true });
+  rmSync2(dirname4(helperOAuthPath(peerHome, name)), { recursive: true, force: true });
 }
 function materializeHelperOAuth(options, bundles) {
-  const oauthPath = join2(options.stateDir, "helper-mcp-oauth.json");
+  const oauthPath = join6(options.stateDir, "helper-mcp-oauth.json");
   const stored = readHelperJson(oauthPath, true);
   const secrets = readHelperMcpSecrets(options.stateDir);
   const peerHome = paths(options).peerHome;
@@ -439,26 +871,26 @@ function materializeHelperOAuth(options, bundles) {
   isolateHelperOAuthDirectory(options, [...managedNames]);
   const nextStored = {};
   for (const [key, val] of Object.entries(stored)) {
-    if (val && typeof val === "object" && val.origin === "factory") {
-      nextStored[key] = val;
+    if (!UNSAFE_RECORD_KEYS.has(key) && val && typeof val === "object" && val.origin === "factory") {
+      setOwn(nextStored, key, val);
     }
   }
   for (const [name, bundle] of Object.entries(bundles)) {
-    if (bundle.origin === "factory") nextStored[name] = bundle;
+    if (!UNSAFE_RECORD_KEYS.has(name) && bundle.origin === "factory") setOwn(nextStored, name, bundle);
   }
   writeHelperJson(oauthPath, nextStored);
   for (const name of Object.keys(secrets)) {
-    if (hasStaticOverride(secrets[name])) stripPeerOAuthDir(peerHome, name);
+    if (hasStaticOverride(ownGet(secrets, name))) stripPeerOAuthDir(peerHome, name);
   }
   for (const [name, bundle] of Object.entries(bundles)) {
-    if (hasStaticOverride(secrets[name])) continue;
+    if (UNSAFE_RECORD_KEYS.has(name) || hasStaticOverride(ownGet(secrets, name))) continue;
     const peerBundle = {
       serverUrl: bundle.serverUrl,
       ...bundle.clientInfo ? { clientInfo: bundle.clientInfo } : {},
       ...bundle.tokenUrl ? { tokenUrl: bundle.tokenUrl } : {},
       tokens: {
-        accessToken: bundle.tokens.accessToken,
-        ...bundle.tokens.expiresAt !== void 0 ? { expiresAt: bundle.tokens.expiresAt } : {}
+        accessToken: bundle.tokens?.accessToken ?? "",
+        ...bundle.tokens?.expiresAt !== void 0 ? { expiresAt: bundle.tokens.expiresAt } : {}
       }
     };
     writeHelperJson(helperOAuthPath(peerHome, name), peerBundle);
@@ -577,12 +1009,14 @@ function helperHeaders(server, bundle, staticSecret) {
 }
 async function probeHelperMcps(servers, bundles = {}, secrets = {}) {
   return Promise.all(servers.map(async (server) => {
-    const entry = classify(server, bundles[server.name], void 0, secrets[server.name]);
+    const bundle = ownGet(bundles, server.name);
+    const secret = ownGet(secrets, server.name);
+    const entry = classify(server, bundle, void 0, secret);
     if (entry.transport !== "http" || ["disabled", "auth_expired", "missing_env"].includes(entry.status)) return entry;
     try {
       const response = await fetch(expand(entry.url), {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...helperHeaders(entry, bundles[entry.name], secrets[entry.name]) },
+        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...helperHeaders(entry, bundle, secret) },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "paseo-factory", version: "1" } } }),
         signal: AbortSignal.timeout(6e3)
       });
@@ -599,43 +1033,166 @@ async function probeHelperMcps(servers, bundles = {}, secrets = {}) {
 }
 var lastSyncTimes = /* @__PURE__ */ new Map();
 async function syncUnlocked(options) {
-  readHelperJson(join2(options.stateDir, "helper-mcp-oauth.json"), true);
-  readHelperJson(join2(options.stateDir, "helper-mcps.json"), true);
+  readHelperJson(join6(options.stateDir, "helper-mcp-oauth.json"), true);
+  readHelperJson(join6(options.stateDir, "helper-mcps.json"), true);
   const secrets = readHelperMcpSecrets(options.stateDir, true);
   const catalog = discoverHelperMcps(options), bundles = readHelperOAuth(options, catalog.servers.filter((s) => s.enabled));
   const refreshWindow = options.refreshWindowSeconds ?? 300;
   await Promise.all(Object.entries(bundles).map(async ([name, bundle]) => {
-    if (hasStaticOverride(secrets[name])) return;
-    bundles[name] = await refresh(bundle, refreshWindow);
+    if (hasStaticOverride(ownGet(secrets, name))) return;
+    setOwn(bundles, name, await refresh(bundle, refreshWindow));
   }));
   materializeHelperOAuth(options, bundles);
   const refreshedCatalog = discoverHelperMcps(options);
   const servers = options.probe ? await probeHelperMcps(refreshedCatalog.servers, bundles, secrets) : refreshedCatalog.servers;
-  const stored = readHelperJson(join2(options.stateDir, "helper-mcps.json"), true);
-  writeHelperJson(join2(options.stateDir, "helper-mcps.json"), { ...stored, servers, ...options.probe ? { health: Object.fromEntries(servers.map((s) => [s.name, { fingerprint: fingerprint(s, bundles[s.name], secrets[s.name]), at: Date.now(), status: s.status, statusDetail: s.statusDetail }])) } : {} });
+  const stored = readHelperJson(join6(options.stateDir, "helper-mcps.json"), true);
+  writeHelperJson(join6(options.stateDir, "helper-mcps.json"), { ...stored, servers, ...options.probe ? { health: Object.fromEntries(servers.map((s) => [s.name, { fingerprint: fingerprint(s, ownGet(bundles, s.name), ownGet(secrets, s.name)), at: Date.now(), status: s.status, statusDetail: s.statusDetail }])) } : {} });
   provisionHelperMcpConfig(options);
   lastSyncTimes.set(options.stateDir, Date.now());
   return { servers };
 }
+function asPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+function readJsonPlainObject(path) {
+  try {
+    return asPlainObject(JSON.parse(readFileSync6(path, "utf8")));
+  } catch {
+    return {};
+  }
+}
+function detectProjectHelperMcps(projectRoot, projectSettings) {
+  const detected = [...UNIVERSAL_HELPER_MCPS];
+  if (Boolean(projectSettings?.openDesignLink)) {
+    detected.push("open-design");
+  }
+  if (!projectRoot || !existsSync5(projectRoot)) {
+    return detected;
+  }
+  let entries;
+  try {
+    entries = readdirSync4(projectRoot, { withFileTypes: true });
+  } catch {
+    return detected;
+  }
+  const entryNames = entries.map((e) => e.name);
+  const pkg = readJsonPlainObject(join6(projectRoot, "package.json"));
+  const appJson = readJsonPlainObject(join6(projectRoot, "app.json"));
+  const deps = {
+    ...asPlainObject(pkg.dependencies),
+    ...asPlainObject(pkg.devDependencies),
+    ...asPlainObject(pkg.peerDependencies)
+  };
+  if (Object.hasOwn(appJson, "expo") || entryNames.includes("eas.json") || entryNames.some((f) => f === "app.config.ts" || f === "app.config.js" || f === "app.config.mjs") || ["expo", "react-native", "expo-router"].some((k) => Object.hasOwn(deps, k))) {
+    detected.push("expo-mcp");
+  }
+  if (entries.some((e) => e.name === "supabase" && e.isDirectory()) || Object.keys(deps).some((k) => k.startsWith("@supabase/"))) {
+    detected.push("supabase");
+  }
+  if (["firebase.json", ".firebaserc", "firestore.rules"].some((f) => entryNames.includes(f)) || ["firebase", "firebase-admin"].some((k) => Object.hasOwn(deps, k)) || Object.keys(deps).some((k) => k.startsWith("@react-native-firebase/"))) {
+    detected.push("firebase");
+  }
+  if (entryNames.includes("index.html") || ["next", "vite", "react-dom", "playwright", "@playwright/test"].some((k) => Object.hasOwn(deps, k))) {
+    detected.push("chrome-devtools-mcp");
+  }
+  return [...new Set(detected)];
+}
+function resolveOptionalProjectSlug(projectSlug, projectRoot) {
+  const normalizedSlug = projectSlug?.trim() || void 0;
+  if (normalizedSlug !== void 0) return normalizedSlug;
+  const normalizedRoot = projectRoot?.trim() || void 0;
+  if (!normalizedRoot) return void 0;
+  const resolved = resolveProject(normalizedRoot);
+  return resolved.ok ? resolved.slug : void 0;
+}
+function classifyRepoMcps(options) {
+  const normalizedRoot = options.projectRoot?.trim() || void 0;
+  const repoMcps = discoverRepoMcps(normalizedRoot);
+  if (repoMcps.length === 0) return [];
+  let settings = options.projectSettings;
+  if (settings === void 0 && options.stateDir) {
+    const slug = resolveOptionalProjectSlug(options.projectSlug, normalizedRoot);
+    if (slug) {
+      settings = readProjectSettings(options.stateDir, slug);
+    }
+  }
+  const trustMap = settings?.repoMcpTrust;
+  return repoMcps.map((entry) => {
+    const trust = trustMap && Object.hasOwn(trustMap, entry.name) ? trustMap[entry.name] : void 0;
+    const trusted = trust !== void 0 && trust.sha256 === entry.sha256;
+    return {
+      ...entry,
+      trustState: trusted ? "trusted" : "approval_required",
+      ...trusted && trust ? { approvedAt: trust.approvedAt, trustedSourceFile: trust.sourceFile } : {}
+    };
+  });
+}
+function resolveProjectHelperMcps(options) {
+  const { servers } = discoverHelperMcps(options);
+  let enabled = servers.filter((s) => s.enabled);
+  const normalizedSlug = options.projectSlug?.trim() || void 0;
+  const normalizedRoot = options.projectRoot?.trim() || void 0;
+  if (normalizedSlug !== void 0 || normalizedRoot !== void 0) {
+    const slug = resolveOptionalProjectSlug(normalizedSlug, normalizedRoot);
+    const projectSettings = slug ? readProjectSettings(options.stateDir, slug) : void 0;
+    const selectedNames = new Set(
+      projectSettings?.helperMcps ?? detectProjectHelperMcps(normalizedRoot, projectSettings)
+    );
+    enabled = enabled.filter((s) => selectedNames.has(s.name));
+  }
+  if (options.disposition !== void 0 && isReadOnlyPeerDisposition(options.disposition)) {
+    enabled = enabled.filter((s) => READ_ONLY_HELPER_MCPS.has(s.name));
+  }
+  return enabled;
+}
 function provisionHelperMcpConfig(options) {
-  const path = join2(paths(options).peerHome, "mcp.json"), config = readHelperJson(path, true);
+  const path = join6(paths(options).peerHome, "mcp.json"), config = readHelperJson(path, true);
   const mcpServers = resolveRoleScopedMcpServers({ ...options, role: "agent", pi: true });
-  if (config.mcpServers?.paseo_factory) mcpServers.paseo_factory = config.mcpServers.paseo_factory;
+  if (isPlainRecord(config.mcpServers) && Object.hasOwn(config.mcpServers, "paseo_factory")) mcpServers.paseo_factory = config.mcpServers.paseo_factory;
   writeHelperJson(path, { ...config, mcpServers });
 }
 function resolveRoleScopedMcpServers(options) {
   if (options.role !== "agent") return {};
-  const { servers } = discoverHelperMcps(options), bundles = readHelperOAuth(options, servers), secrets = readHelperMcpSecrets(options.stateDir);
+  const catalog = discoverHelperMcps(options);
+  const catalogNames = new Set(catalog.servers.map((s) => s.name));
+  const servers = resolveProjectHelperMcps(options);
+  const bundles = readHelperOAuth(options, servers), secrets = readHelperMcpSecrets(options.stateDir);
   const provider = options.pi ? "pi" : options.provider;
   const knownTargetProvider = Boolean(provider && ALL_HELPER_TARGET_PROVIDERS.includes(provider));
-  return Object.fromEntries(servers.filter((s) => s.enabled && (knownTargetProvider ? s.targetProviders.includes(provider) : s.targetProviders.length > 0)).map((s) => [s.name, {
-    ...s.url ? { url: expand(s.url) } : { command: s.command, args: s.args?.map(expand) },
-    ...s.env ? { env: Object.fromEntries(Object.entries(s.env).map(([k, v]) => [k, expand(v)])) } : {},
-    ...s.auth && !hasStaticOverride(secrets[s.name]) ? { auth: s.auth } : {},
-    ...s.timeout ? { timeout: s.timeout } : {},
-    ...s.headers || hasStaticOverride(secrets[s.name]) || valid(bundles[s.name]) ? { headers: helperHeaders(s, bundles[s.name], secrets[s.name]) } : {},
-    ...options.pi ? { exposure: "direct", lifecycle: "lazy" } : { type: s.transport }
-  }]));
+  const result = Object.fromEntries(servers.filter((s) => knownTargetProvider ? s.targetProviders.includes(provider) : s.targetProviders.length > 0).map((s) => {
+    const secret = ownGet(secrets, s.name);
+    const bundle = ownGet(bundles, s.name);
+    return [s.name, {
+      ...s.url ? { url: expand(s.url) } : { command: s.command, args: s.args?.map(expand) },
+      ...s.env ? { env: Object.fromEntries(Object.entries(s.env).map(([k, v]) => [k, expand(v)])) } : {},
+      ...s.auth && !hasStaticOverride(secret) ? { auth: s.auth } : {},
+      ...s.timeout ? { timeout: s.timeout } : {},
+      ...s.headers || hasStaticOverride(secret) || valid(bundle) ? { headers: helperHeaders(s, bundle, secret) } : {},
+      ...options.pi ? { exposure: "direct", lifecycle: "lazy" } : { type: s.transport }
+    }];
+  }));
+  const normalizedRoot = options.projectRoot?.trim() || void 0;
+  const normalizedSlug = options.projectSlug?.trim() || void 0;
+  const allowRepoMcps = options.disposition === void 0 || !isReadOnlyPeerDisposition(options.disposition);
+  if (allowRepoMcps && normalizedRoot !== void 0) {
+    const classifiedRepoMcps = classifyRepoMcps({
+      stateDir: options.stateDir,
+      projectSlug: normalizedSlug,
+      projectRoot: normalizedRoot
+    });
+    for (const r of classifiedRepoMcps) {
+      if (r.trustState !== "trusted" || !r.enabled) continue;
+      if (Object.hasOwn(result, r.name) || catalogNames.has(r.name)) continue;
+      result[r.name] = {
+        ...r.url ? { url: expand(r.url) } : { command: r.command, args: (r.args ?? []).map(expand) },
+        ...r.env ? { env: Object.fromEntries(Object.entries(r.env).map(([k, v]) => [k, expand(v)])) } : {},
+        ...r.timeout ? { timeout: r.timeout } : {},
+        ...r.headers ? { headers: Object.fromEntries(Object.entries(r.headers).map(([k, v]) => [k, expand(v)])) } : {},
+        ...options.pi ? { exposure: "direct", lifecycle: "lazy" } : { type: r.transport }
+      };
+    }
+  }
+  return result;
 }
 function helperMcpRoster(servers) {
   return servers.map(({ name, transport, enabled, targetProviders, vaultSync, sources, status, statusDetail, oauthExpiresAt, authMode, vaultWarning }) => ({
@@ -653,7 +1210,7 @@ function helperMcpRoster(servers) {
   }));
 }
 function fingerprint(server, bundle, staticSecret) {
-  return createHash("sha256").update(JSON.stringify([server.command, server.args, server.env, server.url, server.headers, bundle?.tokens, staticSecret])).digest("hex");
+  return createHash3("sha256").update(JSON.stringify([server.command, server.args, server.env, server.url, server.headers, bundle?.tokens, staticSecret])).digest("hex");
 }
 var syncOperations = /* @__PURE__ */ new Map();
 function runSerialized(stateDir, fn) {
@@ -683,12 +1240,12 @@ async function setHelperMcpStaticToken(options, name, input) {
     };
     if (!hasStaticOverride(nextSecret)) throw new Error("Static token cannot be empty");
     const secrets = readHelperMcpSecrets(options.stateDir, true);
-    secrets[name] = nextSecret;
+    setOwn(secrets, name, nextSecret);
     writeHelperJson(helperMcpSecretsPath(options.stateDir), { servers: secrets });
     stripPeerOAuthDir(paths(options).peerHome, name);
-    const mcpsPath = join2(options.stateDir, "helper-mcps.json");
+    const mcpsPath = join6(options.stateDir, "helper-mcps.json");
     const stored = readHelperJson(mcpsPath, true);
-    const health = { ...stored.health ?? {} };
+    const health = { ...isPlainRecord(stored.health) ? stored.health : {} };
     delete health[name];
     writeHelperJson(mcpsPath, { ...stored, health });
     const refreshed = discoverHelperMcps(options);
@@ -702,7 +1259,7 @@ async function setHelperMcpStaticToken(options, name, input) {
           ...latestStored,
           servers: refreshed.servers.map((s) => s.name === name ? probed : s),
           health: {
-            ...latestStored.health ?? {},
+            ...isPlainRecord(latestStored.health) ? latestStored.health : {},
             [name]: { fingerprint: fingerprint(probed, void 0, nextSecret), at: Date.now(), status: probed.status, statusDetail: probed.statusDetail }
           }
         });
@@ -719,20 +1276,20 @@ async function clearHelperMcpAuth(options, name) {
     const target = discoverHelperMcps(options).servers.find((s) => s.name === name);
     if (!target) throw new Error("Unknown Helper MCP server");
     const secrets = readHelperMcpSecrets(options.stateDir, true);
-    if (name in secrets) {
+    if (Object.hasOwn(secrets, name)) {
       delete secrets[name];
       writeHelperJson(helperMcpSecretsPath(options.stateDir), { servers: secrets });
     }
-    const oauthPath = join2(options.stateDir, "helper-mcp-oauth.json");
+    const oauthPath = join6(options.stateDir, "helper-mcp-oauth.json");
     const storedOAuth = readHelperJson(oauthPath, true);
-    if (name in storedOAuth) {
+    if (isPlainRecord(storedOAuth) && Object.hasOwn(storedOAuth, name)) {
       delete storedOAuth[name];
       writeHelperJson(oauthPath, storedOAuth);
     }
     stripPeerOAuthDir(paths(options).peerHome, name);
-    const mcpsPath = join2(options.stateDir, "helper-mcps.json");
+    const mcpsPath = join6(options.stateDir, "helper-mcps.json");
     const storedMcps = readHelperJson(mcpsPath, true);
-    if (storedMcps.health && name in storedMcps.health) {
+    if (isPlainRecord(storedMcps.health) && Object.hasOwn(storedMcps.health, name)) {
       const health = { ...storedMcps.health };
       delete health[name];
       writeHelperJson(mcpsPath, { ...storedMcps, health });
@@ -747,17 +1304,17 @@ async function saveFactoryOAuthBundle(options, name, bundle) {
     if (!target) throw new Error("Unknown Helper MCP server");
     if (target.transport !== "http") throw new Error("OAuth grants are only supported for HTTP Helper MCP servers");
     const secrets = readHelperMcpSecrets(options.stateDir, true);
-    if (name in secrets) {
+    if (Object.hasOwn(secrets, name)) {
       delete secrets[name];
       writeHelperJson(helperMcpSecretsPath(options.stateDir), { servers: secrets });
     }
-    const oauthPath = join2(options.stateDir, "helper-mcp-oauth.json");
+    const oauthPath = join6(options.stateDir, "helper-mcp-oauth.json");
     readHelperJson(oauthPath, true);
     const factoryBundle = { ...bundle, origin: "factory", lastRefreshError: void 0 };
     materializeHelperOAuth(options, { [name]: factoryBundle });
-    const mcpsPath = join2(options.stateDir, "helper-mcps.json");
+    const mcpsPath = join6(options.stateDir, "helper-mcps.json");
     const storedMcps = readHelperJson(mcpsPath, true);
-    const health = { ...storedMcps.health ?? {} };
+    const health = { ...isPlainRecord(storedMcps.health) ? storedMcps.health : {} };
     delete health[name];
     writeHelperJson(mcpsPath, { ...storedMcps, health });
     const refreshed = discoverHelperMcps(options);
@@ -772,8 +1329,8 @@ async function saveFactoryOAuthBundle(options, name, bundle) {
           ...latestStored,
           servers: refreshed.servers.map((s) => s.name === name ? probed : s),
           health: {
-            ...latestStored.health ?? {},
-            [name]: { fingerprint: fingerprint(probed, bundles[name], secrets[name]), at: Date.now(), status: probed.status, statusDetail: probed.statusDetail }
+            ...isPlainRecord(latestStored.health) ? latestStored.health : {},
+            [name]: { fingerprint: fingerprint(probed, ownGet(bundles, name), ownGet(secrets, name)), at: Date.now(), status: probed.status, statusDetail: probed.statusDetail }
           }
         });
         provisionHelperMcpConfig(options);
@@ -783,47 +1340,6 @@ async function saveFactoryOAuthBundle(options, name, bundle) {
     provisionHelperMcpConfig(options);
     return refreshed;
   });
-}
-
-// src/json-store.ts
-import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
-
-// src/constants.ts
-var DEFAULT_CONTRACT_TIMEOUT_SECONDS = 900;
-var DEFAULT_GATE_TIMEOUT_MS = DEFAULT_CONTRACT_TIMEOUT_SECONDS * 1e3;
-var GATE_OUTPUT_CAP_BYTES = 2 * 1024 * 1024;
-
-// src/history-admission.ts
-import { AsyncLocalStorage } from "node:async_hooks";
-var offlineMaintenance = new AsyncLocalStorage();
-var context = new AsyncLocalStorage();
-
-// src/json-store.ts
-var mutation = new AsyncLocalStorage2();
-
-// src/safe-id.ts
-function safeId(value) {
-  return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(value) && value !== "..";
-}
-
-// src/open-design/open-design-link-state.ts
-import { existsSync as existsSync3, readFileSync as readFileSync2 } from "node:fs";
-import { join as join3 } from "node:path";
-function parseOpenDesignLink(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
-  const link = value;
-  if (typeof link.projectId !== "string" || !safeId(link.projectId) || typeof link.projectName !== "string" || !["designSystemId", "directionId"].every((key) => link[key] == null || typeof link[key] === "string") || typeof link.sourceUpdatedAt !== "number" || !Number.isFinite(link.sourceUpdatedAt) || typeof link.syncedAt !== "string" || !link.syncedAt.trim() || typeof link.digest !== "string" || !link.digest.trim() || typeof link.screenCount !== "number" || !Number.isFinite(link.screenCount) || !Array.isArray(link.files) || !link.files.every((file) => typeof file === "string")) return void 0;
-  return value;
-}
-function readOpenDesignLink(root) {
-  let value;
-  try {
-    value = JSON.parse(readFileSync2(join3(root, "design/open-design-link.json"), "utf8"));
-  } catch (e) {
-    if (e instanceof SyntaxError || e.code === "ENOENT") return void 0;
-    throw e;
-  }
-  return parseOpenDesignLink(value);
 }
 
 // src/store-release-probe.ts
@@ -908,7 +1424,7 @@ var LEAD_WAVE_LAWS = [
   "Release Discipline (mode-gated): Own `lead_release` (`v<version>` tag, push, GitHub Release). `off`: never; `on-request`: Owner ask; `auto`: after final wave with product changes since last `v*` tag. Prep `engineer` wave for manifests/`CHANGELOG.md` (`## [Unreleased]` -> `## [x.y.z]`; never auto-bump major incl. `0.x -> 1.0`). Run from clean `<project-root>` HEAD with no Gate running; report URL/tag via `lead_report_to_supervisor`."
 ];
 var LEAD_STORE_RELEASE_LAW = "Store Release Discipline: Own `lead_store_release` (`probe|stage|submit|resume`) & `lead_record_store_note` (never `release-lab` in shell). Modes `off`|`on-request`|`auto-staging` (`stage` after `lead_release`, never unattended `submit`). Steps: read `Store notebook` (`lessons.md`, `apps/*.md`), `probe`, prep `engineer` (`.store-release/manifest.json`, `mobile-store-release`), `lead_release` if enabled, `stage|submit|resume` + end turn. Failures: `app-repo` <= 2 repairs; `tool-bug`/`account-policy` halt, never hack around runner, confirm `Upstream issue`, report via `lead_report_to_supervisor`. On `Hole`, relay summary + **Console handoff guide** verbatim (anti-rejection warnings, `CONSOLE_GUIDE.md`) + confirm in chat; log via `lead_record_store_note`.";
-var SUPERVISOR_FACTORY_OPERATOR_BOUNDARY = "Factory Operator Boundary (context-triggered \u2014 never Turn-1 code): `supervisor_inspect_factory` only for capability/setup/missing-vault requests. `supervisor_setup_factory`: local (`set_skill_pack`,`sync_open_design`\u2014ask if ambiguous, project `vault_hydrate`,`factory-skills-pack`, 1-line report) or atomic `Needs you` (`factory-release-lab`,`set_release_mode`,`set_store_release_mode`, machine `set_helper_mcp`). Hydrate vault before missing-key reports; if `ghAuth` false without `factory-release-lab`, tell Owner to auth `gh`.";
+var SUPERVISOR_FACTORY_OPERATOR_BOUNDARY = "Factory Operator Boundary (context-triggered \u2014 never Turn-1 code): `supervisor_inspect_factory` only for capability/setup/missing-vault requests. `supervisor_setup_factory`: local (`set_skill_pack`,`set_project_helper_mcp`,`sync_open_design`\u2014ask if ambiguous, project `vault_hydrate`,`factory-skills-pack`, 1-line report) or atomic `Needs you` (`factory-release-lab`,`set_release_mode`,`set_store_release_mode`, machine `set_helper_mcp`,`approve_repo_mcp`). Hydrate vault before missing-key reports; if `ghAuth` false without `factory-release-lab`, tell Owner to auth `gh`.";
 var SUPERVISOR_OUTCOME_BOUNDARY = [
   "Outcome & Architecture Boundary (neutral intent \u2014 framing is the Lead's): Relay outcomes/boundaries neutrally (not a second project Lead); keep multi-file architecture unless Owner confirms single-file `index.html` (grill anti-patterns first).",
   "Downward Privacy Firewall: Keep Owner channel private \u2014 no verbatim Owner quotes/transcripts, Human/Supervisor labels, or agent IDs; express decisions as project instructions.",
@@ -1037,32 +1553,32 @@ function isElectronNodeBinary(execPath) {
 
 // src/agy-home.ts
 function isTempDirPath(p) {
-  const resolved = resolve2(p);
-  const sysTmp = resolve2(tmpdir());
+  const resolved = resolve4(p);
+  const sysTmp = resolve4(tmpdir());
   return resolved.startsWith(`${sysTmp}/`) || resolved.startsWith("/tmp/") || resolved.startsWith("/private/tmp/") || resolved.startsWith("/var/folders/") || resolved.startsWith("/private/var/folders/");
 }
 function defaultRepoBinDir() {
   try {
-    const here = dirname4(new URL(import.meta.url).pathname);
-    const candidate1 = resolve2(here, "../plugin/bin");
-    if (existsSync4(candidate1)) return candidate1;
-    const candidate2 = resolve2(here, "../../bin");
-    if (existsSync4(candidate2)) return candidate2;
+    const here = dirname5(new URL(import.meta.url).pathname);
+    const candidate1 = resolve4(here, "../plugin/bin");
+    if (existsSync6(candidate1)) return candidate1;
+    const candidate2 = resolve4(here, "../../bin");
+    if (existsSync6(candidate2)) return candidate2;
   } catch {
   }
   return "";
 }
 function resolveNewestManagedCheckout(recordedPath, paseoHome) {
-  const homes = paseoHome ? [paseoHome] : [resolve2(recordedPath, "../../../..")];
+  const homes = paseoHome ? [paseoHome] : [resolve4(recordedPath, "../../../..")];
   for (const home of homes) {
-    const managedRoot = join4(home, "plugins", "paseo-factory");
-    const rel = relative(managedRoot, recordedPath);
-    if (rel === "" || rel.startsWith("..") || isAbsolute2(rel)) continue;
-    const parts = rel.split(sep);
-    const subpath = parts.slice(1).join(sep);
+    const managedRoot = join7(home, "plugins", "paseo-factory");
+    const rel = relative2(managedRoot, recordedPath);
+    if (rel === "" || rel.startsWith("..") || isAbsolute4(rel)) continue;
+    const parts = rel.split(sep2);
+    const subpath = parts.slice(1).join(sep2);
     let entries;
     try {
-      entries = readdirSync3(managedRoot, { withFileTypes: true });
+      entries = readdirSync5(managedRoot, { withFileTypes: true });
     } catch {
       continue;
     }
@@ -1070,12 +1586,12 @@ function resolveNewestManagedCheckout(recordedPath, paseoHome) {
     let bestMtime = -1;
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-      const versionDir = join4(managedRoot, entry.name);
-      const candidate = subpath !== "" ? join4(versionDir, subpath) : versionDir;
-      if (!existsSync4(candidate)) continue;
+      const versionDir = join7(managedRoot, entry.name);
+      const candidate = subpath !== "" ? join7(versionDir, subpath) : versionDir;
+      if (!existsSync6(candidate)) continue;
       let mtime = 0;
       try {
-        mtime = Math.max(statSync(versionDir).mtimeMs, statSync(candidate).mtimeMs);
+        mtime = Math.max(statSync3(versionDir).mtimeMs, statSync3(candidate).mtimeMs);
       } catch {
         continue;
       }
@@ -1091,31 +1607,31 @@ function resolveNewestManagedCheckout(recordedPath, paseoHome) {
 function resolvePluginBinDir(stateDir, pluginDir) {
   if (pluginDir !== void 0) {
     const resolved = resolveNewestManagedCheckout(pluginDir);
-    if (existsSync4(join4(resolved, "bin"))) {
-      return join4(resolved, "bin");
+    if (existsSync6(join7(resolved, "bin"))) {
+      return join7(resolved, "bin");
     }
   }
   const configCandidates = [
-    resolve2(stateDir, "../..", "config.json"),
-    join4(homedir2(), ".paseo-factory", "config.json"),
-    join4(homedir2(), ".paseo", "config.json")
+    resolve4(stateDir, "../..", "config.json"),
+    join7(homedir2(), ".paseo-factory", "config.json"),
+    join7(homedir2(), ".paseo", "config.json")
   ];
   for (const configPath of configCandidates) {
     try {
-      if (!existsSync4(configPath)) continue;
-      const cfg = JSON.parse(readFileSync3(configPath, "utf8"));
+      if (!existsSync6(configPath)) continue;
+      const cfg = JSON.parse(readFileSync7(configPath, "utf8"));
       const recordedPath = cfg.plugins?.["paseo-factory"]?.path;
       if (typeof recordedPath === "string") {
-        const resolved = resolveNewestManagedCheckout(recordedPath, dirname4(configPath));
-        if (existsSync4(join4(resolved, "bin"))) {
-          return join4(resolved, "bin");
+        const resolved = resolveNewestManagedCheckout(recordedPath, dirname5(configPath));
+        if (existsSync6(join7(resolved, "bin"))) {
+          return join7(resolved, "bin");
         }
       }
     } catch {
     }
   }
-  const stagedRuntimeBin = join4(stateDir, "runtime-bin");
-  if (existsSync4(join4(stagedRuntimeBin, "bridge.mjs"))) {
+  const stagedRuntimeBin = join7(stateDir, "runtime-bin");
+  if (existsSync6(join7(stagedRuntimeBin, "bridge.mjs"))) {
     return stagedRuntimeBin;
   }
   return defaultRepoBinDir();
@@ -1129,7 +1645,7 @@ function factoryBinImportClosure(sourceBinDir, entries) {
     if (seen.has(name)) continue;
     let text;
     try {
-      text = readFileSync3(join4(sourceBinDir, name), "utf8");
+      text = readFileSync7(join7(sourceBinDir, name), "utf8");
     } catch {
       continue;
     }
@@ -1139,27 +1655,27 @@ function factoryBinImportClosure(sourceBinDir, entries) {
   return [...seen];
 }
 function ensureFactoryBinScripts(stateDir, pluginDir) {
-  const binDir = join4(stateDir, "bin");
-  mkdirSync4(binDir, { recursive: true });
+  const binDir = join7(stateDir, "bin");
+  mkdirSync5(binDir, { recursive: true });
   const sourceBinDir = resolvePluginBinDir(stateDir, pluginDir);
-  const bridgeBinPath = join4(binDir, "bridge.mjs");
-  const agyHookBinPath = join4(binDir, "agy-pre-tool-hook.mjs");
+  const bridgeBinPath = join7(binDir, "bridge.mjs");
+  const agyHookBinPath = join7(binDir, "agy-pre-tool-hook.mjs");
   if (sourceBinDir !== "") {
     for (const name of factoryBinImportClosure(sourceBinDir, ["bridge.mjs", "agy-pre-tool-hook.mjs"])) {
-      const dest = join4(binDir, name);
-      copyFileSync(join4(sourceBinDir, name), dest);
+      const dest = join7(binDir, name);
+      copyFileSync2(join7(sourceBinDir, name), dest);
       chmodSync2(dest, 493);
     }
-    const stagedRuntimeBin = join4(stateDir, "runtime-bin");
-    if (resolve2(sourceBinDir) !== resolve2(stagedRuntimeBin)) {
+    const stagedRuntimeBin = join7(stateDir, "runtime-bin");
+    if (resolve4(sourceBinDir) !== resolve4(stagedRuntimeBin)) {
       try {
-        const mjsFiles = readdirSync3(sourceBinDir).filter((name) => name.endsWith(".mjs"));
+        const mjsFiles = readdirSync5(sourceBinDir).filter((name) => name.endsWith(".mjs"));
         if (mjsFiles.length > 0) {
-          mkdirSync4(stagedRuntimeBin, { recursive: true });
+          mkdirSync5(stagedRuntimeBin, { recursive: true });
           for (const name of mjsFiles) {
-            const srcFile = join4(sourceBinDir, name);
-            const destFile = join4(stagedRuntimeBin, name);
-            copyFileSync(srcFile, destFile);
+            const srcFile = join7(sourceBinDir, name);
+            const destFile = join7(stagedRuntimeBin, name);
+            copyFileSync2(srcFile, destFile);
             chmodSync2(destFile, 493);
           }
         }
@@ -1178,12 +1694,12 @@ function resolveAgyPluginsDir(options) {
     return envDir.trim();
   }
   if (typeof options.userHome === "string" && options.userHome.trim() !== "") {
-    return join4(options.userHome.trim(), ".gemini", "config", "plugins");
+    return join7(options.userHome.trim(), ".gemini", "config", "plugins");
   }
   if (isTempDirPath(options.stateDir)) {
-    return join4(options.stateDir, "agy-plugins");
+    return join7(options.stateDir, "agy-plugins");
   }
-  return join4(homedir2(), ".gemini", "config", "plugins");
+  return join7(homedir2(), ".gemini", "config", "plugins");
 }
 function agyHelperMcpKey(name) {
   return `helper_${name.replace(/[^A-Za-z0-9_-]/g, "_")}`;
@@ -1192,8 +1708,8 @@ function provisionAgyPlugin(options) {
   const nodePath = options.nodePath ?? process.execPath;
   const { bridgeBinPath, agyHookBinPath } = ensureFactoryBinScripts(options.stateDir, options.pluginDir);
   const pluginsRoot = resolveAgyPluginsDir(options);
-  const pluginDir = join4(pluginsRoot, "paseo-factory");
-  mkdirSync4(pluginDir, { recursive: true });
+  const pluginDir = join7(pluginsRoot, "paseo-factory");
+  mkdirSync5(pluginDir, { recursive: true });
   const pluginJson = {
     name: "paseo-factory",
     version: "0.0.26",
@@ -1236,8 +1752,8 @@ function provisionAgyPlugin(options) {
   }
   const mcpConfigJson = { mcpServers };
   const quoted = (s) => /\s/.test(s) ? `"${s}"` : s;
-  const hookLauncher = join4(pluginDir, "hook-launcher.cjs");
-  writeFileSync3(hookLauncher, `const { spawnSync } = require('node:child_process');
+  const hookLauncher = join7(pluginDir, "hook-launcher.cjs");
+  writeFileSync4(hookLauncher, `const { spawnSync } = require('node:child_process');
 const r = spawnSync(${JSON.stringify(nodePath)}, [${JSON.stringify(agyHookBinPath)}], { stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
 if (r.error) { console.error(r.error.message); process.exit(1); }
 process.exit(r.status ?? 1);
@@ -1259,23 +1775,23 @@ process.exit(r.status ?? 1);
       ]
     }
   };
-  const mcpConfigPath = join4(pluginDir, "mcp_config.json");
-  writeFileSync3(join4(pluginDir, "plugin.json"), `${JSON.stringify(pluginJson, null, 2)}
+  const mcpConfigPath = join7(pluginDir, "mcp_config.json");
+  writeFileSync4(join7(pluginDir, "plugin.json"), `${JSON.stringify(pluginJson, null, 2)}
 `);
   if (options.perSessionMcp) {
     rmSync3(mcpConfigPath, { force: true });
   } else {
-    writeFileSync3(mcpConfigPath, `${JSON.stringify(mcpConfigJson, null, 2)}
+    writeFileSync4(mcpConfigPath, `${JSON.stringify(mcpConfigJson, null, 2)}
 `, { mode: 384 });
     chmodSync2(mcpConfigPath, 384);
   }
-  writeFileSync3(join4(pluginDir, "hooks.json"), `${JSON.stringify(hooksJson, null, 2)}
+  writeFileSync4(join7(pluginDir, "hooks.json"), `${JSON.stringify(hooksJson, null, 2)}
 `);
   return pluginDir;
 }
 
 // src/helper-mcp-oauth-flow.ts
-import { createHash as createHash2, randomBytes, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash4, randomBytes, randomUUID as randomUUID2 } from "node:crypto";
 import { createServer } from "node:http";
 var activeSessions = /* @__PURE__ */ new Map();
 function escapeHtml(value) {
@@ -1286,7 +1802,7 @@ function htmlPage(title, body) {
 }
 function pkcePair() {
   const verifier = randomBytes(32).toString("base64url");
-  const challenge = createHash2("sha256").update(verifier).digest("base64url");
+  const challenge = createHash4("sha256").update(verifier).digest("base64url");
   return { verifier, challenge };
 }
 async function registerClient(registrationEndpoint, redirectUri) {
@@ -1352,8 +1868,8 @@ async function startFactoryOAuthFlow(options) {
     }
   }
   let resolveWait;
-  const waitPromise = new Promise((resolve3) => {
-    resolveWait = resolve3;
+  const waitPromise = new Promise((resolve5) => {
+    resolveWait = resolve5;
   });
   const expectedState = randomBytes(16).toString("hex");
   const { verifier, challenge } = pkcePair();
@@ -1445,9 +1961,9 @@ async function startFactoryOAuthFlow(options) {
       finishSession(record2, "failed", { error: message });
     }
   });
-  await new Promise((resolve3, reject) => {
+  await new Promise((resolve5, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve3());
+    server.listen(0, "127.0.0.1", () => resolve5());
   });
   const addr = server.address();
   if (!addr || typeof addr === "string") {
@@ -1526,7 +2042,7 @@ async function readStdinToken() {
   if (process.stdin.isTTY) {
     throw new Error(`Provide --token-env <VAR> or pipe the token on stdin (e.g. printf '%s' "$TOKEN" | factory helper-mcp set-token <name> --stdin)`);
   }
-  return readFileSync4(0, "utf8").trim();
+  return readFileSync8(0, "utf8").trim();
 }
 function openBrowserBestEffort(url) {
   const cmd = process.platform === "darwin" ? "open" : process.platform === "linux" ? "xdg-open" : null;
