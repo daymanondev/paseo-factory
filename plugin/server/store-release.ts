@@ -1494,7 +1494,7 @@ export async function storeReleaseProject(input: StoreReleaseInput): Promise<Sto
     action: input.action,
     projectRoot: input.projectRoot,
     projectSlug: input.projectSlug,
-    platforms: input.platforms,
+    platforms: input.action === "probe" ? input.platforms : (input.platforms ?? ctx.pendingRequest?.platforms),
     runId: ctx.effectiveRunId,
     resolution: ctx.effectiveResolution,
   });

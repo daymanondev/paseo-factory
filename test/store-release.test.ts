@@ -1034,6 +1034,12 @@ test("A1: buildCliArgs forwards explicit --platforms filter for probe, stage, an
   assert.deepEqual(recordedArgs[0], ["probe", "--project", repoDir, "--platforms", "android"]);
   assert.deepEqual(recordedArgs[1], ["run", "--playbook", "stage-release", "--project", repoDir, "--slug", project.slug, "--platforms", "android,ios"]);
   assert.deepEqual(recordedArgs[2], ["submit-production", "--project", repoDir, "--slug", project.slug, "--run", "run-a1", "--platforms", "android", "--approve"]);
+
+  // When caller omits platforms, buildCliArgs inherits pendingRequest.platforms
+  setStoreReleaseRequest(stateDir, project.slug, { target: "staging", platforms: ["android"] });
+  const inheritedRes = await storeReleaseProject({ factory, stateDir, paseoHome, projectSlug: project.slug, projectRoot: repoDir, action: "stage", listPlugins, runner });
+  if (inheritedRes.ok && "settled" in inheritedRes) await inheritedRes.settled;
+  assert.deepEqual(recordedArgs[3], ["run", "--playbook", "stage-release", "--project", repoDir, "--slug", project.slug, "--platforms", "android"]);
 });
 
 test("paused-hole with consoleGuide formats lossless guide into Lead wakeup and keeps ledger compact while preserving legacy fallback", async (t) => {
