@@ -487,3 +487,40 @@ test("Wave 1 / M5: MCP name validation aligns across helperMcps, setRepoMcpTrust
   writeFileSync(projectSettingsPath(state, "alpha"), JSON.stringify({ schemaVersion: 1, revision: 1, helperMcps: [" exa "] }));
   assert.throws(() => readProjectSettings(state, "alpha"), factoryErrorCode("project-settings-invalid"));
 });
+
+test("release & store-release settings preserve pending requests on branch-only edits and clear on mode transitions", (t) => {
+  const state = makeTempDir();
+  disposeDir(t, state);
+
+  // Branch-only edit in auto preserves pending release-request.json
+  setProjectReleaseSettings(state, "alpha", { mode: "auto", branch: "main" });
+  setReleaseRequest(state, "alpha", { version: "1.2.0", requestedAt: "2026-12-03T10:00:00.000Z" });
+  setProjectReleaseSettings(state, "alpha", { branch: "release" });
+  assert.equal(readReleaseRequest(state, "alpha")?.version, "1.2.0");
+
+  // Same-mode write in auto with branch change also preserves pending release-request.json
+  setProjectReleaseSettings(state, "alpha", { mode: "auto", branch: "trunk" });
+  assert.equal(readReleaseRequest(state, "alpha")?.version, "1.2.0");
+
+  // Transitioning auto -> on-request drops pending release-request.json
+  setProjectReleaseSettings(state, "alpha", { mode: "on-request" });
+  assert.equal(readReleaseRequest(state, "alpha"), undefined);
+
+  // Transitioning on-request -> off drops pending release-request.json
+  setReleaseRequest(state, "alpha", { version: "1.2.1", requestedAt: "2026-12-03T10:01:00.000Z" });
+  setProjectReleaseSettings(state, "alpha", { mode: "off" });
+  assert.equal(readReleaseRequest(state, "alpha"), undefined);
+
+  // Store release: same-mode write preserves pending request, mode transition or off drops it
+  setProjectStoreReleaseSettings(state, "alpha", { mode: "auto-staging" });
+  setStoreReleaseRequest(state, "alpha", { target: "staging", platforms: ["android"], requestedAt: "2026-12-03T10:02:00.000Z" });
+  setProjectStoreReleaseSettings(state, "alpha", { mode: "auto-staging" });
+  assert.equal(readStoreReleaseRequest(state, "alpha")?.target, "staging");
+
+  setProjectStoreReleaseSettings(state, "alpha", { mode: "on-request" });
+  assert.equal(readStoreReleaseRequest(state, "alpha"), undefined);
+
+  setStoreReleaseRequest(state, "alpha", { target: "staging", requestedAt: "2026-12-03T10:03:00.000Z" });
+  setProjectStoreReleaseSettings(state, "alpha", { mode: "off" });
+  assert.equal(readStoreReleaseRequest(state, "alpha"), undefined);
+});

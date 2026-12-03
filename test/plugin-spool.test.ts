@@ -2370,6 +2370,96 @@ test("Seam 1 (ticket 05, ADR 0054 §5): close cancels and archives the bound liv
   assert.equal(execFileSync("git", ["branch", "--list", "factory/T-09"], { cwd: root, encoding: "utf8" }).trim(), "", "branch factory/<task> stays deleted");
 });
 
+test("close skips stopAgent on closed/error Peers and still cleans workspace even when stopAgent fails on a running Peer", async (t) => {
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+  const root = join(dir, "repo");
+  const stateDir = join(dir, "state");
+  const home = join(dir, "home");
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, "README.md"), "hello\n");
+  const base = gitCommitAll(root, "init");
+  const resolved = resolveProject(root);
+  assert.ok(resolved.ok);
+  const slug = resolved.slug;
+
+  const wtClosed = taskWorktreePath(stateDir, slug, "T-CLOSED-PEER");
+  const wtRunning = taskWorktreePath(stateDir, slug, "T-STOP-FAIL");
+  execFileSync("git", ["worktree", "add", "-q", "-b", "factory/T-CLOSED-PEER", wtClosed, base], { cwd: root });
+  execFileSync("git", ["worktree", "add", "-q", "-b", "factory/T-STOP-FAIL", wtRunning, base], { cwd: root });
+  writeCoreRegistration(stateDir, slug, {
+    root: resolved.root,
+    taskWorkspaces: { "T-CLOSED-PEER": "ws-closed", "T-STOP-FAIL": "ws-running" },
+  });
+  const registry = createFactoryRegistry({ stateDir });
+  t.after(() => registry.stop());
+
+  const agents: FakeAgent[] = [
+    { id: "peer-closed", status: "closed", provider: "pi/zai/glm-5.3", cwd: wtClosed, labels: { task: "T-CLOSED-PEER", project: slug } },
+    { id: "peer-running", status: "running", provider: "pi/zai/glm-5.3", cwd: wtRunning, labels: { task: "T-STOP-FAIL", project: slug } },
+  ];
+  const fake = fakeDaemon(agents);
+  const archivedWorkspaces: string[] = [];
+  fake.daemon.workspaces = {
+    open: async () => { throw new Error("unused"); },
+    create: async () => { throw new Error("unused"); },
+    archive: async (id: string) => { archivedWorkspaces.push(id); return { archivedAt: new Date().toISOString() }; },
+    ref: () => { throw new Error("unused"); },
+  };
+  const stopped: string[] = [];
+  const spool = startSpool(stateDir, registry.root, {
+    pollMs: POLL_MS,
+    registry,
+    home,
+    daemon: fake.daemon,
+    stopAgent: async (agentId) => {
+      stopped.push(agentId);
+      return { ok: false, reason: "agent runtime vanished" };
+    },
+  });
+  t.after(() => spool.stop());
+
+  const factory = registry.factoryForProject(slug);
+  factory.setContract({ task: "T-CLOSED-PEER", workspace: resolved.root, gate: "true", artifact: "README.md" });
+  factory.requestSpawn({ task: "T-CLOSED-PEER", provider: "claude", arity: 1, worktree: wtClosed });
+  factory.setContract({ task: "T-STOP-FAIL", workspace: resolved.root, gate: "true", artifact: "README.md" });
+  factory.requestSpawn({ task: "T-STOP-FAIL", provider: "claude", arity: 1, worktree: wtRunning });
+
+  // 1. Closed Peer skips stopAgent, still archives Peer and cleans workspace
+  dropRequest(spoolRootFor(stateDir), {
+    id: "cl-closed-peer",
+    kind: "close",
+    task: "T-CLOSED-PEER",
+    reason: "retire already-closed peer",
+    by: "lead",
+    seat: "lead",
+    submitter: "owner",
+  });
+  await until(() => assert.equal(readReply(spoolRootFor(stateDir), "cl-closed-peer").ok, true));
+  assert.deepEqual(stopped, [], "closed peer must not invoke stopAgent");
+  assert.equal(agents.some((a) => a.id === "peer-closed"), false, "closed peer was archived");
+  assert.ok(archivedWorkspaces.includes("ws-closed"));
+  assert.equal(readProjectRegistration(stateDir, slug)?.taskWorkspaces?.["T-CLOSED-PEER"], undefined);
+  assert.equal(existsSync(wtClosed), false);
+
+  // 2. Running Peer whose stopAgent fails still archives Peer and cleans workspace via finally
+  dropRequest(spoolRootFor(stateDir), {
+    id: "cl-stop-fail",
+    kind: "close",
+    task: "T-STOP-FAIL",
+    reason: "retire despite stop failure",
+    by: "lead",
+    seat: "lead",
+    submitter: "owner",
+  });
+  await until(() => assert.equal(readReply(spoolRootFor(stateDir), "cl-stop-fail").ok, true));
+  assert.deepEqual(stopped, ["peer-running"]);
+  assert.equal(agents.some((a) => a.id === "peer-running"), false, "peer was archived despite stop failure");
+  assert.ok(archivedWorkspaces.includes("ws-running"));
+  assert.equal(readProjectRegistration(stateDir, slug)?.taskWorkspaces?.["T-STOP-FAIL"], undefined);
+  assert.equal(existsSync(wtRunning), false);
+});
+
 // ---- the plugin-owned notebook writer surface (v0.5.0, ADR 0052 §1, ticket 06) ---------------
 
 /** A canonical-shape notebook for the spool/CLI/bridge surfaces. */

@@ -457,6 +457,21 @@ export function FactoryShell({
     });
   };
 
+  const clearReleasePendingRequest = async (): Promise<void> => {
+    if (mobile) return;
+    await runReleaseAct(async (projectRoot) => {
+      const reply = await releaseWriteCall({ projectRoot, clearPendingRequest: true });
+      if (!reply.ok) {
+        setReleaseFeedback({ text: reply.error, tone: "error" });
+        return;
+      }
+      setReleaseView(reply.settings);
+      if (reply.droppedPendingRequest) {
+        setReleaseFeedback({ text: "Pending Release request cleared.", tone: "info" });
+      }
+    });
+  };
+
   const updateStoreReleaseMode = async (mode: StoreReleaseMode) => {
     if (activeReleaseRoot === null || storeReleaseBusy || mobile) return;
     setStoreReleaseBusy(true);
@@ -475,6 +490,31 @@ export function FactoryShell({
           : `Store release mode set to ${reply.settings.mode}.`,
         tone: "success",
       });
+    } catch (error) {
+      setStoreReleaseFeedback({
+        text: error instanceof Error ? error.message : String(error),
+        tone: "error",
+      });
+    } finally {
+      setStoreReleaseBusy(false);
+    }
+  };
+
+  const clearStoreReleasePendingRequest = async (): Promise<void> => {
+    if (activeReleaseRoot === null || storeReleaseBusy || mobile) return;
+    setStoreReleaseBusy(true);
+    setStoreReleaseFeedback(null);
+    try {
+      const reply = await storeReleaseWriteCall({ projectRoot: activeReleaseRoot, clearPendingRequest: true });
+      if (!reply.ok) {
+        setStoreReleaseFeedback({ text: reply.error, tone: "error" });
+        return;
+      }
+      setStoreReleaseView(reply.settings);
+      await refreshStoreReleaseView(activeReleaseRoot);
+      if (reply.droppedPendingRequest) {
+        setStoreReleaseFeedback({ text: "Pending Store release request cleared.", tone: "info" });
+      }
     } catch (error) {
       setStoreReleaseFeedback({
         text: error instanceof Error ? error.message : String(error),
@@ -1173,6 +1213,7 @@ export function FactoryShell({
             releaseActions={{
               setMode: (mode) => updateReleaseSettings({ mode }),
               setBranch: (branch) => updateReleaseSettings({ branch }),
+              ...(mobile ? {} : { clearPendingRequest: clearReleasePendingRequest }),
               publish: publishProjectRepo,
               openUrl: (url) => { void openExternalUrl(url); },
               copyLoginCommand: copyReleaseLoginCommand,
@@ -1183,7 +1224,14 @@ export function FactoryShell({
             storeRelease={storeReleaseView}
             storeReleaseBusy={storeReleaseBusy}
             storeReleaseFeedback={storeReleaseFeedback}
-            {...(mobile ? {} : { storeReleaseActions: { setMode: updateStoreReleaseMode } })}
+            {...(mobile
+              ? {}
+              : {
+                  storeReleaseActions: {
+                    setMode: updateStoreReleaseMode,
+                    clearPendingRequest: clearStoreReleasePendingRequest,
+                  },
+                })}
             cancellingGateQueueIds={cancellingGateQueueIds}
             gateQueueCancelError={gateQueueCancelError}
             {...(mobile || openReleaseLab === undefined ? {} : { onOpenReleaseLab: openReleaseLab })}

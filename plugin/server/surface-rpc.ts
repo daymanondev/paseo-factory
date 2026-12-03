@@ -39,6 +39,7 @@ import { withProjectIngressLock } from "./core/project-ingress-lock.ts";
 import { projectTask } from "./core/task-state.ts";
 import { upgradeFactory } from "./core/history-upgrade.ts";
 import type { UpgradeInput } from "./core/history-upgrade.ts";
+import { sweepSettledTaskArtifacts } from "./commands.ts";
 export { acceptanceSummary, archiveAcceptedTaskWorkspace } from "./commands.ts";
 /**
  * The Factory surface's in-process single-writer handlers (v0.0.13, ADR
@@ -4618,7 +4619,17 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     ): Promise<void> {
       const project = projectOrRefusal(input.projectRoot);
       if (!project.ok) return;
-      await sweepOrphanedLocalCheckoutWorkspaces(resolveDaemon(context), project, input.keepWorkspaceIds);
+      const daemon = resolveDaemon(context);
+      await sweepSettledTaskArtifacts({
+        stateDir: deps.stateDir,
+        slug: project.slug,
+        root: project.root,
+        daemon,
+        home: deps.home,
+        ...(deps.cleanupDaemonWorkspaces !== undefined ? { cleanup: deps.cleanupDaemonWorkspaces } : {}),
+        log,
+      });
+      await sweepOrphanedLocalCheckoutWorkspaces(daemon, project, input.keepWorkspaceIds);
     },
 
     /**
@@ -5970,7 +5981,14 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     },
 
     async releaseSettingsWrite(
-      input: { projectRoot?: string; project?: string; mode?: ProjectReleaseMode; branch?: string | null; seat?: string } = {},
+      input: {
+        projectRoot?: string;
+        project?: string;
+        mode?: ProjectReleaseMode;
+        branch?: string | null;
+        clearPendingRequest?: boolean;
+        seat?: string;
+      } = {},
       context?: SurfaceCallContext & { seat?: string },
     ) {
       const callerSeat = callerSeatOf(input, context);
@@ -5982,18 +6000,27 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       }
       const target = resolveActTarget(input, "update release settings");
       if (!target.ok) return target;
-      if (input.mode === undefined && input.branch === undefined) {
-        return failure("invalid-release-settings", "pass mode or branch to update release settings");
+      if (input.mode === undefined && input.branch === undefined && input.clearPendingRequest !== true) {
+        return failure("invalid-release-settings", "pass mode, branch, or clearPendingRequest to update release settings");
       }
       try {
         const hadPending = readReleaseRequest(deps.stateDir, target.project.slug) !== undefined;
-        setProjectReleaseSettings(deps.stateDir, target.project.slug, {
-          ...(input.mode !== undefined ? { mode: input.mode } : {}),
-          ...(input.branch !== undefined ? { branch: input.branch } : {}),
-        });
+        if (input.mode !== undefined || input.branch !== undefined) {
+          setProjectReleaseSettings(deps.stateDir, target.project.slug, {
+            ...(input.mode !== undefined ? { mode: input.mode } : {}),
+            ...(input.branch !== undefined ? { branch: input.branch } : {}),
+          });
+        }
+        if (input.clearPendingRequest === true) {
+          clearReleaseRequest(deps.stateDir, target.project.slug);
+        }
         const droppedPendingRequest = hadPending && readReleaseRequest(deps.stateDir, target.project.slug) === undefined;
         const settings = await readReleaseSettingsViewForProject(target.project);
-        log(`release-settings: ${target.project.slug} mode=${settings.mode} branch=${settings.resolvedBranch ?? "-"}`);
+        log(
+          `release-settings: ${target.project.slug} mode=${settings.mode} branch=${settings.resolvedBranch ?? "-"}${
+            input.clearPendingRequest === true ? " clearPendingRequest=true" : ""
+          }`,
+        );
         return { ok: true as const, droppedPendingRequest, settings };
       } catch (err) {
         return failure(codeOf(err), messageOf(err));
@@ -6015,7 +6042,13 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     },
 
     async storeReleaseWrite(
-      input: { projectRoot?: string; project?: string; mode: ProjectStoreReleaseMode; seat?: string },
+      input: {
+        projectRoot?: string;
+        project?: string;
+        mode?: ProjectStoreReleaseMode;
+        clearPendingRequest?: boolean;
+        seat?: string;
+      },
       context?: SurfaceCallContext & { seat?: string },
     ) {
       const callerSeat = callerSeatOf(input, context);
@@ -6027,11 +6060,41 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       }
       const target = resolveActTarget(input, "update store release settings");
       if (!target.ok) return target;
+      if (input.mode === undefined && input.clearPendingRequest !== true) {
+        return failure(
+          "invalid-store-release-settings",
+          "pass mode or clearPendingRequest to update store release settings",
+        );
+      }
       try {
+        if (input.mode === undefined) {
+          const hadPending = readStoreReleaseRequest(deps.stateDir, target.project.slug) !== undefined;
+          clearStoreReleaseRequest(deps.stateDir, target.project.slug);
+          const droppedPendingRequest = hadPending && readStoreReleaseRequest(deps.stateDir, target.project.slug) === undefined;
+          const settings = await readStoreReleaseViewForProject(target.project);
+          log(`store-release: ${target.project.slug} clearPendingRequest=true dropped=${droppedPendingRequest}`);
+          return {
+            ok: true as const,
+            droppedPendingRequest,
+            settings,
+            refreshedSeats: [] as SeatName[],
+            supervisorNeedsHandoff: false,
+          };
+        }
+        const hadPending = readStoreReleaseRequest(deps.stateDir, target.project.slug) !== undefined;
         const res = await applyStoreReleaseModeWrite(target.project, input.mode, context, {
           skipSupervisorHandoffPrompt: false,
         });
         const { supervisorHandoffAgentId: _ignored, ...rpcRes } = res;
+        if (input.clearPendingRequest === true && readStoreReleaseRequest(deps.stateDir, target.project.slug) !== undefined) {
+          clearStoreReleaseRequest(deps.stateDir, target.project.slug);
+          const settings = await readStoreReleaseViewForProject(target.project);
+          return {
+            ...rpcRes,
+            droppedPendingRequest: hadPending && readStoreReleaseRequest(deps.stateDir, target.project.slug) === undefined,
+            settings,
+          };
+        }
         return rpcRes;
       } catch (err) {
         return failure(codeOf(err), messageOf(err));

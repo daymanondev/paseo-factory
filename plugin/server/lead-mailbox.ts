@@ -4,7 +4,12 @@ import { resolveVaultUserHome } from "./core/vault-materialization.ts";
 import { liveSeatCandidates } from "./seats.ts";
 import { withProjectIngressLock } from "./core/project-ingress-lock.ts";
 import { atomicJson, readOptionalJson } from "./core/json-store.ts";
-import { setReleaseRequest, setStoreReleaseRequest } from "./core/project-settings.ts";
+import {
+  readReleaseSettings,
+  readStoreReleaseSettings,
+  setReleaseRequest,
+  setStoreReleaseRequest,
+} from "./core/project-settings.ts";
 import { commitSeatMemoryOnRoot } from "./core/workspace.ts";
 /**
  * The Lead mailbox runtime (v0.0.20, ADR 0013 Decisions 3–5): the plugin-side
@@ -1831,22 +1836,26 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
         }
         const from = request.from ?? "owner";
         if (request.release !== undefined && from !== "peer") {
-          setReleaseRequest(deps.stateDir, slug, {
-            ...(request.release.version !== undefined ? { version: request.release.version } : {}),
-            requestedBy: from === "supervisor" ? "supervisor" : "owner",
-            directive: request.message,
-          });
+          if (readReleaseSettings(deps.stateDir, slug).mode !== "off") {
+            setReleaseRequest(deps.stateDir, slug, {
+              ...(request.release.version !== undefined ? { version: request.release.version } : {}),
+              requestedBy: from === "supervisor" ? "supervisor" : "owner",
+              directive: request.message,
+            });
+          }
         }
         const isStoreReleaseDispatch = request.storeRelease !== undefined && from !== "peer";
         if (isStoreReleaseDispatch && request.storeRelease !== undefined) {
-          setStoreReleaseRequest(deps.stateDir, slug, {
-            target: request.storeRelease.target,
-            ...(request.storeRelease.platforms !== undefined ? { platforms: request.storeRelease.platforms } : {}),
-            ...(request.storeRelease.resumeRunId !== undefined ? { resumeRunId: request.storeRelease.resumeRunId } : {}),
-            ...(request.storeRelease.resolution !== undefined ? { resolution: request.storeRelease.resolution } : {}),
-            requestedBy: from === "supervisor" ? "supervisor" : "owner",
-            directive: request.message,
-          });
+          if (readStoreReleaseSettings(deps.stateDir, slug).mode !== "off") {
+            setStoreReleaseRequest(deps.stateDir, slug, {
+              target: request.storeRelease.target,
+              ...(request.storeRelease.platforms !== undefined ? { platforms: request.storeRelease.platforms } : {}),
+              ...(request.storeRelease.resumeRunId !== undefined ? { resumeRunId: request.storeRelease.resumeRunId } : {}),
+              ...(request.storeRelease.resolution !== undefined ? { resolution: request.storeRelease.resolution } : {}),
+              requestedBy: from === "supervisor" ? "supervisor" : "owner",
+              directive: request.message,
+            });
+          }
         }
         // ADR 0053 Decision 2 / spec Decision 6: a Peer challenge
         // (`REOPEN_REQUEST` / `DEPENDENCY_REQUEST` / `BLOCKED` via

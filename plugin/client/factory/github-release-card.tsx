@@ -42,6 +42,7 @@ export interface GitHubPublishSubmitInput {
 export interface GitHubReleaseActions {
   setMode?: (mode: ReleaseMode) => void | Promise<void>;
   setBranch?: (branch: string | null) => void | Promise<void>;
+  clearPendingRequest?: () => void | Promise<void>;
   publish?: (input: GitHubPublishSubmitInput) => void | boolean | Promise<void | boolean>;
   openUrl?: (url: string) => void;
   copyLoginCommand?: () => void;
@@ -591,15 +592,30 @@ export function GitHubReleaseCard({
             <ToneBadge theme={theme} label={release.mode} colour={modeColour} dot={release.mode !== "off"} />
           )}
           {release.pendingRequest !== null ? (
-            <ToneBadge
-              theme={theme}
-              label={
-                release.pendingRequest.version
-                  ? `Pending request: v${release.pendingRequest.version}`
-                  : "Pending request"
-              }
-              colour={palette.wait}
-            />
+            <View style={{ flexDirection: "row", alignItems: "center", gap: SPACING[1] }}>
+              <ToneBadge
+                theme={theme}
+                label={
+                  release.pendingRequest.version
+                    ? `Pending request: v${release.pendingRequest.version}`
+                    : "Pending request"
+                }
+                colour={palette.wait}
+              />
+              {!mobile && actions.clearPendingRequest !== undefined ? (
+                <Btn
+                  theme={theme}
+                  small
+                  variant="ghost"
+                  label="Clear"
+                  testID="factory-panel-release-clear-request"
+                  disabled={busy}
+                  onPress={() => {
+                    void actions.clearPendingRequest?.();
+                  }}
+                />
+              ) : null}
+            </View>
           ) : null}
         </View>
         <Text style={text(theme, "meta")}>{RELEASE_MODE_MEANINGS[release.mode]}</Text>

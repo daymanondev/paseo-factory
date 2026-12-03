@@ -36,6 +36,7 @@ export interface StoreReleaseCardFeedback {
 
 export interface StoreReleaseActions {
   setMode?: (mode: StoreReleaseMode) => void | Promise<void>;
+  clearPendingRequest?: () => void | Promise<void>;
 }
 
 const PLATFORM_LABELS: Record<StoreReleasePlatform, string> = {
@@ -434,15 +435,30 @@ export function StoreReleaseCard({
                 </Text>
               ) : null}
               {storeRelease.pendingRequest !== null ? (
-                <ToneBadge
-                  theme={theme}
-                  label={
-                    storeRelease.pendingRequest.platforms && storeRelease.pendingRequest.platforms.length > 0
-                      ? `Pending request: ${storeRelease.pendingRequest.target} (${storeRelease.pendingRequest.platforms.join(", ")})`
-                      : `Pending request: ${storeRelease.pendingRequest.target}`
-                  }
-                  colour={palette.wait}
-                />
+                <View style={{ flexDirection: "row", alignItems: "center", gap: SPACING[1] }}>
+                  <ToneBadge
+                    theme={theme}
+                    label={
+                      storeRelease.pendingRequest.platforms && storeRelease.pendingRequest.platforms.length > 0
+                        ? `Pending request: ${storeRelease.pendingRequest.target} (${storeRelease.pendingRequest.platforms.join(", ")})`
+                        : `Pending request: ${storeRelease.pendingRequest.target}`
+                    }
+                    colour={palette.wait}
+                  />
+                  {!mobile && actions.clearPendingRequest !== undefined ? (
+                    <Btn
+                      theme={theme}
+                      small
+                      variant="ghost"
+                      label="Clear"
+                      testID="factory-panel-store-release-clear-request"
+                      disabled={busy}
+                      onPress={() => {
+                        void actions.clearPendingRequest?.();
+                      }}
+                    />
+                  ) : null}
+                </View>
               ) : null}
             </View>
             <Text style={text(theme, "meta")}>{STORE_RELEASE_MODE_MEANINGS[storeRelease.mode]}</Text>

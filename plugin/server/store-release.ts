@@ -843,11 +843,11 @@ function shouldClearOnRequestCompletion(
   action: Exclude<StoreReleaseAction, "probe">,
   stdoutObj: ParsedRunnerSummary | null,
 ): boolean {
-  if (ctx.mode !== "on-request") return false;
+  if (ctx.pendingRequest === undefined) return false;
   if (action === "submit") return true;
-  if (action === "stage") return ctx.pendingRequest?.target !== "production";
+  if (action === "stage") return ctx.pendingRequest.target !== "production";
   // For `resume`, consume immediately if not production-targeted, or if it completes final approval / production playbook.
-  if (ctx.pendingRequest?.target !== "production") return true;
+  if (ctx.pendingRequest.target !== "production") return true;
   if (ctx.isFinalApprovalResume) return true;
   const playbook = stdoutObj?.playbook ?? ctx.runHolePlaybook;
   return playbook === "submit-production" || playbook === "full-release";

@@ -2,13 +2,17 @@
  * separately from the attribution carried by their transport codec.
  */
 import type { AcceptInput, Factory } from "./core/factory.ts";
+import { readCorrelations } from "./core/correlations.ts";
+import type { LedgerEvent } from "./core/events.ts";
+import { readLedgerEvents } from "./core/ledger-read.ts";
 import { projectTask, type AcceptanceRole } from "./core/task-state.ts";
 import type { SurfaceDaemonApi } from "./surface-rpc.ts";
 import { cleanupDaemonWorkspacesAndProjectsViaWs } from "./daemon-cli.ts";
 import { projectStateDir, readProjectRegistration, resolveProject, writeProjectRegistration } from "./core/project.ts";
-import { changedFiles, commitSeatMemoryOnRoot, type LandingResult } from "./core/workspace.ts";
-import { boundTaskPeers } from "./task-peers.ts";
-import { existsSync, rmSync } from "node:fs";
+import { changedFiles, commitSeatMemoryOnRoot, deleteTaskWorktreeBranch, removeTaskWorktree, type LandingResult } from "./core/workspace.ts";
+import { inferRoleFromProviderId } from "./roles.ts";
+import { boundTaskPeers, peerIsRunning } from "./task-peers.ts";
+import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 export async function executeAcceptance(
@@ -138,5 +142,218 @@ export async function archiveAcceptedTaskWorkspace(
   } catch {
     // best-effort empty stub cleanup
   }
+}
+
+/**
+ * Returns every Task in `events` that is definitively settled (`closed`, or
+ * `accepted` with `landing !== "pending-conflict"`). Open, running, and
+ * `pending-conflict` Tasks are excluded.
+ */
+export function settledTasksForSweep(events: readonly LedgerEvent[]): Map<string, "closed" | "accepted"> {
+  const resetIdx = events.findLastIndex((e) => (e as { event: string }).event === "project_reset");
+  const active = resetIdx === -1 ? events : events.slice(resetIdx + 1);
+  const byTask = new Map<string, LedgerEvent[]>();
+  for (const evt of active) {
+    if (!("task" in evt) || typeof evt.task !== "string" || evt.task === "") continue;
+    let list = byTask.get(evt.task);
+    if (list === undefined) {
+      list = [];
+      byTask.set(evt.task, list);
+    }
+    list.push(evt);
+  }
+  const settled = new Map<string, "closed" | "accepted">();
+  for (const [task, history] of byTask) {
+    const projected = projectTask(history, task);
+    if (projected.status === "closed") {
+      settled.set(task, "closed");
+    } else if (projected.status === "accepted" && !projected.pendingLanding) {
+      settled.set(task, "accepted");
+    }
+  }
+  return settled;
+}
+
+/**
+ * Idempotent self-heal sweep for settled Tasks (`closed` or `accepted` without
+ * `pending-conflict`): archives unarchived non-running Peers, prunes stale
+ * `taskWorkspaces` keys from `project.json`, removes leftover worktrees under
+ * `<projectStateDir>/worktrees/<task>`, and sweeps orphaned daemon workspace
+ * records. Never touches running/initializing Peers, Supervisors, Leads, or
+ * unsettled/`pending-conflict` Tasks.
+ */
+export async function sweepSettledTaskArtifacts(input: {
+  stateDir: string;
+  slug: string;
+  root: string;
+  daemon?: SurfaceDaemonApi;
+  home?: string;
+  cleanup?: typeof cleanupDaemonWorkspacesAndProjectsViaWs;
+  log?: (msg: string) => void;
+}): Promise<{ archivedPeerIds: string[]; prunedTasks: string[]; removedWorktrees: string[] }> {
+  const empty = { archivedPeerIds: [], prunedTasks: [], removedWorktrees: [] };
+  const ledgerPath = join(projectStateDir(input.stateDir, input.slug), "ledger.jsonl");
+  const read = readLedgerEvents(ledgerPath);
+  if (!("events" in read) || read.events === undefined || read.events.length === 0) return empty;
+  const events = read.events;
+  const settled = settledTasksForSweep(events);
+  if (settled.size === 0) return empty;
+
+  const reg = readProjectRegistration(input.stateDir, input.slug);
+  const worktreesDir = join(projectStateDir(input.stateDir, input.slug), "worktrees");
+
+  const candidateTasks = new Set<string>();
+  for (const task of Object.keys(reg?.taskWorkspaces ?? {})) {
+    if (settled.has(task)) candidateTasks.add(task);
+  }
+  if (existsSync(worktreesDir)) {
+    try {
+      for (const entry of readdirSync(worktreesDir, { withFileTypes: true })) {
+        if (entry.isDirectory() && settled.has(entry.name)) {
+          candidateTasks.add(entry.name);
+        }
+      }
+    } catch {
+      // best-effort worktree scan
+    }
+  }
+
+  let liveAgents: Awaited<ReturnType<NonNullable<SurfaceDaemonApi["agents"]>["list"]>>["entries"][number]["agent"][] = [];
+  if (input.daemon?.agents?.ref !== undefined && typeof input.daemon.agents.list === "function") {
+    try {
+      const page = await input.daemon.agents.list({ filter: { includeArchived: false, includeBackground: true } });
+      liveAgents = page.entries.map((entry) => entry.agent).filter((agent) => agent.archivedAt === null);
+    } catch {
+      liveAgents = [];
+    }
+  }
+
+  if (liveAgents.length > 0) {
+    const liveNonSeatIds = new Set<string>();
+    const prefix = `${worktreesDir}/`;
+    for (const agent of liveAgents) {
+      const role = agent.labels?.seat ?? inferRoleFromProviderId(agent.provider);
+      if (role === "supervisor" || role === "lead") continue;
+      if (agent.labels?.project !== undefined && agent.labels.project !== input.slug) continue;
+      liveNonSeatIds.add(agent.id);
+      const labelTask = agent.labels?.task;
+      if (typeof labelTask === "string" && settled.has(labelTask)) {
+        candidateTasks.add(labelTask);
+      }
+      if (typeof agent.cwd === "string" && agent.cwd.startsWith(prefix)) {
+        const rest = agent.cwd.slice(prefix.length);
+        const taskSeg = rest.split("/")[0];
+        if (taskSeg && settled.has(taskSeg)) candidateTasks.add(taskSeg);
+      }
+    }
+    if (liveNonSeatIds.size > 0) {
+      for (const rec of readCorrelations(input.stateDir)) {
+        if (
+          rec.role === "agent" &&
+          rec.projectSlug === input.slug &&
+          rec.task !== undefined &&
+          rec.agentId !== undefined &&
+          settled.has(rec.task) &&
+          liveNonSeatIds.has(rec.agentId)
+        ) {
+          candidateTasks.add(rec.task);
+        }
+      }
+    }
+  }
+
+  if (candidateTasks.size === 0) return empty;
+
+  const archivedPeerIds: string[] = [];
+  const prunedTasks: string[] = [];
+  const removedWorktrees: string[] = [];
+  const taskWorkspacesPatch: Record<string, null> = {};
+  const rootExists = existsSync(input.root);
+
+  for (const task of candidateTasks) {
+    const settlement = settled.get(task);
+    if (settlement === undefined) continue;
+
+    const peers =
+      liveAgents.length > 0
+        ? boundTaskPeers({
+            stateDir: input.stateDir,
+            slug: input.slug,
+            task,
+            events,
+            live: liveAgents,
+          })
+        : [];
+    if (peers.some((peer) => peerIsRunning(peer))) {
+      continue;
+    }
+    for (const peer of peers) {
+      if (input.daemon?.agents?.ref === undefined) continue;
+      try {
+        await input.daemon.agents.ref(peer.id).archive();
+        archivedPeerIds.push(peer.id);
+      } catch {
+        // best-effort archive
+      }
+    }
+
+    const wsId = reg?.taskWorkspaces?.[task];
+    if (wsId !== undefined) {
+      if (input.daemon?.workspaces?.archive !== undefined) {
+        try {
+          await input.daemon.workspaces.archive(wsId);
+        } catch {
+          // best-effort archive
+        }
+      }
+      taskWorkspacesPatch[task] = null;
+      prunedTasks.push(task);
+    }
+
+    const worktreePath = join(worktreesDir, task);
+    if (existsSync(worktreePath)) {
+      try {
+        if (rootExists) {
+          await removeTaskWorktree(input.root, worktreePath);
+          if (settlement === "closed") {
+            await deleteTaskWorktreeBranch(input.root, task);
+          }
+        } else {
+          rmSync(worktreePath, { recursive: true, force: true });
+        }
+        removedWorktrees.push(task);
+      } catch {
+        // best-effort worktree removal
+      }
+    }
+  }
+
+  if (prunedTasks.length > 0) {
+    try {
+      writeProjectRegistration(input.stateDir, input.slug, {
+        root: reg?.root ?? input.root,
+        taskWorkspaces: taskWorkspacesPatch,
+      });
+    } catch {
+      // best-effort registration prune
+    }
+  }
+
+  if (prunedTasks.length > 0 || removedWorktrees.length > 0) {
+    try {
+      await (input.cleanup ?? cleanupDaemonWorkspacesAndProjectsViaWs)(input.home ?? process.env.PASEO_HOME, {
+        worktreesDir,
+      });
+    } catch {
+      // best-effort daemon workspace sweep
+    }
+  }
+
+  if (archivedPeerIds.length > 0 || prunedTasks.length > 0 || removedWorktrees.length > 0) {
+    input.log?.(
+      `${input.slug}: settled-task sweep archived ${archivedPeerIds.length} peer(s), pruned ${prunedTasks.length} taskWorkspace(s), removed ${removedWorktrees.length} worktree(s)`,
+    );
+  }
+  return { archivedPeerIds, prunedTasks, removedWorktrees };
 }
 

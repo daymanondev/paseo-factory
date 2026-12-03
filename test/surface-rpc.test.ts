@@ -42,7 +42,7 @@ import { DatabaseSync } from "node:sqlite";
 import { lanesPath, loadLanes, saveLanes } from "../src/lanes.ts";
 import { CORE_FACTORY_SKILLS } from "../plugin/server/core/companion-tools.ts";
 import { FACTORY_ROLE_PROVIDERS } from "../src/role-providers.ts";
-import { prepareTaskWorktree } from "../src/workspace.ts";
+import { prepareTaskWorktree, taskWorktreePath } from "../src/workspace.ts";
 import { readHandoffProgress, writeHandoffProgress } from "../plugin/server/handoff-progress.ts";
 import { setupProposalApprove, setupProposalDecline, setupProposalDismiss, storeReleaseWrite } from "../plugin/shared/rpc.ts";
 import { PANEL_NEEDS_YOU_KINDS } from "../plugin/shared/view.ts";
@@ -11445,4 +11445,198 @@ test("ADR 0080 M7-R3: helperMcpsApproveRepo and setupProposalApprove reject cata
   );
   assert.equal(okRes.ok, true);
   assert.equal(readProjectSettings(stateDir, project.slug).repoMcpTrust?.["repo-only"]?.sha256, repoOnlySha);
+});
+
+test("releaseSettingsWrite & storeReleaseWrite support Owner-only clearPendingRequest with zero seat churn", async (t) => {
+  const dir = makeTempDir("clear-pending-req-");
+  disposeDir(t, dir);
+  const repo = join(dir, "mobile-app");
+  mkdirSync(join(repo, "android", "app"), { recursive: true });
+  writeFileSync(join(repo, "android", "app", "build.gradle"), "android {}\n");
+  writeFileSync(join(repo, "README.md"), "mobile\n");
+  gitCommitAll(repo, "init");
+  const resolved = resolveProject(repo);
+  assert.ok(resolved.ok);
+
+  const agents: FakeAgent[] = [
+    { id: "sup-1", status: "idle", provider: "pi/zai/glm-5.3", cwd: resolved.root, labels: { seat: "supervisor", project: resolved.slug }, lastUserMessageAt: "2026-12-03T00:00:00.000Z" },
+    { id: "lead-1", status: "idle", provider: "pi/zai/glm-5.3", cwd: resolved.root, labels: { seat: "lead", project: resolved.slug }, lastUserMessageAt: "2026-12-03T00:00:00.000Z" },
+  ];
+  const { handlers, stateDir } = makeSurface(t, agents);
+  writeProjectRegistration(stateDir, resolved.slug, { root: resolved.root, supervisor: "sup-1", lead: "lead-1" });
+
+  setProjectStoreReleaseSettings(stateDir, resolved.slug, { mode: "auto-staging" });
+  const { setProjectReleaseSettings } = await import("../plugin/server/core/project-settings.ts");
+  setProjectReleaseSettings(stateDir, resolved.slug, { mode: "auto" });
+  setReleaseRequest(stateDir, resolved.slug, { version: "1.2.0", requestedAt: "2026-12-03T03:00:00.000Z" });
+  setStoreReleaseRequest(stateDir, resolved.slug, { target: "staging", platforms: ["android"], requestedAt: "2026-12-03T03:00:00.000Z" });
+
+  // Seats are refused seat-cannot-grant
+  for (const seat of ["supervisor", "lead", "agent"]) {
+    const relRefused = await handlers.releaseSettingsWrite({ projectRoot: repo, clearPendingRequest: true }, { seat });
+    assert.equal(relRefused.ok, false);
+    if (!relRefused.ok) assert.equal(relRefused.code, "seat-cannot-grant");
+
+    const storeRefused = await handlers.storeReleaseWrite({ projectRoot: repo, clearPendingRequest: true }, { seat });
+    assert.equal(storeRefused.ok, false);
+    if (!storeRefused.ok) assert.equal(storeRefused.code, "seat-cannot-grant");
+  }
+  assert.equal(readReleaseRequest(stateDir, resolved.slug)?.version, "1.2.0");
+  assert.equal(readStoreReleaseRequest(stateDir, resolved.slug)?.target, "staging");
+
+  // Missing mode/branch/clearPendingRequest is refused
+  const relInvalid = await handlers.releaseSettingsWrite({ projectRoot: repo });
+  assert.equal(relInvalid.ok, false);
+  if (!relInvalid.ok) assert.equal(relInvalid.code, "invalid-release-settings");
+
+  const storeInvalid = await handlers.storeReleaseWrite({ projectRoot: repo });
+  assert.equal(storeInvalid.ok, false);
+  if (!storeInvalid.ok) assert.equal(storeInvalid.code, "invalid-store-release-settings");
+
+  // Owner clear-only succeeds, keeps modes intact, and causes zero seat churn
+  const relCleared = await handlers.releaseSettingsWrite({ projectRoot: repo, clearPendingRequest: true });
+  assert.ok(relCleared.ok);
+  assert.equal(relCleared.droppedPendingRequest, true);
+  assert.equal(relCleared.settings.pendingRequest, null);
+  assert.equal(relCleared.settings.mode, "auto");
+  assert.equal(readReleaseRequest(stateDir, resolved.slug), undefined);
+
+  const relClearedAgain = await handlers.releaseSettingsWrite({ projectRoot: repo, clearPendingRequest: true });
+  assert.ok(relClearedAgain.ok);
+  assert.equal(relClearedAgain.droppedPendingRequest, false);
+
+  const storeCleared = storeReleaseWrite.output.parse(
+    await handlers.storeReleaseWrite({ projectRoot: repo, clearPendingRequest: true }),
+  );
+  assert.ok(storeCleared.ok);
+  assert.equal(storeCleared.droppedPendingRequest, true);
+  assert.equal(storeCleared.settings.pendingRequest, null);
+  assert.equal(storeCleared.settings.mode, "auto-staging");
+  assert.deepEqual(storeCleared.refreshedSeats, []);
+  assert.equal(storeCleared.supervisorNeedsHandoff, false);
+  assert.equal(readStoreReleaseRequest(stateDir, resolved.slug), undefined);
+  assert.equal(agents.length, 2, "clear-only storeReleaseWrite must not retire or churn seats");
+});
+
+test("sweepProjectWorkspaces cleans settled Tasks (closed + landed accepted) while preserving open, pending-conflict, running Peers, and Seats", async (t) => {
+  const dir = makeTempDir("sweep-settled-");
+  disposeDir(t, dir);
+  const root = join(dir, "repo");
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, "README.md"), "base\n");
+  const baseSha = gitCommitAll(root, "init");
+  const resolved = resolveProject(root);
+  assert.ok(resolved.ok);
+
+  const stateDir = join(dir, "state");
+  const home = join(dir, "home");
+  const slug = resolved.slug;
+  const factory = createFactory({ stateDir: join(stateDir, "projects", slug) });
+  t.after(() => factory.history.stop());
+
+  const wtClosed = taskWorktreePath(stateDir, slug, "T-SWEEP-CLOSED");
+  const wtAccepted = taskWorktreePath(stateDir, slug, "T-SWEEP-ACCEPTED");
+  const wtConflict = taskWorktreePath(stateDir, slug, "T-SWEEP-CONFLICT");
+  const wtOpen = taskWorktreePath(stateDir, slug, "T-SWEEP-OPEN");
+  execFileSync("git", ["worktree", "add", "-q", "-b", "factory/T-SWEEP-CLOSED", wtClosed, baseSha], { cwd: root });
+  execFileSync("git", ["worktree", "add", "-q", "-b", "factory/T-SWEEP-ACCEPTED", wtAccepted, baseSha], { cwd: root });
+  execFileSync("git", ["worktree", "add", "-q", "-b", "factory/T-SWEEP-CONFLICT", wtConflict, baseSha], { cwd: root });
+  execFileSync("git", ["worktree", "add", "-q", "-b", "factory/T-SWEEP-OPEN", wtOpen, baseSha], { cwd: root });
+
+  // 1. T-SWEEP-CLOSED -> closed in ledger
+  factory.setContract({ task: "T-SWEEP-CLOSED", workspace: resolved.root, gate: "true", artifact: "README.md" });
+  factory.requestSpawn({ task: "T-SWEEP-CLOSED", provider: "pi/zai/glm-5.3", arity: 1, worktree: wtClosed });
+  await factory.close({ task: "T-SWEEP-CLOSED", reason: "superseded", by: "lead", authority: "lead" });
+
+  // 2. T-SWEEP-ACCEPTED -> accepted (landed) in ledger
+  factory.setContract({ task: "T-SWEEP-ACCEPTED", workspace: resolved.root, gate: "true", artifact: "README.md" });
+  factory.requestSpawn({ task: "T-SWEEP-ACCEPTED", provider: "pi/zai/glm-5.3", arity: 1, worktree: wtAccepted });
+  factory.ledger.append({ event: "claim_reported", task: "T-SWEEP-ACCEPTED", attempt: 1, sha: baseSha });
+  factory.ledger.append({ event: "gate_started", task: "T-SWEEP-ACCEPTED", attempt: 1, cmd: "true" });
+  factory.ledger.append({ event: "gate_finished", task: "T-SWEEP-ACCEPTED", attempt: 1, exit: 0, verdict: "green", note: "ok", sha: baseSha });
+  factory.ledger.append({ event: "report_written", task: "T-SWEEP-ACCEPTED", attempt: 1, path: "report-T-SWEEP-ACCEPTED-1.md" });
+  await factory.accept({ task: "T-SWEEP-ACCEPTED", attempt: 1, accepted_by: "lead" });
+  // Recreate worktree stub/git worktree to simulate an old leftover accepted worktree on disk
+  if (!existsSync(wtAccepted)) {
+    execFileSync("git", ["worktree", "add", "-q", wtAccepted, "factory/T-SWEEP-ACCEPTED"], { cwd: root });
+  }
+
+  // 3. T-SWEEP-CONFLICT -> accepted with landing: "pending-conflict" (MUST be preserved)
+  factory.setContract({ task: "T-SWEEP-CONFLICT", workspace: resolved.root, gate: "true", artifact: "README.md" });
+  factory.requestSpawn({ task: "T-SWEEP-CONFLICT", provider: "pi/zai/glm-5.3", arity: 1, worktree: wtConflict });
+  factory.ledger.append({ event: "claim_reported", task: "T-SWEEP-CONFLICT", attempt: 1, sha: baseSha });
+  factory.ledger.append({ event: "gate_started", task: "T-SWEEP-CONFLICT", attempt: 1, cmd: "true" });
+  factory.ledger.append({ event: "gate_finished", task: "T-SWEEP-CONFLICT", attempt: 1, exit: 0, verdict: "green", note: "ok", sha: baseSha });
+  factory.ledger.append({ event: "report_written", task: "T-SWEEP-CONFLICT", attempt: 1, path: "report-T-SWEEP-CONFLICT-1.md" });
+  factory.ledger.append({ event: "attempt_accepted", task: "T-SWEEP-CONFLICT", attempt: 1, accepted_by: "lead", landing: "pending-conflict", note: "preserve" });
+
+  // 4. T-SWEEP-OPEN -> open task (MUST be preserved)
+  factory.setContract({ task: "T-SWEEP-OPEN", workspace: resolved.root, gate: "true", artifact: "README.md" });
+  factory.requestSpawn({ task: "T-SWEEP-OPEN", provider: "pi/zai/glm-5.3", arity: 1, worktree: wtOpen });
+
+  writeProjectRegistration(stateDir, slug, {
+    root: resolved.root,
+    supervisor: "sup-keep",
+    lead: "lead-keep",
+    workspaceId: "wks-main",
+    taskWorkspaces: {
+      "T-SWEEP-CLOSED": "ws-closed",
+      "T-SWEEP-ACCEPTED": "ws-accepted",
+      "T-SWEEP-CONFLICT": "ws-conflict",
+      "T-SWEEP-OPEN": "ws-open",
+    },
+  });
+
+  const agents: FakeAgent[] = [
+    { id: "sup-keep", status: "idle", provider: "pi/zai/glm-5.3", cwd: resolved.root, labels: { seat: "supervisor", project: slug }, workspaceId: "wks-main" },
+    { id: "lead-keep", status: "idle", provider: "pi/zai/glm-5.3", cwd: resolved.root, labels: { seat: "lead", project: slug }, workspaceId: "wks-main" },
+    { id: "peer-closed", status: "closed", provider: "pi/zai/glm-5.3", cwd: wtClosed, labels: { seat: "agent", project: slug, task: "T-SWEEP-CLOSED" }, workspaceId: "ws-closed" },
+    { id: "peer-accepted-err", status: "error", provider: "pi/zai/glm-5.3", cwd: wtAccepted, labels: { seat: "agent", project: slug, task: "T-SWEEP-ACCEPTED" }, workspaceId: "ws-accepted" },
+    { id: "peer-conflict", status: "idle", provider: "pi/zai/glm-5.3", cwd: wtConflict, labels: { seat: "agent", project: slug, task: "T-SWEEP-CONFLICT" }, workspaceId: "ws-conflict" },
+    { id: "peer-open", status: "idle", provider: "pi/zai/glm-5.3", cwd: wtOpen, labels: { seat: "agent", project: slug, task: "T-SWEEP-OPEN" }, workspaceId: "ws-open" },
+  ];
+  const fake = fakeDaemon(agents);
+  const archivedWsIds: string[] = [];
+  fake.daemon.workspaces = {
+    open: async () => ({ id: "unused" }),
+    create: async () => ({ id: "unused" }),
+    archive: async (id: string) => { archivedWsIds.push(id); return { archivedAt: new Date().toISOString() }; },
+    ref: () => { throw new Error("unused"); },
+  };
+  const cleanupCalls: string[] = [];
+  const handlers = createSurfaceHandlers({
+    factory,
+    stateDir,
+    home,
+    daemon: fake.daemon,
+    cleanupDaemonWorkspaces: async (_h, inp) => {
+      cleanupCalls.push(inp.worktreesDir);
+      return { ok: true, removedWorkspaceIds: [], removedProjectIds: [] };
+    },
+  });
+
+  await handlers.sweepProjectWorkspaces({ projectRoot: resolved.root });
+
+  // Settled peers & taskWorkspaces & worktrees are cleaned
+  assert.equal(agents.some((a) => a.id === "peer-closed"), false);
+  assert.equal(agents.some((a) => a.id === "peer-accepted-err"), false);
+  assert.ok(archivedWsIds.includes("ws-closed"));
+  assert.ok(archivedWsIds.includes("ws-accepted"));
+  assert.equal(existsSync(wtClosed), false);
+  assert.equal(existsSync(wtAccepted), false);
+  assert.equal(execFileSync("git", ["branch", "--list", "factory/T-SWEEP-CLOSED"], { cwd: root, encoding: "utf8" }).trim(), "");
+  assert.notEqual(execFileSync("git", ["branch", "--list", "factory/T-SWEEP-ACCEPTED"], { cwd: root, encoding: "utf8" }).trim(), "", "accepted task branch is preserved");
+
+  // Conflict, Open, Supervisor, and Lead are completely untouched
+  assert.equal(agents.some((a) => a.id === "peer-conflict"), true);
+  assert.equal(agents.some((a) => a.id === "peer-open"), true);
+  assert.equal(agents.some((a) => a.id === "sup-keep"), true);
+  assert.equal(agents.some((a) => a.id === "lead-keep"), true);
+  assert.equal(existsSync(wtConflict), true);
+  assert.equal(existsSync(wtOpen), true);
+  assert.deepEqual(readProjectRegistration(stateDir, slug)?.taskWorkspaces, {
+    "T-SWEEP-CONFLICT": "ws-conflict",
+    "T-SWEEP-OPEN": "ws-open",
+  });
+  assert.ok(cleanupCalls.length >= 1);
 });

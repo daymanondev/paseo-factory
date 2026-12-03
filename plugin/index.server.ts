@@ -34,6 +34,7 @@ import { createGateQueueSettler, spoolRootFor, startSpool } from "./server/spool
 import { createGateQueue } from "./server/gate-queue.ts";
 import { createUsageRuntime } from "./server/usage-rollup.ts";
 import { createSurfaceHandlers, registerSurfaceRpc } from "./server/surface-rpc.ts";
+import { sweepSettledTaskArtifacts } from "./server/commands.ts";
 import { createStateHub } from "./server/state-hub.ts";
 import { onHandoffProgressChange } from "./server/handoff-progress.ts";
 import { stateUpdates, supportsSubscriptionContract } from "./shared/rpc.ts";
@@ -704,6 +705,7 @@ export default function contribute(server: PluginServerContext) {
     stateHub.emit("store-release.activity");
   });
   let mailRecovered = false;
+  let settledSweepStarted = false;
   let gateQueueRecovered = false;
   let gateQueueRecoveryPromise: Promise<void> | undefined;
   const ensureGateQueueRecovered = (): void => {
@@ -742,7 +744,26 @@ export default function contribute(server: PluginServerContext) {
       mailRecovered = true;
     }
     ensureGateQueueRecovered();
-    if (paseoApi !== undefined) void leadMail.pumpAll().catch((error) => log(`lead-mailbox: pump deferred — ${String(error)}`));
+    if (paseoApi !== undefined) {
+      void leadMail.pumpAll().catch((error) => log(`lead-mailbox: pump deferred — ${String(error)}`));
+      if (!settledSweepStarted) {
+        settledSweepStarted = true;
+        const daemon = paseoApi as never;
+        void (async () => {
+          for (const reg of listProjectRegistrations(stateDir)) {
+            if (stopped) break;
+            await sweepSettledTaskArtifacts({
+              stateDir,
+              slug: reg.slug,
+              root: reg.root,
+              daemon,
+              home,
+              log,
+            });
+          }
+        })().catch((error) => log(`settled-task sweep deferred — ${String(error)}`));
+      }
+    }
   };
   resumeOrdinaryRuntime();
   onPaseoCaptured = resumeOrdinaryRuntime;

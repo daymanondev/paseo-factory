@@ -2889,16 +2889,35 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
       const live = liveAgents ?? (await resolvedDaemon.agents.list({ filter: { includeArchived: false, includeBackground: true } })).entries.map(entry => entry.agent);
       return boundTaskPeers({ stateDir: factory.stateDir, slug: project.slug, task, events: factory.ledger.events, live });
     };
-    const retirePeers = async (peers: Awaited<ReturnType<typeof taskPeers>>) => {
+    const retirePeers = async (
+      peers: Awaited<ReturnType<typeof taskPeers>>,
+      options?: { bestEffort?: boolean },
+    ) => {
       for (const peer of peers) {
-        // The retirement flush (v0.0.87, ADR 0043 §3): final usage first, then
-        // the stop/archive — a re-contract never loses the predecessor's tokens.
-        if (recordUsage !== undefined && peer.labels.project !== undefined) {
-          await recordUsage({ slug: peer.labels.project, ...(peer.labels.task !== undefined ? { task: peer.labels.task } : {}), agent: peer });
+        const retireOne = async () => {
+          // The retirement flush (v0.0.87, ADR 0043 §3): final usage first, then
+          // the stop/archive — a re-contract never loses the predecessor's tokens.
+          if (recordUsage !== undefined && peer.labels.project !== undefined) {
+            await recordUsage({ slug: peer.labels.project, ...(peer.labels.task !== undefined ? { task: peer.labels.task } : {}), agent: peer });
+          }
+          const shouldSkipStop = options?.bestEffort === true && (peer.status === "closed" || peer.status === "error");
+          if (!shouldSkipStop) {
+            const stopped = await (deps.stopAgent ?? stopAgentViaCli)(peer.id, home);
+            if (!stopped.ok && !options?.bestEffort) {
+              throw new FactoryError("peer-stop-failed", `cannot stop Peer ${peer.id}: ${stopped.reason}`);
+            }
+          }
+          await resolvedDaemon!.agents.ref(peer.id).archive();
+        };
+        if (options?.bestEffort) {
+          try {
+            await retireOne();
+          } catch {
+            // best-effort retirement so workspace cleanup still runs
+          }
+        } else {
+          await retireOne();
         }
-        const stopped = await (deps.stopAgent ?? stopAgentViaCli)(peer.id, home);
-        if (!stopped.ok) throw new FactoryError("peer-stop-failed", `cannot stop Peer ${peer.id}: ${stopped.reason}`);
-        await resolvedDaemon!.agents.ref(peer.id).archive();
       }
     };
     const matchesTaskQueueItem = (item: GateQueueItem, workspace?: string): boolean => {
@@ -3831,8 +3850,11 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
           ...(closedBy === undefined ? {} : { by: closedBy }),
           authority,
         });
-        if (peers.length > 0) await retirePeers(peers);
-        await archiveAcceptedTaskWorkspace(factory, resolvedDaemon, request.task, home);
+        try {
+          if (peers.length > 0) await retirePeers(peers, { bestEffort: true });
+        } finally {
+          await archiveAcceptedTaskWorkspace(factory, resolvedDaemon, request.task, home);
+        }
         return {
           id: request.id,
           ok: true,

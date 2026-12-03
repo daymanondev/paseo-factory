@@ -361,7 +361,8 @@ export function readReleaseSettings(state: string, slug: string): { mode: Projec
 
 /**
  * Updates Owner-authored Release settings (`mode`, `branch`) in `project-settings.json`.
- * Switching away from `on-request` automatically drops any pending Release request.
+ * Transitions between modes (or setting `off`) automatically drop any pending Release request,
+ * while branch-only changes preserve an existing pending request.
  */
 export function setProjectReleaseSettings(
   state: string,
@@ -372,7 +373,8 @@ export function setProjectReleaseSettings(
   return stateMutation(state, () => {
     const current = readProjectSettings(state, slug);
     const prev = current.release;
-    let nextMode: ProjectReleaseMode = prev?.mode ?? "off";
+    const prevMode: ProjectReleaseMode = prev?.mode ?? "off";
+    let nextMode: ProjectReleaseMode = prevMode;
     if (input.mode !== undefined) {
       if (!(PROJECT_RELEASE_MODES as readonly string[]).includes(input.mode)) {
         throw new FactoryError("invalid-release-mode", `Invalid release mode: ${String(input.mode)}`);
@@ -395,7 +397,7 @@ export function setProjectReleaseSettings(
       updatedAt: now(),
     };
     const saved = writeProjectSettings(state, slug, { ...current, revision: current.revision + 1, release: updated });
-    if (nextMode !== "on-request") {
+    if (nextMode !== prevMode || nextMode === "off") {
       clearReleaseRequest(state, slug);
     }
     return saved;
@@ -465,7 +467,7 @@ export function readStoreReleaseSettings(state: string, slug: string): { mode: P
 
 /**
  * Updates Owner-authored Store release settings (`mode`) in `project-settings.json`.
- * Switching away from `on-request` automatically drops any pending Store release request.
+ * Transitions between modes (or setting `off`) automatically drop any pending Store release request.
  */
 export function setProjectStoreReleaseSettings(
   state: string,
@@ -478,12 +480,13 @@ export function setProjectStoreReleaseSettings(
       throw new FactoryError("invalid-store-release-mode", `Invalid store release mode: ${String(input.mode)}`);
     }
     const current = readProjectSettings(state, slug);
+    const prevMode: ProjectStoreReleaseMode = current.storeRelease?.mode ?? "off";
     const updated: ProjectStoreReleaseSettings = {
       mode: input.mode,
       updatedAt: now(),
     };
     const saved = writeProjectSettings(state, slug, { ...current, revision: current.revision + 1, storeRelease: updated });
-    if (input.mode !== "on-request") {
+    if (input.mode !== prevMode || input.mode === "off") {
       clearStoreReleaseRequest(state, slug);
     }
     return saved;

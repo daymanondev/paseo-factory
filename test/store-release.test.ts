@@ -7,9 +7,11 @@ import { createFactory } from "../plugin/server/core/factory.ts";
 import { createFactoryRegistry } from "../plugin/server/projects.ts";
 import { ensureProjectRegistered } from "../plugin/server/core/project.ts";
 import {
+  readReleaseRequest,
   readStoreReleaseRequest,
   setProjectReleaseSettings,
   setProjectStoreReleaseSettings,
+  setReleaseRequest,
   setStoreReleaseRequest,
 } from "../plugin/server/core/project-settings.ts";
 import { saveVaultConfig } from "../plugin/server/core/vault-config.ts";
@@ -3043,4 +3045,142 @@ test("Store release remote sync fails closed synchronously on origin-missing, fe
   assert.equal(runnerCalls, 0);
   assert.equal(factory.ledger.events.some((e) => e.event === "store_release_started"), false);
   assert.ok(readStoreReleaseRequest(stateDir, project.slug));
+});
+
+test("auto & auto-staging consume single-use release-request and store-release-request cleanly while keeping production target across stage", async (t) => {
+  const dir = makeTempDir("store-release-auto-consume-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const repoDir = makeMobileRepo(dir, ["android", "ios"]);
+  const originDir = join(dir, "origin.git");
+  execFileSync("git", ["init", "--bare", originDir], { stdio: "pipe" });
+  execFileSync("git", ["remote", "add", "origin", originDir], { cwd: repoDir, stdio: "pipe" });
+  execFileSync("git", ["push", "-u", "origin", "HEAD:refs/heads/master"], { cwd: repoDir, stdio: "pipe" });
+
+  const project = ensureProjectRegistered(stateDir, repoDir);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+
+  acceptCommitOnRepo(factory, repoDir, "T-AUTO-1");
+  await factory.accept({ task: "T-AUTO-1", attempt: 1, accepted_by: "lead" });
+
+  // 1. Release mode "auto": pinned Release request enforces version-mismatch and clears on completion
+  setProjectReleaseSettings(stateDir, project.slug, { mode: "auto", branch: "master" });
+  setReleaseRequest(stateDir, project.slug, { version: "1.2.0", requestedAt: "2026-12-03T10:00:00.000Z" });
+  const fakeVaultRunner: VaultRunner = async (call) => {
+    if (call.command === "gh" && call.args[0] === "release" && call.args[1] === "view") {
+      throw new Error("release not found");
+    }
+    if (call.command === "gh" && call.args[0] === "release" && call.args[1] === "create") {
+      return Buffer.from("https://github.com/owner/app/releases/tag/v1.2.0\n");
+    }
+    return execFileSync(call.command, [...call.args], { cwd: call.cwd, stdio: ["ignore", "pipe", "pipe"] });
+  };
+
+  const mismatch = await releaseProject({
+    factory,
+    stateDir,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    version: "1.2.1",
+    runner: fakeVaultRunner,
+  });
+  assert.equal(mismatch.ok, false);
+  if (!mismatch.ok) assert.equal(mismatch.code, "version-mismatch");
+  assert.equal(readReleaseRequest(stateDir, project.slug)?.version, "1.2.0");
+
+  const relOk = await releaseProject({
+    factory,
+    stateDir,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    version: "1.2.0",
+    runner: fakeVaultRunner,
+  });
+  assert.equal(relOk.ok, true);
+  assert.equal(readReleaseRequest(stateDir, project.slug), undefined, "auto release consumes release-request.json");
+
+  // 2. Store release mode "auto-staging": staging request clears on stage; production request survives stage and clears on submit
+  installFakeRunnerPlugin(paseoHome);
+  writeVaultStoreEnv(paseoHome, {
+    ASC_KEY_PATH: "/tmp/synth-asc.p8",
+    ASC_KEY_ID: "SYNTHKEY",
+    ASC_ISSUER: "00000000-0000-0000-0000-000000000001",
+    APPLE_TEAM_ID: "SYNTHTEAM",
+    GPLAY_KEY_PATH: "/tmp/synth-gplay.json",
+  });
+  const listPlugins = async () => ({ ok: false as const, reason: "offline" });
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "auto-staging" });
+
+  setStoreReleaseRequest(stateDir, project.slug, { target: "staging", platforms: ["android"] });
+  const stageRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    platforms: ["android"],
+    listPlugins,
+    runner: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({ id: "run-auto-stage", status: "completed", platforms: ["android"], phases: [] }),
+      stderr: "",
+    }),
+  });
+  assert.equal(stageRes.ok, true);
+  if (stageRes.ok && "settled" in stageRes) await stageRes.settled;
+  assert.equal(
+    readStoreReleaseRequest(stateDir, project.slug),
+    undefined,
+    "auto-staging consumes target=staging store-release-request.json on stage completion",
+  );
+
+  setStoreReleaseRequest(stateDir, project.slug, { target: "production" });
+  const stageBeforeSubmit = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    listPlugins,
+    runner: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({ id: "run-auto-prod-stage", status: "completed", platforms: ["android", "ios"], phases: [] }),
+      stderr: "",
+    }),
+  });
+  assert.equal(stageBeforeSubmit.ok, true);
+  if (stageBeforeSubmit.ok && "settled" in stageBeforeSubmit) await stageBeforeSubmit.settled;
+  assert.equal(
+    readStoreReleaseRequest(stateDir, project.slug)?.target,
+    "production",
+    "auto-staging preserves target=production across stage for follow-up submit",
+  );
+
+  const submitRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "submit",
+    runId: "run-auto-prod-stage",
+    listPlugins,
+    runner: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({ id: "run-auto-prod-stage", status: "completed", platforms: ["android", "ios"], phases: [] }),
+      stderr: "",
+    }),
+  });
+  assert.equal(submitRes.ok, true);
+  if (submitRes.ok && "settled" in submitRes) await submitRes.settled;
+  assert.equal(
+    readStoreReleaseRequest(stateDir, project.slug),
+    undefined,
+    "auto-staging consumes target=production store-release-request.json on submit completion",
+  );
 });

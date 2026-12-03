@@ -4493,3 +4493,39 @@ test("dispatchSupervisor enforces unregistered-project for non-seat dispatches u
   });
   assert.equal(seatBypass.ok, true, seatBypass.ok ? "" : seatBypass.message);
 });
+
+test("dispatchLead skips writing release-request and store-release-request while mode is off, and records them when enabled", async (t) => {
+  const { readReleaseRequest, readStoreReleaseRequest, setProjectReleaseSettings, setProjectStoreReleaseSettings } = await import("../plugin/server/core/project-settings.ts");
+  const f = makeSpooledRuntime(t);
+
+  // Modes default to "off": passing release/storeRelease does not create request files
+  const offRes = await f.leadMail.dispatchLead({
+    id: "ld-off-1",
+    kind: "lead_dispatch",
+    workspace: f.projectRoot,
+    message: "Ship while off",
+    from: "supervisor",
+    release: { version: "1.0.0" },
+    storeRelease: { target: "staging", platforms: ["android"] },
+  });
+  assert.equal(offRes.ok, true, offRes.ok ? "" : offRes.message);
+  assert.equal(readReleaseRequest(f.stateDir, f.slug), undefined);
+  assert.equal(readStoreReleaseRequest(f.stateDir, f.slug), undefined);
+
+  // Enable non-off modes: both requests are written
+  setProjectReleaseSettings(f.stateDir, f.slug, { mode: "auto" });
+  setProjectStoreReleaseSettings(f.stateDir, f.slug, { mode: "auto-staging" });
+  const onRes = await f.leadMail.dispatchLead({
+    id: "ld-on-1",
+    kind: "lead_dispatch",
+    workspace: f.projectRoot,
+    message: "Ship 1.2.0",
+    from: "supervisor",
+    release: { version: "1.2.0" },
+    storeRelease: { target: "staging", platforms: ["android"] },
+  });
+  assert.equal(onRes.ok, true, onRes.ok ? "" : onRes.message);
+  assert.equal(readReleaseRequest(f.stateDir, f.slug)?.version, "1.2.0");
+  assert.equal(readStoreReleaseRequest(f.stateDir, f.slug)?.target, "staging");
+  assert.deepEqual(readStoreReleaseRequest(f.stateDir, f.slug)?.platforms, ["android"]);
+});

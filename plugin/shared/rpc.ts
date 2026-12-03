@@ -931,6 +931,7 @@ export const releaseSettingsWrite = defineRpc({
     project: z.string().optional(),
     mode: ReleaseModeSchema.optional(),
     branch: z.string().nullable().optional(),
+    clearPendingRequest: z.boolean().optional(),
   }),
   output: z.union([
     z.object({
@@ -956,7 +957,8 @@ export const storeReleaseWrite = defineRpc({
   input: z.object({
     projectRoot: z.string().optional(),
     project: z.string().optional(),
-    mode: StoreReleaseModeSchema,
+    mode: StoreReleaseModeSchema.optional(),
+    clearPendingRequest: z.boolean().optional(),
   }),
   output: z.union([
     z.object({

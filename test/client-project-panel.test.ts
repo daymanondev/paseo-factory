@@ -1762,14 +1762,22 @@ test("GitHub & Release card renders desktop mode/branch selectors, no-origin hin
   assert.doesNotMatch(branchEl, /factory-panel-release-branch-option-/);
   assert.match(branchEl, /origin/i);
 
-  // Mobile: read-only card, zero buttons anywhere inside factory-panel-github-release
+  // Mobile: read-only card, zero buttons anywhere inside factory-panel-github-release (even with pendingRequest)
   const mobileHtml = await render(makePanel(), {
     mobile: true,
     initialUi: { tab: "project" },
-    release: makeRelease({ mode: "auto" }),
-    releaseActions: { setMode() { assert.fail("mobile mode write"); }, setBranch() { assert.fail("mobile branch write"); } },
+    release: makeRelease({
+      mode: "auto",
+      pendingRequest: { version: "1.2.0", requestedAt: "2026-12-03T10:00:00Z" },
+    }),
+    releaseActions: {
+      setMode() { assert.fail("mobile mode write"); },
+      setBranch() { assert.fail("mobile branch write"); },
+      clearPendingRequest() { assert.fail("mobile clearPendingRequest"); },
+    },
   });
   assert.doesNotMatch(elementOf(mobileHtml, "factory-panel-github-release"), /<button/);
+  assert.equal(hasHook(mobileHtml, "factory-panel-release-clear-request"), false);
 });
 
 test("GitHub Publish modal trigger renders only without origin on authenticated desktop, gates Public & sensitive files, and hides once origin exists", async () => {
@@ -2315,17 +2323,87 @@ test("Store Release card renders Owner-only mode selector chips, busy/disabled s
     dom.window.close();
   }
 
-  // 4. Mobile host remains strictly read-only even if storeReleaseActions is supplied
+  // 4. Mobile host remains strictly read-only even if storeReleaseActions and pendingRequest are supplied
   const mobileHtml = await render(makePanel(), {
     mobile: true,
     initialUi: { tab: "project" },
-    storeRelease: makeStoreRelease({ isMobile: true, mode: "auto-staging", platforms: ["android", "ios"] }),
-    storeReleaseActions: { setMode() { assert.fail("mobile must not expose mode write"); } },
+    storeRelease: makeStoreRelease({
+      isMobile: true,
+      mode: "auto-staging",
+      platforms: ["android", "ios"],
+      pendingRequest: { target: "staging", platforms: ["android"], requestedAt: "2026-12-03T10:00:00Z" },
+    }),
+    storeReleaseActions: {
+      setMode() { assert.fail("mobile must not expose mode write"); },
+      clearPendingRequest() { assert.fail("mobile must not expose clearPendingRequest"); },
+    },
   });
   assert.doesNotMatch(elementOf(mobileHtml, "factory-panel-store-release"), /<button/);
   assert.equal(hasHook(mobileHtml, "factory-panel-store-release-mode-off"), false);
   assert.equal(hasHook(mobileHtml, "factory-panel-store-release-mode-on-request"), false);
   assert.equal(hasHook(mobileHtml, "factory-panel-store-release-mode-auto-staging"), false);
+  assert.equal(hasHook(mobileHtml, "factory-panel-store-release-clear-request"), false);
+});
+
+test("GitHubReleaseCard and StoreReleaseCard render Desktop Clear button beside pendingRequest and invoke callbacks", async () => {
+  const { ProjectPanel } = await loadPanel();
+  const { createElement, act } = await import("react");
+  const { JSDOM } = await import(["jsdom"].join(""));
+  const dom = new JSDOM("<!doctype html><div id=root></div>");
+  const g = globalThis as Record<string, any>;
+  const saved = { window: g.window, document: g.document, IS_REACT_ACT_ENVIRONMENT: g.IS_REACT_ACT_ENVIRONMENT };
+  g.window = dom.window; g.document = dom.window.document; g.IS_REACT_ACT_ENVIRONMENT = true;
+  const { createRoot } = await import("react-dom/client");
+  const container = dom.window.document.getElementById("root")!;
+  const root = createRoot(container);
+  const cleared: string[] = [];
+  try {
+    await act(() =>
+      root.render(
+        createElement(ProjectPanel, {
+          theme,
+          panel: makePanel(),
+          mobile: false,
+          now: Date.now(),
+          daemonError: null,
+          actions: noopActions(),
+          initialUi: { tab: "project" },
+          release: makeRelease({
+            mode: "auto",
+            pendingRequest: { version: "1.2.0", requestedAt: "2026-12-03T10:00:00Z" },
+          }),
+          releaseActions: {
+            setMode() {},
+            setBranch() {},
+            clearPendingRequest: () => { cleared.push("release"); },
+          },
+          storeRelease: makeStoreRelease({
+            isMobile: true,
+            mode: "auto-staging",
+            platforms: ["android"],
+            pendingRequest: { target: "staging", platforms: ["android"], requestedAt: "2026-12-03T10:00:00Z" },
+          }),
+          storeReleaseActions: {
+            setMode() {},
+            clearPendingRequest: () => { cleared.push("store"); },
+          },
+        }),
+      ),
+    );
+    const releaseClear = container.querySelector('[data-testid="factory-panel-release-clear-request"]') as HTMLButtonElement | null;
+    assert.ok(releaseClear, "Desktop GitHub & Release card renders Clear button beside Pending request");
+    await act(() => releaseClear!.click());
+
+    await act(() => (container.querySelector('[data-testid="factory-panel-store-release-toggle"]') as HTMLButtonElement).click());
+    const storeClear = container.querySelector('[data-testid="factory-panel-store-release-clear-request"]') as HTMLButtonElement | null;
+    assert.ok(storeClear, "Desktop Store Release card renders Clear button beside Pending request");
+    await act(() => storeClear!.click());
+    assert.deepEqual(cleared, ["release", "store"]);
+  } finally {
+    await act(() => root.unmount());
+    Object.assign(g, saved);
+    dom.window.close();
+  }
 });
 
 test("ADR 0068 (Ticket 06): Team tab renders contextual Gate · running and Gate · queued pills with factory-team-gate-queue-pill", async () => {

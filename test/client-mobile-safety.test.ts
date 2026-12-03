@@ -1275,7 +1275,12 @@ test("GitHub & Release card dispatches releaseSettingsWrite on mode/branch click
     if (method === "factory.release.settings.read") return { ok: true, settings: releaseState };
     if (method === "factory.release.settings.write") {
       if (failNextWrite) return { ok: false, code: "seat-cannot-grant", error: "Only the Owner can change Release settings." };
-      const dropped = releaseState.mode === "on-request" && input.mode !== undefined && input.mode !== "on-request" && releaseState.pendingRequest !== null;
+      const droppedByMode =
+        input.mode !== undefined &&
+        (input.mode !== releaseState.mode || input.mode === "off") &&
+        releaseState.pendingRequest !== null;
+      const droppedByClear = input.clearPendingRequest === true && releaseState.pendingRequest !== null;
+      const dropped = droppedByMode || droppedByClear;
       releaseState = {
         ...releaseState,
         mode: input.mode ?? releaseState.mode,
@@ -1311,6 +1316,15 @@ test("GitHub & Release card dispatches releaseSettingsWrite on mode/branch click
         await click("factory-panel-release-mode-off");
         assert.equal(byId("factory-panel-release-mode-auto").getAttribute("data-selected"), "true", "failed write leaves shown mode unchanged");
         assert.match(byId("factory-panel-release-feedback").textContent!, /Only the Owner/);
+        // 4. Desktop Clear button clears a pending request in auto mode via clearPendingRequest: true
+        failNextWrite = false;
+        releaseState = { ...releaseState, pendingRequest: { version: "1.2.0", requestedAt: "2026-12-03T00:00:00Z" } };
+        await click("factory-tab-team");
+        await click("factory-tab-project");
+        assert.ok(byId("factory-panel-release-clear-request"));
+        await click("factory-panel-release-clear-request");
+        assert.equal(byId("factory-panel-release-clear-request"), null);
+        assert.match(byId("factory-panel-release-feedback").textContent!, /cleared/i);
       } finally { await act(() => root.unmount()); }
     });
   } finally { g.__factoryClientRpc = prior; }
@@ -1628,12 +1642,22 @@ test("FactoryShell Store Release card switches modes (off -> on-request -> auto-
         if (failure.kind === "throw") throw new Error(failure.message);
         return { ok: false, code: failure.code, error: failure.error };
       }
-      const dropped = storeState.mode === "on-request" && input.mode !== "on-request" && storeState.pendingRequest !== null;
+      const dropped =
+        (input.mode !== undefined && (input.mode !== storeState.mode || input.mode === "off") && storeState.pendingRequest !== null) ||
+        (input.clearPendingRequest === true && storeState.pendingRequest !== null);
+      const nextMode = input.mode ?? storeState.mode;
       storeState = {
         ...storeState,
-        mode: input.mode,
+        mode: nextMode,
         updatedAt: "2026-11-20T18:00:00Z",
-        pendingRequest: input.mode === "on-request" ? { target: "staging", platforms: ["ios"], requestedAt: "2026-11-20T18:00:00Z" } : null,
+        pendingRequest:
+          input.clearPendingRequest === true
+            ? null
+            : nextMode === "on-request"
+              ? { target: "staging", platforms: ["ios"], requestedAt: "2026-11-20T18:00:00Z" }
+              : dropped
+                ? null
+                : storeState.pendingRequest,
       };
       return { ok: true, droppedPendingRequest: dropped, settings: structuredClone(storeState) };
     }
@@ -1721,10 +1745,27 @@ test("FactoryShell Store Release card switches modes (off -> on-request -> auto-
         assert.equal(chip("auto-staging").getAttribute("data-selected"), "true");
         assert.equal(chip("off").disabled, false);
         assert.match(byId("factory-panel-store-release-feedback")?.textContent ?? "", /Daemon connection lost/);
+
+        // 5. Desktop Clear button clears a pending Store release request in auto-staging via clearPendingRequest: true
+        storeState = {
+          ...storeState,
+          pendingRequest: { target: "staging", platforms: ["android"], requestedAt: "2026-12-03T03:00:00Z" },
+        };
+        await click("factory-tab-team");
+        await click("factory-tab-project");
+        await click("factory-panel-store-release-toggle");
+        assert.ok(byId("factory-panel-store-release-clear-request"));
+        await click("factory-panel-store-release-clear-request");
+        assert.equal(byId("factory-panel-store-release-clear-request"), null);
+        assert.match(byId("factory-panel-store-release-feedback")?.textContent ?? "", /cleared/i);
       } finally { await act(() => root.unmount()); }
     });
 
-    // 5. Mobile host renders Store Release strictly read-only with zero buttons
+    // 6. Mobile host renders Store Release strictly read-only with zero buttons even with pendingRequest
+    storeState = {
+      ...storeState,
+      pendingRequest: { target: "staging", platforms: ["android"], requestedAt: "2026-12-03T03:00:00Z" },
+    };
     await mountUnderNativeWindow(async (createRoot, container, act) => {
       const root = createRoot(container);
       const writesBefore = writeCalls.length;
@@ -1734,6 +1775,7 @@ test("FactoryShell Store Release card switches modes (off -> on-request -> auto-
         const card = container.querySelector('[data-testid="factory-panel-store-release"]')!;
         assert.ok(card);
         assert.equal(card.querySelectorAll("button").length, 0, "mobile Store Release card has zero write buttons");
+        assert.equal(container.querySelector('[data-testid="factory-panel-store-release-clear-request"]'), null);
         assert.equal(writeCalls.length, writesBefore);
       } finally { await act(() => root.unmount()); }
     });

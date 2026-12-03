@@ -2814,7 +2814,8 @@ test("supervisor_dispatch_lead carries optional release intent into release-requ
     assert.ok(supDispatch?.inputSchema.properties.release, "supervisor_dispatch_lead schema exposes release");
     assert.equal(tools.some((t) => t.name === "lead_release"), false, "Supervisor catalog excludes lead_release");
 
-    // 1. Dispatch with release: { version: "0.14.0" } writes release-request.json
+    // 1. Dispatch with release: { version: "0.14.0" } writes release-request.json (requires mode !== "off")
+    setProjectReleaseSettings(stateDir, project.slug, { mode: "on-request" });
     const r1 = await runMcpSession({
       args: ["--correlation", supCorr.correlationId, "--state-dir", stateDir],
       cwd: repoDir,

@@ -289,17 +289,15 @@ export async function releaseProject(input: ReleaseProjectInput): Promise<Releas
   if (settings.mode === "off") {
     return preFail("release-not-granted", "Release mode is off for this Project; the Owner must enable on-request or auto in Project settings.");
   }
-  if (settings.mode === "on-request") {
-    const pending = readReleaseRequest(input.stateDir, input.projectSlug);
-    if (pending === undefined) {
-      return preFail("no-release-intent", "Release mode is on-request and there is no pending Release request from the Owner.");
-    }
-    if (pending.version !== undefined && normalizeVersion(pending.version) !== cleanVersion) {
-      return preFail(
-        "version-mismatch",
-        `pending Release request pins version ${pending.version}, which does not match requested ${cleanVersion}`,
-      );
-    }
+  const pending = readReleaseRequest(input.stateDir, input.projectSlug);
+  if (settings.mode === "on-request" && pending === undefined) {
+    return preFail("no-release-intent", "Release mode is on-request and there is no pending Release request from the Owner.");
+  }
+  if (pending !== undefined && pending.version !== undefined && normalizeVersion(pending.version) !== cleanVersion) {
+    return preFail(
+      "version-mismatch",
+      `pending Release request pins version ${pending.version}, which does not match requested ${cleanVersion}`,
+    );
   }
 
   // 2. origin exists
@@ -485,9 +483,7 @@ export async function releaseProject(input: ReleaseProjectInput): Promise<Releas
     releaseUrl = urlLine ?? null;
   }
 
-  if (settings.mode === "on-request") {
-    clearReleaseRequest(input.stateDir, input.projectSlug);
-  }
+  clearReleaseRequest(input.stateDir, input.projectSlug);
   input.factory.ledger.append({
     event: "release_published",
     version: cleanVersion,
