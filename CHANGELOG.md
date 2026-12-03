@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-03
+
+**`Review preflight` Lead verification law and Update-release `Hole` digest relay across Store Release (`factory-release-lab` v0.0.26 / ADR 0010 companion).**
+
+### Added / Changed
+
+- **`Review preflight` Lead Verification Law (`src/roles-contract.ts`, `plugin/server/core/roles-contract.ts`, `plugin/bin/*.mjs`):** Updated `LEAD_STORE_RELEASE_LAW` and `SUPERVISOR_STORE_RELEASE_BOUNDARY` so `Lead` must verify UI/behavioral App Review compliance items (such as Guideline 3.1.1 Restore Purchases before login and Guideline 5.1.1(v) in-app Account Deletion) and `antiRejectionWarnings` flagged by `probe` / `Review preflight` via a read-only `reviewer` `Peer` (`file:line`) or E2E test before attesting `.store-release/manifest.json`.
+- **Update-Release `Hole` Digest Relay (`plugin/server/store-release.ts`, `plugin/server/lead-mailbox.ts`):** Parsed and relayed `reviewPreflight` summaries and deduplicated `antiRejectionWarnings` from `final-release-approval` `Hole` payloads into `Supervisor` chat digests even on Update releases where `consoleGuide` is absent.
+
+### Documentation
+
+- **`Review preflight` Terminology (`CONTEXT.md`):** Referenced **`Review preflight`** in the `Store release` entry alongside `Store notebook` (`lessons.md`, seeded with `IOS-3.1.1` and `IOS-5.1.1V`).
+
 ## [0.34.1] - 2026-12-03
 
 **ADR 0080 live-compliance hardening, Claude Code Supervisor parity, mixed-provider kickoff/UI clarity, Private Vault reset pruning, and Store Release platform forwarding.**
