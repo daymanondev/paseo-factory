@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.35.1] - 2026-12-03
+
+**Single-use release/store-release request consumption across active modes, Desktop `Clear` controls, best-effort Peer retirement, and idempotent settled-task artifact sweep (ADR 0061 & ADR 0066 amendments).**
+
+### Fixed
+
+- **Single-Use Release & Store Release Requests (`src/project-settings.ts`, `plugin/server/core/project-settings.ts`, `plugin/server/lead-mailbox.ts`, `plugin/server/release.ts`, `plugin/server/store-release.ts`):** Stopped `dispatchLead` from writing `release-request.json` or `store-release-request.json` when the Project's mode is `"off"`; enforced pinned `version` (`version-mismatch`) and always cleared `release-request.json` on completion in both `on-request` and `auto`; updated `shouldClearOnRequestCompletion` so `auto-staging` consumes matching requests (preserving `target: "production"` across `stage` until `submit` or `final-release-approval` `resume`); and preserved pending requests across branch-only setting edits while dropping them on mode transitions or `"off"`.
+- **Best-Effort Peer Retirement & Workspace Cleanup (`plugin/server/spool.ts`):** Added `{ bestEffort?: boolean }` to `retirePeers` and enabled it on `lead_close_task`, skipping `stopAgent` on already-`closed`/`error` `Peer`s, continuing to archive when `stopAgent` fails, and running `archiveAcceptedTaskWorkspace` in `finally` so `taskWorkspaces` and worktrees are not leaked.
+
+### Added
+
+- **Desktop Owner `Clear` Buttons (`plugin/shared/rpc.ts`, `plugin/server/surface-rpc.ts`, `plugin/client/factory/github-release-card.tsx`, `plugin/client/factory/store-release-card.tsx`, `plugin/client/factory/shell.tsx`):** Added `clearPendingRequest` to `releaseSettingsWrite` and `storeReleaseWrite` (zero seat churn, preserving `seat-cannot-grant` refusal) and rendered Desktop-only `Clear` buttons (`factory-panel-release-clear-request`, `factory-panel-store-release-clear-request`) beside `Pending request` badges while keeping Mobile read-only.
+- **Idempotent Settled-Task Artifact Sweep (`plugin/server/commands.ts`, `plugin/server/surface-rpc.ts`, `plugin/index.server.ts`):** Added `sweepSettledTaskArtifacts` to archive leftover non-running `Peer`s, prune `taskWorkspaces`, and remove leftover worktrees (plus branches for `closed` tasks) for settled tasks, wired into `sweepProjectWorkspaces` and a one-time boot sweep after `paseoApi` capture.
+
+### Documentation
+
+- **Glossary & ADR Amendments (`CONTEXT.md`, `docs/adr/0061-lead-owned-release-per-project-release-mode-and-one-time-github-publish.md`, `docs/adr/0066-store-release-bridge-vault-store-notebook-and-release-lab-handoff.md`):** Documented single-use pending request lifecycle across all active modes, Desktop Owner `Clear`, best-effort close retirement, and settled-task artifact sweep.
+
 ## [0.35.0] - 2026-12-03
 
 **`Review preflight` Lead verification law and Update-release `Hole` digest relay across Store Release (`factory-release-lab` v0.0.26 / ADR 0010 companion).**
