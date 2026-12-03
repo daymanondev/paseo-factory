@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.1] - 2026-12-03
+
+**ADR 0080 live-compliance hardening, Claude Code Supervisor parity, mixed-provider kickoff/UI clarity, Private Vault reset pruning, and Store Release platform forwarding.**
+
+### Fixed
+
+- **Antigravity Global Skill Symlink Containment & Hook Messages (`src/agy-capability-policy.ts`, `plugin/bin/agy-pre-tool-hook.mjs`):** Stopped resolving global `~/.agents/skills/<name>` symlinks against `<project-root>` so valid shared symlinks (such as `mobile-store-release`) remain readable instead of tripping out-of-repo fence errors; added an explicit denial message for `~/.gemini/config/plugins/*/skills/` pointing to `Skill Hub`; and eliminated the `SKILL_HUB_ALIASES` redirect loop when `resolveCanonicalSkillId` already resolved to an explicit alias.
+- **Claude Code `Supervisor` & `Lead` Fence Parity (`plugin/server/roles.ts`):** Restricted Claude Code `Supervisor` user-config isolation to `--strict-mcp-config` without an artificial `--tools` flag override, matching non-destructive `Pi`/`Codex` inspection expectations, and added `Skill(<name>)` entries to `Lead` `disallowedTools` for unapproved repo skills.
+- **Private Vault Reset Pruning & `machineEnabled` Alignment (`src/helper-mcp-vault.ts`, `plugin/server/factory-setup-runner.ts`):** Added `pruneResetProjectSettingsInVaultCheckout` and wired `collectLocalStateIntoRuntime` to delete stale `config/apps/<app>/project-settings.json` files from the Private Vault checkout when local settings are reset to auto (while preserving unmatched remote apps); aligned `set_project_helper_mcp` / `approve_repo_mcp` machine state updates with `machineEnabled: false`.
+- **Store Release Platform Forwarding (`plugin/server/store-release.ts`):** Forwarded `pendingRequest.platforms` on `stage` and `submit` actions so platform selection is preserved across store-release runs.
+
+### Changed
+
+- **Mixed-Provider Kickoff Hints & Repo MCP Lazy-Mode Notice (`plugin/server/lead-mailbox.ts`, `plugin/server/roles.ts`, `plugin/client/factory/project-panel.tsx`):** Gated the `Antigravity seats:` helper-MCP roster hint in `renderHelperMcpRoster` so it only renders for `Lead` or `Antigravity` `Peer`s (keeping non-`Antigravity` `Peer`s focused on their own provider capabilities), and added an explicit notice in both kickoff rosters and the `ProjectHelperMcps` card (`testID="project-helper-mcps-repo-agy-note"`) explaining that `Antigravity` enforces Repo MCPs in lazy mode rather than dynamic loading.
+
+### Documentation
+
+- **ADR 0080 Clarifications & `CONTEXT.md` (`docs/adr/0080-project-scoped-helper-mcps-repo-discovery-and-provider-isolation.md`, `CONTEXT.md`):** Documented the `v0.34.1` symlink containment, mixed-provider kickoff roster gating, Antigravity lazy-mode notice, Claude `Supervisor`/`Lead` parity, and Private Vault reset pruning clarifications.
+
 ## [0.34.0] - 2026-12-03
 
 **Project-scoped Helper MCPs, read-only repository skill & MCP discovery with SHA-256 trust gating, disposition least-privilege, balanced 4-provider isolation (`Pi`, `Claude Code`, `Codex`, `Antigravity`), `Private vault` sync, and Desktop/Mobile `ProjectHelperMcps` UI (ADR 0080).**
