@@ -854,10 +854,53 @@ function shouldClearOnRequestCompletion(
 }
 
 interface ParsedConsoleGuideWarning {
+  id?: string;
   platform: string;
   title: string;
   lesson: string;
   matchedTraits: string[];
+}
+
+interface ParsedReviewPreflightBlocker {
+  code: string;
+  platform: string;
+  guideline?: string;
+  message: string;
+  hint?: string;
+  failureClass?: string;
+}
+
+interface ParsedReviewPreflightWarning {
+  code: string;
+  platform: string;
+  message: string;
+  hint?: string;
+}
+
+interface ParsedReviewPreflight {
+  status: string;
+  platforms: string[];
+  requiresRestorePurchases?: boolean;
+  restorePurchasesSources: string[];
+  attestations: {
+    hasUserAuth?: boolean;
+    restorePurchases?: {
+      status: string;
+      trigger?: string;
+      surface?: string;
+      accessibleBeforeLogin?: boolean;
+      verifiedBy?: string;
+      notApplicableReason?: string;
+    };
+    accountDeletionMethod?: string;
+    reviewDemoAccountConfigured?: boolean;
+    privacyPolicyUrl?: string;
+    supportUrl?: string;
+    accountDeletionUrl?: string;
+  };
+  blockers: ParsedReviewPreflightBlocker[];
+  warnings: ParsedReviewPreflightWarning[];
+  antiRejectionWarnings: ParsedConsoleGuideWarning[];
 }
 
 interface ParsedConsoleCompletedByApiItem {
@@ -912,7 +955,12 @@ interface ExtractedConsoleGuide {
   siblingPayload?: Record<string, unknown>;
 }
 
-const OMITTED_GUIDE_PAYLOAD_KEYS = new Set(["consoleGuide", "consoleChecklist"]);
+const OMITTED_GUIDE_PAYLOAD_KEYS = new Set([
+  "consoleGuide",
+  "consoleChecklist",
+  "reviewPreflight",
+  "antiRejectionWarnings",
+]);
 
 function nonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
@@ -962,6 +1010,33 @@ function parseConsoleGuideStep(raw: Record<string, unknown>, fallbackOrder: numb
   };
 }
 
+function parseAntiRejectionWarnings(raw: unknown): ParsedConsoleGuideWarning[] {
+  if (!Array.isArray(raw)) return [];
+  const parsed: ParsedConsoleGuideWarning[] = [];
+  for (const item of raw) {
+    if (isPlainRecord(item)) {
+      const id = nonEmptyString(item.id);
+      const title = nonEmptyString(item.title) ?? id ?? "Warning";
+      const lesson = nonEmptyString(item.lesson) ?? nonEmptyString(item.message) ?? "";
+      parsed.push({
+        ...(id !== undefined ? { id } : {}),
+        platform: nonEmptyString(item.platform) ?? "shared",
+        title,
+        lesson,
+        matchedTraits: nonEmptyStrings(item.matchedTraits),
+      });
+    } else if (typeof item === "string" && item.trim() !== "") {
+      parsed.push({
+        platform: "shared",
+        title: "Warning",
+        lesson: item.trim(),
+        matchedTraits: [],
+      });
+    }
+  }
+  return parsed;
+}
+
 function parseConsoleGuide(raw: Record<string, unknown>): ParsedConsoleGuide {
   const appName = nonEmptyString(raw.appName);
   const slug = nonEmptyString(raw.slug);
@@ -975,14 +1050,7 @@ function parseConsoleGuide(raw: Record<string, unknown>): ParsedConsoleGuide {
         };
       })
     : [];
-  const antiRejectionWarnings = Array.isArray(raw.antiRejectionWarnings)
-    ? raw.antiRejectionWarnings.filter(isPlainRecord).map((w) => ({
-        platform: nonEmptyString(w.platform) ?? "shared",
-        title: nonEmptyString(w.title) ?? "Warning",
-        lesson: nonEmptyString(w.lesson) ?? "",
-        matchedTraits: nonEmptyStrings(w.matchedTraits),
-      }))
-    : [];
+  const antiRejectionWarnings = parseAntiRejectionWarnings(raw.antiRejectionWarnings);
   const sections = Array.isArray(raw.sections)
     ? raw.sections.filter(isPlainRecord).map((section) => {
         const platform = nonEmptyString(section.platform) ?? "shared";
@@ -1102,6 +1170,230 @@ function formatConsoleHandoffGuideDigest(extracted: ExtractedConsoleGuide): stri
   }
 
   return boundConsoleGuideDigest(lines.join("\n"), guidePath);
+}
+
+const MAX_REVIEW_PREFLIGHT_DIGEST_CHARS = 8000;
+
+function extractReviewPreflightPayload(payload: unknown): ParsedReviewPreflight | null {
+  if (!isPlainRecord(payload) || !isPlainRecord(payload.reviewPreflight)) return null;
+  const raw = payload.reviewPreflight;
+  const hasKnownShape =
+    nonEmptyString(raw.status) !== undefined ||
+    Array.isArray(raw.blockers) ||
+    Array.isArray(raw.warnings) ||
+    Array.isArray(raw.antiRejectionWarnings) ||
+    isPlainRecord(raw.attestations);
+  if (!hasKnownShape) return null;
+
+  const rawAtt = isPlainRecord(raw.attestations) ? raw.attestations : {};
+  const rawRestore = isPlainRecord(rawAtt.restorePurchases) ? rawAtt.restorePurchases : null;
+  const restoreStatus = rawRestore ? nonEmptyString(rawRestore.status) : undefined;
+  const restorePurchases =
+    restoreStatus !== undefined
+      ? {
+          status: restoreStatus,
+          ...(nonEmptyString(rawRestore?.trigger) !== undefined ? { trigger: nonEmptyString(rawRestore?.trigger) } : {}),
+          ...(nonEmptyString(rawRestore?.surface) !== undefined ? { surface: nonEmptyString(rawRestore?.surface) } : {}),
+          ...(typeof rawRestore?.accessibleBeforeLogin === "boolean"
+            ? { accessibleBeforeLogin: rawRestore.accessibleBeforeLogin }
+            : {}),
+          ...(nonEmptyString(rawRestore?.verifiedBy) !== undefined
+            ? { verifiedBy: nonEmptyString(rawRestore?.verifiedBy) }
+            : {}),
+          ...(nonEmptyString(rawRestore?.notApplicableReason) !== undefined
+            ? { notApplicableReason: nonEmptyString(rawRestore?.notApplicableReason) }
+            : {}),
+        }
+      : undefined;
+
+  const blockers: ParsedReviewPreflightBlocker[] = Array.isArray(raw.blockers)
+    ? raw.blockers.filter(isPlainRecord).map((b) => {
+        const guideline = nonEmptyString(b.guideline);
+        const hint = nonEmptyString(b.hint);
+        const failureClass = nonEmptyString(b.failureClass);
+        return {
+          code: nonEmptyString(b.code) ?? "blocker",
+          platform: nonEmptyString(b.platform) ?? "shared",
+          ...(guideline !== undefined ? { guideline } : {}),
+          message: nonEmptyString(b.message) ?? "",
+          ...(hint !== undefined ? { hint } : {}),
+          ...(failureClass !== undefined ? { failureClass } : {}),
+        };
+      })
+    : [];
+
+  const warnings: ParsedReviewPreflightWarning[] = Array.isArray(raw.warnings)
+    ? raw.warnings.filter(isPlainRecord).map((w) => {
+        const hint = nonEmptyString(w.hint);
+        return {
+          code: nonEmptyString(w.code) ?? "warning",
+          platform: nonEmptyString(w.platform) ?? "shared",
+          message: nonEmptyString(w.message) ?? "",
+          ...(hint !== undefined ? { hint } : {}),
+        };
+      })
+    : [];
+
+  return {
+    status: nonEmptyString(raw.status) ?? "unknown",
+    platforms: nonEmptyStrings(raw.platforms),
+    ...(typeof raw.requiresRestorePurchases === "boolean"
+      ? { requiresRestorePurchases: raw.requiresRestorePurchases }
+      : {}),
+    restorePurchasesSources: nonEmptyStrings(raw.restorePurchasesSources),
+    attestations: {
+      ...(typeof rawAtt.hasUserAuth === "boolean" ? { hasUserAuth: rawAtt.hasUserAuth } : {}),
+      ...(restorePurchases !== undefined ? { restorePurchases } : {}),
+      ...(nonEmptyString(rawAtt.accountDeletionMethod) !== undefined
+        ? { accountDeletionMethod: nonEmptyString(rawAtt.accountDeletionMethod) }
+        : {}),
+      ...(typeof rawAtt.reviewDemoAccountConfigured === "boolean"
+        ? { reviewDemoAccountConfigured: rawAtt.reviewDemoAccountConfigured }
+        : {}),
+      ...(nonEmptyString(rawAtt.privacyPolicyUrl) !== undefined
+        ? { privacyPolicyUrl: nonEmptyString(rawAtt.privacyPolicyUrl) }
+        : {}),
+      ...(nonEmptyString(rawAtt.supportUrl) !== undefined
+        ? { supportUrl: nonEmptyString(rawAtt.supportUrl) }
+        : {}),
+      ...(nonEmptyString(rawAtt.accountDeletionUrl) !== undefined
+        ? { accountDeletionUrl: nonEmptyString(rawAtt.accountDeletionUrl) }
+        : {}),
+    },
+    blockers,
+    warnings,
+    antiRejectionWarnings: parseAntiRejectionWarnings(raw.antiRejectionWarnings),
+  };
+}
+
+function extractTopLevelAntiRejectionWarnings(payload: unknown): ParsedConsoleGuideWarning[] {
+  if (!isPlainRecord(payload)) return [];
+  return parseAntiRejectionWarnings(payload.antiRejectionWarnings);
+}
+
+function warningIdKey(w: ParsedConsoleGuideWarning): string | undefined {
+  return w.id !== undefined ? `id:${w.platform.toLowerCase()}:${w.id.toLowerCase()}` : undefined;
+}
+
+function warningTextKey(w: ParsedConsoleGuideWarning): string {
+  return `text:${w.platform.toLowerCase()}:${w.title.trim().toLowerCase()}:${w.lesson.trim().toLowerCase()}`;
+}
+
+function deduplicateAntiRejectionWarnings(
+  candidates: readonly ParsedConsoleGuideWarning[],
+  alreadyRendered: readonly ParsedConsoleGuideWarning[] = [],
+): ParsedConsoleGuideWarning[] {
+  const seen = new Set<string>();
+  for (const w of alreadyRendered) {
+    const idKey = warningIdKey(w);
+    if (idKey !== undefined) seen.add(idKey);
+    seen.add(warningTextKey(w));
+  }
+  const deduped: ParsedConsoleGuideWarning[] = [];
+  for (const w of candidates) {
+    const idKey = warningIdKey(w);
+    const textKey = warningTextKey(w);
+    if ((idKey !== undefined && seen.has(idKey)) || seen.has(textKey)) continue;
+    if (idKey !== undefined) seen.add(idKey);
+    seen.add(textKey);
+    deduped.push(w);
+  }
+  return deduped;
+}
+
+function formatAntiRejectionWarningsLines(warnings: readonly ParsedConsoleGuideWarning[]): string[] {
+  if (warnings.length === 0) return [];
+  const lines = ["### Anti-rejection warnings"];
+  for (const w of warnings) {
+    const idPrefix = w.id !== undefined && !w.title.includes(w.id) ? `${w.id} — ` : "";
+    const traitSuffix = w.matchedTraits.length > 0 ? ` (matchedTraits: ${w.matchedTraits.join(", ")})` : "";
+    lines.push(`- [${w.platform}] ${idPrefix}${w.title}: ${w.lesson}${traitSuffix}`);
+  }
+  return lines;
+}
+
+function boundPreflightDigest(full: string, maxChars = MAX_REVIEW_PREFLIGHT_DIGEST_CHARS): string {
+  if (full.length <= maxChars) return full;
+  const notice = `\n... [Review preflight truncated at ${maxChars} chars; run release-lab probe for full details]`;
+  const budget = Math.max(0, maxChars - notice.length);
+  const slice = full.slice(0, budget);
+  const lastNewline = full[budget] === "\n" ? budget : slice.lastIndexOf("\n");
+  const head = lastNewline > 0 ? slice.slice(0, lastNewline) : slice;
+  return `${head}${notice}`;
+}
+
+function formatReviewPreflightDigest(
+  preflight: ParsedReviewPreflight,
+  extraWarnings: readonly ParsedConsoleGuideWarning[] = [],
+): string {
+  const lines: string[] = [`## Review preflight (status: ${preflight.status})`];
+  const meta: string[] = [];
+  if (preflight.platforms.length > 0) meta.push(`Platforms: ${preflight.platforms.join(", ")}`);
+  if (preflight.requiresRestorePurchases !== undefined) {
+    meta.push(`requiresRestorePurchases: ${preflight.requiresRestorePurchases}`);
+  }
+  if (preflight.restorePurchasesSources.length > 0) {
+    meta.push(`sources: ${preflight.restorePurchasesSources.join(", ")}`);
+  }
+  if (meta.length > 0) lines.push(meta.join(" | "));
+
+  const { attestations } = preflight;
+  const attLines: string[] = [];
+  if (attestations.hasUserAuth !== undefined) attLines.push(`- hasUserAuth: ${attestations.hasUserAuth}`);
+  if (attestations.restorePurchases !== undefined) {
+    const rp = attestations.restorePurchases;
+    if (rp.status === "supported") {
+      const parts = [
+        `trigger=${rp.trigger ?? "unknown"}`,
+        `surface=${rp.surface ?? "unspecified"}`,
+        ...(rp.accessibleBeforeLogin !== undefined ? [`accessibleBeforeLogin=${rp.accessibleBeforeLogin}`] : []),
+        `verifiedBy=${rp.verifiedBy ?? "unverified"}`,
+      ];
+      attLines.push(`- restorePurchases: supported (${parts.join(", ")})`);
+    } else {
+      attLines.push(
+        `- restorePurchases: ${rp.status}${rp.notApplicableReason !== undefined ? ` (${rp.notApplicableReason})` : ""}`,
+      );
+    }
+  }
+  if (attestations.accountDeletionMethod !== undefined) {
+    attLines.push(`- accountDeletionMethod: ${attestations.accountDeletionMethod}`);
+  }
+  if (attestations.reviewDemoAccountConfigured !== undefined) {
+    attLines.push(`- reviewDemoAccountConfigured: ${attestations.reviewDemoAccountConfigured}`);
+  }
+  if (attestations.privacyPolicyUrl !== undefined) attLines.push(`- privacyPolicyUrl: ${attestations.privacyPolicyUrl}`);
+  if (attestations.supportUrl !== undefined) attLines.push(`- supportUrl: ${attestations.supportUrl}`);
+  if (attestations.accountDeletionUrl !== undefined) {
+    attLines.push(`- accountDeletionUrl: ${attestations.accountDeletionUrl}`);
+  }
+  if (attLines.length > 0) {
+    lines.push("", "### Attestations", ...attLines);
+  }
+
+  if (preflight.blockers.length > 0) {
+    lines.push("", "### Blockers");
+    for (const b of preflight.blockers) {
+      const guideline = b.guideline !== undefined ? ` (${b.guideline})` : "";
+      const fc = b.failureClass !== undefined ? ` [${b.failureClass}]` : "";
+      const hint = b.hint !== undefined ? ` Hint: ${b.hint}` : "";
+      lines.push(`- [${b.platform}] ${b.code}${guideline}${fc}: ${b.message}${hint}`);
+    }
+  }
+
+  if (preflight.warnings.length > 0) {
+    lines.push("", "### Preflight warnings");
+    for (const w of preflight.warnings) {
+      const hint = w.hint !== undefined ? ` Hint: ${w.hint}` : "";
+      lines.push(`- [${w.platform}] ${w.code}: ${w.message}${hint}`);
+    }
+  }
+
+  if (extraWarnings.length > 0) {
+    lines.push("", ...formatAntiRejectionWarningsLines(extraWarnings));
+  }
+
+  return boundPreflightDigest(lines.join("\n"));
 }
 
 function normalizeFsPath(targetPath: string): string {
@@ -1377,6 +1669,23 @@ async function settleStoreReleaseRun(params: {
       stdoutObj.phases?.find((p) => p.state === "paused-hole")?.hole ??
       "unknown-hole";
     const extractedGuide = extractConsoleGuidePayload(pausedHole?.payload);
+    const extractedPreflight = extractReviewPreflightPayload(pausedHole?.payload);
+    const topLevelWarnings = extractTopLevelAntiRejectionWarnings(pausedHole?.payload);
+    const remainingWarnings = deduplicateAntiRejectionWarnings(
+      [...(extractedPreflight?.antiRejectionWarnings ?? []), ...topLevelWarnings],
+      extractedGuide?.guide.antiRejectionWarnings ?? [],
+    );
+    const hasStructuredDigest =
+      extractedGuide !== null || extractedPreflight !== null || remainingWarnings.length > 0;
+    const siblingPayload = isPlainRecord(pausedHole?.payload)
+      ? extractSiblingPayload(pausedHole.payload)
+      : undefined;
+    const legacySanitizedPayload =
+      !hasStructuredDigest && pausedHole?.payload !== undefined
+        ? isPlainRecord(pausedHole.payload)
+          ? extractSiblingPayload(pausedHole.payload)
+          : pausedHole.payload
+        : undefined;
 
     await input.factory.history.runOperation(() => {
       input.factory.ledger.append({
@@ -1389,23 +1698,31 @@ async function settleStoreReleaseRun(params: {
       });
     });
 
+    const nextGuidance =
+      extractedGuide !== null && (extractedPreflight !== null || remainingWarnings.length > 0)
+        ? `Next: Relay this Console handoff guide, Review preflight summary, and anti-rejection warnings verbatim to Supervisor (preserving exact URLs, values, answers, and CONSOLE_GUIDE.md path) so the Owner can complete the Console steps and confirm in chat to dispatch resume (runId=${settledRunId}).`
+        : extractedGuide !== null
+          ? `Next: Relay this Console handoff guide verbatim to Supervisor (preserving exact URLs, values, answers, anti-rejection warnings, and CONSOLE_GUIDE.md path) so the Owner can complete the Console steps and confirm in chat to dispatch resume (runId=${settledRunId}).`
+          : extractedPreflight !== null || remainingWarnings.length > 0
+            ? `Next: Relay this Review preflight summary and any anti-rejection warnings verbatim to Supervisor so the Owner can review/approve it (in Supervisor chat or Release Lab UI) and dispatch resume (runId=${settledRunId}).`
+            : `Next: Report this Hole summary to Supervisor so the Owner can approve/resolve it (in Supervisor chat or Release Lab UI) and dispatch resume.`;
+
     const holeSummaryLines = [
       `[Store release paused at Hole] action=${action} runId=${settledRunId} phase=${holePhase} holeKind=${holeKind}`,
-      ...(extractedGuide !== null
-        ? [
-            formatConsoleHandoffGuideDigest(extractedGuide),
-            ...(extractedGuide.siblingPayload !== undefined
-              ? [`Payload context: ${JSON.stringify(extractedGuide.siblingPayload)}`]
-              : []),
-          ]
-        : pausedHole?.payload !== undefined
-          ? [`Payload: ${JSON.stringify(pausedHole.payload)}`]
+      ...(extractedGuide !== null ? [formatConsoleHandoffGuideDigest(extractedGuide)] : []),
+      ...(extractedPreflight !== null
+        ? [formatReviewPreflightDigest(extractedPreflight, remainingWarnings)]
+        : remainingWarnings.length > 0
+          ? [boundPreflightDigest(formatAntiRejectionWarningsLines(remainingWarnings).join("\n"))]
+          : []),
+      ...(hasStructuredDigest && siblingPayload !== undefined
+        ? [`Payload context: ${JSON.stringify(siblingPayload)}`]
+        : !hasStructuredDigest && legacySanitizedPayload !== undefined
+          ? [`Payload: ${JSON.stringify(legacySanitizedPayload)}`]
           : []),
       ...(pausedHole?.resolutionSpec !== undefined ? [`Resolution spec: ${JSON.stringify(pausedHole.resolutionSpec)}`] : []),
       ...(keystoreWriteBackNote ? [`Vault write-back: ${keystoreWriteBackNote}`] : []),
-      extractedGuide !== null
-        ? `Next: Relay this Console handoff guide verbatim to Supervisor (preserving exact URLs, values, answers, anti-rejection warnings, and CONSOLE_GUIDE.md path) so the Owner can complete the Console steps and confirm in chat to dispatch resume (runId=${settledRunId}).`
-        : `Next: Report this Hole summary to Supervisor so the Owner can approve/resolve it (in Supervisor chat or Release Lab UI) and dispatch resume.`,
+      nextGuidance,
     ];
     await input.notifyLead?.({
       slug: input.projectSlug,

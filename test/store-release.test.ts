@@ -1509,6 +1509,461 @@ test("paused-hole with oversized consoleGuide bounds digest cleanly on a line bo
   assert.match(digestNoPath, /truncated.*CONSOLE_GUIDE\.md/i);
 });
 
+test("paused-hole Update release without consoleGuide formats reviewPreflight, deduplicates antiRejectionWarnings, omits raw Payload, and emits tailored Next", async (t) => {
+  const dir = makeTempDir("store-release-preflight-update-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const repoDir = makeMobileRepo(dir, ["android", "ios"]);
+  const project = ensureProjectRegistered(stateDir, repoDir);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+
+  acceptCommitOnRepo(factory, repoDir, "T-PREFLIGHT-UPD");
+  await factory.accept({ task: "T-PREFLIGHT-UPD", attempt: 1, accepted_by: "lead" });
+  installFakeRunnerPlugin(paseoHome);
+  writeVaultStoreEnv(paseoHome, {
+    ASC_KEY_PATH: "/tmp/synth-asc.p8",
+    ASC_KEY_ID: "SYNTHKEY",
+    ASC_ISSUER: "00000000-0000-0000-0000-000000000001",
+    APPLE_TEAM_ID: "SYNTHTEAM",
+    GPLAY_KEY_PATH: "/tmp/synth-gplay.json",
+  });
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "auto-staging" });
+
+  const notifications: Array<{ slug: string; text: string }> = [];
+  const res = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    listPlugins: async () => ({ ok: false as const, reason: "offline" }),
+    notifyLead: (n) => { notifications.push(n); },
+    runner: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        id: "run-update-preflight-1",
+        playbook: "stage-release",
+        status: "paused-hole",
+        phases: [{ id: "phase-7-final-release-gate", state: "paused-hole", hole: "final-release-approval" }],
+        pausedAtHole: {
+          phase: "phase-7-final-release-gate",
+          kind: "final-release-approval",
+          payload: {
+            readiness: { android: "internal-uploaded", ios: "testflight-valid" },
+            reviewPreflight: {
+              status: "warnings",
+              platforms: ["ios", "android"],
+              requiresRestorePurchases: true,
+              restorePurchasesSources: ["manifest:non-consumable", "signal:StoreKit"],
+              attestations: {
+                hasUserAuth: true,
+                restorePurchases: {
+                  status: "supported",
+                  trigger: "distinct-button",
+                  surface: "PaywallScreen",
+                  accessibleBeforeLogin: true,
+                  verifiedBy: "reviewer",
+                },
+                accountDeletionMethod: "in-app",
+                reviewDemoAccountConfigured: true,
+                privacyPolicyUrl: "https://example.invalid/privacy",
+                supportUrl: "https://example.invalid/support",
+              },
+              blockers: [
+                {
+                  code: "ios-missing-demo-notes",
+                  platform: "ios",
+                  guideline: "2.1",
+                  message: "Review notes should explain demo login.",
+                  hint: "Add reviewNotes in manifest.",
+                  failureClass: "app-repo",
+                },
+              ],
+              warnings: [
+                {
+                  code: "ios-data-collection",
+                  platform: "ios",
+                  message: "Verify App Privacy labels.",
+                  hint: "Check ASC App Privacy.",
+                },
+              ],
+              antiRejectionWarnings: [
+                {
+                  id: "IOS-3.1.1",
+                  platform: "ios",
+                  title: "Restore Purchases before login",
+                  lesson: "Expose distinct Restore Purchases button before login.",
+                  matchedTraits: ["iaps"],
+                },
+              ],
+            },
+            antiRejectionWarnings: [
+              {
+                id: "IOS-3.1.1",
+                platform: "ios",
+                title: "Restore Purchases before login",
+                lesson: "Expose distinct Restore Purchases button before login.",
+                matchedTraits: ["iaps"],
+              },
+              {
+                id: "IOS-5.1.1V",
+                platform: "ios",
+                title: "In-app account deletion",
+                lesson: "Provide in-app account deletion when account creation exists.",
+                matchedTraits: ["hasUserAuth"],
+              },
+            ],
+          },
+        },
+      }),
+      stderr: "",
+    }),
+  });
+
+  assert.equal(res.ok, true);
+  assert.ok("settled" in res);
+  const settled = await res.settled;
+  assert.deepEqual(settled, {
+    status: "paused-hole",
+    runId: "run-update-preflight-1",
+    holeKind: "final-release-approval",
+    phase: "phase-7-final-release-gate",
+    hasConsoleGuide: false,
+  });
+
+  const text = notifications[0]?.text ?? "";
+  assert.match(text, /^## Review preflight \(status: warnings\)/m);
+  assert.match(text, /restorePurchases: supported/);
+  assert.match(text, /surface=PaywallScreen/);
+  assert.match(text, /accessibleBeforeLogin=true/);
+  assert.match(text, /verifiedBy=reviewer/);
+  assert.match(text, /accountDeletionMethod: in-app/);
+  assert.match(text, /ios-missing-demo-notes/);
+  assert.match(text, /ios-data-collection/);
+  assert.match(text, /^### Anti-rejection warnings$/m);
+  const matches311 = text.match(/Restore Purchases before login/g) ?? [];
+  assert.equal(matches311.length, 1, "IOS-3.1.1 anti-rejection warning must be deduplicated across reviewPreflight and top-level payload");
+  const matches511v = text.match(/In-app account deletion/g) ?? [];
+  assert.equal(matches511v.length, 1, "IOS-5.1.1V top-level anti-rejection warning must render once");
+  assert.doesNotMatch(text, /^Payload: /m, "must not emit raw Payload JSON dump");
+
+  const contextLine = text.split("\n").find((l) => l.startsWith("Payload context: ")) ?? "";
+  assert.ok(contextLine !== "", "preserves remaining sibling payload in Payload context");
+  const parsedContext = JSON.parse(contextLine.slice("Payload context: ".length)) as Record<string, unknown>;
+  assert.deepEqual(parsedContext, { readiness: { android: "internal-uploaded", ios: "testflight-valid" } });
+  assert.equal("reviewPreflight" in parsedContext, false);
+  assert.equal("antiRejectionWarnings" in parsedContext, false);
+
+  const nextLine = text.split("\n").find((l) => l.startsWith("Next: ")) ?? "";
+  assert.match(nextLine, /Review preflight/);
+  assert.match(nextLine, /anti-rejection warnings/i);
+  assert.match(nextLine, /verbatim/i);
+  assert.match(nextLine, /runId=run-update-preflight-1/);
+});
+
+test("paused-hole Day-0 with both consoleGuide and reviewPreflight deduplicates warnings and omits guide/preflight keys from Payload context", async (t) => {
+  const dir = makeTempDir("store-release-day0-both-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const repoDir = makeMobileRepo(dir, ["android", "ios"]);
+  const project = ensureProjectRegistered(stateDir, repoDir);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+
+  acceptCommitOnRepo(factory, repoDir, "T-DAY0-BOTH");
+  await factory.accept({ task: "T-DAY0-BOTH", attempt: 1, accepted_by: "lead" });
+  installFakeRunnerPlugin(paseoHome);
+  writeVaultStoreEnv(paseoHome, {
+    ASC_KEY_PATH: "/tmp/synth-asc.p8",
+    ASC_KEY_ID: "SYNTHKEY",
+    ASC_ISSUER: "00000000-0000-0000-0000-000000000001",
+    APPLE_TEAM_ID: "SYNTHTEAM",
+    GPLAY_KEY_PATH: "/tmp/synth-gplay.json",
+  });
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "auto-staging" });
+
+  const notifications: Array<{ slug: string; text: string }> = [];
+  const res = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    listPlugins: async () => ({ ok: false as const, reason: "offline" }),
+    notifyLead: (n) => { notifications.push(n); },
+    runner: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        id: "run-day0-both-1",
+        playbook: "full-release",
+        status: "paused-hole",
+        phases: [{ id: "phase-7-final-release-gate", state: "paused-hole", hole: "final-release-approval" }],
+        pausedAtHole: {
+          phase: "phase-7-final-release-gate",
+          kind: "final-release-approval",
+          payload: {
+            readiness: { android: "internal-uploaded", ios: "testflight-valid" },
+            consoleChecklist: ["legacy checklist"],
+            consoleGuide: {
+              consoleGuideVersion: "2026-11",
+              appName: "Demo App",
+              platforms: ["android", "ios"],
+              completedByApi: [],
+              antiRejectionWarnings: [
+                {
+                  platform: "ios",
+                  title: "Restore Purchases before login",
+                  lesson: "Expose distinct Restore Purchases button before login.",
+                  matchedTraits: ["iaps"],
+                },
+              ],
+              sections: [],
+            },
+            reviewPreflight: {
+              status: "blocked",
+              platforms: ["android", "ios"],
+              requiresRestorePurchases: true,
+              restorePurchasesSources: ["manifest:non-consumable"],
+              attestations: {
+                hasUserAuth: true,
+                restorePurchases: {
+                  status: "supported",
+                  trigger: "distinct-button",
+                  surface: "OnboardingPaywall",
+                  accessibleBeforeLogin: true,
+                  verifiedBy: "e2e",
+                },
+                accountDeletionMethod: "in-app-and-web",
+              },
+              blockers: [
+                {
+                  code: "missing-privacy-url",
+                  platform: "shared",
+                  message: "privacyPolicyUrl is required.",
+                  failureClass: "app-repo",
+                },
+              ],
+              warnings: [],
+              antiRejectionWarnings: [
+                {
+                  id: "IOS-3.1.1",
+                  platform: "ios",
+                  title: "Restore Purchases before login",
+                  lesson: "Expose distinct Restore Purchases button before login.",
+                  matchedTraits: ["iaps"],
+                },
+                {
+                  id: "IOS-5.1.1V",
+                  platform: "ios",
+                  title: "In-app account deletion",
+                  lesson: "Provide in-app account deletion when account creation exists.",
+                  matchedTraits: ["hasUserAuth"],
+                },
+              ],
+            },
+            antiRejectionWarnings: [
+              {
+                id: "IOS-3.1.1",
+                platform: "ios",
+                title: "Restore Purchases before login",
+                lesson: "Expose distinct Restore Purchases button before login.",
+                matchedTraits: ["iaps"],
+              },
+            ],
+          },
+        },
+      }),
+      stderr: "",
+    }),
+  });
+
+  assert.equal(res.ok, true);
+  assert.ok("settled" in res);
+  const settled = await res.settled;
+  assert.equal(settled?.hasConsoleGuide, true);
+
+  const text = notifications[0]?.text ?? "";
+  assert.match(text, /^## Console handoff guide/m);
+  assert.match(text, /^## Review preflight \(status: blocked\)/m);
+  assert.match(text, /OnboardingPaywall/);
+  assert.match(text, /verifiedBy=e2e/);
+  assert.match(text, /accountDeletionMethod: in-app-and-web/);
+  assert.match(text, /missing-privacy-url/);
+  assert.equal((text.match(/Restore Purchases before login/g) ?? []).length, 1, "already-rendered consoleGuide warning must not repeat under Review preflight");
+  assert.equal((text.match(/In-app account deletion/g) ?? []).length, 1, "extra warning not in consoleGuide renders once");
+  assert.doesNotMatch(text, /^Payload: /m);
+
+  const contextLine = text.split("\n").find((l) => l.startsWith("Payload context: ")) ?? "";
+  const parsedContext = JSON.parse(contextLine.slice("Payload context: ".length)) as Record<string, unknown>;
+  assert.deepEqual(parsedContext, { readiness: { android: "internal-uploaded", ios: "testflight-valid" } });
+});
+
+test("paused-hole standalone antiRejectionWarnings, oversized reviewPreflight truncation <= 8000 chars, and legacy fallback", async (t) => {
+  const dir = makeTempDir("store-release-standalone-warnings-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const repoDir = makeMobileRepo(dir, ["ios"]);
+  const project = ensureProjectRegistered(stateDir, repoDir);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+
+  acceptCommitOnRepo(factory, repoDir, "T-STANDALONE");
+  await factory.accept({ task: "T-STANDALONE", attempt: 1, accepted_by: "lead" });
+  installFakeRunnerPlugin(paseoHome);
+  writeVaultStoreEnv(paseoHome, {
+    ASC_KEY_PATH: "/tmp/synth-asc.p8",
+    ASC_KEY_ID: "SYNTHKEY",
+    ASC_ISSUER: "00000000-0000-0000-0000-000000000001",
+    APPLE_TEAM_ID: "SYNTHTEAM",
+  });
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "auto-staging" });
+
+  const notifications: Array<{ slug: string; text: string }> = [];
+
+  // 1. Standalone top-level antiRejectionWarnings without consoleGuide or reviewPreflight
+  const standaloneRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    listPlugins: async () => ({ ok: false as const, reason: "offline" }),
+    notifyLead: (n) => { notifications.push(n); },
+    runner: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        id: "run-standalone-warn-1",
+        playbook: "stage-release",
+        status: "paused-hole",
+        phases: [{ id: "phase-7-final-release-gate", state: "paused-hole", hole: "final-release-approval" }],
+        pausedAtHole: {
+          phase: "phase-7-final-release-gate",
+          kind: "final-release-approval",
+          payload: {
+            antiRejectionWarnings: [
+              {
+                id: "IOS-3.1.1",
+                platform: "ios",
+                title: "Restore Purchases before login",
+                lesson: "Expose distinct Restore Purchases button before login.",
+                matchedTraits: ["iaps"],
+              },
+            ],
+          },
+        },
+      }),
+      stderr: "",
+    }),
+  });
+  assert.equal(standaloneRes.ok, true);
+  if (standaloneRes.ok && "settled" in standaloneRes) await standaloneRes.settled;
+  const standaloneText = notifications[0]?.text ?? "";
+  assert.match(standaloneText, /^### Anti-rejection warnings$/m);
+  assert.match(standaloneText, /Restore Purchases before login/);
+  assert.doesNotMatch(standaloneText, /^Payload: /m);
+  assert.doesNotMatch(standaloneText, /^Payload context:/m);
+  assert.match(standaloneText, /Next: .*runId=run-standalone-warn-1/);
+
+  // 2. Oversized reviewPreflight truncates <= 8000 chars on clean line boundary
+  const manyWarnings = Array.from({ length: 120 }, (_, idx) => ({
+    code: `warn-${idx + 1}`,
+    platform: "ios",
+    message: `Detailed synthetic warning message number ${idx + 1} checking StoreKit compliance line item ${idx + 1}.`,
+    hint: `Resolve synthetic item ${idx + 1} in .store-release/manifest.json.`,
+  }));
+  const oversizedRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    listPlugins: async () => ({ ok: false as const, reason: "offline" }),
+    notifyLead: (n) => { notifications.push(n); },
+    runner: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        id: "run-oversized-preflight-1",
+        playbook: "stage-release",
+        status: "paused-hole",
+        phases: [{ id: "phase-7-final-release-gate", state: "paused-hole", hole: "final-release-approval" }],
+        pausedAtHole: {
+          phase: "phase-7-final-release-gate",
+          kind: "final-release-approval",
+          payload: {
+            reviewPreflight: {
+              status: "warnings",
+              platforms: ["ios"],
+              requiresRestorePurchases: false,
+              restorePurchasesSources: [],
+              attestations: { hasUserAuth: false },
+              blockers: [],
+              warnings: manyWarnings,
+              antiRejectionWarnings: [],
+            },
+          },
+        },
+      }),
+      stderr: "",
+    }),
+  });
+  assert.equal(oversizedRes.ok, true);
+  if (oversizedRes.ok && "settled" in oversizedRes) await oversizedRes.settled;
+  const oversizedText = notifications[1]?.text ?? "";
+  const lines = oversizedText.split("\n");
+  const pfStart = lines.findIndex((l) => l.startsWith("## Review preflight"));
+  const pfEnd = lines.findIndex((l) => l.startsWith("Payload context: ") || l.startsWith("Next: "));
+  assert.ok(pfStart >= 0 && pfEnd > pfStart);
+  const pfDigest = lines.slice(pfStart, pfEnd).join("\n");
+  assert.ok(pfDigest.length <= 8000, `expected reviewPreflight digest <= 8000 chars, got ${pfDigest.length}`);
+  assert.match(pfDigest, /truncated at 8000 chars/i);
+  const truncIdx = lines.findIndex((l) => /truncated at 8000 chars/i.test(l));
+  assert.ok(truncIdx > pfStart);
+  assert.match(lines[truncIdx - 1] ?? "", /\.$/);
+
+  // 3. Legacy price-conflict fallback without consoleGuide/reviewPreflight/antiRejectionWarnings
+  const legacyRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    listPlugins: async () => ({ ok: false as const, reason: "offline" }),
+    notifyLead: (n) => { notifications.push(n); },
+    runner: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        id: "run-legacy-fallback-1",
+        playbook: "stage-release",
+        status: "paused-hole",
+        phases: [{ id: "phase-4-pricing", state: "paused-hole", hole: "price-conflict" }],
+        pausedAtHole: {
+          phase: "phase-4-pricing",
+          kind: "price-conflict",
+          payload: { bundleId: "com.example.demoapp", conflicts: ["price-tier"] },
+        },
+      }),
+      stderr: "",
+    }),
+  });
+  assert.equal(legacyRes.ok, true);
+  if (legacyRes.ok && "settled" in legacyRes) await legacyRes.settled;
+  const legacyText = notifications[2]?.text ?? "";
+  assert.match(legacyText, /^Payload: \{"bundleId":"com\.example\.demoapp"/m);
+  assert.match(legacyText, /Next: Report this Hole summary to Supervisor/);
+});
+
 async function assertPidDeadEsrch(pid: number, label: string): Promise<void> {
   const deadline = Date.now() + 1_000;
   let lastCode: string | undefined;

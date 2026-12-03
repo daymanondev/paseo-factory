@@ -4126,6 +4126,10 @@ test("Pi Lead and Supervisor receive unconditional compaction-safe Store Release
     assert.doesNotMatch(srSend.text, /seat kickoff packet/, "Turn 2+ omits kickoff packet");
     assert.match(srSend.text, /lead_store_release/);
     assert.match(srSend.text, /lead_record_store_note/);
+    assert.match(srSend.text, /Review preflight/);
+    assert.match(srSend.text, /reviewer/);
+    assert.match(srSend.text, /file:line/);
+    assert.match(srSend.text, /E2E/i);
     assert.match(srSend.text, /app-repo/);
     assert.match(srSend.text, /tool-bug|account-policy/);
     assert.match(srSend.text, /Console handoff guide/);
@@ -4155,12 +4159,40 @@ test("Pi Lead and Supervisor receive unconditional compaction-safe Store Release
     const supSend = f.fake.sent.find((s) => s.agentId === "pi-sup-c");
     assert.ok(supSend, "Pi Supervisor receives Hole report");
     assert.match(supSend.text, /Console handoff guide/);
+    assert.match(supSend.text, /Review preflight/);
+    assert.match(supSend.text, /anti-rejection warnings/i);
     assert.match(supSend.text, /verbatim/i);
     assert.match(supSend.text, /supervisor_dispatch_lead/);
     assert.match(supSend.text, /storeRelease/);
     assert.match(supSend.text, /resumeRunId/);
     assert.match(supSend.text, /resolution/);
     assert.match(supSend.text, /supervisor_record_store_note/);
+  }
+
+  // 1b. Pi Supervisor receiving an Update Review preflight / Anti-rejection warnings report WITHOUT Console handoff guide or CONSOLE_GUIDE.md still gets compaction-safe relay reminder
+  {
+    const f = makeSpooledRuntime(t, [
+      { id: "pi-sup-pf", provider: "pi/zai/glm-5.3", status: "idle", lastUserMessageAt: "2026-11-25T10:00:00.000Z" },
+    ]);
+    mkdirSync(join(f.projectRoot, "ios", "Demo.xcodeproj"), { recursive: true });
+    setProjectStoreReleaseSettings(f.stateDir, f.slug, { mode: "on-request" });
+    saveLanes(f.stateDir, { supervisor: "pi/zai/glm-5.3", lead: "pi/zai/glm-5.3" });
+    f.fake.agents[0]!.labels = { seat: "supervisor", project: f.slug };
+    f.fake.agents[0]!.cwd = f.projectRoot;
+    writeProjectRegistration(f.stateDir, f.slug, { root: f.projectRoot, supervisor: "pi-sup-pf" });
+
+    await f.leadMail.reportSupervisor({
+      id: "rep-preflight-only",
+      kind: "supervisor_report",
+      project: f.slug,
+      message: "Final release update paused:\n## Review preflight (status: warnings)\n### Anti-rejection warnings\n- [ios] IOS-3.1.1: Expose Restore Purchases before login.",
+    });
+    const supPfSend = f.fake.sent.find((s) => s.agentId === "pi-sup-pf");
+    assert.ok(supPfSend, "Pi Supervisor receives Review preflight report");
+    assert.match(supPfSend.text, /Store Release Hole relay reminder \(compaction-safe\)/);
+    assert.match(supPfSend.text, /Review preflight/);
+    assert.match(supPfSend.text, /anti-rejection warnings/i);
+    assert.match(supPfSend.text, /verbatim/i);
   }
 
   // 2. Non-Pi Lead stays without Pi Lead reminders, while non-Pi Supervisor receives compaction-safe Hole reminders when supervisorTier === "full" (ADR 0073)

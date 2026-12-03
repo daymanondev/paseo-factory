@@ -2293,9 +2293,20 @@ test("Lead and Supervisor role contracts gate Store release laws and commands by
 
   // 1. Extracted constants carry the Store Release laws & single-sentence off-hint
   assert.match(SUPERVISOR_STORE_RELEASE_BOUNDARY, /Console handoff guide/);
+  assert.match(SUPERVISOR_STORE_RELEASE_BOUNDARY, /Review preflight/);
   assert.match(SUPERVISOR_STORE_RELEASE_BOUNDARY, /supervisor_record_store_note/);
+  assert.ok(!LEAD_STORE_RELEASE_LAW.includes("\n"), "LEAD_STORE_RELEASE_LAW must stay single-line");
+  assert.ok(LEAD_STORE_RELEASE_LAW.startsWith("Store Release Discipline:"));
   assert.match(LEAD_STORE_RELEASE_LAW, /lead_store_release/);
   assert.match(LEAD_STORE_RELEASE_LAW, /lead_record_store_note/);
+  assert.match(LEAD_STORE_RELEASE_LAW, /Review preflight/);
+  assert.match(LEAD_STORE_RELEASE_LAW, /reviewer/);
+  assert.match(LEAD_STORE_RELEASE_LAW, /file:line/);
+  assert.match(LEAD_STORE_RELEASE_LAW, /E2E/i);
+  assert.match(LEAD_STORE_RELEASE_LAW, /\.store-release\/manifest\.json/);
+  assert.match(LEAD_STORE_RELEASE_LAW, /3\.1\.1/);
+  assert.match(LEAD_STORE_RELEASE_LAW, /5\.1\.1\(v\)/);
+  assert.match(LEAD_STORE_RELEASE_LAW, /antiRejectionWarnings/);
 
   assert.match(SUPERVISOR_STORE_RELEASE_OFF_HINT, /Store Release/);
   assert.match(SUPERVISOR_STORE_RELEASE_OFF_HINT, /Private vault/);
@@ -2314,12 +2325,12 @@ test("Lead and Supervisor role contracts gate Store release laws and commands by
     renderSeatContract("supervisor", { root: nonMobileRoot, slug: nonMobileProj.slug }, { stateDir }),
     renderSeatContract("lead", { root: nonMobileRoot, slug: nonMobileProj.slug }, { stateDir }),
   ]) {
-    assert.doesNotMatch(surface, /Store Release|Store release|Store notebook|Console handoff guide|CONSOLE_GUIDE\.md|storeRelease|supervisor_record_store_note|lead_store_release|lead_record_store_note|\bHole\b/);
+    assert.doesNotMatch(surface, /Store Release|Store release|Store notebook|Console handoff guide|CONSOLE_GUIDE\.md|Review preflight|antiRejectionWarnings|storeRelease|supervisor_record_store_note|lead_store_release|lead_record_store_note|\bHole\b/);
   }
 
   // 3. Mobile Project with mode="off": Lead stays clean; Supervisor receives strictly the 1-sentence off-hint
   const mobileLeadOff = renderSeatContract("lead", { root: mobileRoot, slug: mobileProj.slug }, { stateDir });
-  assert.doesNotMatch(mobileLeadOff, /Store Release|Store release|Store notebook|Console handoff guide|lead_store_release|lead_record_store_note|\bHole\b/);
+  assert.doesNotMatch(mobileLeadOff, /Store Release|Store release|Store notebook|Console handoff guide|Review preflight|antiRejectionWarnings|lead_store_release|lead_record_store_note|\bHole\b/);
 
   const mobileSupOff = renderSeatContract("supervisor", { root: mobileRoot, slug: mobileProj.slug }, { stateDir });
   assert.ok(mobileSupOff.includes(SUPERVISOR_STORE_RELEASE_OFF_HINT), "mobile off Supervisor gets the 1-sentence off-hint");
@@ -2345,6 +2356,7 @@ test("Lead and Supervisor role contracts gate Store release laws and commands by
       assert.match(surface, /supervisor_record_store_note/);
       assert.match(surface, /Store notebook/);
       assert.match(surface, /Console handoff guide/);
+      assert.match(surface, /Review preflight/);
       assert.match(surface, /verbatim/);
       assert.match(surface, /anti-rejection warnings/);
       assert.match(surface, /CONSOLE_GUIDE\.md/);
@@ -2374,6 +2386,14 @@ test("Lead and Supervisor role contracts gate Store release laws and commands by
       assert.match(surface, /lead_record_store_note/);
       assert.match(surface, /never.*hack around/i);
       assert.match(surface, /Console handoff guide/);
+      assert.match(surface, /Review preflight/);
+      assert.match(surface, /reviewer/);
+      assert.match(surface, /file:line/);
+      assert.match(surface, /E2E/i);
+      assert.match(surface, /\.store-release\/manifest\.json/);
+      assert.match(surface, /3\.1\.1/);
+      assert.match(surface, /5\.1\.1\(v\)/);
+      assert.match(surface, /antiRejectionWarnings/);
       assert.match(surface, /verbatim/);
       assert.match(surface, /anti-rejection warnings/);
       assert.match(surface, /CONSOLE_GUIDE\.md/);
@@ -2422,7 +2442,7 @@ test("Lead and Supervisor role contracts gate Store release laws and commands by
     userHome,
     { liveRoleContract: true },
   );
-  assert.doesNotMatch(mobileLeadOffOpen?.appendSystemPrompt?.[0] ?? "", /lead_store_release|Store Release|Store notebook/);
+  assert.doesNotMatch(mobileLeadOffOpen?.appendSystemPrompt?.[0] ?? "", /lead_store_release|Store Release|Store notebook|Review preflight|antiRejectionWarnings/);
 
   const mobileLiveSup = injectRoleOnCreate<AgentCreateRequest>(
     { config: { provider: "codex/gpt-5.4", cwd: mobileRoot, title: "Supervisor — mobile" } },
