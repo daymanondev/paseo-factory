@@ -4317,3 +4317,59 @@ test("M7 R4: factoryEnvFor, injectRoleOnCreate, and injectSessionEnv pin default
     );
   }
 });
+
+test("v0.34.1 Q3/Q9: mixed-provider kickoff prompts gate Antigravity server-name hint and include Repo MCP lazy note", (t) => {
+  const dir = makeTempDir("roles-mixed-roster-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+  writeFileSync(
+    join(userHome, ".pi", "agent", "mcp.json"),
+    JSON.stringify({ mcpServers: { exa: { url: "https://mcp.exa.ai/mcp" } } }),
+  );
+
+  const repoDir = makeGitRepo(join(dir, "app"));
+  writeFileSync(
+    join(repoDir, ".mcp.json"),
+    JSON.stringify({ mcpServers: { "local-repo-srv": { command: process.execPath, args: ["-e", "0"] } } }),
+  );
+  const resolved = resolveProject(repoDir);
+  assert.ok(resolved.ok);
+  const slug = resolved.ok ? resolved.slug : "";
+  writeProjectRegistration(stateDir, slug, { root: repoDir });
+  const [repoMcp] = discoverRepoMcps(repoDir);
+  setRepoMcpTrust(stateDir, slug, "local-repo-srv", { sha256: repoMcp!.sha256, sourceFile: ".mcp.json" });
+
+  const wt = join(stateDir, "projects", slug, "worktrees", "T-MIX");
+  mkdirSync(wt, { recursive: true });
+
+  // Lead (any provider) keeps Antigravity hint + Repo MCP note
+  const piLead = injectRoleOnCreate<AgentCreateRequest>(
+    { config: { provider: "pi/zcode/glm-5.3", cwd: repoDir, title: "Lead" }, env: { PASEO_FACTORY_SEAT: "lead" } },
+    stateDir,
+    userHome,
+  );
+  assert.match(piLead?.config.systemPrompt ?? "", /Antigravity seats:.*paseo-factory_helper_/);
+  assert.match(piLead?.config.systemPrompt ?? "", /Repo MCPs \(\.mcp\.json \/ \.pi\/mcp\.json\) mount on Pi, Claude Code, Codex, and OpenCode Peers/);
+
+  // Non-Antigravity Peers (pi, claude, codex) omit Antigravity server-name hint while keeping Repo MCP note
+  for (const provider of ["pi/zcode/glm-5.3", "claude/claude-sonnet-4-5", "codex/gpt-5.3-codex"]) {
+    const peer = injectRoleOnCreate<AgentCreateRequest>(
+      { config: { provider, cwd: wt, title: "T-MIX" } },
+      stateDir,
+      userHome,
+    );
+    assert.doesNotMatch(peer?.config.systemPrompt ?? "", /Antigravity seats:/, `${provider} Peer should omit Antigravity hint`);
+    assert.match(peer?.config.systemPrompt ?? "", /Repo MCPs \(\.mcp\.json \/ \.pi\/mcp\.json\) mount on Pi, Claude Code, Codex, and OpenCode Peers/);
+  }
+
+  // Antigravity Peer keeps Antigravity server-name hint
+  const agyPeer = injectRoleOnCreate<AgentCreateRequest>(
+    { config: { provider: "antigravity/gemini-2.5-pro", cwd: wt, title: "T-MIX" } },
+    stateDir,
+    userHome,
+  );
+  assert.match(agyPeer?.config.systemPrompt ?? "", /Antigravity seats:.*paseo-factory_helper_/);
+});

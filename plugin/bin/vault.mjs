@@ -5042,7 +5042,6 @@ function collectLocalStateIntoRuntime(paseoHome, options) {
     const hasLocalSettingsFile = projectStateReal !== null && localSettingsPath !== null && assertContainedNonSymlinkEntry(projectStateReal, localSettingsPath, "file", `projects/${facts.slug}/project-settings.json`) !== null;
     const localSettings = hasLocalSettingsFile ? readProjectSettings(stateDir, facts.slug) : void 0;
     const hasSyncableProjectSettings = localSettings !== void 0 && (localSettings.skillPacks !== void 0 || localSettings.helperMcps !== void 0);
-    if (!hasStoreManifest && !hasProjectLanes && !hasSyncableProjectSettings) continue;
     let canonicalAppKey = matchManifestAppKey(manifest, facts);
     if (canonicalAppKey === null && hasStoreManifest) {
       const storeManifestObj = readJsonFile(storeManifestPath);
@@ -5050,6 +5049,17 @@ function collectLocalStateIntoRuntime(paseoHome, options) {
     }
     if (canonicalAppKey === null) canonicalAppKey = facts.basename;
     assertSafeVaultAppKey(canonicalAppKey);
+    if (!hasSyncableProjectSettings) {
+      const staleRuntime = assertContainedRuntimeEntry(
+        paseoHome,
+        `config/apps/${canonicalAppKey}/project-settings.json`,
+        "file"
+      );
+      if (staleRuntime !== null) {
+        rmSync9(staleRuntime, { force: true });
+      }
+    }
+    if (!hasStoreManifest && !hasProjectLanes && !hasSyncableProjectSettings) continue;
     if (hasStoreManifest) {
       writeRuntimeFile(paseoHome, `config/apps/${canonicalAppKey}/store-manifest.json`, readFileSync16(storeManifestPath));
     }
@@ -5085,6 +5095,46 @@ function collectLocalStateIntoRuntime(paseoHome, options) {
     writeRuntimeFile(paseoHome, "vault.manifest.json", Buffer.from(`${JSON.stringify(manifest, null, 2)}
 `, "utf8"));
   }
+}
+function pruneResetProjectSettingsInVaultCheckout(paseoHome, vaultDir) {
+  const vaultReal = assertContainedDirectoryRoot(vaultDir, "vault");
+  if (vaultReal === null) return [];
+  const stateDir = vaultStateDir(paseoHome);
+  const manifest = {
+    ...readVaultManifestAt(vaultReal),
+    ...readPreferredVaultManifest(paseoHome)
+  };
+  const stateProjectsDir = join18(stateDir, "projects");
+  const stateProjectsReal = existsSync11(stateDir) ? assertContainedNonSymlinkEntry(realpathSync8(stateDir), stateProjectsDir, "dir", "projects") : null;
+  const seenRoots = /* @__PURE__ */ new Set();
+  const removed = [];
+  for (const candidateRoot of collectCandidateProjectRoots(paseoHome)) {
+    const facts = inspectProjectRootFacts(candidateRoot);
+    if (facts === null || seenRoots.has(facts.root)) continue;
+    seenRoots.add(facts.root);
+    const localSettingsPath = safeId(facts.slug) ? projectSettingsPath(stateDir, facts.slug) : null;
+    const projectStateReal = stateProjectsReal !== null && safeId(facts.slug) ? assertContainedNonSymlinkEntry(stateProjectsReal, join18(stateProjectsDir, facts.slug), "dir", `projects/${facts.slug}`) : null;
+    const hasLocalSettingsFile = projectStateReal !== null && localSettingsPath !== null && assertContainedNonSymlinkEntry(projectStateReal, localSettingsPath, "file", `projects/${facts.slug}/project-settings.json`) !== null;
+    const localSettings = hasLocalSettingsFile ? readProjectSettings(stateDir, facts.slug) : void 0;
+    const hasSyncableProjectSettings = localSettings !== void 0 && (localSettings.skillPacks !== void 0 || localSettings.helperMcps !== void 0);
+    if (hasSyncableProjectSettings) continue;
+    let canonicalAppKey = matchManifestAppKey(manifest, facts);
+    if (canonicalAppKey === null) {
+      const storeManifestPath = join18(facts.root, ".store-release", "manifest.json");
+      if (assertContainedProjectFile(facts.root, storeManifestPath, ".store-release/manifest.json")) {
+        canonicalAppKey = jsonStringField(readJsonFile(storeManifestPath), "appKey");
+      }
+    }
+    if (canonicalAppKey === null) canonicalAppKey = facts.basename;
+    assertSafeVaultAppKey(canonicalAppKey);
+    const rel = `config/apps/${canonicalAppKey}/project-settings.json`;
+    const staleCheckoutFile = assertContainedSubpathEntry(vaultReal, "vault", rel, "file");
+    if (staleCheckoutFile !== null) {
+      rmSync9(staleCheckoutFile, { force: true });
+      removed.push(rel);
+    }
+  }
+  return removed.sort();
 }
 function readLaneProfilesCacheOrNull(path) {
   if (!existsSync11(path)) return { profiles: {} };
@@ -5804,6 +5854,7 @@ async function pushVault(paseoHome, options = {}) {
     for (const rel of staged) {
       stageRuntimeFileIntoCheckout(join21(runtimeRootReal, rel), join21(vaultDir, rel), passphrase, rel, options.sealPaths?.has(rel) === true);
     }
+    pruneResetProjectSettingsInVaultCheckout(paseoHome, vaultDir);
     const pushedFiles2 = new Set(staged);
     if (options.includeLedger) {
       const stateDir = vaultStateDir(paseoHome);

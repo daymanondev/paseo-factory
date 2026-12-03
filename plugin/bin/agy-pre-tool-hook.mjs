@@ -4238,18 +4238,6 @@ function evaluateAgyCallMcpTool(ctx, input) {
   if (ctx.seat !== "agent") {
     return { decision: "allow" };
   }
-  if (helperMatch?.isAlias) {
-    return {
-      decision: "deny",
-      reason: `Do not call unauthenticated "${server}"; call Factory-authenticated Helper MCP "${helperMatch.factoryServerName}" instead.`
-    };
-  }
-  if (catalogAliasMatch !== null) {
-    return {
-      decision: "deny",
-      reason: `Do not call unauthenticated "${server}"; call Factory-authenticated Helper MCP "${catalogAliasMatch}" instead.`
-    };
-  }
   if (!effectiveSlug && !effectiveProjectRoot) {
     return {
       decision: "deny",
@@ -4312,6 +4300,30 @@ function evaluateAgyCallMcpTool(ctx, input) {
   const allowedFactoryNames = new Set(
     Object.keys(allowedServers).map((name) => agyHelperMcpServerName(name).toLowerCase())
   );
+  if (helperMatch?.isAlias) {
+    if (allowedFactoryNames.has(helperMatch.factoryServerName.toLowerCase())) {
+      return {
+        decision: "deny",
+        reason: `Do not call unauthenticated "${server}"; call Factory-authenticated Helper MCP "${helperMatch.factoryServerName}" instead.`
+      };
+    }
+    return {
+      decision: "deny",
+      reason: `Helper/Repo MCP "${server}" is not enabled for this Project${disposition ? ` (${disposition})` : ""}.`
+    };
+  }
+  if (catalogAliasMatch !== null) {
+    if (allowedFactoryNames.has(catalogAliasMatch.toLowerCase())) {
+      return {
+        decision: "deny",
+        reason: `Do not call unauthenticated "${server}"; call Factory-authenticated Helper MCP "${catalogAliasMatch}" instead.`
+      };
+    }
+    return {
+      decision: "deny",
+      reason: `Helper/Repo MCP "${server}" is not enabled for this Project${disposition ? ` (${disposition})` : ""}.`
+    };
+  }
   if (allowedFactoryNames.has(lowerServer)) {
     return { decision: "allow" };
   }
@@ -4372,6 +4384,39 @@ function globalSkillRootsFor(userHome) {
   }
   return [...expanded];
 }
+function agyPluginRootsFor(userHome) {
+  const root = (0, import_node_path13.join)(userHome, ".gemini", "config", "plugins");
+  return Array.from(/* @__PURE__ */ new Set([(0, import_node_path13.resolve)(root), realpathWithFallback(root)]));
+}
+function matchGlobalSkillRoot(candidatePath, globalRoots) {
+  for (const root of globalRoots) {
+    if (!isEqualOrInside(root, candidatePath)) continue;
+    const rel = (0, import_node_path13.relative)(root, candidatePath);
+    if (rel === "") continue;
+    const skillName = rel.split(/[\\/]/)[0] ?? "";
+    if (skillName !== "" && !skillName.startsWith(".")) {
+      return { root, skillName, skillLexDir: (0, import_node_path13.join)(root, skillName) };
+    }
+  }
+  return null;
+}
+function matchAgyPluginSkillRoot(candidatePath, agyPluginRoots) {
+  for (const root of agyPluginRoots) {
+    if (!isEqualOrInside(root, candidatePath)) continue;
+    const rel = (0, import_node_path13.relative)(root, candidatePath);
+    if (rel === "") continue;
+    const segments = rel.split(/[\\/]/).filter(Boolean);
+    const skillsIdx = segments.indexOf("skills");
+    if (skillsIdx === -1 && (0, import_node_path13.basename)(candidatePath) !== "SKILL.md") continue;
+    if (skillsIdx !== -1) {
+      const nextSeg = segments[skillsIdx + 1];
+      const skillName = nextSeg && nextSeg !== "SKILL.md" ? nextSeg : segments[skillsIdx - 1] ?? (0, import_node_path13.basename)((0, import_node_path13.dirname)(candidatePath));
+      return { skillName };
+    }
+    return { skillName: (0, import_node_path13.basename)((0, import_node_path13.dirname)(candidatePath)) };
+  }
+  return null;
+}
 function isInsideRealActiveRoot(candidatePath, activeRoots) {
   if (activeRoots.length === 0) return false;
   const resolvedCandidate = (0, import_node_path13.resolve)(candidatePath);
@@ -4386,15 +4431,19 @@ function isInsideRealActiveRoot(candidatePath, activeRoots) {
   }
   return false;
 }
-function classifySkillCandidate(candidatePath, globalRoots, activeRoots, repoSkills) {
-  for (const root of globalRoots) {
-    if (!isEqualOrInside(root, candidatePath)) continue;
-    const rel = (0, import_node_path13.relative)(root, candidatePath);
-    if (rel === "") continue;
-    const skillName = rel.split(/[\\/]/)[0] ?? "";
-    if (skillName !== "" && !skillName.startsWith(".")) {
-      return { isSkillRead: true, skillName, isExternalCrossRepo: false };
-    }
+function classifySkillCandidate(candidatePath, globalRoots, agyPluginRoots, activeRoots, repoSkills) {
+  const globalMatch = matchGlobalSkillRoot(candidatePath, globalRoots);
+  if (globalMatch !== null) {
+    return { isSkillRead: true, skillName: globalMatch.skillName, isExternalCrossRepo: false };
+  }
+  const agyPluginMatch = matchAgyPluginSkillRoot(candidatePath, agyPluginRoots);
+  if (agyPluginMatch !== null) {
+    return {
+      isSkillRead: true,
+      skillName: agyPluginMatch.skillName,
+      isExternalCrossRepo: false,
+      isAgyPluginSkill: true
+    };
   }
   const insideActiveRoot = isInsideRealActiveRoot(candidatePath, activeRoots);
   const realCandidate = insideActiveRoot ? realpathWithFallback(candidatePath) : void 0;
@@ -4430,6 +4479,7 @@ function evaluateAgySkillRead(ctx, input) {
   const { stateDir, userHome, effectiveSlug, effectiveProjectRoot, worktreeRoot, contract } = scope;
   const expanded = expandTilde(rawTarget, userHome);
   const globalRoots = globalSkillRootsFor(userHome);
+  const agyPluginRoots = agyPluginRootsFor(userHome);
   const activeRoots = Array.from(
     new Set(
       [effectiveProjectRoot, worktreeRoot].filter((r) => typeof r === "string" && r.trim() !== "").flatMap((r) => [(0, import_node_path13.resolve)(r), realpathWithFallback(r)])
@@ -4484,10 +4534,40 @@ function evaluateAgySkillRead(ctx, input) {
     (s) => isEqualOrInside((0, import_node_path13.resolve)(s.path), candidatePath) || isEqualOrInside((0, import_node_path13.resolve)(s.realPath), candidatePath)
   );
   for (const { lexical, real } of allCandidates) {
+    const globalMatch = matchGlobalSkillRoot(lexical, globalRoots);
+    if (globalMatch !== null) {
+      const skillRealRoot = realpathWithFallback(globalMatch.skillLexDir);
+      if (!isEqualOrInside(skillRealRoot, real)) {
+        return {
+          decision: "deny",
+          reason: `Skill read "${rawTarget}" resolves outside global skill "${globalMatch.skillName}" (escaping symlink denied for ${ctx.seat}).`
+        };
+      }
+      if (ctx.seat === "lead") {
+        if (!allowedSkills.has(globalMatch.skillName)) {
+          return {
+            decision: "deny",
+            reason: `Lead skill read "${rawTarget}" denied; Lead is pinned to [${SLP_ROLE_SKILLS.lead.join(", ")}].`
+          };
+        }
+      } else if (!allowedSkills.has(globalMatch.skillName)) {
+        return {
+          decision: "deny",
+          reason: `Skill "${globalMatch.skillName}" is not enabled for this Project/Task.`
+        };
+      }
+      continue;
+    }
     const allowedByWorktreeSkill = isInsideRealActiveRoot(lexical, worktreeActiveRoots) && isWorktreeSkillCandidate(real);
     for (const candidate of [lexical, real]) {
-      const classified = classifySkillCandidate(candidate, globalRoots, activeRoots, repoSkills);
+      const classified = classifySkillCandidate(candidate, globalRoots, agyPluginRoots, activeRoots, repoSkills);
       if (!classified.isSkillRead) continue;
+      if (classified.isAgyPluginSkill) {
+        return {
+          decision: "deny",
+          reason: `Antigravity plugin skill read "${rawTarget}" is denied for ${ctx.seat}; import the skill into Skill Hub (~/.agents/skills) and enable its pack for this Project if needed.`
+        };
+      }
       if (classified.isExternalCrossRepo) {
         return {
           decision: "deny",

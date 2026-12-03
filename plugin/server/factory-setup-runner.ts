@@ -490,7 +490,7 @@ export async function inspectFactoryForProject(
     helperMcps.push({
       name: repoMcp.name,
       enabled: repoMcp.enabled && repoMcp.trustState === "trusted",
-      machineEnabled: true,
+      machineEnabled: false,
       status: !repoMcp.enabled
         ? "disabled"
         : repoMcp.trustState === "trusted"

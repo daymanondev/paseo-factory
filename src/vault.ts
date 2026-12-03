@@ -17,6 +17,7 @@ import {
   materializeProjectVaultFiles,
   writeVaultRuntimeEnv,
   collectLocalStateIntoRuntime,
+  pruneResetProjectSettingsInVaultCheckout,
   walkFiles,
   resolveVaultApps,
   readVaultManifestAt,
@@ -344,6 +345,7 @@ export async function pushVault(paseoHome: string, options: PushVaultOptions = {
     for (const rel of staged) {
       stageRuntimeFileIntoCheckout(join(runtimeRootReal!, rel), join(vaultDir, rel), passphrase, rel, options.sealPaths?.has(rel) === true);
     }
+    pruneResetProjectSettingsInVaultCheckout(paseoHome, vaultDir);
     const pushedFiles = new Set(staged);
     if (options.includeLedger) {
       const stateDir = vaultStateDir(paseoHome);

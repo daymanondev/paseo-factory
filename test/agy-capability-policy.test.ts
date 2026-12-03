@@ -841,3 +841,140 @@ test("M7 Gap 4: parseAgyToolInput parses stringified JSON args safely and reject
   assert.deepEqual(parseAgyToolInput(null), {});
   assert.deepEqual(parseAgyToolInput(42), {});
 });
+
+test("v0.34.1 Q1/Q2/Q8.1: global symlinked skill containment, Antigravity plugin skill denial, and alias redirect scoping", (t) => {
+  const dir = makeTempDir("agy-cap-v0341-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  const agyPluginsDir = join(userHome, ".gemini", "config", "plugins");
+  seedHelperCatalog(userHome, {
+    exa: { url: "https://mcp.exa.ai/mcp" },
+    supabase: { command: process.execPath, args: ["-e", "0"] },
+  });
+  seedAgyConfig(agyPluginsDir, ["exa", "supabase"]);
+
+  // Global core skills + mobile-store-release symlinked outside userHome/.agents/skills
+  seedSkill(userHome, ".agents/skills/tdd");
+  const externalSkillSrc = join(dir, "external-companion", "skill", "mobile-store-release");
+  mkdirSync(join(externalSkillSrc, "scripts"), { recursive: true });
+  writeFileSync(join(externalSkillSrc, "SKILL.md"), "# mobile-store-release\n");
+  writeFileSync(join(externalSkillSrc, "scripts", "release.sh"), "echo ok\n");
+  const outsideSecret = join(dir, "external-companion", "secret.txt");
+  writeFileSync(outsideSecret, "TOP_SECRET\n");
+  symlinkSync(outsideSecret, join(externalSkillSrc, "scripts", "escape.txt"));
+
+  mkdirSync(join(userHome, ".agents", "skills"), { recursive: true });
+  symlinkSync(externalSkillSrc, join(userHome, ".agents", "skills", "mobile-store-release"));
+
+  // Lead-pinned symlinked skill
+  const externalTddSrc = join(dir, "external-tdd");
+  mkdirSync(externalTddSrc, { recursive: true });
+  writeFileSync(join(externalTddSrc, "SKILL.md"), "# tdd\n");
+  mkdirSync(join(userHome, ".gemini", "config", "skills"), { recursive: true });
+  symlinkSync(externalTddSrc, join(userHome, ".gemini", "config", "skills", "tdd-sym"));
+
+  // Seed Antigravity plugin skill inside ~/.gemini/config/plugins/
+  const agySupaPluginSkill = seedSkill(userHome, ".gemini/config/plugins/supabase/skills/supabase");
+  const agyDirectPluginSkill = join(userHome, ".gemini/config/plugins/android-cli-plugin/skills/SKILL.md");
+  mkdirSync(join(userHome, ".gemini", "config", "plugins", "android-cli-plugin", "skills"), { recursive: true });
+  writeFileSync(agyDirectPluginSkill, "# android\n");
+
+  // Mobile repo (android/ + mobile-store-release allowed for Peer) vs Python repo (no supabase, no mobile-store-release)
+  const mobileRepo = join(dir, "mobile-repo");
+  mkdirSync(join(mobileRepo, "android"), { recursive: true });
+  writeFileSync(join(mobileRepo, "app.json"), JSON.stringify({ expo: { name: "mobile" } }));
+  writeProjectRegistration(stateDir, "mobile-slug", { root: mobileRepo });
+
+  const pyRepo = join(dir, "py-repo");
+  mkdirSync(pyRepo, { recursive: true });
+  writeFileSync(join(pyRepo, "pyproject.toml"), "[project]\nname='py'\n");
+  writeProjectRegistration(stateDir, "py-slug", { root: pyRepo });
+
+  const symlinkedMobileSkill = join(userHome, ".agents", "skills", "mobile-store-release", "SKILL.md");
+  const symlinkedMobileScript = join(userHome, ".agents", "skills", "mobile-store-release", "scripts", "release.sh");
+  const symlinkedEscapingFile = join(userHome, ".agents", "skills", "mobile-store-release", "scripts", "escape.txt");
+
+  // Q1: Allowed for mobile Peer when contained inside symlinked skill root
+  assert.equal(
+    evaluateAgySkillRead({ stateDir, seat: "agent", projectSlug: "mobile-slug", projectRoot: mobileRepo, userHome }, { targetPath: symlinkedMobileSkill }).decision,
+    "allow",
+  );
+  assert.equal(
+    evaluateAgySkillRead({ stateDir, seat: "agent", projectSlug: "mobile-slug", projectRoot: mobileRepo, userHome }, { targetPath: symlinkedMobileScript }).decision,
+    "allow",
+  );
+  // Q1: Escaping file inside symlinked global skill is still denied
+  const escRes = evaluateAgySkillRead({ stateDir, seat: "agent", projectSlug: "mobile-slug", projectRoot: mobileRepo, userHome }, { targetPath: symlinkedEscapingFile });
+  assert.equal(escRes.decision, "deny");
+  assert.match(escRes.reason ?? "", /escaping symlink/i);
+  // Q1: Denied for non-mobile Peer and for Lead
+  assert.equal(
+    evaluateAgySkillRead({ stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome }, { targetPath: symlinkedMobileSkill }).decision,
+    "deny",
+  );
+  assert.equal(
+    evaluateAgySkillRead({ stateDir, seat: "lead", projectSlug: "mobile-slug", projectRoot: mobileRepo, userHome }, { targetPath: symlinkedMobileSkill }).decision,
+    "deny",
+  );
+  // Lead allows global symlinked tdd when placed at ~/.agents/skills/tdd, denies unpinned symlinked skill
+  assert.equal(
+    evaluateAgySkillRead(
+      { stateDir, seat: "lead", projectSlug: "mobile-slug", projectRoot: mobileRepo, userHome },
+      { targetPath: join(userHome, ".gemini", "config", "skills", "tdd-sym", "SKILL.md") },
+    ).decision,
+    "deny",
+  );
+  const externalLeadTdd = join(dir, "external-lead-tdd");
+  mkdirSync(externalLeadTdd, { recursive: true });
+  writeFileSync(join(externalLeadTdd, "SKILL.md"), "# lead tdd\n");
+  mkdirSync(join(userHome, ".gemini", "config", "skills", "tdd"), { recursive: true });
+  // Also test symlink at ~/.gemini/config/skills/tdd-link via separate home
+  const symHome = join(dir, "sym-home");
+  mkdirSync(join(symHome, ".agents", "skills"), { recursive: true });
+  symlinkSync(externalLeadTdd, join(symHome, ".agents", "skills", "tdd"));
+  assert.equal(
+    evaluateAgySkillRead(
+      { stateDir, seat: "lead", projectSlug: "mobile-slug", projectRoot: mobileRepo, userHome: symHome },
+      { targetPath: join(symHome, ".agents", "skills", "tdd", "SKILL.md") },
+    ).decision,
+    "allow",
+  );
+
+  // Q2: Antigravity plugin skill read denied with explicit Skill Hub import hint
+  for (const pluginSkillPath of [agySupaPluginSkill, agyDirectPluginSkill]) {
+    for (const seat of ["lead", "agent"] as const) {
+      const res = evaluateAgySkillRead(
+        { stateDir, seat, projectSlug: "mobile-slug", projectRoot: mobileRepo, userHome },
+        { targetPath: pluginSkillPath },
+      );
+      assert.equal(res.decision, "deny");
+      assert.match(res.reason ?? "", /Antigravity plugin skill.*Skill Hub/i);
+    }
+  }
+
+  // Q8.1: Alias redirect only fires when the Helper MCP is enabled for the active Project & disposition
+  const pyAlias = evaluateAgyCallMcpTool(
+    { stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir },
+    { serverName: "supabase_mcp" },
+  );
+  assert.equal(pyAlias.decision, "deny");
+  assert.match(pyAlias.reason ?? "", /not enabled for this Project/);
+  assert.doesNotMatch(pyAlias.reason ?? "", /paseo-factory_helper_supabase/);
+
+  setProjectHelperMcps(stateDir, "py-slug", ["exa", "supabase"]);
+  const pyScoutAlias = evaluateAgyCallMcpTool(
+    { stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir, contract: { disposition: "scout" } },
+    { serverName: "supabase_mcp" },
+  );
+  assert.equal(pyScoutAlias.decision, "deny");
+  assert.match(pyScoutAlias.reason ?? "", /not enabled for this Project \(scout\)/);
+  assert.doesNotMatch(pyScoutAlias.reason ?? "", /paseo-factory_helper_supabase/);
+
+  const pyEngAlias = evaluateAgyCallMcpTool(
+    { stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir, contract: { disposition: "engineer" } },
+    { serverName: "supabase_mcp" },
+  );
+  assert.equal(pyEngAlias.decision, "deny");
+  assert.match(pyEngAlias.reason ?? "", /paseo-factory_helper_supabase/);
+});

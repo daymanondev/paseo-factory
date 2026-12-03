@@ -1038,6 +1038,7 @@ test("ADR 0080 Wave 4: inspectFactoryForProject returns Project-scoped helperMcp
   const trustedRepo = byName.get("repo-server-url");
   assert.equal(trustedRepo?.origin, "repo");
   assert.equal(trustedRepo?.enabled, true);
+  assert.equal(trustedRepo?.machineEnabled, false);
   assert.equal(trustedRepo?.approvalRequired, false);
   assert.equal(trustedRepo?.sha256, serverUrlEntry.sha256);
   assert.equal(trustedRepo?.sourceFile, ".mcp.json");
@@ -1045,6 +1046,7 @@ test("ADR 0080 Wave 4: inspectFactoryForProject returns Project-scoped helperMcp
   const untrustedRepo = byName.get("repo-stdio");
   assert.equal(untrustedRepo?.origin, "repo");
   assert.equal(untrustedRepo?.enabled, false);
+  assert.equal(untrustedRepo?.machineEnabled, false);
   assert.equal(untrustedRepo?.approvalRequired, true);
   assert.equal(untrustedRepo?.status, "approval_required");
   assert.equal(untrustedRepo?.sourceFile, ".mcp.json");

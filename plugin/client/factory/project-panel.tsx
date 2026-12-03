@@ -1400,6 +1400,14 @@ export function ProjectHelperMcps({
               </View>
             );
           })}
+          {servers.some((server) => server.origin === "repo") ? (
+            <Text
+              testID="project-helper-mcps-repo-agy-note"
+              style={{ ...text(theme, "meta"), marginTop: SPACING[1], flexShrink: 1 }}
+            >
+              Repo MCPs run on Pi, Claude, Codex, and OpenCode Peers; Antigravity lazy mode mounts machine Helper MCPs only.
+            </Text>
+          ) : null}
         </View>
       )}
     </Card>

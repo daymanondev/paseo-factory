@@ -494,17 +494,17 @@ test("ADR 0076 (v0.30.1): agy-pre-tool-hook enforces Peer-only Helper MCP fence 
     assert.match(alias.reason ?? "", /Peer-only/i);
   }
 
+  // Blank workspace without supabase/config.toml or explicit Project helperMcps denies both alias and canonical name (no redirect loop)
   for (const legacy of ["supabase", "supabase_mcp"]) {
-    const peerRedirect = callHook("agent", legacy);
-    assert.equal(peerRedirect.decision, "deny");
-    assert.match(peerRedirect.reason ?? "", /paseo-factory_helper_supabase/);
+    const peerAliasDenied = callHook("agent", legacy);
+    assert.equal(peerAliasDenied.decision, "deny");
+    assert.match(peerAliasDenied.reason ?? "", /not enabled for this Project/);
   }
-
-  // Blank workspace without supabase/config.toml or explicit Project helperMcps denies paseo-factory_helper_supabase
   const peerBlankDenied = callHook("agent", "paseo-factory_helper_supabase");
   assert.equal(peerBlankDenied.decision, "deny");
 
-  // Once Project has Supabase configured and supabase is enabled in the user catalog, Peer is allowed
+  // Once Project has Supabase configured and supabase is enabled in the user catalog,
+  // legacy aliases redirect to paseo-factory_helper_supabase and the canonical server is allowed
   mkdirSync(join(homeDir, ".pi", "agent"), { recursive: true });
   writeFileSync(
     join(homeDir, ".pi", "agent", "mcp.json"),
@@ -512,6 +512,11 @@ test("ADR 0076 (v0.30.1): agy-pre-tool-hook enforces Peer-only Helper MCP fence 
   );
   mkdirSync(join(workspaceDir, "supabase"), { recursive: true });
   writeFileSync(join(workspaceDir, "supabase", "config.toml"), "project_id = 'test'\n");
+  for (const legacy of ["supabase", "supabase_mcp"]) {
+    const peerRedirect = callHook("agent", legacy);
+    assert.equal(peerRedirect.decision, "deny");
+    assert.match(peerRedirect.reason ?? "", /paseo-factory_helper_supabase/);
+  }
   const peerAllowed = callHook("agent", "paseo-factory_helper_supabase");
   assert.equal(peerAllowed.decision, "allow");
 });

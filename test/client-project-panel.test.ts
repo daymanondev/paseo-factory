@@ -4811,6 +4811,30 @@ test("M7 Gap 6: ProjectHelperMcps allows disabling an already-enabled server who
       ["supa-enabled-expired", false],
       ["supa-enabled-machine-off", false],
     ]);
+
+    // Q3(B): Repo MCP note renders when any repo-origin server is present
+    assert.equal(byId("project-helper-mcps-repo-agy-note"), null);
+    await act(() =>
+      root.render(
+        createElement(ProjectPanel, {
+          theme,
+          panel: makePanel(),
+          mobile: false,
+          width: 960,
+          now: Date.now(),
+          daemonError: null,
+          initialUi: { tab: "project" },
+          projectHelperMcpsExplicit: false,
+          projectHelperMcps: [
+            { name: "local-db", transport: "stdio", origin: "repo", enabled: true, machineEnabled: false, status: "connected", trustState: "trusted", repoSha256: "a".repeat(64), sourceFile: ".mcp.json", readOnlySafe: false },
+          ],
+          actions: noopActions(),
+        }),
+      ),
+    );
+    const repoNote = container.querySelector('[data-testid="project-helper-mcps-repo-agy-note"]');
+    assert.ok(repoNote);
+    assert.match(repoNote.textContent ?? "", /Repo MCPs run on Pi, Claude, Codex, and OpenCode Peers/);
   } finally {
     await act(() => root.unmount());
     Object.assign(g, saved);

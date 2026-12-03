@@ -920,10 +920,27 @@ export function helperMcpRoster(servers: HelperMcpServerEntry[]) {
     name, transport, enabled, targetProviders, vaultSync, sources, status, statusDetail, oauthExpiresAt, authMode, ...(vaultWarning ? { vaultWarning } : {}),
   }));
 }
-export function renderHelperMcpRoster(servers: readonly ProjectHelperMcpRosterEntry[]): string {
+function normalizeRosterProvider(provider?: string): string | undefined {
+  if (typeof provider !== "string") return undefined;
+  const head = provider.trim().toLowerCase().split("/")[0]?.trim() ?? "";
+  if (!head) return undefined;
+  return head === "agy" ? "antigravity" : head;
+}
+
+export function renderHelperMcpRoster(
+  servers: readonly ProjectHelperMcpRosterEntry[],
+  options?: { role?: "lead" | "agent"; provider?: string },
+): string {
   const enabled = servers.filter(s => s.enabled);
-  const antigravityHint = enabled.length > 0
+  const normalizedProvider = normalizeRosterProvider(options?.provider);
+  const includeAntigravityHint =
+    enabled.length > 0 &&
+    !(options?.role === "agent" && normalizedProvider !== undefined && normalizedProvider !== "antigravity");
+  const antigravityHint = includeAntigravityHint
     ? ["Antigravity seats: call Factory-authenticated Helper MCPs via server name paseo-factory_helper_<name> (e.g. paseo-factory_helper_supabase), not legacy <name> or <name>_mcp."]
+    : [];
+  const repoLazyNote = enabled.some((s) => s.origin === "repo")
+    ? ["Note: Repo MCPs (.mcp.json / .pi/mcp.json) mount on Pi, Claude Code, Codex, and OpenCode Peers; Antigravity lazy mode supports machine Helper MCPs only."]
     : [];
   const formatEntry = (s: ProjectHelperMcpRosterEntry): string => {
     if (s.trustState === "approval_required" || s.status === "approval_required") {
@@ -938,6 +955,7 @@ export function renderHelperMcpRoster(servers: readonly ProjectHelperMcpRosterEn
     "Available Peer Helper MCPs:",
     ...enabled.map(formatEntry),
     ...(enabled.length ? antigravityHint : ["none configured"]),
+    ...repoLazyNote,
   ].join("\n");
 }
 

@@ -412,6 +412,7 @@ export function buildRoleKickoffPrompt(
     stateDir?: string;
     userHome?: string;
     projectSettings?: ProjectSettings;
+    provider?: string;
   } = {},
 ): string {
   // renderRoleContract("lead") already embeds linkedDesignSpecification, so the
@@ -450,7 +451,14 @@ export function buildRoleKickoffPrompt(
   return [
     ...linkedDesignPrefix,
     renderRoleContract(role, options),
-    ...(role === "lead" || role === "agent" ? [renderHelperMcpRoster(effectiveHelperMcps)] : []),
+    ...(role === "lead" || role === "agent"
+      ? [
+          renderHelperMcpRoster(effectiveHelperMcps, {
+            role,
+            ...(options.provider !== undefined ? { provider: options.provider } : {}),
+          }),
+        ]
+      : []),
   ].join("\n\n");
 }
 

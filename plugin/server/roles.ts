@@ -722,37 +722,44 @@ export function applyProviderExecutionFence<T extends AgentCreateRequest["config
       ? existingProviderOpts.disallowedTools.filter((x): x is string => typeof x === "string")
       : [];
     const existingExtraArgs = isRecord(existingProviderOpts.extraArgs) ? existingProviderOpts.extraArgs : {};
-    const allowedClaudeSkills =
-      role === "lead"
-        ? [...SLP_ROLE_SKILLS.lead]
-        : role === "supervisor"
-          ? resolveRoleSkillsForProject({ role: "supervisor", userHome })
-          : (peerSkills ?? []);
     const claudeExtraArgs =
       input.claudeExtraArgs !== false
-        ? {
-            extraArgs: {
-              ...existingExtraArgs,
-              "setting-sources": "project,local",
-              "plugin-dir": materializeClaudeScopedPluginDir({
-                stateDir,
-                projectSlug,
-                projectRoot: effectiveProjectRoot,
-                role,
-                task,
-                userHome,
-                allowedSkills: allowedClaudeSkills,
-              }),
-              "strict-mcp-config": null,
-            },
-          }
+        ? role === "supervisor"
+          ? {
+              extraArgs: {
+                ...existingExtraArgs,
+                "strict-mcp-config": null,
+              },
+            }
+          : {
+              extraArgs: {
+                ...existingExtraArgs,
+                "setting-sources": "project,local",
+                "plugin-dir": materializeClaudeScopedPluginDir({
+                  stateDir,
+                  projectSlug,
+                  projectRoot: effectiveProjectRoot,
+                  role,
+                  task,
+                  userHome,
+                  allowedSkills: role === "lead" ? [...SLP_ROLE_SKILLS.lead] : (peerSkills ?? []),
+                }),
+                "strict-mcp-config": null,
+              },
+            }
         : {};
     if (role === "supervisor" || role === "lead") {
       const validClaudeModes = new Set(["plan", "default", "acceptEdits", "auto", "bypassPermissions"]);
       if (typeof nextConfig.modeId === "string" && !validClaudeModes.has(nextConfig.modeId)) {
         delete nextConfig.modeId;
       }
-      const merged = Array.from(new Set([...existingDisallowed, ...CLAUDE_SEAT_WRITE_TOOLS, ...FORBIDDEN_PASEO_TOOLS]));
+      const leadBlockedRepoSkills =
+        role === "lead" && effectiveProjectRoot
+          ? discoverRepoSkills(effectiveProjectRoot).map((skill) => `Skill(${skill.name})`)
+          : [];
+      const merged = Array.from(
+        new Set([...existingDisallowed, ...CLAUDE_SEAT_WRITE_TOOLS, ...FORBIDDEN_PASEO_TOOLS, ...leadBlockedRepoSkills]),
+      );
       nextConfig.providerOptions = {
         ...existingProviderOpts,
         disallowedTools: merged,
@@ -1015,6 +1022,7 @@ export function injectRoleOnCreate<R extends AgentCreateRequest>(
                   ...(target.task !== undefined ? { task: target.task } : {}),
                   project: target.promptProject,
                   helperMcps: kickoffHelperMcps,
+                  provider: effectiveFamily,
                   ...(storeRelease !== undefined ? { storeRelease } : {}),
                   ...(agentDisposition !== undefined ? { disposition: agentDisposition } : {}),
                 }),
@@ -1256,7 +1264,7 @@ function resolveSessionMcpServers(input: {
 
 function renderLiveRoleContract(
   role: RoleName,
-  input: { stateDir: string; project: ProjectIdentity; task?: string; userHome?: string },
+  input: { stateDir: string; project: ProjectIdentity; task?: string; userHome?: string; provider?: string },
 ): string {
   const effectiveRoot = readProjectRegistration(input.stateDir, input.project.slug)?.root ?? input.project.root;
   const storeRelease =
@@ -1289,6 +1297,7 @@ function renderLiveRoleContract(
     project: input.project,
     ...(input.task !== undefined ? { task: input.task } : {}),
     helperMcps,
+    ...(input.provider !== undefined ? { provider: providerFamilyOf(input.provider) } : {}),
     ...(storeRelease !== undefined ? { storeRelease } : {}),
     ...(disposition !== undefined ? { disposition } : {}),
   });
@@ -1427,6 +1436,7 @@ export function injectSessionEnv<
       project: resolved.promptProject,
       ...(resolved.task !== undefined ? { task: resolved.task } : {}),
       userHome,
+      provider: effectiveFamily,
     });
     const existingAppend = Array.isArray(request.appendSystemPrompt) ? request.appendSystemPrompt : [];
     const appendSystemPrompt = existingAppend.includes(liveContract)

@@ -4708,3 +4708,72 @@ test("M7 Gap 2: hydrateHelperMcpVault pins server.name against tampered secrets.
   assert.ok(legit);
   assert.deepEqual(legit.headers, { "X-Test": "1" });
 });
+
+test("v0.34.1 Q5: pushVault prunes stale config/apps/<app>/project-settings.json when local Project resets to auto while keeping unmatched remote apps", async (t) => {
+  const bare = makeBareRemote(t);
+  const parent = makeProjectParent(t);
+  const localApp = join(parent, "local-app");
+  mkdirSync(localApp, { recursive: true });
+  writeFileSync(join(localApp, "README.md"), "local app\n");
+  gitCommitAll(localApp);
+  runGit(["remote", "add", "origin", "git@github.com:daymanondev/local-app.git"], localApp);
+  const resolved = resolveProject(localApp);
+  assert.ok(resolved.ok);
+  const slug = resolved.ok ? resolved.slug : "";
+
+  // Seed bare remote with an unmatched remote app's project-settings.json
+  const seedClone = makeTempDir();
+  disposeDir(t, seedClone);
+  runGit(["clone", bare, seedClone]);
+  mkdirSync(join(seedClone, "config", "apps", "other-machine-app"), { recursive: true });
+  writeFileSync(
+    join(seedClone, "config", "apps", "other-machine-app", "project-settings.json"),
+    JSON.stringify({ helperMcps: ["exa"] }, null, 2) + "\n",
+  );
+  gitCommitAll(seedClone, "seed other app");
+  runGit(["push", "origin", "HEAD"], seedClone);
+
+  const home = makeTempDir();
+  disposeDir(t, home);
+  saveVaultConfig(home, { repo: bare, nodeId: "mac-main" });
+  const stateDir = join(home, "plugin-state", "paseo-factory");
+  writeProjectRegistration(stateDir, slug, { root: localApp });
+
+  const { setProjectHelperMcps, resetProjectHelperMcps, setProjectSkillPacks, resetProjectSkillPacks } = await import(
+    "../src/project-settings.ts"
+  );
+  setProjectHelperMcps(stateDir, slug, ["exa", "supabase"]);
+  setProjectSkillPacks(stateDir, slug, ["expo"]);
+
+  const firstPush = await pushVault(home);
+  assert.equal(firstPush.pushed, true);
+  assert.equal(
+    existsSync(join(home, "vault-runtime", "config", "apps", "local-app", "project-settings.json")),
+    true,
+  );
+  assert.equal(
+    existsSync(join(home, "vault", "config", "apps", "local-app", "project-settings.json")),
+    true,
+  );
+
+  // Reset both helperMcps and skillPacks to auto (undefined) -> pushVault must delete stale project-settings.json
+  resetProjectHelperMcps(stateDir, slug);
+  resetProjectSkillPacks(stateDir, slug);
+  const secondPush = await pushVault(home);
+  assert.equal(secondPush.pushed, true);
+  assert.equal(
+    existsSync(join(home, "vault-runtime", "config", "apps", "local-app", "project-settings.json")),
+    false,
+  );
+  assert.equal(
+    existsSync(join(home, "vault", "config", "apps", "local-app", "project-settings.json")),
+    false,
+  );
+
+  // Verify remote repo deleted local-app/project-settings.json while preserving other-machine-app/project-settings.json
+  const verifyClone = makeTempDir();
+  disposeDir(t, verifyClone);
+  runGit(["clone", bare, verifyClone]);
+  assert.equal(existsSync(join(verifyClone, "config", "apps", "local-app", "project-settings.json")), false);
+  assert.equal(existsSync(join(verifyClone, "config", "apps", "other-machine-app", "project-settings.json")), true);
+});

@@ -132,6 +132,37 @@ test("Claude extraArgs injects --setting-sources, --plugin-dir, and --strict-mcp
       { role: "lead", stateDir, userHome, correlationId: "cor_2", projectSlug: "proj-1", claudeExtraArgs: false },
     );
     assert.deepEqual(disabled.providerOptions?.extraArgs, { verbose: null });
+
+    // Q4: Claude Supervisor preserves user setting-sources/plugin-dir while enforcing --strict-mcp-config,
+    // and Claude Lead blocks repo .claude/skills entries via Skill(<name>) in disallowedTools.
+    const repoSkillDir = join(root, ".claude", "skills", "repo-only-skill");
+    mkdirSync(repoSkillDir, { recursive: true });
+    writeFileSync(join(repoSkillDir, "SKILL.md"), "# repo only\n");
+
+    const supFenced = applyProviderExecutionFence(
+      {
+        provider: "claude/claude-sonnet-4-5",
+        cwd: root,
+        providerOptions: { extraArgs: { verbose: null } },
+      },
+      { role: "supervisor", stateDir, userHome, correlationId: "cor_3", projectSlug: "proj-1" },
+    );
+    const supExtra = supFenced.providerOptions?.extraArgs as Record<string, string | null>;
+    assert.equal(supExtra.verbose, null);
+    assert.equal(supExtra["strict-mcp-config"], null);
+    assert.equal(Object.hasOwn(supExtra, "setting-sources"), false);
+    assert.equal(Object.hasOwn(supExtra, "plugin-dir"), false);
+
+    const leadWithRepoSkill = applyProviderExecutionFence(
+      {
+        provider: "claude/claude-sonnet-4-5",
+        cwd: root,
+        providerOptions: {} as Record<string, unknown>,
+      },
+      { role: "lead", stateDir, userHome, correlationId: "cor_4", projectSlug: "proj-1" },
+    );
+    const leadDisallowed = leadWithRepoSkill.providerOptions?.disallowedTools as string[];
+    assert.equal(leadDisallowed.includes("Skill(repo-only-skill)"), true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

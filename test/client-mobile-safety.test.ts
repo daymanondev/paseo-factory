@@ -2392,6 +2392,7 @@ test("ADR 0080 Wave 6: Desktop FactoryShell dispatches factory.helper_mcps.* RPC
       const card = parsedDom.window.document.querySelector('[data-testid="project-helper-mcps-card"]');
       assert.ok(card, `${platform} mounts project-helper-mcps-card`);
       assert.equal(card!.querySelectorAll("button").length, 0, `${platform} renders zero buttons`);
+      assert.ok(parsedDom.window.document.querySelector('[data-testid="project-helper-mcps-repo-agy-note"]'), `${platform} shows Repo MCP lazy note read-only`);
       assert.equal(parsedDom.window.document.querySelector('[data-testid="project-helper-mcp-toggle-supabase"]'), null);
       assert.equal(parsedDom.window.document.querySelector('[data-testid="project-helper-mcp-approve-local-db"]'), null);
       assert.equal(parsedDom.window.document.querySelector('[data-testid="project-helper-mcps-reset-btn"]'), null);
