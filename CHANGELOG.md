@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-03
+
+**Project-scoped Helper MCPs, read-only repository skill & MCP discovery with SHA-256 trust gating, disposition least-privilege, balanced 4-provider isolation (`Pi`, `Claude Code`, `Codex`, `Antigravity`), `Private vault` sync, and Desktop/Mobile `ProjectHelperMcps` UI (ADR 0080).**
+
+### Added
+
+- **Two-Tier `ProjectSettings`, Stack Auto-Detection & Disposition Least-Privilege (`src/project-settings.ts`, `src/helper-mcp-sync.ts`, `src/safe-id.ts`):** Added per-Project `helperMcps` overrides and `repoMcpTrust` SHA-256 trust records with atomic mutators, Universal/Stack `detectProjectHelperMcps` auto-detection, `READ_ONLY_HELPER_MCPS` disposition filtering for non-Peer roles, and `resolveProjectHelperMcps` / `resolveRoleScopedMcpServers`.
+- **Read-Only Repo Skill & MCP Discovery (`src/repo-capabilities.ts`, `src/skill-hub.ts`, `src/skill-packs.ts`):** Added read-only scanning of repo skills (`.claude/skills/`, `.agents/skills/`, `.codex/skills/`, `.agents/skills.json` with `realpathSync` containment inside `<project-root>`) and `.mcp.json` / `.pi/mcp.json` servers with canonical SHA-256 trust gating (`computeRepoMcpSha256`), integrated with `Skill Hub` without writing config files into `<project-root>`.
+- **Balanced 4-Provider Isolation & Kickoff Filtering (`src/pi-home.ts`, `src/agy-capability-policy.ts`, `scripts/generate-policies.mjs`, `plugin/bin/agy-pre-tool-hook.mjs`, `plugin/server/roles.ts`, `plugin/server/lead-mailbox.ts`):** Enforced Project-scoped MCP/skill isolation across `Pi`, `Claude Code`, `Codex`, and `Antigravity` (`agy` lazy mode + bundled pre-tool hook closure) while preserving `CODEX_HOME` / `CLAUDE_CONFIG_DIR` (`Meter` & OAuth), and filtered Lead kickoff Helper MCP rosters to the active Project.
+- **Supervisor Setup Actions & `Private vault` Sync (`src/factory-setup.ts`, `plugin/server/factory-setup-runner.ts`, `src/vault-containment.ts`, `src/vault-materialization.ts`, `src/helper-mcp-vault.ts`):** Added `supervisor_setup_factory` actions `set_project_helper_mcp` (Tier 1) and `approve_repo_mcp` (Tier 2 with live SHA-256 verification), `inspectFactoryForProject`, symlink/prototype-key hardening across Vault materialization, and `Private vault` `project-settings` sync omitting `repoMcpTrust`.
+- **Project Helper MCPs Read/Write UI & `Repo` Skill Provenance (`plugin/shared/view.ts`, `plugin/shared/rpc.ts`, `plugin/server/view.ts`, `plugin/server/surface-rpc.ts`, `plugin/client/factory/project-panel.tsx`, `plugin/client/factory/shell.tsx`, `plugin/client/factory/skill-hub.tsx`):** Bumped `FACTORY_VIEW_VERSION = 5` with additive `projectHelperMcps`, `projectHelperMcpsExplicit`, and `repoSkills` projections; added `factory.helper_mcps.{set_project,reset_project,approve_repo}` Surface RPCs; added the `ProjectHelperMcps` card (Desktop interactive `Toggle` / `Approve Repo MCP` / `Reset to auto` controls and strictly read-only Mobile parity with zero `<button>` elements); and surfaced `Repo` provenance badges in `Skill Hub`.
+
+### Documentation
+
+- **ADR 0080 & `CONTEXT.md`:** Added `docs/adr/0080-project-scoped-helper-mcps-repo-discovery-and-provider-isolation.md` and updated `CONTEXT.md` with Project-scoped Helper MCPs, Repo capability discovery, and 4-provider isolation terminology.
+
 ## [0.33.0] - 2026-12-01
 
 **Project activity & live Store release progress: deterministic server-side `Project activity` fold, reconciled `Store release` phase stepper with GitHub Actions range tracking, live `<paseoHome>/release-lab/runs/` `StateHub` push, `paused-hole` promotion into `Needs you`, `Team` tab `Now running` card, conditional `Factory overview` `Store releases` strip, and `Releasing` sidebar badges across Desktop and read-only Mobile (ADR 0079).**
