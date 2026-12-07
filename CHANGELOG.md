@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-07
+
+**Read-only Peer auto-settlement on `GREEN` `complete` Claims, post-reply worktree & empty branch teardown, idempotent `lead_merge`, and historical read-only sweep (ADR 0081).**
+
+### Added / Changed
+
+- **Read-Only Peer Auto-Settlement (`plugin/server/spool.ts`, `src/factory.ts`, `plugin/server/commands.ts`):** Automatically settle `GREEN` `complete` Claims from read-only dispositions (`scout`, `architect`, `reviewer`) with `attempt_accepted` (`accepted_by: "system"`, no `landing` fields), retire Peer sessions + Paseo workspaces + `Task worktree`s + empty `factory/<task>` branches post-reply, preserve Watch soft-block / `red` / handback / `engineer` boundaries, and treat follow-up `lead_merge` on an auto-settled attempt as an idempotent `ok: true` no-op.
+- **Historical Read-Only Sweep (`plugin/server/commands.ts`, `plugin/server/surface-rpc.ts`):** Extended `sweepSettledTaskArtifacts` to auto-settle and clean up unblocked historical `ready-to-accept` read-only Tasks whose Peer is no longer running (while preserving running Peers, Watch soft-blocked Tasks, and `engineer` Tasks).
+- **Role Contract, Policy Assets & Docs (`src/roles-contract.ts`, `plugin/server/core/*`, `plugin/bin/*.mjs`, `CONTEXT.md`, `docs/adr/0081-read-only-peer-auto-settlement.md`):** Noted read-only auto-settlement in `LEAD_WAVE_LAWS` and Lead Verdict mail, synced plugin core + policy bundles, updated `CONTEXT.md`, and recorded ADR 0081.
+
 ## [0.36.0] - 2026-12-07
 
 **Read-only `Store release` `probe` without pending intent in `on-request` mode, committed `releaseNotes`/`whatsNew` completion digests, and strict manifest law alignment (`factory-release-lab` v0.0.27 / ADR 0011 companion, ADR 0066 §7).**
