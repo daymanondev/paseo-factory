@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-07
+
+**Read-only `Store release` `probe` without pending intent in `on-request` mode, committed `releaseNotes`/`whatsNew` completion digests, and strict manifest law alignment (`factory-release-lab` v0.0.27 / ADR 0011 companion, ADR 0066 §7).**
+
+### Added / Changed
+
+- **Read-Only `probe` Without Pending Intent (`plugin/server/store-release.ts`):** Permitted `lead_store_release({ action: "probe" })` whenever `Store release mode !== "off"` without requiring or consuming `store-release-request.json` so `Lead` can inspect store readiness and live tracks after single-use `submit` clears the request, while keeping `stage`, `submit`, and `resume` strictly intent-gated in `on-request` and blocked in `off`.
+- **Committed `releaseNotes` / `whatsNew` Completion Digests (`plugin/server/store-release.ts`):** Added `formatStoreReleaseCompletionDigest` to enrich `[Store release completed]` wakeups sent to `Lead` with Google Play / App Store track, release name, version code, SHA-256, per-locale `releaseNotes`/`whatsNew` provenance (`manifest` | `listing-kit` | `fallback`), and explicit fallback warnings.
+- **Role Contract & Policy Asset Sync (`src/roles-contract.ts`, `plugin/server/core/roles-contract.ts`, `plugin/bin/*.mjs`):** Updated `LEAD_STORE_RELEASE_LAW` to reflect read-only `probe` availability whenever `mode !== "off"` and strict `.store-release/manifest.json` schema + localized `releaseNotes`.
+
+### Documentation
+
+- **Glossary & ADR 0066 §7 (`CONTEXT.md`, `docs/adr/0066-store-release-bridge-vault-store-notebook-and-release-lab-handoff.md`):** Documented read-only `probe` authorization in `on-request` mode and structured `[Store release completed]` `releaseNotes`/`whatsNew` digest evidence.
+
 ## [0.35.1] - 2026-12-03
 
 **Single-use release/store-release request consumption across active modes, Desktop `Clear` controls, best-effort Peer retirement, and idempotent settled-task artifact sweep (ADR 0061 & ADR 0066 amendments).**
