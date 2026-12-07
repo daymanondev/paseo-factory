@@ -14,7 +14,7 @@ const handoff: PeerHandoffFields = {
   unknowns: "none",
 };
 
-function fixture(t: TestContext, disposition: PeerDisposition = "engineer") {
+function fixture(t: TestContext, disposition: PeerDisposition = "engineer", options: { watchSoftBlock?: boolean } = {}) {
   const dir = makeTempDir("claim-replay-");
   disposeDir(t, dir);
   const workspace = join(dir, "repo");
@@ -22,8 +22,29 @@ function fixture(t: TestContext, disposition: PeerDisposition = "engineer") {
   writeFileSync(join(workspace, "README.md"), "# isolated claim fixture\n");
   const sha = gitCommitAll(workspace);
   const stateDir = join(dir, "state");
-  const factory = createFactory({ stateDir, timeoutMs: 2_000 });
-  factory.setContract({ task: "REPLAY", workspace, disposition, gate: disposition === "engineer" ? "true" : "" });
+  const factory = createFactory({
+    stateDir,
+    timeoutMs: 2_000,
+    ...(options.watchSoftBlock
+      ? {
+          fetchTimeline: async () => ({ ok: true, entries: [{ seq: 1, item: { type: "assistant_message", text: "ok" } }] }),
+          watchCopilotProbe: () => true,
+          watchCopilotRunner: async () => ({
+            code: 0,
+            stdout: "destructive-writes: 0\ntest-weakened: 0\nstuck-loop: 0\nscope-creep: 0\nsecret-leak: 0.9",
+            stderr: "",
+            timedOut: false,
+          }),
+        }
+      : {}),
+  });
+  factory.setContract({
+    task: "REPLAY",
+    workspace,
+    disposition,
+    gate: disposition === "engineer" ? "true" : "",
+    ...(options.watchSoftBlock ? { watch: true } : {}),
+  });
   const mail: Parameters<PeerMailHook>[0][] = [];
   let request = 0;
   const claim = async (input: Pick<ClaimRequest, "handoff" | "mechanical"> = { handoff }) => {
@@ -31,6 +52,7 @@ function fixture(t: TestContext, disposition: PeerDisposition = "engineer") {
       id: `claim-${++request}`, kind: "claim", task: "REPLAY",
       // Exercise the read-only omitted-commit admission path too.
       ...(disposition === "engineer" ? { sha } : {}),
+      ...(options.watchSoftBlock ? { agent: "peer-1" } : {}),
       ...input,
     }, { peerMail: async (item) => { mail.push(item); } });
     assert.equal(reply.ok, true, JSON.stringify(reply));
@@ -59,7 +81,7 @@ test("identical normalized same-SHA handoff replays without another Attempt, rep
 
 for (const disposition of ["scout", "architect", "reviewer", "engineer"] as const) {
   test(`${disposition}: same-SHA updated handoff opens a new Attempt, persists its report, and wakes Lead`, { timeout: 10_000 }, async (t) => {
-    const f = fixture(t, disposition);
+    const f = fixture(t, disposition, { watchSoftBlock: disposition !== "engineer" });
     const first = await f.claim();
     assert.equal(first.verdict, "green");
     const priorSeq = f.factory.ledger.events.at(-1)!.seq;
@@ -79,7 +101,7 @@ for (const disposition of ["scout", "architect", "reviewer", "engineer"] as cons
   });
 
   test(`${disposition}: a repoke after GREEN opens a new Attempt even with an identical handoff`, { timeout: 10_000 }, async (t) => {
-    const f = fixture(t, disposition);
+    const f = fixture(t, disposition, { watchSoftBlock: disposition !== "engineer" });
     // An earlier poke is already answered by the first Attempt.
     f.factory.repoke("REPLAY", "peer", "Initial reconciliation");
     const first = await f.claim();
@@ -111,7 +133,7 @@ for (const [field, value] of [
   ["verification", " Claim behavior checked "],
 ] as const) {
   test(`changing ${field} is a genuine update (handoff text stays exact)`, { timeout: 10_000 }, async (t) => {
-    const f = fixture(t, "scout");
+    const f = fixture(t, "scout", { watchSoftBlock: true });
     await f.claim();
     const updated = { ...handoff, [field]: value };
     const next = await f.claim({ handoff: updated });
@@ -124,7 +146,7 @@ for (const [field, value] of [
 }
 
 test("changing outcome to partial never replays Attempt 1 GREEN and routes through Gate-decoupled handback (ADR 0069)", { timeout: 10_000 }, async (t) => {
-  const f = fixture(t, "scout");
+  const f = fixture(t, "scout", { watchSoftBlock: true });
   await f.claim();
   const next = await f.claim({ handoff: { ...handoff, outcome: "partial" } });
   assert.equal(next.attempt, undefined);
@@ -154,7 +176,7 @@ test("mechanical marker changes open normal Attempts; identical mechanical retri
 });
 
 test("genuine updates obey MAX_ATTEMPTS while true duplicates still replay at the ceiling", { timeout: 10_000 }, async (t) => {
-  const f = fixture(t, "reviewer");
+  const f = fixture(t, "reviewer", { watchSoftBlock: true });
   await f.claim();
   await f.claim({ handoff: { ...handoff, verification: "Second verification" } });
   const thirdHandoff = { ...handoff, verification: "Third verification" };
@@ -162,7 +184,7 @@ test("genuine updates obey MAX_ATTEMPTS while true duplicates still replay at th
   const priorSeq = f.factory.ledger.events.at(-1)!.seq;
   assert.equal((await f.claim({ handoff: thirdHandoff })).attempt, 3);
   const refused = await handleSpoolRequest(f.factory, {
-    id: "ceiling-update", kind: "claim", task: "REPLAY", handoff: { ...handoff, verification: "Fourth verification" },
+    id: "ceiling-update", kind: "claim", task: "REPLAY", agent: "peer-1", handoff: { ...handoff, verification: "Fourth verification" },
   });
   assert.equal(refused.ok, false);
   if (!refused.ok) assert.equal(refused.code, "attempt-ceiling");
@@ -170,7 +192,7 @@ test("genuine updates obey MAX_ATTEMPTS while true duplicates still replay at th
   f.factory.repoke("REPLAY", "peer", "Reconcile at the ceiling");
   const pokeSeq = f.factory.ledger.events.at(-1)!.seq;
   const repoked = await handleSpoolRequest(f.factory, {
-    id: "ceiling-poke", kind: "claim", task: "REPLAY", handoff: thirdHandoff,
+    id: "ceiling-poke", kind: "claim", task: "REPLAY", agent: "peer-1", handoff: thirdHandoff,
   });
   assert.equal(repoked.ok, false);
   if (!repoked.ok) assert.equal(repoked.code, "attempt-ceiling");
@@ -180,7 +202,7 @@ test("genuine updates obey MAX_ATTEMPTS while true duplicates still replay at th
 
 for (const trigger of ["handoff", "repoke"] as const) {
   test(`read-only ${trigger} update runs clean-tree reconciliation instead of replaying GREEN`, { timeout: 10_000 }, async (t) => {
-    const f = fixture(t, "architect");
+    const f = fixture(t, "architect", { watchSoftBlock: true });
     await f.claim();
     writeFileSync(join(f.workspace, "README.md"), "dirty after the prior GREEN\n");
     if (trigger === "repoke") f.factory.repoke("REPLAY", "peer", "Reconcile the dirty tree");
@@ -191,5 +213,23 @@ for (const trigger of ["handoff", "repoke"] as const) {
     assert.match(readFileSync(next.reportPath!, "utf8"), /dirty-worktree-before-gate/);
     assert.equal(f.mail.length, 2);
     assert.match(f.mail[1]!.text, /attempt 2 ended RED/);
+  });
+}
+
+for (const disposition of ["scout", "architect", "reviewer"] as const) {
+  test(`ADR 0081: unblocked ${disposition} GREEN complete claim auto-settles so subsequent claims refuse already-accepted`, { timeout: 10_000 }, async (t) => {
+    const f = fixture(t, disposition);
+    const first = await f.claim();
+    assert.equal(first.verdict, "green");
+    const accepted = f.factory.ledger.eventsFor("REPLAY").findLast((e) => e.event === "attempt_accepted");
+    assert.equal(accepted?.accepted_by, "system");
+    const repeat = await handleSpoolRequest(f.factory, {
+      id: "claim-after-autosettle",
+      kind: "claim",
+      task: "REPLAY",
+      handoff: { ...handoff, verification: "Follow-up claim" },
+    });
+    assert.equal(repeat.ok, false);
+    if (!repeat.ok) assert.equal(repeat.code, "already-accepted");
   });
 }

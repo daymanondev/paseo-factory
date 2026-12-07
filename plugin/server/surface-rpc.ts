@@ -4624,6 +4624,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         stateDir: deps.stateDir,
         slug: project.slug,
         root: project.root,
+        factory: factoryForSlug(project.slug),
         daemon,
         home: deps.home,
         ...(deps.cleanupDaemonWorkspaces !== undefined ? { cleanup: deps.cleanupDaemonWorkspaces } : {}),

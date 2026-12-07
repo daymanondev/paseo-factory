@@ -1,9 +1,9 @@
 /** Shared acceptance execution. Entrances supply trusted caller authority
  * separately from the attribution carried by their transport codec.
  */
-import type { AcceptInput, Factory } from "./core/factory.ts";
+import { blockingWatchSignals, createFactory, type AcceptInput, type Factory } from "./core/factory.ts";
 import { readCorrelations } from "./core/correlations.ts";
-import type { LedgerEvent } from "./core/events.ts";
+import { isReadOnlyPeerDisposition, type LedgerEvent, type SpawnDispatched, type WatchWritten } from "./core/events.ts";
 import { readLedgerEvents } from "./core/ledger-read.ts";
 import { projectTask, type AcceptanceRole } from "./core/task-state.ts";
 import type { SurfaceDaemonApi } from "./surface-rpc.ts";
@@ -28,7 +28,7 @@ export async function executeAcceptance(
   return factory.history.runOperation(async () => {
     factory.validateAccept({ ...input, authority: deps.authority });
     const contract = factory.contractFor(input.task);
-    if (contract !== undefined) {
+    if (contract !== undefined && !isReadOnlyPeerDisposition(contract.disposition)) {
       let excludePaths: Set<string> | undefined;
       const attempt = projectTask(factory.ledger.events, input.task).attempts.find((a) => a.attempt === input.attempt);
       const claimedSha = attempt?.events.findLast((e) => e.event === "claim_reported")?.sha;
@@ -144,12 +144,31 @@ export async function archiveAcceptedTaskWorkspace(
   }
 }
 
-/**
- * Returns every Task in `events` that is definitively settled (`closed`, or
- * `accepted` with `landing !== "pending-conflict"`). Open, running, and
- * `pending-conflict` Tasks are excluded.
- */
-export function settledTasksForSweep(events: readonly LedgerEvent[]): Map<string, "closed" | "accepted"> {
+/** Removes a read-only Task's worktree and empty `factory/<task>` branch post-reply (ADR 0081). */
+export async function cleanupReadOnlyTaskWorktree(factory: Factory, task: string, explicitWorktree?: string): Promise<void> {
+  const contract = factory.contractFor(task);
+  if (contract === undefined || !isReadOnlyPeerDisposition(contract.disposition)) return;
+  const worktree =
+    explicitWorktree ??
+    factory.worktreeFor(task) ??
+    factory.ledger
+      .eventsFor(task)
+      .findLast(
+        (e): e is SpawnDispatched =>
+          e.event === "spawn_dispatched" && typeof e.worktree === "string" && e.worktree !== "",
+      )?.worktree;
+  if (worktree === undefined) return;
+  await removeTaskWorktree(contract.workspace, worktree);
+  await deleteTaskWorktreeBranch(contract.workspace, task);
+}
+
+interface SweepTarget {
+  kind: "closed" | "accepted" | "read-only-ready";
+  isReadOnly: boolean;
+  attempt?: number;
+}
+
+function sweepTargetsForProject(events: readonly LedgerEvent[]): Map<string, SweepTarget> {
   const resetIdx = events.findLastIndex((e) => (e as { event: string }).event === "project_reset");
   const active = resetIdx === -1 ? events : events.slice(resetIdx + 1);
   const byTask = new Map<string, LedgerEvent[]>();
@@ -162,54 +181,89 @@ export function settledTasksForSweep(events: readonly LedgerEvent[]): Map<string
     }
     list.push(evt);
   }
-  const settled = new Map<string, "closed" | "accepted">();
+  const targets = new Map<string, SweepTarget>();
   for (const [task, history] of byTask) {
     const projected = projectTask(history, task);
+    const isReadOnly = projected.contract !== undefined && isReadOnlyPeerDisposition(projected.contract.disposition);
     if (projected.status === "closed") {
-      settled.set(task, "closed");
+      targets.set(task, { kind: "closed", isReadOnly });
     } else if (projected.status === "accepted" && !projected.pendingLanding) {
-      settled.set(task, "accepted");
+      targets.set(task, { kind: "accepted", isReadOnly });
+    } else if (
+      projected.status === "ready-to-accept" &&
+      isReadOnly &&
+      !projected.needsHuman &&
+      projected.currentAttempt !== undefined
+    ) {
+      const watch = projected.currentAttempt.events.findLast(
+        (e): e is WatchWritten => e.event === "watch_written" && e.attempt === projected.currentAttempt!.attempt,
+      );
+      if (blockingWatchSignals(watch).length === 0) {
+        targets.set(task, { kind: "read-only-ready", isReadOnly: true, attempt: projected.currentAttempt.attempt });
+      }
+    }
+  }
+  return targets;
+}
+
+/**
+ * Returns every Task in `events` that is definitively settled (`closed`, or
+ * `accepted` with `landing !== "pending-conflict"`). Open, running, and
+ * `pending-conflict` Tasks are excluded.
+ */
+export function settledTasksForSweep(events: readonly LedgerEvent[]): Map<string, "closed" | "accepted"> {
+  const settled = new Map<string, "closed" | "accepted">();
+  for (const [task, target] of sweepTargetsForProject(events)) {
+    if (target.kind === "closed" || target.kind === "accepted") {
+      settled.set(task, target.kind);
     }
   }
   return settled;
 }
 
 /**
- * Idempotent self-heal sweep for settled Tasks (`closed` or `accepted` without
- * `pending-conflict`): archives unarchived non-running Peers, prunes stale
- * `taskWorkspaces` keys from `project.json`, removes leftover worktrees under
- * `<projectStateDir>/worktrees/<task>`, and sweeps orphaned daemon workspace
- * records. Never touches running/initializing Peers, Supervisors, Leads, or
- * unsettled/`pending-conflict` Tasks.
+ * Idempotent self-heal sweep for settled Tasks (`closed`, `accepted` without
+ * `pending-conflict`, and historical unblocked `ready-to-accept` read-only Tasks
+ * per ADR 0081): auto-settles eligible read-only Tasks (`accepted_by: "system"`),
+ * archives unarchived non-running Peers, prunes stale `taskWorkspaces` keys from
+ * `project.json`, removes leftover worktrees under `<projectStateDir>/worktrees/<task>`
+ * (plus empty `factory/<task>` branches on closed/read-only Tasks), and sweeps
+ * orphaned daemon workspace records. Never touches running/initializing Peers,
+ * Supervisors, Leads, Watch soft-blocked Tasks, or unsettled/`pending-conflict`
+ * engineer Tasks.
  */
 export async function sweepSettledTaskArtifacts(input: {
   stateDir: string;
   slug: string;
   root: string;
+  factory?: Factory;
   daemon?: SurfaceDaemonApi;
   home?: string;
   cleanup?: typeof cleanupDaemonWorkspacesAndProjectsViaWs;
   log?: (msg: string) => void;
-}): Promise<{ archivedPeerIds: string[]; prunedTasks: string[]; removedWorktrees: string[] }> {
-  const empty = { archivedPeerIds: [], prunedTasks: [], removedWorktrees: [] };
+}): Promise<{ archivedPeerIds: string[]; prunedTasks: string[]; removedWorktrees: string[]; autoSettledTasks: string[] }> {
+  const empty = { archivedPeerIds: [], prunedTasks: [], removedWorktrees: [], autoSettledTasks: [] };
   const ledgerPath = join(projectStateDir(input.stateDir, input.slug), "ledger.jsonl");
-  const read = readLedgerEvents(ledgerPath);
+  const read = input.factory !== undefined ? { events: input.factory.ledger.events } : readLedgerEvents(ledgerPath);
   if (!("events" in read) || read.events === undefined || read.events.length === 0) return empty;
   const events = read.events;
-  const settled = settledTasksForSweep(events);
-  if (settled.size === 0) return empty;
+  const targets = sweepTargetsForProject(events);
+  if (targets.size === 0) return empty;
 
   const reg = readProjectRegistration(input.stateDir, input.slug);
   const worktreesDir = join(projectStateDir(input.stateDir, input.slug), "worktrees");
 
   const candidateTasks = new Set<string>();
+  for (const [task, target] of targets) {
+    if (target.kind === "read-only-ready") candidateTasks.add(task);
+  }
   for (const task of Object.keys(reg?.taskWorkspaces ?? {})) {
-    if (settled.has(task)) candidateTasks.add(task);
+    if (targets.has(task)) candidateTasks.add(task);
   }
   if (existsSync(worktreesDir)) {
     try {
       for (const entry of readdirSync(worktreesDir, { withFileTypes: true })) {
-        if (entry.isDirectory() && settled.has(entry.name)) {
+        if (entry.isDirectory() && targets.has(entry.name)) {
           candidateTasks.add(entry.name);
         }
       }
@@ -237,13 +291,13 @@ export async function sweepSettledTaskArtifacts(input: {
       if (agent.labels?.project !== undefined && agent.labels.project !== input.slug) continue;
       liveNonSeatIds.add(agent.id);
       const labelTask = agent.labels?.task;
-      if (typeof labelTask === "string" && settled.has(labelTask)) {
+      if (typeof labelTask === "string" && targets.has(labelTask)) {
         candidateTasks.add(labelTask);
       }
       if (typeof agent.cwd === "string" && agent.cwd.startsWith(prefix)) {
         const rest = agent.cwd.slice(prefix.length);
         const taskSeg = rest.split("/")[0];
-        if (taskSeg && settled.has(taskSeg)) candidateTasks.add(taskSeg);
+        if (taskSeg && targets.has(taskSeg)) candidateTasks.add(taskSeg);
       }
     }
     if (liveNonSeatIds.size > 0) {
@@ -253,7 +307,7 @@ export async function sweepSettledTaskArtifacts(input: {
           rec.projectSlug === input.slug &&
           rec.task !== undefined &&
           rec.agentId !== undefined &&
-          settled.has(rec.task) &&
+          targets.has(rec.task) &&
           liveNonSeatIds.has(rec.agentId)
         ) {
           candidateTasks.add(rec.task);
@@ -267,64 +321,100 @@ export async function sweepSettledTaskArtifacts(input: {
   const archivedPeerIds: string[] = [];
   const prunedTasks: string[] = [];
   const removedWorktrees: string[] = [];
+  const autoSettledTasks: string[] = [];
   const taskWorkspacesPatch: Record<string, null> = {};
   const rootExists = existsSync(input.root);
+  let ownedFactory: Factory | undefined;
+  const resolveSweepFactory = (): Factory => {
+    if (input.factory !== undefined) return input.factory;
+    ownedFactory ??= createFactory({ stateDir: input.stateDir, projectSlug: input.slug });
+    return ownedFactory;
+  };
 
-  for (const task of candidateTasks) {
-    const settlement = settled.get(task);
-    if (settlement === undefined) continue;
+  try {
+    for (const task of candidateTasks) {
+      const target = targets.get(task);
+      if (target === undefined) continue;
 
-    const peers =
-      liveAgents.length > 0
-        ? boundTaskPeers({
-            stateDir: input.stateDir,
-            slug: input.slug,
-            task,
-            events,
-            live: liveAgents,
-          })
-        : [];
-    if (peers.some((peer) => peerIsRunning(peer))) {
-      continue;
-    }
-    for (const peer of peers) {
-      if (input.daemon?.agents?.ref === undefined) continue;
-      try {
-        await input.daemon.agents.ref(peer.id).archive();
-        archivedPeerIds.push(peer.id);
-      } catch {
-        // best-effort archive
+      const peers =
+        liveAgents.length > 0
+          ? boundTaskPeers({
+              stateDir: input.stateDir,
+              slug: input.slug,
+              task,
+              events,
+              live: liveAgents,
+            })
+          : [];
+      if (peers.some((peer) => peerIsRunning(peer))) {
+        continue;
       }
-    }
 
-    const wsId = reg?.taskWorkspaces?.[task];
-    if (wsId !== undefined) {
-      if (input.daemon?.workspaces?.archive !== undefined) {
+      if (target.kind === "read-only-ready") {
+        if (target.attempt === undefined) continue;
         try {
-          await input.daemon.workspaces.archive(wsId);
+          await resolveSweepFactory().accept({
+            task,
+            attempt: target.attempt,
+            accepted_by: "system",
+            authority: "lead",
+            skipWorktreeCleanup: true,
+          });
+          autoSettledTasks.push(task);
+        } catch {
+          continue;
+        }
+      }
+
+      for (const peer of peers) {
+        if (input.daemon?.agents?.ref === undefined) continue;
+        try {
+          await input.daemon.agents.ref(peer.id).archive();
+          archivedPeerIds.push(peer.id);
         } catch {
           // best-effort archive
         }
       }
-      taskWorkspacesPatch[task] = null;
-      prunedTasks.push(task);
-    }
 
-    const worktreePath = join(worktreesDir, task);
-    if (existsSync(worktreePath)) {
-      try {
-        if (rootExists) {
-          await removeTaskWorktree(input.root, worktreePath);
-          if (settlement === "closed") {
-            await deleteTaskWorktreeBranch(input.root, task);
+      const wsId = reg?.taskWorkspaces?.[task];
+      if (wsId !== undefined) {
+        if (input.daemon?.workspaces?.archive !== undefined) {
+          try {
+            await input.daemon.workspaces.archive(wsId);
+          } catch {
+            // best-effort archive
           }
-        } else {
-          rmSync(worktreePath, { recursive: true, force: true });
         }
-        removedWorktrees.push(task);
-      } catch {
-        // best-effort worktree removal
+        taskWorkspacesPatch[task] = null;
+        prunedTasks.push(task);
       }
+
+      const worktreePath = join(worktreesDir, task);
+      if (existsSync(worktreePath)) {
+        try {
+          if (rootExists) {
+            await removeTaskWorktree(input.root, worktreePath);
+            if (target.kind === "closed" || target.isReadOnly) {
+              await deleteTaskWorktreeBranch(input.root, task);
+            }
+          } else {
+            rmSync(worktreePath, { recursive: true, force: true });
+          }
+          removedWorktrees.push(task);
+        } catch {
+          // best-effort worktree removal
+        }
+      } else if (rootExists && (target.kind === "closed" || target.isReadOnly)) {
+        try {
+          await deleteTaskWorktreeBranch(input.root, task);
+        } catch {
+          // best-effort branch cleanup
+        }
+      }
+    }
+  } finally {
+    if (ownedFactory !== undefined) {
+      await ownedFactory.history.stop();
     }
   }
 
@@ -349,11 +439,11 @@ export async function sweepSettledTaskArtifacts(input: {
     }
   }
 
-  if (archivedPeerIds.length > 0 || prunedTasks.length > 0 || removedWorktrees.length > 0) {
+  if (autoSettledTasks.length > 0 || archivedPeerIds.length > 0 || prunedTasks.length > 0 || removedWorktrees.length > 0) {
     input.log?.(
-      `${input.slug}: settled-task sweep archived ${archivedPeerIds.length} peer(s), pruned ${prunedTasks.length} taskWorkspace(s), removed ${removedWorktrees.length} worktree(s)`,
+      `${input.slug}: settled-task sweep auto-settled ${autoSettledTasks.length} read-only task(s), archived ${archivedPeerIds.length} peer(s), pruned ${prunedTasks.length} taskWorkspace(s), removed ${removedWorktrees.length} worktree(s)`,
     );
   }
-  return { archivedPeerIds, prunedTasks, removedWorktrees };
+  return { archivedPeerIds, prunedTasks, removedWorktrees, autoSettledTasks };
 }
 

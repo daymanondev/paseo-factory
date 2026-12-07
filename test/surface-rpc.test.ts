@@ -11640,3 +11640,114 @@ test("sweepProjectWorkspaces cleans settled Tasks (closed + landed accepted) whi
   });
   assert.ok(cleanupCalls.length >= 1);
 });
+
+test("ADR 0081: sweepProjectWorkspaces auto-settles historical unblocked ready-to-accept read-only Tasks while preserving running Peers, Watch soft-blocked, and engineer ready-to-accept", async (t) => {
+  const dir = makeTempDir("sweep-ro-ready-");
+  disposeDir(t, dir);
+  const root = join(dir, "repo");
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, "README.md"), "base\n");
+  const baseSha = gitCommitAll(root, "init");
+  const resolved = resolveProject(root);
+  assert.ok(resolved.ok);
+
+  const stateDir = join(dir, "state");
+  const home = join(dir, "home");
+  const slug = resolved.slug;
+  const factory = createFactory({ stateDir: join(stateDir, "projects", slug) });
+  t.after(() => factory.history.stop());
+
+  const wtRoReady = taskWorktreePath(stateDir, slug, "T-RO-READY");
+  const wtRoRunning = taskWorktreePath(stateDir, slug, "T-RO-RUNNING");
+  const wtRoWatch = taskWorktreePath(stateDir, slug, "T-RO-WATCH");
+  const wtEngReady = taskWorktreePath(stateDir, slug, "T-ENG-READY");
+  execFileSync("git", ["worktree", "add", "-q", "-b", "factory/T-RO-READY", wtRoReady, baseSha], { cwd: root });
+  execFileSync("git", ["worktree", "add", "-q", "-b", "factory/T-RO-RUNNING", wtRoRunning, baseSha], { cwd: root });
+  execFileSync("git", ["worktree", "add", "-q", "-b", "factory/T-RO-WATCH", wtRoWatch, baseSha], { cwd: root });
+  execFileSync("git", ["worktree", "add", "-q", "-b", "factory/T-ENG-READY", wtEngReady, baseSha], { cwd: root });
+
+  // 1. Historical unblocked read-only ready-to-accept (closed Peer) -> MUST auto-settle & clean up.
+  factory.setContract({ task: "T-RO-READY", workspace: resolved.root, gate: "", disposition: "scout" });
+  factory.requestSpawn({ task: "T-RO-READY", provider: "pi/zai/glm-5.3", arity: 1, worktree: wtRoReady });
+  factory.ledger.append({ event: "claim_reported", task: "T-RO-READY", attempt: 1, sha: baseSha });
+  factory.ledger.append({ event: "gate_started", task: "T-RO-READY", attempt: 1, cmd: "" });
+  factory.ledger.append({ event: "gate_finished", task: "T-RO-READY", attempt: 1, exit: 0, verdict: "green", note: "ok", sha: baseSha });
+  factory.ledger.append({ event: "report_written", task: "T-RO-READY", attempt: 1, path: "report-T-RO-READY-1.md" });
+
+  // 2. Read-only ready-to-accept whose Peer is still running -> MUST be preserved.
+  factory.setContract({ task: "T-RO-RUNNING", workspace: resolved.root, gate: "", disposition: "architect" });
+  factory.requestSpawn({ task: "T-RO-RUNNING", provider: "pi/zai/glm-5.3", arity: 1, worktree: wtRoRunning });
+  factory.ledger.append({ event: "claim_reported", task: "T-RO-RUNNING", attempt: 1, sha: baseSha });
+  factory.ledger.append({ event: "gate_started", task: "T-RO-RUNNING", attempt: 1, cmd: "" });
+  factory.ledger.append({ event: "gate_finished", task: "T-RO-RUNNING", attempt: 1, exit: 0, verdict: "green", note: "ok", sha: baseSha });
+  factory.ledger.append({ event: "report_written", task: "T-RO-RUNNING", attempt: 1, path: "report-T-RO-RUNNING-1.md" });
+
+  // 3. Watch soft-blocked read-only ready-to-accept -> MUST be preserved.
+  factory.setContract({ task: "T-RO-WATCH", workspace: resolved.root, gate: "", disposition: "reviewer", watch: true });
+  factory.requestSpawn({ task: "T-RO-WATCH", provider: "pi/zai/glm-5.3", arity: 1, worktree: wtRoWatch });
+  factory.ledger.append({ event: "claim_reported", task: "T-RO-WATCH", attempt: 1, sha: baseSha });
+  factory.ledger.append({ event: "gate_started", task: "T-RO-WATCH", attempt: 1, cmd: "" });
+  factory.ledger.append({ event: "gate_finished", task: "T-RO-WATCH", attempt: 1, exit: 0, verdict: "green", note: "ok", sha: baseSha });
+  factory.ledger.append({ event: "watch_written", task: "T-RO-WATCH", attempt: 1, model: "m", outcome: "written", answers: { "secret-leak": 0.9 }, durationMs: 1 });
+  factory.ledger.append({ event: "report_written", task: "T-RO-WATCH", attempt: 1, path: "report-T-RO-WATCH-1.md" });
+
+  // 4. Engineer ready-to-accept -> MUST be preserved (requires explicit Lead/Owner acceptance).
+  factory.setContract({ task: "T-ENG-READY", workspace: resolved.root, gate: "true", artifact: "README.md", disposition: "engineer" });
+  factory.requestSpawn({ task: "T-ENG-READY", provider: "pi/zai/glm-5.3", arity: 1, worktree: wtEngReady });
+  factory.ledger.append({ event: "claim_reported", task: "T-ENG-READY", attempt: 1, sha: baseSha });
+  factory.ledger.append({ event: "gate_started", task: "T-ENG-READY", attempt: 1, cmd: "true" });
+  factory.ledger.append({ event: "gate_finished", task: "T-ENG-READY", attempt: 1, exit: 0, verdict: "green", note: "ok", sha: baseSha });
+  factory.ledger.append({ event: "report_written", task: "T-ENG-READY", attempt: 1, path: "report-T-ENG-READY-1.md" });
+
+  writeProjectRegistration(stateDir, slug, {
+    root: resolved.root,
+    taskWorkspaces: {
+      "T-RO-READY": "ws-ro-ready",
+      "T-RO-RUNNING": "ws-ro-running",
+      "T-RO-WATCH": "ws-ro-watch",
+      "T-ENG-READY": "ws-eng-ready",
+    },
+  });
+
+  const agents: FakeAgent[] = [
+    { id: "peer-ro-ready", status: "closed", provider: "pi/zai/glm-5.3", cwd: wtRoReady, labels: { seat: "agent", project: slug, task: "T-RO-READY" }, workspaceId: "ws-ro-ready" },
+    { id: "peer-ro-running", status: "running", provider: "pi/zai/glm-5.3", cwd: wtRoRunning, labels: { seat: "agent", project: slug, task: "T-RO-RUNNING" }, workspaceId: "ws-ro-running" },
+    { id: "peer-ro-watch", status: "closed", provider: "pi/zai/glm-5.3", cwd: wtRoWatch, labels: { seat: "agent", project: slug, task: "T-RO-WATCH" }, workspaceId: "ws-ro-watch" },
+    { id: "peer-eng-ready", status: "closed", provider: "pi/zai/glm-5.3", cwd: wtEngReady, labels: { seat: "agent", project: slug, task: "T-ENG-READY" }, workspaceId: "ws-eng-ready" },
+  ];
+  const fake = fakeDaemon(agents);
+  const archivedWsIds: string[] = [];
+  fake.daemon.workspaces = {
+    open: async () => ({ id: "unused" }),
+    create: async () => ({ id: "unused" }),
+    archive: async (id: string) => { archivedWsIds.push(id); return { archivedAt: new Date().toISOString() }; },
+    ref: () => { throw new Error("unused"); },
+  };
+  const handlers = createSurfaceHandlers({
+    factory,
+    stateDir,
+    home,
+    daemon: fake.daemon,
+    cleanupDaemonWorkspaces: async () => ({ ok: true, removedWorkspaceIds: [], removedProjectIds: [] }),
+  });
+
+  await handlers.sweepProjectWorkspaces({ projectRoot: resolved.root });
+
+  assert.equal(factory.ledger.eventsFor("T-RO-READY").findLast((e) => e.event === "attempt_accepted")?.accepted_by, "system");
+  assert.equal(agents.some((a) => a.id === "peer-ro-ready"), false);
+  assert.ok(archivedWsIds.includes("ws-ro-ready"));
+  assert.equal(existsSync(wtRoReady), false);
+  assert.equal(execFileSync("git", ["branch", "--list", "factory/T-RO-READY"], { cwd: root, encoding: "utf8" }).trim(), "");
+
+  assert.equal(factory.ledger.eventsFor("T-RO-RUNNING").some((e) => e.event === "attempt_accepted"), false);
+  assert.equal(factory.ledger.eventsFor("T-RO-WATCH").some((e) => e.event === "attempt_accepted"), false);
+  assert.equal(factory.ledger.eventsFor("T-ENG-READY").some((e) => e.event === "attempt_accepted"), false);
+  assert.equal(existsSync(wtRoRunning), true);
+  assert.equal(existsSync(wtRoWatch), true);
+  assert.equal(existsSync(wtEngReady), true);
+  assert.deepEqual(readProjectRegistration(stateDir, slug)?.taskWorkspaces, {
+    "T-RO-RUNNING": "ws-ro-running",
+    "T-RO-WATCH": "ws-ro-watch",
+    "T-ENG-READY": "ws-eng-ready",
+  });
+});

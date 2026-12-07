@@ -989,19 +989,22 @@ test("a turn ending at >= 160k acks its batch, locks handing_over, holds arrivin
   // registration's root binding and the roster's scoping compare against.)
   const resolvedRoot = resolveProject(projectRoot);
   assert.ok(resolvedRoot.ok);
-  factory.setContract({ task: "T1", workspace: resolvedRoot.ok ? resolvedRoot.root : projectRoot, gate: "true", disposition: "scout" });
+  const rootPath = resolvedRoot.ok ? resolvedRoot.root : projectRoot;
   const sha = execSync("git rev-parse HEAD", { cwd: projectRoot, encoding: "utf8" }).trim();
+  factory.setContract({ task: "T1", workspace: rootPath, gate: "false", disposition: "scout" });
   const t1Worktree = taskWorktreePath(stateDir, slug, "T1");
   mkdirSync(join(stateDir, "projects", slug, "worktrees"), { recursive: true });
-  execFileSync("git", ["worktree", "add", "-B", "factory/T1", t1Worktree, sha], { cwd: resolvedRoot.ok ? resolvedRoot.root : projectRoot, stdio: "ignore" });
+  execFileSync("git", ["worktree", "add", "-B", "factory/T1", t1Worktree, sha], { cwd: rootPath, stdio: "ignore" });
   dropRequest(spoolRoot, { id: "rot-spawn", kind: "spawn", task: "T1", provider: "pi/zai/glm-5.3", arity: 1, worktree: t1Worktree });
   await until(() => {
     assert.equal(readReply(spoolRoot, "rot-spawn").ok, true);
   });
+  // A red read-only claim while worker is running falls back to Lead verdict mail (never auto-settles), keeping T1 in the roster.
   dropRequest(spoolRoot, { id: "rot-claim", kind: "claim", handoff: { outcome: "complete", scope: "s", verification: "v", unknowns: "n" }, task: "T1", sha, agent: "agent-worker-1" });
   await until(() => {
     assert.equal(readReply(spoolRoot, "rot-claim").ok, true);
   });
+  worker.status = "idle";
   await until(() => {
     assert.deepEqual(
       readMailbox(stateDir, slug).map((evt) => evt.type),
@@ -1675,8 +1678,12 @@ test("Seam 1 (ADR 0054 §2): a read-only claim with an empty gate replies synthe
   assert.ok(existsSync(String(reply.reportPath)), "the reply's reportPath points at the generated report");
   assert.deepEqual(
     factory.ledger.eventsFor("SP-SYNGATE").map((e) => e.event),
-    ["contract_set", "claim_reported", "gate_started", "gate_finished", "report_written"],
-    "the synthetic attempt runs the full ledger sequence through the spool claim handler"
+    ["contract_set", "claim_reported", "gate_started", "gate_finished", "report_written", "attempt_accepted"],
+    "the synthetic attempt runs the full ledger sequence and auto-settles through the spool claim handler"
+  );
+  assert.equal(
+    factory.ledger.eventsFor("SP-SYNGATE").findLast((e) => e.event === "attempt_accepted")?.accepted_by,
+    "system",
   );
 });
 
@@ -3331,4 +3338,152 @@ test("R5 executeAcceptance & spool: validateAccept blocks before commitSeatMemor
   assert.notEqual(headAfterOk, headBefore, "commitSeatMemoryOnRoot commits once validateAccept succeeds");
   const acceptedEvt = factory.ledger.eventsFor("WSB-SP-1").findLast((e) => e.event === "attempt_accepted");
   assert.equal(acceptedEvt?.watchAck, "reviewed test diff manually");
+});
+
+test("ADR 0081: read-only GREEN complete claims auto-settle post-reply (worktree, branch, peer, workspace), while red, engineer, and Watch soft-blocked stay unsettled", async (t) => {
+  const dir = makeTempDir("spool-ro-autosettle-");
+  disposeDir(t, dir);
+  const root = join(dir, "repo");
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, "README.md"), "base\n");
+  const baseSha = gitCommitAll(root, "init");
+  const resolved = resolveProject(root);
+  assert.ok(resolved.ok);
+  const slug = resolved.slug;
+  const stateDir = join(dir, "state");
+  const home = join(dir, "home");
+
+  const peerScout: FakeAgent = { id: "peer-ro-scout", status: "idle", labels: { seat: "agent", project: slug, task: "RO-AUTO-SCOUT" } };
+  const peerArch: FakeAgent = { id: "peer-ro-arch", status: "idle", labels: { seat: "agent", project: slug, task: "RO-AUTO-ARCH" } };
+  const peerRed: FakeAgent = { id: "peer-ro-red", status: "idle", labels: { seat: "agent", project: slug, task: "RO-RED" } };
+  const lead: FakeAgent = { id: "lead-1", status: "idle", labels: { seat: "lead", project: slug } };
+
+  const archivedWorkspaces: string[] = [];
+  const sentMails: Array<{ task: string; kind: string; text: string }> = [];
+  const fake = fakeDaemon([lead, peerScout, peerArch, peerRed]);
+  fake.daemon.workspaces = {
+    open: async () => ({ id: "unused" }),
+    create: async () => ({ id: "unused" }),
+    archive: async (id: string) => { archivedWorkspaces.push(id); return { archivedAt: new Date().toISOString() }; },
+    ref: () => { throw new Error("unused"); },
+  };
+
+  const factory = createFactory({
+    stateDir,
+    projectSlug: slug,
+    fetchTimeline: async () => ({ ok: true, entries: [{ seq: 1, item: { type: "assistant_message", text: "ok" } }] }),
+    watchCopilotProbe: () => true,
+    watchCopilotRunner: async () => ({
+      code: 0,
+      stdout: "destructive-writes: 0\ntest-weakened: 0\nstuck-loop: 0\nscope-creep: 0\nsecret-leak: 0.9",
+      stderr: "",
+      timedOut: false,
+    }),
+  });
+  t.after(() => factory.history.stop());
+
+  const wtScout = taskWorktreePath(stateDir, slug, "RO-AUTO-SCOUT");
+  const wtArch = taskWorktreePath(stateDir, slug, "RO-AUTO-ARCH");
+  const wtRed = taskWorktreePath(stateDir, slug, "RO-RED");
+  const wtWatch = taskWorktreePath(stateDir, slug, "RO-WATCH");
+  execFileSync("git", ["worktree", "add", "-q", "-b", "factory/RO-AUTO-SCOUT", wtScout, baseSha], { cwd: root });
+  execFileSync("git", ["worktree", "add", "-q", "-b", "factory/RO-AUTO-ARCH", wtArch, baseSha], { cwd: root });
+  execFileSync("git", ["worktree", "add", "-q", "-b", "factory/RO-RED", wtRed, baseSha], { cwd: root });
+  execFileSync("git", ["worktree", "add", "-q", "-b", "factory/RO-WATCH", wtWatch, baseSha], { cwd: root });
+
+  writeProjectRegistration(stateDir, slug, {
+    root: resolved.root,
+    lead: "lead-1",
+    taskWorkspaces: {
+      "RO-AUTO-SCOUT": "ws-ro-scout",
+      "RO-AUTO-ARCH": "ws-ro-arch",
+      "RO-RED": "ws-ro-red",
+      "RO-WATCH": "ws-ro-watch",
+    },
+  });
+
+  const spool = startSpool(stateDir, factory, {
+    pollMs: POLL_MS,
+    home,
+    daemon: fake.daemon,
+    peerMail: async (mail) => { sentMails.push({ task: mail.task, kind: mail.kind, text: mail.text }); },
+  });
+  t.after(() => spool.stop());
+  const spoolRoot = spoolRootFor(stateDir);
+
+  // 1. Sync empty-gate scout claim auto-settles + cleans up post-reply.
+  factory.setContract({ task: "RO-AUTO-SCOUT", workspace: resolved.root, gate: "", disposition: "scout" });
+  factory.requestSpawn({ task: "RO-AUTO-SCOUT", provider: "pi/zai/glm-5.3", arity: 1, worktree: wtScout });
+  dropRequest(spoolRoot, {
+    id: "cl-ro-scout",
+    kind: "claim",
+    task: "RO-AUTO-SCOUT",
+    agent: "peer-ro-scout",
+    handoff: { outcome: "complete", scope: "read README.md", verification: "clean HEAD", unknowns: "none" },
+  });
+  await until(() => assert.equal(readReply(spoolRoot, "cl-ro-scout").ok, true));
+  await until(() => {
+    assert.equal(existsSync(wtScout), false, "scout worktree removed post-reply");
+    assert.equal(fake.agents.some((a) => a.id === "peer-ro-scout"), false, "scout peer archived");
+    assert.equal(archivedWorkspaces.includes("ws-ro-scout"), true, "scout workspace archived");
+  });
+  assert.equal(execFileSync("git", ["branch", "--list", "factory/RO-AUTO-SCOUT"], { cwd: root, encoding: "utf8" }).trim(), "");
+  assert.equal(readProjectRegistration(stateDir, slug)?.taskWorkspaces?.["RO-AUTO-SCOUT"], undefined);
+  assert.equal(factory.ledger.eventsFor("RO-AUTO-SCOUT").findLast((e) => e.event === "attempt_accepted")?.accepted_by, "system");
+  const scoutMail = sentMails.find((m) => m.task === "RO-AUTO-SCOUT");
+  assert.match(scoutMail?.text ?? "", /auto-settled/i);
+
+  // Duplicate lead_merge / accept on the auto-settled scout returns idempotent ok without duplicate event.
+  const eventsBeforeDup = factory.ledger.eventsFor("RO-AUTO-SCOUT").length;
+  dropRequest(spoolRoot, { id: "ac-ro-dup", kind: "accept", task: "RO-AUTO-SCOUT", attempt: 1, by: "lead", submitter: "lead" });
+  await until(() => assert.equal(readReply(spoolRoot, "ac-ro-dup").ok, true));
+  const dupReply = readReply(spoolRoot, "ac-ro-dup");
+  assert.match(String(dupReply.summary), /already accepted \(auto-settled read-only\)/i);
+  assert.equal(factory.ledger.eventsFor("RO-AUTO-SCOUT").length, eventsBeforeDup);
+
+  // 2. Queued non-empty gate architect claim (via GateQueue) also auto-settles.
+  factory.setContract({ task: "RO-AUTO-ARCH", workspace: resolved.root, gate: "true", disposition: "architect" });
+  factory.requestSpawn({ task: "RO-AUTO-ARCH", provider: "pi/zai/glm-5.3", arity: 1, worktree: wtArch });
+  dropRequest(spoolRoot, {
+    id: "cl-ro-arch",
+    kind: "claim",
+    task: "RO-AUTO-ARCH",
+    agent: "peer-ro-arch",
+    handoff: { outcome: "complete", scope: "arch", verification: "true", unknowns: "none" },
+  });
+  await until(() => {
+    assert.equal(existsSync(wtArch), false, "queued architect worktree removed");
+    assert.equal(fake.agents.some((a) => a.id === "peer-ro-arch"), false, "queued architect peer archived");
+  });
+  assert.equal(execFileSync("git", ["branch", "--list", "factory/RO-AUTO-ARCH"], { cwd: root, encoding: "utf8" }).trim(), "");
+  assert.equal(factory.ledger.eventsFor("RO-AUTO-ARCH").findLast((e) => e.event === "attempt_accepted")?.accepted_by, "system");
+
+  // 3. Red read-only claim does NOT auto-settle.
+  factory.setContract({ task: "RO-RED", workspace: resolved.root, gate: "false", disposition: "reviewer" });
+  factory.requestSpawn({ task: "RO-RED", provider: "pi/zai/glm-5.3", arity: 1, worktree: wtRed });
+  dropRequest(spoolRoot, {
+    id: "cl-ro-red",
+    kind: "claim",
+    task: "RO-RED",
+    agent: "peer-ro-red",
+    handoff: { outcome: "complete", scope: "review", verification: "false", unknowns: "none" },
+  });
+  await until(() => assert.equal(factory.ledger.eventsFor("RO-RED").some((e) => e.event === "gate_finished"), true));
+  assert.equal(factory.ledger.eventsFor("RO-RED").some((e) => e.event === "attempt_accepted"), false);
+  assert.equal(existsSync(wtRed), true);
+
+  // 4. Watch soft-blocked read-only claim does NOT auto-settle.
+  factory.setContract({ task: "RO-WATCH", workspace: resolved.root, gate: "", disposition: "scout", watch: true });
+  factory.requestSpawn({ task: "RO-WATCH", provider: "pi/zai/glm-5.3", arity: 1, worktree: wtWatch });
+  dropRequest(spoolRoot, {
+    id: "cl-ro-watch",
+    kind: "claim",
+    task: "RO-WATCH",
+    agent: "peer-ro-watch",
+    handoff: { outcome: "complete", scope: "scout", verification: "clean HEAD", unknowns: "none" },
+  });
+  await until(() => assert.equal(readReply(spoolRoot, "cl-ro-watch").ok, true));
+  assert.equal(factory.ledger.eventsFor("RO-WATCH").some((e) => e.event === "watch_written"), true);
+  assert.equal(factory.ledger.eventsFor("RO-WATCH").some((e) => e.event === "attempt_accepted"), false, "watch-soft-blocked read-only task must stay ready-to-accept");
+  assert.equal(existsSync(wtWatch), true);
 });

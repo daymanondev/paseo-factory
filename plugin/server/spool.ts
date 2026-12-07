@@ -68,7 +68,7 @@ import { allocateTaskWorktree } from "./core/mcp/worktrees.ts";
 import { ensureProjectRegistered, isProjectSeat, registerLaneSlug, resolveTargetProject, seatCannotRegisterMessage } from "./projects.ts";
 import type { FactoryRegistry, TargetProjectContext } from "./projects.ts";
 import { FACTORY_SEAT_PROVIDER_IDS, formatPeerAgentTitle, formatPeerWorkspaceTitle } from "./roles.ts";
-import { acceptanceSummary, archiveAcceptedTaskWorkspace, executeAcceptance } from "./commands.ts";
+import { acceptanceSummary, archiveAcceptedTaskWorkspace, cleanupReadOnlyTaskWorktree, executeAcceptance } from "./commands.ts";
 import { boundTaskPeers, peerIsRunning } from "./task-peers.ts";
 import { projectPeersInFlight, taskFactoryOf } from "./peer-in-flight.ts";
 import { listDaemonPlugins, installDaemonPlugin, stopAgentViaCli } from "./daemon-cli.ts";
@@ -2380,9 +2380,13 @@ function formatLeadVerdictWakeupText(input: {
   sha?: string;
   workspace?: string;
   fallbackReason?: string;
+  autoSettled?: boolean;
 }): string {
-  const { factory, task, outcome, sha, workspace, fallbackReason } = input;
+  const { factory, task, outcome, sha, workspace, fallbackReason, autoSettled } = input;
   const parts = [formatClaimVerdictText({ factory, task, outcome, sha, workspace })];
+  if (autoSettled === true) {
+    parts.push("Read-only handoff auto-settled (worktree & session retired — no `lead_merge` needed).");
+  }
   if (fallbackReason !== undefined) {
     parts.push(`Peer wakeup fallback: peer-unavailable (${fallbackReason}) — Lead intervention required.`);
   } else if (outcome.verdict === "red" && outcome.attempt >= MAX_ATTEMPTS) {
@@ -2402,12 +2406,14 @@ export async function settleClaimOutcome(input: {
   sha?: string;
   workspace?: string;
   projectSlug?: string;
+  home?: string;
   usageMeter?: SpoolOptions["usageMeter"];
   peerMail?: PeerMailHook;
   daemon?: SurfaceDaemonApi | (() => SurfaceDaemonApi | undefined);
+  onPostReply?: (task: () => Promise<void>) => void;
   onLog?: (message: string) => void;
 }): Promise<void> {
-  const { factory, task, agent, outcome, sha, workspace, projectSlug, usageMeter, peerMail, daemon, onLog } = input;
+  const { factory, task, agent, outcome, sha, workspace, projectSlug, home, usageMeter, peerMail, daemon, onPostReply, onLog } = input;
   const resolvedAgentId = resolveClaimingAgentId(factory, agent);
   if (usageMeter !== undefined) {
     try {
@@ -2441,6 +2447,43 @@ export async function settleClaimOutcome(input: {
     fallbackReason = peerWake.reason;
   }
 
+  let autoSettled = false;
+  const contract = factory.contractFor(task);
+  const canAutoSettleReadOnly =
+    outcome.verdict === "green" &&
+    outcome.mechanical !== "lead_verify" &&
+    (outcome.handoff === undefined || outcome.handoff.outcome === "complete") &&
+    contract !== undefined &&
+    isReadOnlyPeerDisposition(contract.disposition);
+  if (canAutoSettleReadOnly) {
+    const resolvedDaemon = resolveDaemonArg(daemon);
+    const deferCleanup = onPostReply !== undefined;
+    const capturedWorktree = factory.worktreeFor(task);
+    try {
+      await factory.accept({
+        task,
+        attempt: outcome.attempt,
+        accepted_by: "system",
+        authority: "lead",
+        ...(deferCleanup ? { skipWorktreeCleanup: true } : {}),
+      });
+      autoSettled = true;
+      const runCleanup = async () => {
+        await archiveAcceptedTaskWorkspace(factory, resolvedDaemon, task, home);
+        if (deferCleanup) {
+          await cleanupReadOnlyTaskWorktree(factory, task, capturedWorktree);
+        }
+      };
+      if (onPostReply !== undefined) {
+        onPostReply(runCleanup);
+      } else {
+        await runCleanup();
+      }
+    } catch (err) {
+      onLog?.(`auto-settle skipped for read-only task ${task}#${outcome.attempt} — ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   await peerMail?.({
     task,
     kind: "verdict",
@@ -2452,6 +2495,7 @@ export async function settleClaimOutcome(input: {
       sha,
       workspace,
       ...(fallbackReason === undefined ? {} : { fallbackReason }),
+      ...(autoSettled ? { autoSettled: true } : {}),
     }),
   });
 }
@@ -2579,6 +2623,7 @@ async function settleClaimHandback(input: {
 export function createGateQueueSettler(input: {
   rootFactory: Factory;
   registry?: FactoryRegistry;
+  home?: string;
   usageMeter?: SpoolOptions["usageMeter"];
   peerMail?: PeerMailHook;
   daemon?: SurfaceDaemonApi | (() => SurfaceDaemonApi | undefined);
@@ -2597,6 +2642,7 @@ export function createGateQueueSettler(input: {
       sha: item.sha,
       workspace: item.cwd,
       ...(item.useRootFactory === true || item.projectSlug === "root" ? {} : { projectSlug: item.projectSlug }),
+      ...(input.home === undefined ? {} : { home: input.home }),
       ...(input.usageMeter === undefined ? {} : { usageMeter: input.usageMeter }),
       ...(input.peerMail === undefined ? {} : { peerMail: input.peerMail }),
       ...(input.daemon === undefined ? {} : { daemon: input.daemon }),
@@ -3094,9 +3140,11 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
             sha: request.sha,
             workspace: (contract ?? factory.contractFor(request.task))?.workspace,
             ...(effectiveSlug === undefined ? {} : { projectSlug: effectiveSlug }),
+            ...(home === undefined ? {} : { home }),
             usageMeter,
             peerMail: peerMailHook,
             ...(resolvedDaemon === undefined ? {} : { daemon: resolvedDaemon }),
+            ...(deps.onPostReply === undefined ? {} : { onPostReply: deps.onPostReply }),
             ...(deps.onLog === undefined ? {} : { onLog: deps.onLog }),
           });
         }
@@ -3145,9 +3193,11 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
           sha: request.sha,
           workspace: (contract ?? factory.contractFor(request.task))?.workspace,
           ...(effectiveSlug === undefined ? {} : { projectSlug: effectiveSlug }),
+          ...(home === undefined ? {} : { home }),
           usageMeter,
           peerMail: peerMailHook,
           ...(resolvedDaemon === undefined ? {} : { daemon: resolvedDaemon }),
+          ...(deps.onPostReply === undefined ? {} : { onPostReply: deps.onPostReply }),
           ...(deps.onLog === undefined ? {} : { onLog: deps.onLog }),
         });
       }
@@ -4196,8 +4246,8 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
     // `--by` seat, when the request claims one, overrides the submitter
     // stamp; the Lead's conditional authority is judged below in the factory.
     if (request.kind !== "accept") return { id: request.id, ok: false, code: "bad-request", message: "unsupported Factory command" };
+    const acceptContract = factory.contractFor(request.task);
     if (gateQueue !== undefined) {
-      const acceptContract = factory.contractFor(request.task);
       const snap = gateQueue.snapshot();
       if ([...snap.running, ...snap.queued].some((item) => matchesTaskQueueItem(item, acceptContract?.workspace))) {
         return {
@@ -4208,6 +4258,12 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         };
       }
     }
+    const priorAcceptance = projectTask(factory.ledger.eventsFor(request.task), request.task).acceptance;
+    const alreadyAutoSettled =
+      acceptContract !== undefined &&
+      isReadOnlyPeerDisposition(acceptContract.disposition) &&
+      priorAcceptance?.accepted_by === "system" &&
+      priorAcceptance.attempt === request.attempt;
     const acceptedBy = request.by ?? request.submitter;
     const accepted = await executeAcceptance(
       factory,
@@ -4219,14 +4275,18 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
       },
       { authority: effectiveSeat ?? (request.by === "lead" ? "lead" : "owner"), daemon: resolvedDaemon, home },
     );
-    // The acceptance is a terminal Task boundary too (v0.0.87, ADR 0043 §3):
-    // the accepted attempt's Peer gets its final flush and — when tokens
-    // grew past its Gate-boundary line — the one closing `meter_written`.
-    await usageMeter?.({ task: request.task, attempt: request.attempt });
+    if (!alreadyAutoSettled) {
+      // The acceptance is a terminal Task boundary too (v0.0.87, ADR 0043 §3):
+      // the accepted attempt's Peer gets its final flush and — when tokens
+      // grew past its Gate-boundary line — the one closing `meter_written`.
+      await usageMeter?.({ task: request.task, attempt: request.attempt });
+    }
     return {
       id: request.id,
       ok: true,
-      summary: acceptanceSummary({ task: request.task, attempt: request.attempt, by: acceptedBy, landing: accepted.landing, landingNote: accepted.landingNote }),
+      summary: alreadyAutoSettled
+        ? `task ${request.task} attempt ${request.attempt} already accepted (auto-settled read-only) — no action needed`
+        : acceptanceSummary({ task: request.task, attempt: request.attempt, by: acceptedBy, landing: accepted.landing, landingNote: accepted.landingNote }),
     };
   } catch (err) {
     if (err instanceof FactoryError) {
@@ -4362,6 +4422,8 @@ export interface SpoolOptions {
   replayTtlMs?: number;
   /** Clock override (ms since epoch) for deterministic Spool TTL checks. Defaults to `Date.now`. */
   now?: () => number;
+  /** Internal hook used by the spool watcher to run Peer/worktree teardown after writing the reply file (ADR 0081). */
+  onPostReply?: (task: () => Promise<void>) => void;
 }
 
 export type SpoolDeps = Omit<SpoolOptions, "pollMs">;
@@ -4408,6 +4470,7 @@ export function startSpool(stateDir: string, factory: Factory, options: SpoolOpt
           onSettled: createGateQueueSettler({
             rootFactory: factory,
             ...(options.registry === undefined ? {} : { registry: options.registry }),
+            ...(options.home === undefined ? {} : { home: options.home }),
             ...(options.usageMeter === undefined ? {} : { usageMeter: options.usageMeter }),
             ...(options.peerMail === undefined ? {} : { peerMail: options.peerMail }),
             ...(options.daemon === undefined ? {} : { daemon: options.daemon }),
@@ -4641,11 +4704,17 @@ async function handleAdmittedRequestFile(
   } catch {
     request = undefined;
   }
+  const postReplyTasks: Array<() => Promise<void>> = [];
   if (request === undefined) {
     reply = { id, ok: false, code: "bad-request", message: `request file ${requestPath} is not a valid spool request` };
     log(`request ${id}: REJECTED — malformed`);
   } else {
-    reply = await handleSpoolRequest(factory, request, deps.onLog === undefined ? { ...deps, onLog: log } : deps, registry);
+    const requestDeps: SpoolDeps = {
+      ...deps,
+      ...(deps.onLog === undefined ? { onLog: log } : {}),
+      onPostReply: (task) => { postReplyTasks.push(task); },
+    };
+    reply = await handleSpoolRequest(factory, request, requestDeps, registry);
 
     // The v0.0.9 stamps make the two Owner acts attributable in the log too —
     // the same visibility the claim line always had.
@@ -4670,6 +4739,13 @@ async function handleAdmittedRequestFile(
   }
   writeJsonAtomic(replyPath, reply);
   renameSync(requestPath, processedPath);
+  for (const task of postReplyTasks) {
+    try {
+      await task();
+    } catch (err) {
+      log(`request ${id}: post-reply cleanup failed — ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 }
 
 /** Write-then-rename, so a reader never sees a half-written JSON file. */

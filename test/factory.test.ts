@@ -2428,3 +2428,73 @@ test("R2 Disposition Transition Fence blocks changing disposition with a live Pe
     factoryErrorCode("already-closed"),
   );
 });
+
+test("ADR 0081: read-only accept removes worktree and deletes factory/<task> branch; idempotent only on accepted_by: 'system'", async (t) => {
+  const dir = makeTempDir("ro-branch-");
+  disposeDir(t, dir);
+  const { workspace, artifact, sha } = makeWorkspace(dir);
+  const factory = createFactory({ stateDir: join(dir, "factory") });
+
+  // 1. Read-only accept removes worktree AND deletes empty factory/<task> branch.
+  const wtScout = join(dir, "wt-scout");
+  execFileSync("git", ["worktree", "add", "-q", "-b", "factory/RO-BR-1", wtScout, sha], { cwd: workspace });
+  factory.setContract({ task: "RO-BR-1", workspace, gate: "", disposition: "scout" });
+  factory.requestSpawn({ task: "RO-BR-1", provider: "pi/zai/glm-5.3", arity: 1, worktree: wtScout });
+  const scoutOutcome = await factory.claim({
+    task: "RO-BR-1",
+    sha: "",
+    handoff: { outcome: "complete", scope: "read README.md", verification: "clean HEAD", unknowns: "none" },
+  });
+  assert.equal(scoutOutcome.verdict, "green");
+
+  const sysAccepted = await factory.accept({ task: "RO-BR-1", attempt: 1, accepted_by: "system", authority: "lead" });
+  assert.equal(sysAccepted.accepted_by, "system");
+  assert.equal(existsSync(wtScout), false, "read-only worktree removed");
+  assert.equal(execFileSync("git", ["branch", "--list", "factory/RO-BR-1"], { cwd: workspace, encoding: "utf8" }).trim(), "", "empty read-only branch deleted");
+
+  // 2. Subsequent accept for the same attempt on accepted_by: "system" is idempotent (no duplicate event).
+  const countBefore = factory.ledger.eventsFor("RO-BR-1").length;
+  const repeat = await factory.accept({ task: "RO-BR-1", attempt: 1, accepted_by: "lead", authority: "lead" });
+  assert.equal(repeat.seq, sysAccepted.seq);
+  assert.equal(factory.ledger.eventsFor("RO-BR-1").length, countBefore);
+
+  // Agent authority still refuses even on auto-settled tasks, and wrong attempt refuses.
+  await assert.rejects(
+    factory.accept({ task: "RO-BR-1", attempt: 1, accepted_by: "agent", authority: "agent" }),
+    factoryErrorCode("agent-cannot-orchestrate"),
+  );
+  await assert.rejects(
+    factory.accept({ task: "RO-BR-1", attempt: 2, accepted_by: "lead", authority: "lead" }),
+    factoryErrorCode("unknown-attempt"),
+  );
+
+  // 3. Manual read-only accept (accepted_by: "lead") still refuses already-accepted on retry.
+  factory.setContract({ task: "RO-BR-2", workspace, gate: "", disposition: "architect" });
+  await factory.claim({
+    task: "RO-BR-2",
+    sha: "",
+    handoff: { outcome: "complete", scope: "arch", verification: "clean HEAD", unknowns: "none" },
+  });
+  await factory.accept({ task: "RO-BR-2", attempt: 1, accepted_by: "lead", authority: "lead" });
+  await assert.rejects(
+    factory.accept({ task: "RO-BR-2", attempt: 1, accepted_by: "lead", authority: "lead" }),
+    factoryErrorCode("already-accepted"),
+  );
+
+  // 4. Engineer accept still preserves factory/<task> branch.
+  const wtEng = join(dir, "wt-eng");
+  execFileSync("git", ["worktree", "add", "-q", "-b", "factory/ENG-BR-1", wtEng, sha], { cwd: workspace });
+  writeFileSync(join(wtEng, basenameOf(artifact)), "eng change\n");
+  execFileSync("git", ["add", "-A"], { cwd: wtEng });
+  execFileSync("git", ["commit", "-q", "-m", "eng"], { cwd: wtEng });
+  const engSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: wtEng, encoding: "utf8" }).trim();
+  factory.setContract({ task: "ENG-BR-1", workspace, gate: "true", artifact: basenameOf(artifact), disposition: "engineer" });
+  factory.requestSpawn({ task: "ENG-BR-1", provider: "pi/zai/glm-5.3", arity: 1, worktree: wtEng });
+  await factory.claim({
+    task: "ENG-BR-1",
+    sha: engSha,
+    handoff: { outcome: "complete", scope: "artifact", verification: "true", unknowns: "none" },
+  });
+  await factory.accept({ task: "ENG-BR-1", attempt: 1, accepted_by: "lead", authority: "lead" });
+  assert.notEqual(execFileSync("git", ["branch", "--list", "factory/ENG-BR-1"], { cwd: workspace, encoding: "utf8" }).trim(), "", "engineer branch preserved");
+});

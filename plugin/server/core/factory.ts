@@ -96,6 +96,15 @@ function sameHandoff(left: PeerHandoffFields | undefined, right: PeerHandoffFiel
     (left.ownership ?? "lease returned") === (right.ownership ?? "lease returned");
 }
 
+/** Returns the Watch question keys (>= WATCH_CALLOUT_THRESHOLD) that soft-block acceptance. */
+export function blockingWatchSignals(watch: WatchWritten | undefined): string[] {
+  if (watch?.outcome !== "written" || watch.answers === undefined) return [];
+  return WATCH_SOFT_BLOCK_QUESTIONS.filter((question) => {
+    const score = watch.answers?.[question];
+    return typeof score === "number" && Number.isFinite(score) && score >= WATCH_CALLOUT_THRESHOLD;
+  });
+}
+
 // ---- the mechanical 4-Part Brief gate (v0.5.0, ADR 0054 §1) --------------------------------
 
 /** The canonical section headings every SLP Lead Brief carries (LEAD_WAVE_LAWS, ADR 0054 §1). */
@@ -741,6 +750,13 @@ export interface AcceptInput {
    * on a completed `watch_written` event (ADR 0074).
    */
   acknowledgeWatch?: string;
+  /**
+   * Internal flag (ADR 0081): when true, `accept()` records `attempt_accepted`
+   * without removing the Task worktree or `factory/<task>` branch so the caller
+   * (e.g., synchronous spool claim reply) can finish replying to the Peer first
+   * and run worktree/branch/workspace teardown immediately post-reply.
+   */
+  skipWorktreeCleanup?: boolean;
 }
 
 /**
@@ -1449,14 +1465,6 @@ export function createFactory(options: FactoryOptions): Factory {
     return finish(finishCtx, attempt, result, resolved.full, watchContext());
   };
 
-  const blockingWatchSignals = (watch: WatchWritten | undefined): string[] => {
-    if (watch?.outcome !== "written" || watch.answers === undefined) return [];
-    return WATCH_SOFT_BLOCK_QUESTIONS.filter((question) => {
-      const score = watch.answers?.[question];
-      return typeof score === "number" && Number.isFinite(score) && score >= WATCH_CALLOUT_THRESHOLD;
-    });
-  };
-
   const resolveAcceptanceCheck = (
     target: Factory,
     { task, attempt, accepted_by, authority, acknowledgeWatch }: AcceptInput,
@@ -1465,6 +1473,7 @@ export function createFactory(options: FactoryOptions): Factory {
     priorAccept: AttemptAccepted | undefined;
     gate: GateFinished;
     effectiveWatchAck: string | undefined;
+    alreadyAutoSettled: boolean;
   } => {
     assertTaskId(task);
     if (!Number.isInteger(attempt) || attempt < 1) {
@@ -1490,7 +1499,27 @@ export function createFactory(options: FactoryOptions): Factory {
       throw new FactoryError("unknown-attempt", `task ${task} has no attempt ${attempt}`);
     }
     const priorAccept = acceptedAttempt(fullHistory);
+    // Direct Owner callers retain compatibility. Transport callers always supply
+    // server-resolved authority, so attribution cannot select a weaker policy.
+    const role = authority ?? (accepted_by === "lead" ? "lead" : "owner");
+    if (role === "agent") throw new FactoryError("agent-cannot-orchestrate", "Working Agents cannot accept Tasks");
     if (priorAccept !== undefined && priorAccept.landing !== "pending-conflict") {
+      if (
+        isReadOnlyPeerDisposition(contract.disposition) &&
+        priorAccept.accepted_by === "system" &&
+        priorAccept.attempt === attempt
+      ) {
+        const priorGate = events.findLast((e): e is GateFinished => e.event === "gate_finished");
+        if (priorGate && priorGate.verdict === "green") {
+          return {
+            contract,
+            priorAccept,
+            gate: priorGate,
+            effectiveWatchAck: priorAccept.watchAck,
+            alreadyAutoSettled: true,
+          };
+        }
+      }
       throw new FactoryError(
         "already-accepted",
         `task ${task} was already accepted at attempt ${priorAccept.attempt}; the ledger is append-only`,
@@ -1515,10 +1544,6 @@ export function createFactory(options: FactoryOptions): Factory {
     }
     const state = projectTask(fullHistory, task);
     const attemptState = state.attempts.find((entry) => entry.attempt === attempt)!;
-    // Direct Owner callers retain compatibility. Transport callers always supply
-    // server-resolved authority, so attribution cannot select a weaker policy.
-    const role = authority ?? (accepted_by === "lead" ? "lead" : "owner");
-    if (role === "agent") throw new FactoryError("agent-cannot-orchestrate", "Working Agents cannot accept Tasks");
     if (role === "lead" && !attemptState.leadEligible) {
       throw new FactoryError("lead-accept-refused", `${attemptState.leadRefusal ?? "attempt is ineligible"} — the Owner or delegated Supervisor must override`);
     }
@@ -1558,7 +1583,7 @@ export function createFactory(options: FactoryOptions): Factory {
         );
       }
     }
-    return { contract, priorAccept, gate, effectiveWatchAck };
+    return { contract, priorAccept, gate, effectiveWatchAck, alreadyAutoSettled: false };
   };
 
   const factory: Factory = {
@@ -2087,7 +2112,7 @@ export function createFactory(options: FactoryOptions): Factory {
 
     async accept(input) {
       const { task, attempt, accepted_by } = input;
-      const { contract, priorAccept, gate, effectiveWatchAck } = resolveAcceptanceCheck(this, input);
+      const { contract, priorAccept, gate, effectiveWatchAck, alreadyAutoSettled } = resolveAcceptanceCheck(this, input);
       // Local landing (v0.0.14, ADR 0010 §4): a task that ran in a managed
       // Task worktree integrates its claimedCommit into <project-root>'s
       // local branch BEFORE the acceptance line records — the line carries
@@ -2095,21 +2120,31 @@ export function createFactory(options: FactoryOptions): Factory {
       // preserved factory/<task> branch). Legacy shared-checkout tasks skip
       // the step and record exactly as before. Never a git push.
       //
-      // The read-only exception (ADR 0053 §3, ticket 05): a scout /
+      // The read-only exception (ADR 0053 §3, ticket 05; ADR 0081): a scout /
       // architect / reviewer Task never merges — its findings travel in the
       // 6-Field Handoff, not in commits — so acceptance records NO landing
-      // fields and still removes the Task worktree (the landing's cleanup
-      // half alone). A pending-conflict retry keeps the ordinary landing
-      // machinery: that conflict is repair work from an engineer-era accept.
+      // fields, removes the Task worktree, and deletes the empty factory/<task>
+      // branch. A pending-conflict retry keeps the ordinary landing machinery:
+      // that conflict is repair work from an engineer-era accept.
       const fullHistory = ledger.eventsFor(task);
       const historicalWorktree = priorAccept?.landing === "pending-conflict"
         ? fullHistory.findLast((event): event is SpawnDispatched => event.event === "spawn_dispatched" && typeof event.worktree === "string" && event.worktree !== "")?.worktree
         : undefined;
       const worktree = this.worktreeFor(task) ?? historicalWorktree;
+      if (alreadyAutoSettled && priorAccept !== undefined) {
+        if (!input.skipWorktreeCleanup && worktree !== undefined) {
+          await removeTaskWorktree(contract.workspace, worktree);
+          await deleteTaskWorktreeBranch(contract.workspace, task);
+        }
+        return priorAccept;
+      }
       let landing: "landed" | "pending-conflict" | undefined;
       let landingNote: string | undefined;
       if (worktree !== undefined && priorAccept?.landing !== "pending-conflict" && isReadOnlyPeerDisposition(contract.disposition)) {
-        await removeTaskWorktree(contract.workspace, worktree);
+        if (!input.skipWorktreeCleanup) {
+          await removeTaskWorktree(contract.workspace, worktree);
+          await deleteTaskWorktreeBranch(contract.workspace, task);
+        }
       } else if (worktree !== undefined && gate.sha !== undefined) {
         const contractSlug = projectSlugOfWorkspace(contract.workspace);
         const result = await landTaskWorktree({
