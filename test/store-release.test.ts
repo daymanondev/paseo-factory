@@ -3184,3 +3184,207 @@ test("auto & auto-staging consume single-use release-request and store-release-r
     "auto-staging consumes target=production store-release-request.json on submit completion",
   );
 });
+
+test("ADR 0066 §7: read-only probe runs without Store release request in on-request mode and completion digests relay releaseNotes/whatsNew provenance", async (t) => {
+  const dir = makeTempDir("store-release-probe-digest-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const repoDir = makeMobileRepo(dir, ["android", "ios"]);
+  const project = ensureProjectRegistered(stateDir, repoDir);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+  acceptCommitOnRepo(factory, repoDir, "T-DIGEST-1");
+  await factory.accept({ task: "T-DIGEST-1", attempt: 1, accepted_by: "lead" });
+
+  installFakeRunnerPlugin(paseoHome);
+  writeVaultStoreEnv(paseoHome, {
+    ASC_KEY_PATH: "/tmp/synth-asc.p8",
+    ASC_KEY_ID: "SYNTHKEY",
+    ASC_ISSUER: "00000000-0000-0000-0000-000000000001",
+    APPLE_TEAM_ID: "SYNTHTEAM",
+    GPLAY_KEY_PATH: "/tmp/synth-gplay.json",
+  });
+  const listPlugins = async () => ({ ok: false as const, reason: "offline" });
+
+  // 1. mode=off still blocks probe
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "off" });
+  const offProbe = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "probe",
+    listPlugins,
+    runner: async () => ({ exitCode: 0, stdout: JSON.stringify({ ok: true }), stderr: "" }),
+  });
+  assert.equal(offProbe.ok, false);
+  if (!offProbe.ok) assert.equal(offProbe.code, "store-release-not-granted");
+
+  // 2. mode=on-request with NO pending request allows read-only probe while blocking stage/submit/resume
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "on-request" });
+  assert.equal(readStoreReleaseRequest(stateDir, project.slug), undefined);
+  const probeWithoutIntent = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "probe",
+    listPlugins,
+    runner: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        ok: true,
+        stores: { android: { status: "update", tracks: { production: [{ releaseName: "11 (1.3.1)" }] } } },
+      }),
+      stderr: "",
+    }),
+  });
+  assert.equal(probeWithoutIntent.ok, true);
+  assert.equal(readStoreReleaseRequest(stateDir, project.slug), undefined);
+
+  for (const gated of [
+    { action: "stage" as const },
+    { action: "submit" as const },
+    { action: "resume" as const, runId: "rel-missing", resolution: { approved: true } },
+  ]) {
+    const blocked = await storeReleaseProject({
+      factory,
+      stateDir,
+      paseoHome,
+      projectSlug: project.slug,
+      projectRoot: repoDir,
+      ...gated,
+      listPlugins,
+      runner: async () => ({ exitCode: 0, stdout: "{}", stderr: "" }),
+    });
+    assert.equal(blocked.ok, false, `${gated.action} must still require pending request`);
+    if (!blocked.ok) assert.equal(blocked.code, "no-store-release-intent");
+  }
+
+  // 3. Submit completion digest (manifest releaseNotes, zero fallback warning) + immediate post-submit probe
+  const leadMessages: string[] = [];
+  setStoreReleaseRequest(stateDir, project.slug, { target: "production", platforms: ["android"] });
+  const submitRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "submit",
+    platforms: ["android"],
+    listPlugins,
+    notifyLead: ({ text }) => {
+      leadMessages.push(text);
+    },
+    runner: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        id: "rel-digest-1",
+        status: "completed",
+        platforms: ["android"],
+        phases: [
+          {
+            id: "phase-7-final-release-gate",
+            state: "green",
+            output: {
+              gplay: {
+                track: "production",
+                status: "completed",
+                releaseName: "12 (1.3.2)",
+                bundleVersionCode: 12,
+                bundleSha256: "73db47a5ed59ad5476bab3eeacd8156f",
+                releaseNotes: [
+                  { language: "en-US", text: "Fixed setup crash.", source: "manifest" },
+                  { language: "vi", text: "Sửa lỗi thiết lập.", source: "manifest" },
+                ],
+              },
+              asc: { skipped: true, submitted: false, reason: "no-draft" },
+            },
+          },
+        ],
+      }),
+      stderr: "",
+    }),
+  });
+  assert.equal(submitRes.ok, true);
+  if (submitRes.ok && "settled" in submitRes) await submitRes.settled;
+  assert.equal(readStoreReleaseRequest(stateDir, project.slug), undefined, "submit consumes request");
+  const submitMsg = leadMessages.at(-1) ?? "";
+  assert.match(submitMsg, /Google Play: track=production status=completed releaseName="12 \(1\.3\.2\)" versionCode=12 sha256=73db47a5ed59/);
+  assert.match(submitMsg, /Google Play releaseNotes: en-US \[manifest\] "Fixed setup crash\."; vi \[manifest\] "Sửa lỗi thiết lập\."/);
+  assert.doesNotMatch(submitMsg, /Release notes warning:/);
+
+  const postSubmitProbe = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "probe",
+    listPlugins,
+    runner: async () => ({ exitCode: 0, stdout: JSON.stringify({ ok: true }), stderr: "" }),
+  });
+  assert.equal(postSubmitProbe.ok, true, "post-submit probe must succeed after submit cleared request");
+
+  // 4. Dual-platform stage completion digest with fallback releaseNotes emits provenance + fallback warning
+  setStoreReleaseRequest(stateDir, project.slug, { target: "staging", platforms: ["android", "ios"] });
+  const stageRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    platforms: ["android", "ios"],
+    listPlugins,
+    notifyLead: ({ text }) => {
+      leadMessages.push(text);
+    },
+    runner: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        id: "rel-digest-2",
+        status: "completed",
+        platforms: ["android", "ios"],
+        phases: [
+          {
+            id: "phase-6-upload-and-staging",
+            state: "green",
+            output: {
+              android: {
+                track: "internal",
+                status: "completed",
+                releaseName: "12 (1.3.2)",
+                versionCode: 12,
+                releaseNotes: [
+                  { language: "en-US", text: "1.3.2: improvements and fixes.", source: "fallback" },
+                ],
+              },
+              ios: {
+                buildNumber: 21,
+                buildId: "b-21",
+                whatsNew: [
+                  { language: "en-US", text: "1.3.2: improvements and fixes.", source: "fallback" },
+                  { language: "vi", text: "Ghi chú iOS từ manifest.", source: "manifest" },
+                ],
+              },
+            },
+          },
+        ],
+      }),
+      stderr: "",
+    }),
+  });
+  assert.equal(stageRes.ok, true);
+  if (stageRes.ok && "settled" in stageRes) await stageRes.settled;
+  const stageMsg = leadMessages.at(-1) ?? "";
+  assert.match(stageMsg, /Google Play: track=internal status=completed releaseName="12 \(1\.3\.2\)" versionCode=12/);
+  assert.match(stageMsg, /Google Play releaseNotes: en-US \[fallback\] "1\.3\.2: improvements and fixes\."/);
+  assert.match(stageMsg, /App Store: buildNumber=21 buildId=b-21/);
+  assert.match(stageMsg, /App Store whatsNew: en-US \[fallback\] "1\.3\.2: improvements and fixes\."; vi \[manifest\] "Ghi chú iOS từ manifest\."/);
+  assert.match(stageMsg, /Release notes warning: generic fallback text was used for en-US/);
+});

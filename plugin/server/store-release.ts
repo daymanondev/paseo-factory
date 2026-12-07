@@ -637,7 +637,11 @@ async function validateStoreReleasePreconditions(
   }
 
   const pendingRequest = readStoreReleaseRequest(input.stateDir, input.projectSlug);
-  if (settings.mode === "on-request" && (pendingRequest === undefined || !pendingRequestMatches(pendingRequest, input))) {
+  if (
+    input.action !== "probe" &&
+    settings.mode === "on-request" &&
+    (pendingRequest === undefined || !pendingRequestMatches(pendingRequest, input))
+  ) {
     return {
       ok: false,
       result: failStoreRelease(
@@ -1579,6 +1583,134 @@ async function recordAndNotifyStoreReleaseFailure(params: {
   });
 }
 
+function formatStoreReleaseNoteDigest(rawNotes: unknown): { line?: string; fallbackLocales: string[] } {
+  if (!Array.isArray(rawNotes) || rawNotes.length === 0) return { fallbackLocales: [] };
+  const parts: string[] = [];
+  const fallbackLocales: string[] = [];
+  for (const item of rawNotes) {
+    if (!isPlainRecord(item)) continue;
+    const lang =
+      typeof item.language === "string" && item.language.trim() !== ""
+        ? item.language.trim()
+        : typeof item.locale === "string" && item.locale.trim() !== ""
+          ? item.locale.trim()
+          : undefined;
+    const text = typeof item.text === "string" ? item.text.replace(/\s+/g, " ").trim() : undefined;
+    const source = typeof item.source === "string" && item.source.trim() !== "" ? item.source.trim() : undefined;
+    if (!lang) continue;
+    if (source === "fallback" && !fallbackLocales.includes(lang)) {
+      fallbackLocales.push(lang);
+    }
+    const clipped = text !== undefined ? (text.length > 160 ? `${text.slice(0, 157)}...` : text) : "";
+    parts.push(`${lang}${source ? ` [${source}]` : ""}${clipped ? ` "${clipped}"` : ""}`);
+  }
+  return {
+    ...(parts.length > 0 ? { line: parts.join("; ") } : {}),
+    fallbackLocales,
+  };
+}
+
+function formatStoreReleaseCompletionDigest(stdoutObj: ParsedRunnerSummary | null): string[] {
+  if (!stdoutObj || !Array.isArray(stdoutObj.phases)) return [];
+  const phase7 = stdoutObj.phases.find((p) => p.id === "phase-7-final-release-gate" && p.state === "green");
+  const phase6 = stdoutObj.phases.find((p) => p.id === "phase-6-upload-and-staging" && p.state === "green");
+  const p7Out = isPlainRecord(phase7?.output) ? phase7.output : null;
+  const p6Out = isPlainRecord(phase6?.output) ? phase6.output : null;
+
+  const lines: string[] = [];
+  const fallbackLocales: string[] = [];
+  const addFallbackLocales = (locales: readonly string[]) => {
+    for (const locale of locales) {
+      if (!fallbackLocales.includes(locale)) fallbackLocales.push(locale);
+    }
+  };
+
+  const p7Gplay = p7Out && isPlainRecord(p7Out.gplay) && p7Out.gplay.skipped !== true ? p7Out.gplay : null;
+  const p6Android = p6Out && isPlainRecord(p6Out.android) ? p6Out.android : null;
+  const gplaySource = p7Gplay ?? p6Android;
+  if (gplaySource) {
+    const parts: string[] = [];
+    if (typeof gplaySource.track === "string" && gplaySource.track.trim() !== "") {
+      parts.push(`track=${gplaySource.track.trim()}`);
+    }
+    if (typeof gplaySource.status === "string" && gplaySource.status.trim() !== "") {
+      parts.push(`status=${gplaySource.status.trim()}`);
+    }
+    if (typeof gplaySource.releaseName === "string" && gplaySource.releaseName.trim() !== "") {
+      parts.push(`releaseName="${gplaySource.releaseName.trim()}"`);
+    }
+    const versionCode =
+      typeof gplaySource.bundleVersionCode === "number"
+        ? gplaySource.bundleVersionCode
+        : typeof gplaySource.versionCode === "number"
+          ? gplaySource.versionCode
+          : undefined;
+    if (versionCode !== undefined && versionCode > 0) {
+      parts.push(`versionCode=${versionCode}`);
+    }
+    if (typeof gplaySource.bundleSha256 === "string" && gplaySource.bundleSha256.trim() !== "") {
+      parts.push(`sha256=${gplaySource.bundleSha256.trim().slice(0, 12)}`);
+    }
+    if (gplaySource.draftFallback === true) {
+      parts.push("draftFallback=true");
+    }
+    if (parts.length > 0) {
+      lines.push(`Google Play: ${parts.join(" ")}`);
+    }
+    const notesDigest = formatStoreReleaseNoteDigest(gplaySource.releaseNotes);
+    addFallbackLocales(notesDigest.fallbackLocales);
+    if (notesDigest.line) {
+      lines.push(`Google Play releaseNotes: ${notesDigest.line}`);
+    } else if (Array.isArray(gplaySource.releaseNotesLocales) && gplaySource.releaseNotesLocales.length > 0) {
+      const locales = gplaySource.releaseNotesLocales.filter((x): x is string => typeof x === "string" && x.trim() !== "");
+      if (locales.length > 0) lines.push(`Google Play releaseNotesLocales: ${locales.join(", ")}`);
+    }
+  }
+
+  const p7Asc = p7Out && isPlainRecord(p7Out.asc) && p7Out.asc.skipped !== true ? p7Out.asc : null;
+  const p6Ios =
+    p6Out && isPlainRecord(p6Out.ios)
+      ? p6Out.ios
+      : p6Out && p6Out.ipaUploaded === true
+        ? p6Out
+        : null;
+  if (p7Asc || p6Ios) {
+    const ascParts: string[] = [];
+    if (p7Asc && typeof p7Asc.submitted === "boolean") {
+      ascParts.push(`submitted=${String(p7Asc.submitted)}`);
+    }
+    if (p6Ios && typeof p6Ios.buildNumber === "number" && p6Ios.buildNumber > 0) {
+      ascParts.push(`buildNumber=${p6Ios.buildNumber}`);
+    }
+    if (p6Ios && typeof p6Ios.buildId === "string" && p6Ios.buildId.trim() !== "") {
+      ascParts.push(`buildId=${p6Ios.buildId.trim()}`);
+    }
+    if (p7Asc && typeof p7Asc.versionId === "string" && p7Asc.versionId.trim() !== "") {
+      ascParts.push(`versionId=${p7Asc.versionId.trim()}`);
+    }
+    if (ascParts.length > 0) {
+      lines.push(`App Store: ${ascParts.join(" ")}`);
+    }
+    const iosNotesDigest = formatStoreReleaseNoteDigest(p7Asc?.whatsNew ?? p6Ios?.whatsNew);
+    addFallbackLocales(iosNotesDigest.fallbackLocales);
+    if (iosNotesDigest.line) {
+      lines.push(`App Store whatsNew: ${iosNotesDigest.line}`);
+    } else if (typeof p6Ios?.whatsNewSkippedReason === "string" && p6Ios.whatsNewSkippedReason.trim() !== "") {
+      lines.push(`App Store whatsNew skipped: ${p6Ios.whatsNewSkippedReason.trim()}`);
+    } else if (Array.isArray(p6Ios?.whatsNewLocales) && p6Ios.whatsNewLocales.length > 0) {
+      const locales = p6Ios.whatsNewLocales.filter((x): x is string => typeof x === "string" && x.trim() !== "");
+      if (locales.length > 0) lines.push(`App Store whatsNewLocales: ${locales.join(", ")}`);
+    }
+  }
+
+  if (fallbackLocales.length > 0) {
+    lines.push(
+      `Release notes warning: generic fallback text was used for ${fallbackLocales.join(", ")} — set releaseNotes in .store-release/manifest.json for custom What's New.`,
+    );
+  }
+  return lines;
+}
+
 async function settleStoreReleaseRun(params: {
   input: StoreReleaseInput;
   ctx: ValidatedStoreReleaseContext;
@@ -1752,10 +1884,12 @@ async function settleStoreReleaseRun(params: {
         summary,
       });
     });
+    const completionDigest = formatStoreReleaseCompletionDigest(stdoutObj);
     await input.notifyLead?.({
       slug: input.projectSlug,
       text: [
         `[Store release completed] action=${action} runId=${settledRunId} platforms=${settledPlatforms.join(",") || "default"}`,
+        ...completionDigest,
         ...(keystoreWriteBackNote ? [`Vault write-back: ${keystoreWriteBackNote}`] : []),
         `Next: Update per-app Store notebook card if appropriate and report completion to Supervisor.`,
       ].join("\n"),
