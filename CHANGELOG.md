@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-08
+
+**Tool-level read-only RBAC for `scout`/`architect`/`reviewer` on audited mixed Code Mode Helper MCPs (`supabase`, `notion-mcp-server`, `atlassian-mcp-server`, `StitchMCP`, `framelink-figma`), dual `helper_search`/`helper_execute` filtering, and 3-tier UI/Roster classification (ADR 0083).**
+
+### Added / Changed
+
+- **Curated Tool-Level Read-Only RBAC (`src/helper-mcp-sync.ts`, `src/roles-contract.ts`):** Added `HelperMcpReadOnlyAccess` (`"full" | "curated" | "none"`), `READ_ONLY_TOOL_ALLOWLISTS`, and fail-closed classification helpers so `scout`, `architect`, and `reviewer` `Peer`s can access curated read-only tool subsets (including `supabase` `query_logs`, `get_edge_function`, and `get_publishable_keys` alongside `list_*`/`get_*`/`search_docs`/`generate_typescript_types`, strictly excluding `execute_sql`, `apply_migration`, `deploy_*`, `create_*`, `delete_*`, `pause_*`, `restore_*`, `merge_*`, `reset_*`, `rebase_*`, `confirm_cost`, `run_notebook`, and `submit_feedback`) while unknown/custom servers, passthrough mixed servers (`chrome-devtools-mcp`), and Repo `.mcp.json`/`.pi/mcp.json` remain strictly `engineer`-only. Labeled curated servers with `· read-only tools` in read-only `Peer` kickoff rosters.
+- **Dual `helper_search` & `helper_execute` Enforcement (`src/helper-codemode.ts`):** Unified host-side `Gateway RPC policy` across discovery and execution so disallowed tools (including `DEFAULT_DENY_TOOLS`/`--deny-tools` for `engineer` and non-allowlisted/write-verb tools for read-only `Peer`s) are hidden from `helper_search` `.d.ts` output and counts (omitting empty namespaces) while still hard-blocked with `_trace.blocked = true` on `helper_execute`.
+- **Schema, Inspect, & UI Badges (`plugin/shared/view.ts`, `plugin/server/view.ts`, `plugin/server/factory-setup-runner.ts`, `plugin/client/factory/project-panel.tsx`):** Added additive `readOnlyAccess` to `ProjectHelperMcpViewSchema` and `FactoryInspectSnapshot` (preserving `readOnlySafe`), rendering `Read-only` (`full`) and `Read-only tools` (`curated`) badges on Desktop and read-only Mobile.
+
+### Documentation
+
+- **ADR 0083 & Glossary (`CONTEXT.md`, `docs/adr/0083-tool-level-read-only-rbac-for-code-mode-helper-mcps.md`):** Recorded ADR 0083 (amending ADR 0080 §5 and ADR 0082 §2) and updated `CONTEXT.md`.
+
 ## [0.38.0] - 2026-12-08
 
 **Always-on Pure-Node `Helper Code Mode gateway` (`paseo_helper_codemode`), host-side `Gateway RPC policy`, ephemeral OS-isolated `Code Mode runner`, 4-provider consolidation, and `Antigravity` Repo `.mcp.json` unlock (ADR 0082).**
