@@ -740,7 +740,7 @@ test("3b. Security: destructive denylist on engineer + read-only disposition bou
   disposeDir(t, resolve(callLogPath, ".."));
 
   const env = setupHermeticProject(t, {
-    helperMcps: ["exa", "supabase"],
+    helperMcps: ["exa", "supabase", "notion-mcp-server", "custom-rw"],
     repoMcps: {
       "repo-db": { command: process.execPath, args: ["-e", "0"] },
     },
@@ -760,12 +760,32 @@ test("3b. Security: destructive denylist on engineer + read-only disposition bou
     callLogPath,
     tools: [
       { name: "list_tables" },
+      { name: "query_logs" },
+      { name: "get_edge_function" },
+      { name: "get_publishable_keys" },
+      { name: "execute_sql" },
+      { name: "apply_migration" },
       { name: "delete_project" },
       { name: "pause_project" },
       { name: "reset_branch" },
       { name: "delete_branch" },
       { name: "delete-project" },
     ],
+  });
+  const notionSrv = writeMockStdioServer(env.dir, "notion-srv.mjs", {
+    echoServerName: "notion-mcp-server",
+    callLogPath,
+    tools: [
+      { name: "API-post-search" },
+      { name: "API-retrieve-a-page" },
+      { name: "API-post-page" },
+      { name: "API-patch-page" },
+    ],
+  });
+  const customSrv = writeMockStdioServer(env.dir, "custom-srv.mjs", {
+    echoServerName: "custom-rw",
+    callLogPath,
+    tools: [{ name: "get_status" }],
   });
   const repoSrv = writeMockStdioServer(env.dir, "repo-srv.mjs", {
     echoServerName: "repo-db",
@@ -778,6 +798,8 @@ test("3b. Security: destructive denylist on engineer + read-only disposition bou
       mcpServers: {
         exa: { command: process.execPath, args: [exaSrv] },
         supabase: { command: process.execPath, args: [supaSrv] },
+        "notion-mcp-server": { command: process.execPath, args: [notionSrv] },
+        "custom-rw": { command: process.execPath, args: [customSrv] },
       },
     }),
   );
@@ -801,6 +823,13 @@ test("3b. Security: destructive denylist on engineer + read-only disposition bou
     "--project-root", env.projectRoot,
   ]);
   await engGw.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+
+  const engSearch = parseToolText<HelperSearchResult>(
+    await engGw.request("tools/call", { name: "helper_search", arguments: { server: "supabase", limit: 30 } }),
+  );
+  assert.match(engSearch.data.dts, /\blist_tables\b/);
+  assert.match(engSearch.data.dts, /\bexecute_sql\b/);
+  assert.doesNotMatch(engSearch.data.dts, /delete_project|pause_project|reset_branch|delete_branch/);
 
   const denyExec = parseToolText<HelperExecuteResult>(
     await engGw.request("tools/call", {
@@ -858,15 +887,25 @@ test("3b. Security: destructive denylist on engineer + read-only disposition bou
       await roGw.request("tools/call", { name: "helper_search", arguments: { limit: 30 } }),
     );
     assert.match(roSearch.data.dts, /declare namespace mcp\.exa/);
-    assert.doesNotMatch(roSearch.data.dts, /supabase/);
-    assert.doesNotMatch(roSearch.data.dts, /repo_db|repo-db/);
+    assert.match(roSearch.data.dts, /declare namespace mcp\.supabase/);
+    assert.match(roSearch.data.dts, /\blist_tables\b/);
+    assert.match(roSearch.data.dts, /\bquery_logs\b/);
+    assert.match(roSearch.data.dts, /\bget_edge_function\b/);
+    assert.match(roSearch.data.dts, /\bget_publishable_keys\b/);
+    assert.doesNotMatch(roSearch.data.dts, /execute_sql|apply_migration|delete_project|pause_project|reset_branch|delete_branch/);
+    assert.match(roSearch.data.dts, /declare namespace mcp\.notion_mcp_server/);
+    assert.match(roSearch.data.dts, /\bAPI_post_search\b/);
+    assert.match(roSearch.data.dts, /\bAPI_retrieve_a_page\b/);
+    assert.doesNotMatch(roSearch.data.dts, /API_post_page|API_patch_page/);
+    assert.doesNotMatch(roSearch.data.dts, /create_index|delete_note|write_entry/);
+    assert.doesNotMatch(roSearch.data.dts, /custom_rw|custom-rw|repo_db|repo-db/);
 
     const roExec = parseToolText<HelperExecuteResult>(
       await roGw.request("tools/call", {
         name: "helper_execute",
         arguments: {
           code: `
-            const out = { searchOk: false, writeBlocked: [], nonRoBlocked: false, repoBlocked: false };
+            const out = { searchOk: false, writeBlocked: [], supaOk: [], supaBlocked: [], notionOk: false, notionBlocked: false, uncuratedBlocked: false, repoBlocked: false };
             const s = await mcp.exa.search({ q: "docs" });
             out.searchOk = s && s.tool === "search";
             for (const wt of ["create_index", "delete_note", "write_entry"]) {
@@ -876,7 +915,18 @@ test("3b. Security: destructive denylist on engineer + read-only disposition bou
                 out.writeBlocked.push(wt);
               }
             }
-            try { await mcp.supabase.list_tables({}); } catch { out.nonRoBlocked = true; }
+            out.supaOk.push((await mcp.supabase.list_tables({})).tool);
+            out.supaOk.push((await mcp.supabase.query_logs({ sql: "select 1" })).tool);
+            for (const st of ["execute_sql", "apply_migration", "delete_project"]) {
+              try {
+                await mcp.supabase[st]({});
+              } catch {
+                out.supaBlocked.push(st);
+              }
+            }
+            out.notionOk = (await mcp.notion_mcp_server.API_post_search({ query: "spec" })).tool === "API-post-search";
+            try { await mcp.notion_mcp_server.API_post_page({}); } catch { out.notionBlocked = true; }
+            try { await mcp.custom_rw.get_status({}); } catch { out.uncuratedBlocked = true; }
             try { await mcp["repo-db"].query({}); } catch { out.repoBlocked = true; }
             return out;
           `,
@@ -884,14 +934,36 @@ test("3b. Security: destructive denylist on engineer + read-only disposition bou
       }),
     );
     assert.equal(roExec.data.ok, true, `${roDisp}: ${roExec.data.error}`);
-    const r = roExec.data.result as { searchOk: boolean; writeBlocked: string[]; nonRoBlocked: boolean; repoBlocked: boolean };
+    const r = roExec.data.result as {
+      searchOk: boolean;
+      writeBlocked: string[];
+      supaOk: string[];
+      supaBlocked: string[];
+      notionOk: boolean;
+      notionBlocked: boolean;
+      uncuratedBlocked: boolean;
+      repoBlocked: boolean;
+    };
     assert.equal(r.searchOk, true);
     assert.deepEqual(r.writeBlocked, ["create_index", "delete_note", "write_entry"]);
-    assert.equal(r.nonRoBlocked, true);
+    assert.deepEqual(r.supaOk, ["list_tables", "query_logs"]);
+    assert.deepEqual(r.supaBlocked, ["execute_sql", "apply_migration", "delete_project"]);
+    assert.equal(r.notionOk, true);
+    assert.equal(r.notionBlocked, true);
+    assert.equal(r.uncuratedBlocked, true);
     assert.equal(r.repoBlocked, true);
     const writeTraces = roExec.data._trace.filter((entry) => entry.server === "exa" && entry.tool !== "search");
     assert.equal(writeTraces.length, 3);
     assert.equal(writeTraces.every((entry) => entry.blocked === true && entry.ok === false), true);
+    const supaBlockedTraces = roExec.data._trace.filter(
+      (entry) => entry.server === "supabase" && ["execute_sql", "apply_migration", "delete_project"].includes(entry.tool),
+    );
+    assert.equal(supaBlockedTraces.length, 3);
+    assert.equal(supaBlockedTraces.every((entry) => entry.blocked === true && entry.ok === false), true);
+    assert.equal(
+      roExec.data._trace.some((entry) => entry.server === "notion-mcp-server" && entry.tool === "API_post_page" && entry.blocked === true),
+      true,
+    );
     await roGw.close();
   }
 
@@ -1738,6 +1810,105 @@ test("5c. Repair 1: scout read-only disposition blocks camelCase/snake/kebab wri
     .filter(Boolean)
     .map((line) => (JSON.parse(line) as { name: string }).name);
   assert.deepEqual(loggedCalls, ["created", "list_items"]);
+
+  await gw.close();
+});
+
+test("5d. ADR 0083: --deny-tools overrides curated allowlists in search & execute, and 0-match curated namespaces stay hidden", async (t) => {
+  const callLogPath = join(makeTempDir("codemode-adr0083-"), "calls.jsonl");
+  disposeDir(t, resolve(callLogPath, ".."));
+
+  const env = setupHermeticProject(t, {
+    helperMcps: ["supabase", "StitchMCP", "framelink-figma"],
+  });
+  const supaWriteOnlySrv = writeMockStdioServer(env.dir, "supa-wo.mjs", {
+    echoServerName: "supabase",
+    callLogPath,
+    tools: [{ name: "execute_sql" }, { name: "apply_migration" }],
+  });
+  const stitchSrv = writeMockStdioServer(env.dir, "stitch.mjs", {
+    echoServerName: "StitchMCP",
+    callLogPath,
+    tools: [{ name: "list_screens" }, { name: "download_file" }, { name: "edit_screens" }],
+  });
+  const figmaSrv = writeMockStdioServer(env.dir, "figma.mjs", {
+    echoServerName: "framelink-figma",
+    callLogPath,
+    tools: [{ name: "get_figma_data" }, { name: "download_figma_images" }],
+  });
+  writeFileSync(
+    join(env.piAgentDir, "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        supabase: { command: process.execPath, args: [supaWriteOnlySrv] },
+        StitchMCP: { command: process.execPath, args: [stitchSrv] },
+        "framelink-figma": { command: process.execPath, args: [figmaSrv] },
+      },
+    }),
+  );
+
+  // Override StitchMCP download_file with --deny-tools: denylist wins even over curated allowlist
+  const gw = startGatewaySession(t, [
+    "--state-dir", env.stateDir,
+    "--user-home", env.userHome,
+    "--pi-agent-dir", env.piAgentDir,
+    "--pi-only",
+    "--role", "agent",
+    "--disposition", "reviewer",
+    "--project", env.projectSlug,
+    "--project-root", env.projectRoot,
+    "--deny-tools", "download_file",
+  ]);
+  await gw.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+
+  const searchRes = parseToolText<HelperSearchResult>(
+    await gw.request("tools/call", { name: "helper_search", arguments: { limit: 30 } }),
+  );
+  // supabase had 0 allowlisted tools -> omitted completely from dts and counts
+  assert.doesNotMatch(searchRes.data.dts, /supabase/);
+  assert.match(searchRes.data.dts, /declare namespace mcp\.StitchMCP/);
+  assert.match(searchRes.data.dts, /\blist_screens\b/);
+  assert.doesNotMatch(searchRes.data.dts, /\bdownload_file\b/);
+  assert.doesNotMatch(searchRes.data.dts, /\bedit_screens\b/);
+  assert.match(searchRes.data.dts, /declare namespace mcp\.framelink_figma/);
+  assert.match(searchRes.data.dts, /\bget_figma_data\b/);
+  assert.doesNotMatch(searchRes.data.dts, /\bdownload_figma_images\b/);
+  assert.equal(searchRes.data.totalTools, 2);
+
+  const execRes = parseToolText<HelperExecuteResult>(
+    await gw.request("tools/call", {
+      name: "helper_execute",
+      arguments: {
+        code: `
+          const screens = await mcp.StitchMCP.list_screens({});
+          const figma = await mcp.framelink_figma.get_figma_data({});
+          let deniedDownload = false;
+          let deniedFigmaWrite = false;
+          try { await mcp.StitchMCP.download_file({}); } catch { deniedDownload = true; }
+          try { await mcp.framelink_figma.download_figma_images({}); } catch { deniedFigmaWrite = true; }
+          return { screens: screens.tool, figma: figma.tool, deniedDownload, deniedFigmaWrite };
+        `,
+      },
+    }),
+  );
+  assert.equal(execRes.data.ok, true, execRes.data.error);
+  const payload = execRes.data.result as {
+    screens: string;
+    figma: string;
+    deniedDownload: boolean;
+    deniedFigmaWrite: boolean;
+  };
+  assert.equal(payload.screens, "list_screens");
+  assert.equal(payload.figma, "get_figma_data");
+  assert.equal(payload.deniedDownload, true);
+  assert.equal(payload.deniedFigmaWrite, true);
+
+  const calls = readFileSync(callLogPath, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => (JSON.parse(line) as { name: string }).name);
+  assert.deepEqual(calls, ["list_screens", "get_figma_data"]);
 
   await gw.close();
 });

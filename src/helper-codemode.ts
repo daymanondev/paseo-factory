@@ -20,6 +20,9 @@ import { isReadOnlyPeerDisposition, type PeerDisposition } from "./events.ts";
 import {
   NATIVE_PASSTHROUGH_MCPS,
   READ_ONLY_HELPER_MCPS,
+  canonicalToolKey,
+  getHelperMcpReadOnlyAccess,
+  isCuratedReadOnlyToolAllowed,
   resolveGatewayServerAuthHeaders,
   resolvePeerHelperMcpPartitions,
   type GatewayUpstreamServerConfig,
@@ -1177,10 +1180,6 @@ export class HttpUpstreamClient implements UpstreamClient {
 
 // ---- Policy & Helpers -------------------------------------------------------
 
-function canonicalToolKey(name: string): string {
-  return name.trim().toLowerCase().replace(/-/g, "_");
-}
-
 function isDeniedTool(toolName: string, denyTools: ReadonlySet<string>): boolean {
   if (denyTools.has(toolName)) return true;
   const canonical = canonicalToolKey(toolName);
@@ -1547,6 +1546,38 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
     return client;
   }
 
+  function evaluateToolPolicy(
+    server: string,
+    cfg: GatewayUpstreamServerConfig,
+    candidateTool: string,
+  ): string | null {
+    if (NATIVE_PASSTHROUGH_MCPS.has(server)) {
+      return `Server "${server}" is Native passthrough and cannot be invoked through Code Mode.`;
+    }
+    if (isDeniedTool(candidateTool, context.denyTools)) {
+      return `Blocked by Gateway RPC policy: tool "${candidateTool}" is in denylist.`;
+    }
+    if (isReadOnlyPeerDisposition(context.disposition)) {
+      if (cfg.origin === "repo") {
+        return `Blocked by read-only disposition (${context.disposition}): "${server}.${candidateTool}" is not permitted.`;
+      }
+      if (READ_ONLY_HELPER_MCPS.has(server)) {
+        if (isWriteVerbTool(candidateTool)) {
+          return `Blocked by read-only disposition (${context.disposition}): "${server}.${candidateTool}" is not permitted.`;
+        }
+        return null;
+      }
+      if (getHelperMcpReadOnlyAccess(server, cfg.origin) === "curated") {
+        if (!isCuratedReadOnlyToolAllowed(server, candidateTool)) {
+          return `Blocked by read-only disposition (${context.disposition}): "${server}.${candidateTool}" is not in the read-only tool allowlist.`;
+        }
+        return null;
+      }
+      return `Blocked by read-only disposition (${context.disposition}): "${server}.${candidateTool}" is not permitted.`;
+    }
+    return null;
+  }
+
   async function shutdownUpstreams(): Promise<void> {
     for (const client of clients.values()) {
       await client.close().catch(() => {});
@@ -1599,8 +1630,10 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
       try {
         const client = await getClient(name, configs);
         if (!client) continue;
+        const cfg = configs[name]!;
         const tools = await client.listTools({ refresh });
         for (const tool of tools) {
+          if (evaluateToolPolicy(name, cfg, tool.name) !== null) continue;
           allEntries.push({ server: name, tool });
         }
       } catch (err) {
@@ -1737,7 +1770,6 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
     const serverNames = Object.keys(configs);
     const serverLookup = buildServerLookup(serverNames);
     const runnerServerNames = [...new Set([...serverNames, ...serverNames.map(toValidIdent)])];
-    const readOnly = isReadOnlyPeerDisposition(context.disposition);
 
     const trace: HelperExecuteTraceEntry[] = [];
     let upstreamBytes = 0;
@@ -1848,20 +1880,7 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
             if (!Object.hasOwn(configs, server)) {
               return `Server "${server}" is not permitted in this scope.`;
             }
-            if (NATIVE_PASSTHROUGH_MCPS.has(server)) {
-              return `Server "${server}" is Native passthrough and cannot be invoked through Code Mode.`;
-            }
-            if (isDeniedTool(candidateTool, context.denyTools)) {
-              return `Blocked by Gateway RPC policy: tool "${candidateTool}" is in denylist.`;
-            }
-            const cfg = configs[server]!;
-            if (
-              readOnly &&
-              (!READ_ONLY_HELPER_MCPS.has(server) || cfg.origin === "repo" || isWriteVerbTool(candidateTool))
-            ) {
-              return `Blocked by read-only disposition (${context.disposition}): "${server}.${candidateTool}" is not permitted.`;
-            }
-            return null;
+            return evaluateToolPolicy(server, configs[server]!, candidateTool);
           };
 
           const preDenyReason = checkPolicyForTool(requestedTool);

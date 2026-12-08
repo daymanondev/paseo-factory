@@ -2469,8 +2469,8 @@ test("Wave 4 mobile safety: Helper MCP Code Mode / Passthrough badges and unsupp
             projectHelperMcpsExplicit: false,
             osSandbox: { supported: false, kind: "none", detail: "No OS sandbox available" },
             projectHelperMcps: [
-              { name: "supabase", transport: "http", transportMode: "codemode", origin: "stack", enabled: true, machineEnabled: true, status: "connected", trustState: "n/a", readOnlySafe: false },
-              { name: "open-design", transport: "stdio", transportMode: "passthrough", origin: "universal", enabled: true, machineEnabled: true, status: "connected", trustState: "n/a", readOnlySafe: true },
+              { name: "supabase", transport: "http", transportMode: "codemode", origin: "stack", enabled: true, machineEnabled: true, status: "connected", trustState: "n/a", readOnlySafe: false, readOnlyAccess: "curated" },
+              { name: "open-design", transport: "stdio", transportMode: "passthrough", origin: "universal", enabled: true, machineEnabled: true, status: "connected", trustState: "n/a", readOnlySafe: true, readOnlyAccess: "full" },
             ],
             actions: { ...modelPanelActions },
           }),
@@ -2492,6 +2492,8 @@ test("Wave 4 mobile safety: Helper MCP Code Mode / Passthrough badges and unsupp
     assert.match(warning!.textContent ?? "", /No OS sandbox available/);
     assert.equal(parsedDom.window.document.querySelector('[data-testid="project-helper-mcp-mode-supabase"]')?.textContent, "Code Mode");
     assert.equal(parsedDom.window.document.querySelector('[data-testid="project-helper-mcp-mode-open-design"]')?.textContent, "Passthrough");
+    assert.equal(parsedDom.window.document.querySelector('[data-testid="project-helper-mcp-readonly-supabase"]')?.textContent, "Read-only tools");
+    assert.equal(parsedDom.window.document.querySelector('[data-testid="project-helper-mcp-readonly-open-design"]')?.textContent, "Read-only");
   } finally {
     parsedDom.window.close();
   }

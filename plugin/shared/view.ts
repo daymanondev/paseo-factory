@@ -459,6 +459,9 @@ export const OsSandboxStatusSchema = z.object({
 });
 export type OsSandboxStatus = z.infer<typeof OsSandboxStatusSchema>;
 
+export const ProjectHelperMcpReadOnlyAccessSchema = z.enum(["full", "curated", "none"]);
+export type ProjectHelperMcpReadOnlyAccess = z.infer<typeof ProjectHelperMcpReadOnlyAccessSchema>;
+
 export const ProjectHelperMcpViewSchema = z.object({
   name: z.string(),
   transport: z.enum(["stdio", "http"]),
@@ -472,6 +475,7 @@ export const ProjectHelperMcpViewSchema = z.object({
   repoSha256: z.string().optional(),
   sourceFile: z.string().optional(),
   readOnlySafe: z.boolean(),
+  readOnlyAccess: ProjectHelperMcpReadOnlyAccessSchema.optional(),
   transportMode: z.enum(["codemode", "passthrough"]).optional(),
 });
 export type ProjectHelperMcpView = z.infer<typeof ProjectHelperMcpViewSchema>;

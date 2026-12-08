@@ -1360,15 +1360,35 @@ export function ProjectHelperMcps({
                       dot={false}
                       pill={false}
                     />
-                    {server.readOnlySafe ? (
-                      <ToneBadge
-                        theme={theme}
-                        label="Read-only"
-                        colour={palette.peer}
-                        dot={false}
-                        pill={false}
-                      />
-                    ) : null}
+                    {(() => {
+                      const readOnlyAccess =
+                        server.readOnlyAccess ?? (server.readOnlySafe ? "full" : "none");
+                      if (readOnlyAccess === "full") {
+                        return (
+                          <ToneBadge
+                            theme={theme}
+                            testID={`project-helper-mcp-readonly-${server.name}`}
+                            label="Read-only"
+                            colour={palette.peer}
+                            dot={false}
+                            pill={false}
+                          />
+                        );
+                      }
+                      if (readOnlyAccess === "curated") {
+                        return (
+                          <ToneBadge
+                            theme={theme}
+                            testID={`project-helper-mcp-readonly-${server.name}`}
+                            label="Read-only tools"
+                            colour={palette.peer}
+                            dot={false}
+                            pill={false}
+                          />
+                        );
+                      }
+                      return null;
+                    })()}
                   </View>
                   {mobile ? (
                     <ToneBadge

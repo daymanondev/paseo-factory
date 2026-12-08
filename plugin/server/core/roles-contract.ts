@@ -456,6 +456,9 @@ export function buildRoleKickoffPrompt(
           renderHelperMcpRoster(effectiveHelperMcps, {
             role,
             ...(options.provider !== undefined ? { provider: options.provider } : {}),
+            ...(role === "agent" && options.disposition !== undefined
+              ? { disposition: options.disposition }
+              : {}),
           }),
         ]
       : []),

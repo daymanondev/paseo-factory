@@ -4551,10 +4551,10 @@ test("Team tab NowRunningSection & StoreReleaseCard stepper render live progress
 
 test("ADR 0080 Wave 5/6: ProjectHelperMcps renders on Desktop (interactive controls) & Mobile (read-only zero-button) with all origin, status, explicit/auto, and readOnlySafe invariants", async () => {
   const mcps = [
-    { name: "exa", transport: "http", origin: "universal", enabled: true, machineEnabled: true, status: "connected", trustState: "n/a", readOnlySafe: true },
-    { name: "supabase", transport: "stdio", origin: "stack", enabled: false, machineEnabled: true, status: "missing_env", statusDetail: "Missing SUPABASE_ACCESS_TOKEN", trustState: "n/a", readOnlySafe: false },
-    { name: "notion-mcp-server", transport: "http", origin: "explicit", enabled: true, machineEnabled: true, status: "auth_expired", trustState: "n/a", readOnlySafe: false },
-    { name: "unreach", transport: "http", origin: "stack", enabled: true, machineEnabled: true, status: "unreachable", trustState: "n/a", readOnlySafe: false },
+    { name: "exa", transport: "http", origin: "universal", enabled: true, machineEnabled: true, status: "connected", trustState: "n/a", readOnlySafe: true, readOnlyAccess: "full" as const },
+    { name: "supabase", transport: "stdio", origin: "stack", enabled: false, machineEnabled: true, status: "missing_env", statusDetail: "Missing SUPABASE_ACCESS_TOKEN", trustState: "n/a", readOnlySafe: false, readOnlyAccess: "curated" as const },
+    { name: "notion-mcp-server", transport: "http", origin: "explicit", enabled: true, machineEnabled: true, status: "auth_expired", trustState: "n/a", readOnlySafe: false, readOnlyAccess: "curated" as const },
+    { name: "unreach", transport: "http", origin: "stack", enabled: true, machineEnabled: true, status: "unreachable", trustState: "n/a", readOnlySafe: false, readOnlyAccess: "none" as const },
     { name: "dis", transport: "stdio", origin: "explicit", enabled: false, machineEnabled: false, status: "disabled", trustState: "n/a", readOnlySafe: false },
     { name: "my.repo_mcp-v2", transport: "stdio", origin: "repo", enabled: false, machineEnabled: false, status: "approval_required", statusDetail: "D".repeat(200), trustState: "approval_required", repoSha256: "a".repeat(64), sourceFile: ".mcp.json", readOnlySafe: false },
     { name: "repo-ok", transport: "http", origin: "repo", enabled: true, machineEnabled: false, status: "connected", trustState: "trusted", repoSha256: "b".repeat(64), sourceFile: ".pi/mcp.json", readOnlySafe: false },
@@ -4607,6 +4607,10 @@ test("ADR 0080 Wave 5/6: ProjectHelperMcps renders on Desktop (interactive contr
     assert.match(elementOf(card, "project-helper-mcp-status-my.repo_mcp-v2"), /approval.?required/i);
 
     assert.match(elementOf(card, "project-helper-mcp-row-exa"), /read.?only|safe/i);
+    assert.equal(elementOf(card, "project-helper-mcp-readonly-exa").includes("Read-only"), true);
+    assert.match(elementOf(card, "project-helper-mcp-readonly-supabase"), /Read-only tools/i);
+    assert.match(elementOf(card, "project-helper-mcp-readonly-notion-mcp-server"), /Read-only tools/i);
+    assert.equal(hasHook(card, "project-helper-mcp-readonly-unreach"), false);
     assert.doesNotMatch(elementOf(card, "project-helper-mcp-row-unreach"), /read.?only|safe/i);
     assert.ok(hasHook(card, "project-helper-mcp-row-partial-repo"));
   }

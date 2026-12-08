@@ -60,10 +60,12 @@ import {
   classifyRepoMcps,
   detectProjectHelperMcps,
   discoverHelperMcps,
+  getHelperMcpReadOnlyAccess,
   getHelperMcpTransportMode,
   setHelperMcpEnabled,
   syncHelperMcpsIfNeeded,
   type HelperMcpAuthMode,
+  type HelperMcpReadOnlyAccess,
   type HelperMcpServerEntry,
   type HelperMcpTransportMode,
 } from "./core/helper-mcp-sync.ts";
@@ -186,6 +188,7 @@ export interface FactoryInspectSnapshot {
     machineWide: false;
     origin: FactoryInspectHelperMcpOrigin;
     transportMode: HelperMcpTransportMode;
+    readOnlyAccess: HelperMcpReadOnlyAccess;
     approvalRequired: boolean;
     sha256?: string;
     sourceFile?: string;
@@ -487,6 +490,7 @@ export async function inspectFactoryForProject(
       machineWide: false as const,
       origin,
       transportMode: getHelperMcpTransportMode(server.name),
+      readOnlyAccess: getHelperMcpReadOnlyAccess(server.name, "helper"),
       approvalRequired: false,
     };
   });
@@ -512,6 +516,7 @@ export async function inspectFactoryForProject(
       machineWide: false as const,
       origin: "repo" as const,
       transportMode: "codemode" as const,
+      readOnlyAccess: "none" as const,
       approvalRequired: repoMcp.trustState !== "trusted",
       sha256: repoMcp.sha256,
       sourceFile: repoMcp.sourceFile,

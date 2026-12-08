@@ -2700,6 +2700,87 @@ function hydrateProjectSettingsFromVault(state, slug, remote, overwriteConfigs) 
 }
 
 // src/helper-mcp-sync.ts
+function canonicalToolKey(name) {
+  return name.trim().toLowerCase().replace(/-/g, "_");
+}
+var READ_ONLY_TOOL_ALLOWLISTS = {
+  supabase: /* @__PURE__ */ new Set([
+    "list_tables",
+    "list_extensions",
+    "list_migrations",
+    "list_projects",
+    "get_project",
+    "list_organizations",
+    "get_organization",
+    "get_advisors",
+    "get_issues",
+    "get_cost",
+    "get_project_url",
+    "get_publishable_keys",
+    "generate_typescript_types",
+    "list_edge_functions",
+    "get_edge_function",
+    "list_branches",
+    "query_logs",
+    "search_docs",
+    "list_notebooks",
+    "get_notebook"
+  ]),
+  "notion-mcp-server": /* @__PURE__ */ new Set([
+    "API-get-block-children",
+    "API-get-self",
+    "API-get-user",
+    "API-get-users",
+    "API-list-data-source-templates",
+    "API-post-search",
+    "API-query-data-source",
+    "API-retrieve-a-block",
+    "API-retrieve-a-comment",
+    "API-retrieve-a-data-source",
+    "API-retrieve-a-database",
+    "API-retrieve-a-page",
+    "API-retrieve-a-page-property",
+    "API-retrieve-page-markdown"
+  ]),
+  "atlassian-mcp-server": /* @__PURE__ */ new Set([
+    "atlassianUserInfo",
+    "fetch",
+    "getAccessibleAtlassianResources",
+    "getConfluenceCommentChildren",
+    "getConfluencePage",
+    "getConfluencePageDescendants",
+    "getConfluencePageFooterComments",
+    "getConfluencePageInlineComments",
+    "getConfluenceSpaces",
+    "getIssueLinkTypes",
+    "getJiraIssue",
+    "getJiraIssueRemoteIssueLinks",
+    "getJiraIssueTypeMetaWithFields",
+    "getJiraProjectIssueTypesMetadata",
+    "getPagesInConfluenceSpace",
+    "getTransitionsForJiraIssue",
+    "getVisibleJiraProjects",
+    "lookupJiraAccountId",
+    "search",
+    "searchConfluenceUsingCql",
+    "searchJiraIssuesUsingJql"
+  ]),
+  StitchMCP: /* @__PURE__ */ new Set([
+    "list_projects",
+    "get_project",
+    "list_screens",
+    "get_screen",
+    "list_design_systems",
+    "download_file"
+  ]),
+  "framelink-figma": /* @__PURE__ */ new Set(["get_figma_data"])
+};
+var NORMALIZED_READ_ONLY_TOOL_ALLOWLISTS = new Map(
+  Object.entries(READ_ONLY_TOOL_ALLOWLISTS).map(([server, tools]) => [
+    server,
+    new Set([...tools].map((t) => canonicalToolKey(t)))
+  ])
+);
 var NATIVE_PASSTHROUGH_MCPS = /* @__PURE__ */ new Set([
   "zai-vision",
   "open-design",

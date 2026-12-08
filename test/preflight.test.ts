@@ -882,4 +882,18 @@ test("Wave 3 (Feature 12): buildSeatKickoffPacket and buildRoleKickoffPrompt fil
   assert.doesNotMatch(scoutRoster, /\bsupabase\b/);
   assert.doesNotMatch(scoutRoster, /\btrusted-db\b/);
   assert.doesNotMatch(scoutRoster, /\bpending-api\b/);
+
+  // Curated mixed server (supabase) renders with read-only tools suffix for scout when enabled on Project
+  mkdirSync(join(repo, "supabase"), { recursive: true });
+  const supaScoutPrompt = buildRoleKickoffPrompt("agent", {
+    project: { root: repo, slug: "py-proj" },
+    disposition: "scout",
+    stateDir,
+    userHome,
+  });
+  const supaScoutRoster = supaScoutPrompt.slice(supaScoutPrompt.indexOf("Available Peer Helper MCPs:"));
+  assert.match(supaScoutRoster, /exa \[http · connected · Code Mode\]/);
+  assert.match(supaScoutRoster, /supabase \[stdio · connected · Code Mode · read-only tools\]/);
+  assert.doesNotMatch(supaScoutRoster, /\btrusted-db\b/);
+  assert.doesNotMatch(supaScoutRoster, /\bpending-api\b/);
 });

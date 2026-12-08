@@ -291,9 +291,10 @@ test("foldProjectHelperMcps handles null project, origin taxonomy, readOnlySafe,
   assert.equal(folded.projectHelperMcpsExplicit, true);
   const byName = new Map(folded.projectHelperMcps.map((m) => [m.name, m]));
 
-  // Origin taxonomy, readOnlySafe & transportMode
+  // Origin taxonomy, readOnlySafe, readOnlyAccess & transportMode
   assert.equal(byName.get("exa")?.origin, "universal");
   assert.equal(byName.get("exa")?.readOnlySafe, true);
+  assert.equal(byName.get("exa")?.readOnlyAccess, "full");
   assert.equal(byName.get("exa")?.transportMode, "codemode");
   assert.equal(byName.get("exa")?.enabled, false, "explicit helperMcps: [] disables catalog servers");
   assert.equal(byName.get("exa")?.machineEnabled, true);
@@ -301,19 +302,23 @@ test("foldProjectHelperMcps handles null project, origin taxonomy, readOnlySafe,
 
   assert.equal(byName.get("open-design")?.origin, "universal");
   assert.equal(byName.get("open-design")?.readOnlySafe, true);
+  assert.equal(byName.get("open-design")?.readOnlyAccess, "full");
   assert.equal(byName.get("open-design")?.transportMode, "passthrough");
 
   assert.equal(byName.get("supabase")?.origin, "stack");
   assert.equal(byName.get("supabase")?.transportMode, "codemode");
   assert.equal(byName.get("supabase")?.readOnlySafe, false);
+  assert.equal(byName.get("supabase")?.readOnlyAccess, "curated");
   assert.equal(byName.get("supabase")?.status, "missing_env");
   assert.equal(byName.get("supabase")?.statusDetail, "Missing SUPABASE_ACCESS_TOKEN");
   assert.equal(byName.get("supabase")?.authMode, "static_token");
 
   assert.equal(byName.get("notion-mcp-server")?.origin, "explicit");
   assert.equal(byName.get("notion-mcp-server")?.readOnlySafe, false);
+  assert.equal(byName.get("notion-mcp-server")?.readOnlyAccess, "curated");
 
   assert.equal(byName.get("disabled-srv")?.machineEnabled, false);
+  assert.equal(byName.get("disabled-srv")?.readOnlyAccess, "none");
   assert.equal(byName.get("disabled-srv")?.status, "disabled");
 
   // Repo MCP entries
@@ -326,6 +331,7 @@ test("foldProjectHelperMcps handles null project, origin taxonomy, readOnlySafe,
   assert.equal(pending?.repoSha256, "a".repeat(64));
   assert.equal(pending?.sourceFile, ".mcp.json");
   assert.equal(pending?.readOnlySafe, false);
+  assert.equal(pending?.readOnlyAccess, "none");
 
   const trusted = byName.get("repo-trusted");
   assert.equal(trusted?.origin, "repo");

@@ -15,11 +15,15 @@ import {
   detectProjectHelperMcps,
   discoverHelperMcps,
   filterHelperMcpRosterForProject,
+  getHelperMcpReadOnlyAccess,
   hasExpiringFactoryOAuth,
   helperMcpRoster,
   helperMcpSecretsPath,
   helperOAuthPath,
+  isCuratedReadOnlyToolAllowed,
+  isHelperMcpAllowedForReadOnly,
   READ_ONLY_HELPER_MCPS,
+  READ_ONLY_TOOL_ALLOWLISTS,
   readHelperOAuth,
   renderHelperMcpRoster,
   resolveGatewayServerAuthHeaders,
@@ -776,17 +780,17 @@ test("Wave 1: resolveProjectHelperMcps and resolveRoleScopedMcpServers enforce P
     false,
   );
 
-  // Disposition least-privilege: scout, architect, reviewer get ONLY READ_ONLY_HELPER_MCPS
+  // Disposition least-privilege: scout, architect, reviewer get full READ_ONLY_HELPER_MCPS plus curated Code Mode subsets (blocking chrome-devtools-mcp & repo MCPs)
   for (const readOnlyDisp of ["scout", "architect", "reviewer"] as const) {
     const names = resolveProjectHelperMcps({ ...opts, projectSlug: resA.slug, projectRoot: repoA, disposition: readOnlyDisp })
       .map(s => s.name)
       .sort();
-    assert.deepEqual(names, ["context7", "exa", "open-design", "sequential-thinking", "zai-vision"]);
+    assert.deepEqual(names, ["context7", "exa", "notion-mcp-server", "open-design", "sequential-thinking", "supabase", "zai-vision"]);
 
     const scoped = resolveRoleScopedMcpServers({ ...opts, role: "agent", projectSlug: resA.slug, projectRoot: repoA, disposition: readOnlyDisp });
     assert.deepEqual(Object.keys(scoped).sort(), ["open-design", "paseo_helper_codemode", "sequential-thinking", "zai-vision"]);
     const partitions = resolvePeerHelperMcpPartitions({ ...opts, role: "agent", projectSlug: resA.slug, projectRoot: repoA, disposition: readOnlyDisp });
-    assert.deepEqual(Object.keys(partitions.wrapped).sort(), ["context7", "exa"]);
+    assert.deepEqual(Object.keys(partitions.wrapped).sort(), ["context7", "exa", "notion-mcp-server", "supabase"]);
     assert.deepEqual(Object.keys(partitions.passthrough).sort(), ["open-design", "sequential-thinking", "zai-vision"]);
   }
 
@@ -843,7 +847,7 @@ test("Wave 1: resolveProjectHelperMcps and resolveRoleScopedMcpServers enforce P
   assert.equal("notion-mcp-server" in legacyPartitions.wrapped, true);
   assert.equal("supabase" in legacyPartitions.wrapped, true);
 
-  // Passing disposition="scout" without projectSlug/projectRoot still enforces READ_ONLY_HELPER_MCPS
+  // Passing disposition="scout" without projectSlug/projectRoot enforces READ_ONLY_HELPER_MCPS + curated servers only
   const scoutNoProject = resolveRoleScopedMcpServers({ ...opts, role: "agent", disposition: "scout" });
   assert.deepEqual(Object.keys(scoutNoProject).sort(), ["open-design", "paseo_helper_codemode", "sequential-thinking", "zai-vision"]);
 });
@@ -1018,7 +1022,7 @@ test("Wave 2: classifyRepoMcps & resolveRoleScopedMcpServers enforce SHA-256 tru
       projectRoot: repo,
       disposition: readOnlyDisp,
     });
-    assert.deepEqual(Object.keys(roParts.wrapped).sort(), ["exa"]);
+    assert.deepEqual(Object.keys(roParts.wrapped).sort(), ["exa", "supabase"]);
   }
 
   // 5. Supervisor and Lead always get {} even with trusted repo MCPs
@@ -1401,4 +1405,73 @@ test("ADR 0082 Wave 3: resolveProjectHelperMcpRoster populates transportMode and
   assert.match(passthroughOnly, /zai-vision \[stdio · connected · Passthrough\]/);
   assert.match(passthroughOnly, /Invoke \[Passthrough\] servers via their native MCP tools/);
   assert.doesNotMatch(passthroughOnly, /paseo_helper_codemode/);
+});
+
+test("ADR 0083: READ_ONLY_TOOL_ALLOWLISTS classification, curated aliases, fail-closed repo/passthrough bounds, and read-only roster labeling", () => {
+  assert.equal(getHelperMcpReadOnlyAccess("exa", "helper"), "full");
+  assert.equal(getHelperMcpReadOnlyAccess("open-design", "helper"), "full");
+  assert.equal(getHelperMcpReadOnlyAccess("supabase", "helper"), "curated");
+  assert.equal(getHelperMcpReadOnlyAccess("supabase_mcp", "helper"), "curated");
+  assert.equal(getHelperMcpReadOnlyAccess("notion-mcp-server", "helper"), "curated");
+  assert.equal(getHelperMcpReadOnlyAccess("atlassian-mcp-server", "helper"), "curated");
+  assert.equal(getHelperMcpReadOnlyAccess("StitchMCP", "helper"), "curated");
+  assert.equal(getHelperMcpReadOnlyAccess("framelink-figma", "helper"), "curated");
+  assert.equal(getHelperMcpReadOnlyAccess("chrome-devtools-mcp", "helper"), "none");
+  assert.equal(getHelperMcpReadOnlyAccess("firebase", "helper"), "none");
+  assert.equal(getHelperMcpReadOnlyAccess("expo-mcp", "helper"), "none");
+  assert.equal(getHelperMcpReadOnlyAccess("custom-unknown", "helper"), "none");
+  assert.equal(getHelperMcpReadOnlyAccess("supabase", "repo"), "none");
+
+  assert.equal(isHelperMcpAllowedForReadOnly("exa", "helper"), true);
+  assert.equal(isHelperMcpAllowedForReadOnly("supabase", "helper"), true);
+  assert.equal(isHelperMcpAllowedForReadOnly("chrome-devtools-mcp", "helper"), false);
+  assert.equal(isHelperMcpAllowedForReadOnly("supabase", "repo"), false);
+
+  // Curated Supabase allowlist includes ADR 0083 edge tools and strictly rejects SQL/DDL/deploy writes
+  assert.equal(isCuratedReadOnlyToolAllowed("supabase", "list_tables"), true);
+  assert.equal(isCuratedReadOnlyToolAllowed("supabase", "query_logs"), true);
+  assert.equal(isCuratedReadOnlyToolAllowed("supabase", "get_edge_function"), true);
+  assert.equal(isCuratedReadOnlyToolAllowed("supabase", "get_publishable_keys"), true);
+  assert.equal(isCuratedReadOnlyToolAllowed("supabase_mcp", "list_tables"), true);
+  assert.equal(isCuratedReadOnlyToolAllowed("supabase", "execute_sql"), false);
+  assert.equal(isCuratedReadOnlyToolAllowed("supabase", "apply_migration"), false);
+  assert.equal(isCuratedReadOnlyToolAllowed("supabase", "deploy_edge_function"), false);
+  assert.equal(isCuratedReadOnlyToolAllowed("supabase", "confirm_cost"), false);
+  assert.equal(isCuratedReadOnlyToolAllowed("supabase", "run_notebook"), false);
+
+  // Curated Notion allowlist supports canonical hyphen/underscore matching and blocks mutations
+  assert.equal(isCuratedReadOnlyToolAllowed("notion-mcp-server", "API-post-search"), true);
+  assert.equal(isCuratedReadOnlyToolAllowed("notion-mcp-server", "API_post_search"), true);
+  assert.equal(isCuratedReadOnlyToolAllowed("notion-mcp-server", "API-retrieve-a-page"), true);
+  assert.equal(isCuratedReadOnlyToolAllowed("notion-mcp-server", "API_post_page"), false);
+  assert.equal(isCuratedReadOnlyToolAllowed("notion-mcp-server", "API-patch-page"), false);
+  assert.equal(isCuratedReadOnlyToolAllowed("notion-mcp-server", "API-delete-a-block"), false);
+
+  // Curated Atlassian, StitchMCP, framelink-figma
+  assert.equal(isCuratedReadOnlyToolAllowed("atlassian-mcp-server", "getJiraIssue"), true);
+  assert.equal(isCuratedReadOnlyToolAllowed("atlassian-mcp-server", "searchJiraIssuesUsingJql"), true);
+  assert.equal(isCuratedReadOnlyToolAllowed("atlassian-mcp-server", "editJiraIssue"), false);
+  assert.equal(isCuratedReadOnlyToolAllowed("atlassian-mcp-server", "addCommentToJiraIssue"), false);
+  assert.equal(isCuratedReadOnlyToolAllowed("StitchMCP", "download_file"), true);
+  assert.equal(isCuratedReadOnlyToolAllowed("StitchMCP", "edit_screens"), false);
+  assert.equal(isCuratedReadOnlyToolAllowed("framelink-figma", "get_figma_data"), true);
+  assert.equal(isCuratedReadOnlyToolAllowed("framelink-figma", "download_figma_images"), false);
+
+  // Guard against accidental allowlist coverage on passthrough or unknown servers
+  assert.equal(isCuratedReadOnlyToolAllowed("chrome-devtools-mcp", "list_pages"), false);
+  assert.equal(isCuratedReadOnlyToolAllowed("custom-unknown", "get_item"), false);
+  assert.equal(Object.keys(READ_ONLY_TOOL_ALLOWLISTS).length, 5);
+
+  const sampleEntries = [
+    { name: "exa", transport: "http" as const, transportMode: "codemode" as const, readOnlyAccess: "full" as const, enabled: true, status: "connected" as const, origin: "helper" as const },
+    { name: "supabase", transport: "http" as const, transportMode: "codemode" as const, readOnlyAccess: "curated" as const, enabled: true, status: "connected" as const, origin: "helper" as const },
+  ];
+  const scoutRendered = renderHelperMcpRoster(sampleEntries, { role: "agent", provider: "pi", disposition: "scout" });
+  assert.match(scoutRendered, /exa \[http · connected · Code Mode\]/);
+  assert.doesNotMatch(scoutRendered, /exa \[.*read-only tools/);
+  assert.match(scoutRendered, /supabase \[http · connected · Code Mode · read-only tools\]/);
+
+  const engRendered = renderHelperMcpRoster(sampleEntries, { role: "agent", provider: "pi", disposition: "engineer" });
+  assert.match(engRendered, /supabase \[http · connected · Code Mode\]/);
+  assert.doesNotMatch(engRendered, /read-only tools/);
 });

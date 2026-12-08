@@ -1255,7 +1255,7 @@ test("Wave 3 (Feature 8): Pi isolation scopes mcp.json by Project + Disposition 
   assert.deepEqual(Object.keys(scoutMcpA.mcpServers).sort(), ["paseo_factory", "paseo_helper_codemode"]);
   assert.deepEqual(
     Object.keys(resolvePeerHelperMcpPartitions({ stateDir, userHome, piAgentDir: sourceAgentDir, piOnly: true, role: "agent", disposition: "scout", projectSlug: "proj-a", projectRoot: repoA }).wrapped).sort(),
-    ["exa"],
+    ["exa", "supabase"],
   );
   assert.equal(scoutSettingsA.defaultProjectTrust, "never");
   assert.ok(scoutSettingsA.skills.includes(`+${join(repoA, ".claude", "skills", "repo-only")}`));

@@ -4,7 +4,7 @@ import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { evaluateAgyCallMcpTool, evaluateAgySkillRead, parseAgyToolInput } from "../src/agy-capability-policy.ts";
 import { agyHelperMcpServerName } from "../src/agy-home.ts";
-import { setProjectHelperMcps, setRepoMcpTrust } from "../src/project-settings.ts";
+import { resetProjectHelperMcps, setProjectHelperMcps, setRepoMcpTrust } from "../src/project-settings.ts";
 import { writeProjectRegistration, resolveProject } from "../src/project.ts";
 import { discoverRepoMcps } from "../src/repo-capabilities.ts";
 import { disposeDir, gitCommitAll, makeTempDir } from "./helpers.ts";
@@ -120,9 +120,13 @@ test("evaluateAgyCallMcpTool enforces Project allowlist, Disposition, Repo MCP t
     assert.match(res.reason ?? "", /paseo-factory_helper_codemode/);
   }
 
-  // Supabase repo engineer vs scout disposition: direct supabase always denied; Code Mode allowed when wrapped >= 1
+  // Supabase repo engineer vs scout disposition: supabase is curated read-only, so direct supabase always denies and redirects to Code Mode
   assert.equal(
     evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir, contract: { disposition: "engineer" } }, { serverName: "paseo-factory_helper_codemode" }).decision,
+    "allow",
+  );
+  assert.equal(
+    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir, contract: { disposition: "scout" } }, { serverName: "paseo-factory_helper_codemode" }).decision,
     "allow",
   );
   const supaEngDirect = evaluateAgyCallMcpTool(
@@ -137,7 +141,15 @@ test("evaluateAgyCallMcpTool enforces Project allowlist, Disposition, Repo MCP t
     { serverName: "paseo-factory_helper_supabase" },
   );
   assert.equal(supaScoutDirect.decision, "deny");
-  assert.match(supaScoutDirect.reason ?? "", /not enabled for this Project \(scout\)/);
+  assert.match(supaScoutDirect.reason ?? "", /paseo-factory_helper_codemode/);
+
+  // Uncurated server (custom/firebase) remains completely blocked for scout without Code Mode unlock
+  setProjectHelperMcps(stateDir, "py-slug", ["supabase"]);
+  assert.equal(
+    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir, contract: { disposition: "scout" } }, { serverName: "paseo-factory_helper_codemode" }).decision,
+    "allow",
+  );
+  resetProjectHelperMcps(stateDir, "py-slug");
 
   // Legacy aliases denied
   for (const alias of ["exa", "supabase_mcp", "zai_vision"]) {
@@ -1067,8 +1079,18 @@ test("v0.34.1 Q1/Q2/Q8.1: global symlinked skill containment, Antigravity plugin
     { serverName: "supabase_mcp" },
   );
   assert.equal(pyScoutAlias.decision, "deny");
-  assert.match(pyScoutAlias.reason ?? "", /not enabled for this Project \(scout\)/);
-  assert.doesNotMatch(pyScoutAlias.reason ?? "", /paseo-factory_helper_codemode/);
+  assert.match(pyScoutAlias.reason ?? "", /paseo-factory_helper_codemode/);
+
+  // Uncurated server for scout stays project-denied without Code Mode redirect
+  setProjectHelperMcps(stateDir, "py-slug", []);
+  const pyScoutDisabledAlias = evaluateAgyCallMcpTool(
+    { stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir, contract: { disposition: "scout" } },
+    { serverName: "supabase_mcp" },
+  );
+  assert.equal(pyScoutDisabledAlias.decision, "deny");
+  assert.match(pyScoutDisabledAlias.reason ?? "", /not enabled for this Project \(scout\)/);
+  assert.doesNotMatch(pyScoutDisabledAlias.reason ?? "", /paseo-factory_helper_codemode/);
+  setProjectHelperMcps(stateDir, "py-slug", ["exa", "supabase"]);
 
   const pyEngAlias = evaluateAgyCallMcpTool(
     { stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir, contract: { disposition: "engineer" } },

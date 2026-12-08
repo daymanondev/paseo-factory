@@ -20,6 +20,100 @@ export const READ_ONLY_HELPER_MCPS: ReadonlySet<string> = new Set([
   "open-design",
 ]);
 
+export type HelperMcpReadOnlyAccess = "full" | "curated" | "none";
+
+export function canonicalToolKey(name: string): string {
+  return name.trim().toLowerCase().replace(/-/g, "_");
+}
+
+export const READ_ONLY_TOOL_ALLOWLISTS: Readonly<Record<string, ReadonlySet<string>>> = {
+  supabase: new Set([
+    "list_tables",
+    "list_extensions",
+    "list_migrations",
+    "list_projects",
+    "get_project",
+    "list_organizations",
+    "get_organization",
+    "get_advisors",
+    "get_issues",
+    "get_cost",
+    "get_project_url",
+    "get_publishable_keys",
+    "generate_typescript_types",
+    "list_edge_functions",
+    "get_edge_function",
+    "list_branches",
+    "query_logs",
+    "search_docs",
+    "list_notebooks",
+    "get_notebook",
+  ]),
+  "notion-mcp-server": new Set([
+    "API-get-block-children",
+    "API-get-self",
+    "API-get-user",
+    "API-get-users",
+    "API-list-data-source-templates",
+    "API-post-search",
+    "API-query-data-source",
+    "API-retrieve-a-block",
+    "API-retrieve-a-comment",
+    "API-retrieve-a-data-source",
+    "API-retrieve-a-database",
+    "API-retrieve-a-page",
+    "API-retrieve-a-page-property",
+    "API-retrieve-page-markdown",
+  ]),
+  "atlassian-mcp-server": new Set([
+    "atlassianUserInfo",
+    "fetch",
+    "getAccessibleAtlassianResources",
+    "getConfluenceCommentChildren",
+    "getConfluencePage",
+    "getConfluencePageDescendants",
+    "getConfluencePageFooterComments",
+    "getConfluencePageInlineComments",
+    "getConfluenceSpaces",
+    "getIssueLinkTypes",
+    "getJiraIssue",
+    "getJiraIssueRemoteIssueLinks",
+    "getJiraIssueTypeMetaWithFields",
+    "getJiraProjectIssueTypesMetadata",
+    "getPagesInConfluenceSpace",
+    "getTransitionsForJiraIssue",
+    "getVisibleJiraProjects",
+    "lookupJiraAccountId",
+    "search",
+    "searchConfluenceUsingCql",
+    "searchJiraIssuesUsingJql",
+  ]),
+  StitchMCP: new Set([
+    "list_projects",
+    "get_project",
+    "list_screens",
+    "get_screen",
+    "list_design_systems",
+    "download_file",
+  ]),
+  "framelink-figma": new Set(["get_figma_data"]),
+};
+
+const NORMALIZED_READ_ONLY_TOOL_ALLOWLISTS = new Map<string, ReadonlySet<string>>(
+  Object.entries(READ_ONLY_TOOL_ALLOWLISTS).map(([server, tools]) => [
+    server,
+    new Set([...tools].map((t) => canonicalToolKey(t))),
+  ]),
+);
+
+function resolveCuratedAllowlistKey(serverName: string): string | undefined {
+  if (Object.hasOwn(READ_ONLY_TOOL_ALLOWLISTS, serverName)) return serverName;
+  const lower = serverName.trim().toLowerCase();
+  if (lower === "supabase_mcp" || lower === "supabase-mcp") return "supabase";
+  if (lower === "stitchmcp") return "StitchMCP";
+  return undefined;
+}
+
 export const NATIVE_PASSTHROUGH_MCPS: ReadonlySet<string> = new Set([
   "zai-vision",
   "open-design",
@@ -35,6 +129,37 @@ export function isNativePassthroughMcp(name: string): boolean {
 
 export function getHelperMcpTransportMode(name: string): HelperMcpTransportMode {
   return NATIVE_PASSTHROUGH_MCPS.has(name) ? "passthrough" : "codemode";
+}
+
+export function getCuratedReadOnlyTools(serverName: string): ReadonlySet<string> | undefined {
+  if (READ_ONLY_HELPER_MCPS.has(serverName) || isNativePassthroughMcp(serverName)) return undefined;
+  const key = resolveCuratedAllowlistKey(serverName);
+  return key ? NORMALIZED_READ_ONLY_TOOL_ALLOWLISTS.get(key) : undefined;
+}
+
+export function getHelperMcpReadOnlyAccess(
+  serverName: string,
+  origin: "helper" | "repo" = "helper",
+): HelperMcpReadOnlyAccess {
+  if (origin === "repo") return "none";
+  if (READ_ONLY_HELPER_MCPS.has(serverName)) return "full";
+  if (!isNativePassthroughMcp(serverName) && getCuratedReadOnlyTools(serverName) !== undefined) {
+    return "curated";
+  }
+  return "none";
+}
+
+export function isHelperMcpAllowedForReadOnly(
+  serverName: string,
+  origin: "helper" | "repo" = "helper",
+): boolean {
+  return getHelperMcpReadOnlyAccess(serverName, origin) !== "none";
+}
+
+export function isCuratedReadOnlyToolAllowed(serverName: string, toolName: string): boolean {
+  const allowlist = getCuratedReadOnlyTools(serverName);
+  if (!allowlist) return false;
+  return allowlist.has(canonicalToolKey(toolName));
 }
 
 export type HelperMcpTargetProvider = "pi" | "claude" | "codex" | "opencode";
@@ -789,7 +914,7 @@ export function resolveProjectHelperMcps(options: ProjectHelperMcpOptions): Help
   }
 
   if (options.disposition !== undefined && isReadOnlyPeerDisposition(options.disposition)) {
-    enabled = enabled.filter((s) => READ_ONLY_HELPER_MCPS.has(s.name));
+    enabled = enabled.filter((s) => isHelperMcpAllowedForReadOnly(s.name, "helper"));
   }
 
   return enabled;
@@ -1060,6 +1185,7 @@ export interface ProjectHelperMcpRosterEntry {
   name: string;
   transport: HelperMcpTransport;
   transportMode?: HelperMcpTransportMode;
+  readOnlyAccess?: HelperMcpReadOnlyAccess;
   enabled: boolean;
   status: HelperMcpHealthStatus | "approval_required";
   origin?: "helper" | "repo";
@@ -1077,6 +1203,7 @@ export function resolveProjectHelperMcpRoster(
     name: s.name,
     transport: s.transport,
     transportMode: getHelperMcpTransportMode(s.name),
+    readOnlyAccess: getHelperMcpReadOnlyAccess(s.name, "helper"),
     enabled: s.enabled,
     status: s.status,
     origin: "helper",
@@ -1104,6 +1231,7 @@ export function resolveProjectHelperMcpRoster(
         name: r.name,
         transport: r.transport,
         transportMode: "codemode",
+        readOnlyAccess: "none",
         enabled: true,
         status: r.trustState === "trusted" ? "connected" : "approval_required",
         origin: "repo",
@@ -1147,7 +1275,7 @@ export function filterHelperMcpRosterForProject(
       return true;
     }
     if (!selectedNames.has(s.name)) return false;
-    if (readOnly && !READ_ONLY_HELPER_MCPS.has(s.name)) return false;
+    if (readOnly && !isHelperMcpAllowedForReadOnly(s.name, s.origin)) return false;
     return true;
   });
 }
@@ -1171,9 +1299,11 @@ function entryTransportMode(entry: ProjectHelperMcpRosterEntry): HelperMcpTransp
 
 export function renderHelperMcpRoster(
   servers: readonly ProjectHelperMcpRosterEntry[],
-  options?: { role?: "lead" | "agent"; provider?: string },
+  options?: { role?: "lead" | "agent"; provider?: string; disposition?: PeerDisposition },
 ): string {
   const enabled = servers.filter((s) => s.enabled);
+  const isReadOnly =
+    options?.disposition !== undefined && isReadOnlyPeerDisposition(options.disposition);
   const normalizedProvider = normalizeRosterProvider(options?.provider);
   const isNonAgyPeer =
     options?.role === "agent" && normalizedProvider !== undefined && normalizedProvider !== "antigravity";
@@ -1230,13 +1360,15 @@ export function renderHelperMcpRoster(
 
   const formatEntry = (s: ProjectHelperMcpRosterEntry): string => {
     const modeLabel = entryTransportMode(s) === "passthrough" ? "Passthrough" : "Code Mode";
+    const readOnlyAccess = s.readOnlyAccess ?? getHelperMcpReadOnlyAccess(s.name, s.origin);
+    const readOnlyLabel = isReadOnly && readOnlyAccess === "curated" ? " · read-only tools" : "";
     if (s.trustState === "approval_required" || s.status === "approval_required") {
       return `${s.name} [${s.transport} · approval_required · ${modeLabel}] — pending Owner approval before dispatch`;
     }
     if (s.trustState === "trusted") {
       return `${s.name} [${s.transport} · repo · trusted · ${modeLabel}]`;
     }
-    return `${s.name} [${s.transport} · ${s.status} · ${modeLabel}]${["auth_expired", "missing_env"].includes(s.status) ? " — WARNING: credentials need Owner attention before dependent dispatch" : ""}`;
+    return `${s.name} [${s.transport} · ${s.status} · ${modeLabel}${readOnlyLabel}]${["auth_expired", "missing_env"].includes(s.status) ? " — WARNING: credentials need Owner attention before dependent dispatch" : ""}`;
   };
   return [
     "Available Peer Helper MCPs:",

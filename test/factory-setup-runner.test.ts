@@ -243,12 +243,13 @@ test("Tier 0 inspectFactoryForProject is secret-free and respects context-budget
   for (const helper of snapshot.helperMcps) {
     assert.deepEqual(
       Object.keys(helper).filter((k) => k !== "statusDetail").sort(),
-      ["approvalRequired", "authMode", "enabled", "machineEnabled", "machineWide", "name", "origin", "scope", "status", "transportMode"],
+      ["approvalRequired", "authMode", "enabled", "machineEnabled", "machineWide", "name", "origin", "readOnlyAccess", "scope", "status", "transportMode"],
     );
     assert.equal(helper.scope, "project-scoped");
     assert.equal(helper.machineWide, false);
     assert.equal(helper.approvalRequired, false);
     assert.ok(helper.transportMode === "codemode" || helper.transportMode === "passthrough");
+    assert.ok(helper.readOnlyAccess === "full" || helper.readOnlyAccess === "curated" || helper.readOnlyAccess === "none");
   }
   assert.equal(typeof snapshot.osSandbox.supported, "boolean");
   assert.ok(["sandbox-exec", "bwrap", "unshare", "none"].includes(snapshot.osSandbox.kind));

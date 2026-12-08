@@ -549,6 +549,94 @@ var READ_ONLY_HELPER_MCPS = /* @__PURE__ */ new Set([
   "sequential-thinking",
   "open-design"
 ]);
+function canonicalToolKey(name) {
+  return name.trim().toLowerCase().replace(/-/g, "_");
+}
+var READ_ONLY_TOOL_ALLOWLISTS = {
+  supabase: /* @__PURE__ */ new Set([
+    "list_tables",
+    "list_extensions",
+    "list_migrations",
+    "list_projects",
+    "get_project",
+    "list_organizations",
+    "get_organization",
+    "get_advisors",
+    "get_issues",
+    "get_cost",
+    "get_project_url",
+    "get_publishable_keys",
+    "generate_typescript_types",
+    "list_edge_functions",
+    "get_edge_function",
+    "list_branches",
+    "query_logs",
+    "search_docs",
+    "list_notebooks",
+    "get_notebook"
+  ]),
+  "notion-mcp-server": /* @__PURE__ */ new Set([
+    "API-get-block-children",
+    "API-get-self",
+    "API-get-user",
+    "API-get-users",
+    "API-list-data-source-templates",
+    "API-post-search",
+    "API-query-data-source",
+    "API-retrieve-a-block",
+    "API-retrieve-a-comment",
+    "API-retrieve-a-data-source",
+    "API-retrieve-a-database",
+    "API-retrieve-a-page",
+    "API-retrieve-a-page-property",
+    "API-retrieve-page-markdown"
+  ]),
+  "atlassian-mcp-server": /* @__PURE__ */ new Set([
+    "atlassianUserInfo",
+    "fetch",
+    "getAccessibleAtlassianResources",
+    "getConfluenceCommentChildren",
+    "getConfluencePage",
+    "getConfluencePageDescendants",
+    "getConfluencePageFooterComments",
+    "getConfluencePageInlineComments",
+    "getConfluenceSpaces",
+    "getIssueLinkTypes",
+    "getJiraIssue",
+    "getJiraIssueRemoteIssueLinks",
+    "getJiraIssueTypeMetaWithFields",
+    "getJiraProjectIssueTypesMetadata",
+    "getPagesInConfluenceSpace",
+    "getTransitionsForJiraIssue",
+    "getVisibleJiraProjects",
+    "lookupJiraAccountId",
+    "search",
+    "searchConfluenceUsingCql",
+    "searchJiraIssuesUsingJql"
+  ]),
+  StitchMCP: /* @__PURE__ */ new Set([
+    "list_projects",
+    "get_project",
+    "list_screens",
+    "get_screen",
+    "list_design_systems",
+    "download_file"
+  ]),
+  "framelink-figma": /* @__PURE__ */ new Set(["get_figma_data"])
+};
+var NORMALIZED_READ_ONLY_TOOL_ALLOWLISTS = new Map(
+  Object.entries(READ_ONLY_TOOL_ALLOWLISTS).map(([server, tools]) => [
+    server,
+    new Set([...tools].map((t) => canonicalToolKey(t)))
+  ])
+);
+function resolveCuratedAllowlistKey(serverName) {
+  if (Object.hasOwn(READ_ONLY_TOOL_ALLOWLISTS, serverName)) return serverName;
+  const lower = serverName.trim().toLowerCase();
+  if (lower === "supabase_mcp" || lower === "supabase-mcp") return "supabase";
+  if (lower === "stitchmcp") return "StitchMCP";
+  return void 0;
+}
 var NATIVE_PASSTHROUGH_MCPS = /* @__PURE__ */ new Set([
   "zai-vision",
   "open-design",
@@ -557,6 +645,27 @@ var NATIVE_PASSTHROUGH_MCPS = /* @__PURE__ */ new Set([
 ]);
 function isNativePassthroughMcp(name) {
   return NATIVE_PASSTHROUGH_MCPS.has(name);
+}
+function getCuratedReadOnlyTools(serverName) {
+  if (READ_ONLY_HELPER_MCPS.has(serverName) || isNativePassthroughMcp(serverName)) return void 0;
+  const key = resolveCuratedAllowlistKey(serverName);
+  return key ? NORMALIZED_READ_ONLY_TOOL_ALLOWLISTS.get(key) : void 0;
+}
+function getHelperMcpReadOnlyAccess(serverName, origin = "helper") {
+  if (origin === "repo") return "none";
+  if (READ_ONLY_HELPER_MCPS.has(serverName)) return "full";
+  if (!isNativePassthroughMcp(serverName) && getCuratedReadOnlyTools(serverName) !== void 0) {
+    return "curated";
+  }
+  return "none";
+}
+function isHelperMcpAllowedForReadOnly(serverName, origin = "helper") {
+  return getHelperMcpReadOnlyAccess(serverName, origin) !== "none";
+}
+function isCuratedReadOnlyToolAllowed(serverName, toolName) {
+  const allowlist = getCuratedReadOnlyTools(serverName);
+  if (!allowlist) return false;
+  return allowlist.has(canonicalToolKey(toolName));
 }
 var ALL_HELPER_TARGET_PROVIDERS = ["pi", "claude", "codex", "opencode"];
 var UNSAFE_RECORD_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
@@ -1010,7 +1119,7 @@ function resolveProjectHelperMcps(options) {
     enabled = enabled.filter((s) => selectedNames.has(s.name));
   }
   if (options.disposition !== void 0 && isReadOnlyPeerDisposition(options.disposition)) {
-    enabled = enabled.filter((s) => READ_ONLY_HELPER_MCPS.has(s.name));
+    enabled = enabled.filter((s) => isHelperMcpAllowedForReadOnly(s.name, "helper"));
   }
   return enabled;
 }
@@ -2548,9 +2657,6 @@ var HttpUpstreamClient = class {
     this.toolsCache = null;
   }
 };
-function canonicalToolKey(name) {
-  return name.trim().toLowerCase().replace(/-/g, "_");
-}
 function isDeniedTool(toolName, denyTools) {
   if (denyTools.has(toolName)) return true;
   const canonical2 = canonicalToolKey(toolName);
@@ -2850,6 +2956,33 @@ function createCodeModeGateway(options = {}) {
     clients.set(serverName, client);
     return client;
   }
+  function evaluateToolPolicy(server, cfg, candidateTool) {
+    if (NATIVE_PASSTHROUGH_MCPS.has(server)) {
+      return `Server "${server}" is Native passthrough and cannot be invoked through Code Mode.`;
+    }
+    if (isDeniedTool(candidateTool, context2.denyTools)) {
+      return `Blocked by Gateway RPC policy: tool "${candidateTool}" is in denylist.`;
+    }
+    if (isReadOnlyPeerDisposition(context2.disposition)) {
+      if (cfg.origin === "repo") {
+        return `Blocked by read-only disposition (${context2.disposition}): "${server}.${candidateTool}" is not permitted.`;
+      }
+      if (READ_ONLY_HELPER_MCPS.has(server)) {
+        if (isWriteVerbTool(candidateTool)) {
+          return `Blocked by read-only disposition (${context2.disposition}): "${server}.${candidateTool}" is not permitted.`;
+        }
+        return null;
+      }
+      if (getHelperMcpReadOnlyAccess(server, cfg.origin) === "curated") {
+        if (!isCuratedReadOnlyToolAllowed(server, candidateTool)) {
+          return `Blocked by read-only disposition (${context2.disposition}): "${server}.${candidateTool}" is not in the read-only tool allowlist.`;
+        }
+        return null;
+      }
+      return `Blocked by read-only disposition (${context2.disposition}): "${server}.${candidateTool}" is not permitted.`;
+    }
+    return null;
+  }
   async function shutdownUpstreams() {
     for (const client of clients.values()) {
       await client.close().catch(() => {
@@ -2896,8 +3029,10 @@ function createCodeModeGateway(options = {}) {
       try {
         const client = await getClient(name, configs);
         if (!client) continue;
+        const cfg = configs[name];
         const tools = await client.listTools({ refresh });
         for (const tool of tools) {
+          if (evaluateToolPolicy(name, cfg, tool.name) !== null) continue;
           allEntries.push({ server: name, tool });
         }
       } catch (err) {
@@ -3012,7 +3147,6 @@ function createCodeModeGateway(options = {}) {
     const serverNames = Object.keys(configs);
     const serverLookup = buildServerLookup(serverNames);
     const runnerServerNames = [.../* @__PURE__ */ new Set([...serverNames, ...serverNames.map(toValidIdent)])];
-    const readOnly = isReadOnlyPeerDisposition(context2.disposition);
     const trace = [];
     let upstreamBytes = 0;
     return new Promise((resolveExec) => {
@@ -3110,17 +3244,7 @@ function createCodeModeGateway(options = {}) {
             if (!Object.hasOwn(configs, server)) {
               return `Server "${server}" is not permitted in this scope.`;
             }
-            if (NATIVE_PASSTHROUGH_MCPS.has(server)) {
-              return `Server "${server}" is Native passthrough and cannot be invoked through Code Mode.`;
-            }
-            if (isDeniedTool(candidateTool, context2.denyTools)) {
-              return `Blocked by Gateway RPC policy: tool "${candidateTool}" is in denylist.`;
-            }
-            const cfg = configs[server];
-            if (readOnly && (!READ_ONLY_HELPER_MCPS.has(server) || cfg.origin === "repo" || isWriteVerbTool(candidateTool))) {
-              return `Blocked by read-only disposition (${context2.disposition}): "${server}.${candidateTool}" is not permitted.`;
-            }
-            return null;
+            return evaluateToolPolicy(server, configs[server], candidateTool);
           };
           const preDenyReason = checkPolicyForTool(requestedTool);
           if (preDenyReason) {
