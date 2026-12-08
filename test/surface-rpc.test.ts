@@ -1212,7 +1212,7 @@ function cleanRoomSettings(extra: Record<string, unknown> = {}): Record<string, 
     defaultModel: "fake-model-9",
     defaultThinkingLevel: "fake-high",
     packages: [],
-    extensions: ["-builtin:llama.cpp"],
+    extensions: ["-builtin:llama.cpp", "-builtin:codemode", "-builtin:tool-search"],
     quietStartup: true,
     defaultProjectTrust: "always",
     ...extra,
@@ -1390,7 +1390,7 @@ test("roles: agent.create injection launches every seat and working agent in its
   assert.equal(agentRequest.env?.PI_CODING_AGENT_DIR, join(stateDir, "projects", project.slug, "pi-agent", "agent", "tasks", "T5"));
 
   // The materialized homes are clean rooms built from the FAKE operator home:
-  // zero packages, the llama.cpp-only extension denylist, quiet startup,
+  // zero packages, the clean-room extension denylist (ADR 0011, ADR 0084), quiet startup,
   // always-trusted projects, and only the operator's model/thinking defaults.
   assert.deepEqual(
     JSON.parse(readFileSync(join(stateDir, "pi-agent", "supervisor", "settings.json"), "utf8")),

@@ -1099,3 +1099,141 @@ test("v0.34.1 Q1/Q2/Q8.1: global symlinked skill containment, Antigravity plugin
   assert.equal(pyEngAlias.decision, "deny");
   assert.match(pyEngAlias.reason ?? "", /paseo-factory_helper_codemode/);
 });
+
+test("ADR 0084: evaluateAgyCallMcpTool fails closed when task has no resolvable disposition and loadLooseTaskContract scans all project ledgers past corrupt JSONL lines", (t) => {
+  const dir = makeTempDir("agy-cap-fail-closed-disp-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  const agyPluginsDir = join(userHome, ".gemini", "config", "plugins");
+  seedHelperCatalog(userHome, {
+    exa: { url: "https://mcp.exa.ai/mcp" },
+    "zai-vision": { command: process.execPath, args: ["-e", "0"], env: { Z_AI_API_KEY: "test-zai-key" } },
+  });
+  seedAgyConfig(agyPluginsDir, ["zai-vision"]);
+  const grillingMd = seedSkill(userHome, ".agents/skills/grilling");
+
+  const pyRepo = join(dir, "py-repo");
+  mkdirSync(pyRepo, { recursive: true });
+  writeFileSync(join(pyRepo, "pyproject.toml"), "[project]\nname='py'\n");
+  writeFileSync(
+    join(pyRepo, ".mcp.json"),
+    JSON.stringify({ mcpServers: { "repo-tool": { command: process.execPath, args: ["-e", "0"] } } }),
+  );
+  writeProjectRegistration(stateDir, "py-slug", { root: pyRepo });
+  const [repoTool] = discoverRepoMcps(pyRepo);
+  setRepoMcpTrust(stateDir, "py-slug", "repo-tool", { sha256: repoTool!.sha256, sourceFile: ".mcp.json" });
+
+  const otherRepo = join(dir, "other-repo");
+  mkdirSync(otherRepo, { recursive: true });
+  writeFileSync(join(otherRepo, "pyproject.toml"), "[project]\nname='other'\n");
+  writeProjectRegistration(stateDir, "other-slug", { root: otherRepo });
+
+  const prevDisp = process.env.PASEO_FACTORY_DISPOSITION;
+  delete process.env.PASEO_FACTORY_DISPOSITION;
+  try {
+    // 1. Taskless calls continue to default to engineer-level visibility
+    assert.equal(
+      evaluateAgyCallMcpTool(
+        { stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir },
+        { serverName: "paseo-factory_helper_codemode" },
+      ).decision,
+      "allow",
+    );
+    assert.equal(
+      evaluateAgyCallMcpTool(
+        { stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir },
+        { serverName: "paseo-factory_helper_zai-vision" },
+      ).decision,
+      "allow",
+    );
+
+    // 2. Task-bound call without contract disposition or PASEO_FACTORY_DISPOSITION fails closed
+    const uncontractedCodemode = evaluateAgyCallMcpTool(
+      { stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, task: "T-UNCONTRACTED", userHome, agyPluginsDir },
+      { serverName: "paseo-factory_helper_codemode" },
+    );
+    assert.equal(uncontractedCodemode.decision, "deny");
+    assert.match(uncontractedCodemode.reason ?? "", /no resolvable disposition \(fail-closed\)/);
+
+    const uncontractedPassthrough = evaluateAgyCallMcpTool(
+      { stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, task: "T-UNCONTRACTED", userHome, agyPluginsDir },
+      { serverName: "paseo-factory_helper_zai-vision" },
+    );
+    assert.equal(uncontractedPassthrough.decision, "deny");
+    assert.match(uncontractedPassthrough.reason ?? "", /no resolvable disposition \(fail-closed\)/);
+
+    // Contract present without disposition also fails closed when env disposition is absent
+    const noDispContract = evaluateAgyCallMcpTool(
+      {
+        stateDir,
+        seat: "agent",
+        projectSlug: "py-slug",
+        projectRoot: pyRepo,
+        task: "T-NO-DISP",
+        contract: { skills: [] },
+        userHome,
+        agyPluginsDir,
+      },
+      { serverName: "paseo-factory_helper_codemode" },
+    );
+    assert.equal(noDispContract.decision, "deny");
+    assert.match(noDispContract.reason ?? "", /no resolvable disposition \(fail-closed\)/);
+
+    // 3. PASEO_FACTORY_DISPOSITION resolves disposition when contract lacks one
+    process.env.PASEO_FACTORY_DISPOSITION = "engineer";
+    assert.equal(
+      evaluateAgyCallMcpTool(
+        { stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, task: "T-UNCONTRACTED", userHome, agyPluginsDir },
+        { serverName: "paseo-factory_helper_codemode" },
+      ).decision,
+      "allow",
+    );
+    delete process.env.PASEO_FACTORY_DISPOSITION;
+
+    // 4. loadLooseTaskContract scans projectLedgerStreams even when projectSlug is non-empty and survives corrupt/partial JSONL lines
+    setProjectHelperMcps(stateDir, "py-slug", []);
+    writeFileSync(join(stateDir, "projects", "py-slug", "ledger.jsonl"), "{corrupt-primary-line\n");
+    const otherWt = join(stateDir, "projects", "other-slug", "worktrees", "T-CROSS-LEDGER");
+    mkdirSync(otherWt, { recursive: true });
+    writeFileSync(
+      join(stateDir, "projects", "other-slug", "ledger.jsonl"),
+      [
+        "{corrupt-leading-line",
+        JSON.stringify({
+          event: "contract_set",
+          task: "T-CROSS-LEDGER",
+          workspace: otherRepo,
+          disposition: "scout",
+          skills: ["grilling"],
+        }),
+        JSON.stringify({
+          event: "spawn_dispatched",
+          task: "T-CROSS-LEDGER",
+          worktree: otherWt,
+        }),
+        '{"event":"mid_write_partial_line"',
+      ].join("\n"),
+    );
+
+    // With non-empty projectSlug="py-slug" (only repo-tool trusted, helperMcps=[]), scout disposition from other-slug ledger denies repo-tool Code Mode
+    const crossCodemode = evaluateAgyCallMcpTool(
+      { stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, task: "T-CROSS-LEDGER", userHome, agyPluginsDir },
+      { serverName: "paseo-factory_helper_codemode" },
+    );
+    assert.equal(crossCodemode.decision, "deny");
+    assert.match(crossCodemode.reason ?? "", /\(scout\)/);
+
+    // And the contract's skills ("grilling") from the fallback ledger survive corrupt lines
+    assert.equal(
+      evaluateAgySkillRead(
+        { stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, task: "T-CROSS-LEDGER", userHome },
+        { targetPath: grillingMd },
+      ).decision,
+      "allow",
+    );
+  } finally {
+    if (prevDisp === undefined) delete process.env.PASEO_FACTORY_DISPOSITION;
+    else process.env.PASEO_FACTORY_DISPOSITION = prevDisp;
+  }
+});

@@ -2701,7 +2701,7 @@ function hydrateProjectSettingsFromVault(state, slug, remote, overwriteConfigs) 
 
 // src/helper-mcp-sync.ts
 function canonicalToolKey(name) {
-  return name.trim().toLowerCase().replace(/-/g, "_");
+  return name.trim().toLowerCase().replace(/[^a-z0-9_$]/g, "_");
 }
 var READ_ONLY_TOOL_ALLOWLISTS = {
   supabase: /* @__PURE__ */ new Set([

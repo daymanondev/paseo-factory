@@ -6,10 +6,36 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { format } from "node:util";
+import vm from "node:vm";
 var MAX_RUNNER_LOGS = 50;
 var MAX_RUNNER_LOG_BYTES = 8192;
-var AsyncFunction = Object.getPrototypeOf(async function() {
-}).constructor;
+var MAX_STORE_KEYS = 64;
+var MAX_STORE_VALUE_BYTES = 128 * 1024;
+var MAX_STORE_TOTAL_BYTES = 512 * 1024;
+var FORBIDDEN_STORE_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+function isValidStoreKey(key) {
+  return typeof key === "string" && key !== "" && !FORBIDDEN_STORE_KEYS.has(key);
+}
+function storeEntryBytes(key, serializedJson) {
+  return Buffer.byteLength(key, "utf8") + Buffer.byteLength(serializedJson, "utf8");
+}
+function formatSandboxError(err) {
+  try {
+    if (err && typeof err === "object") {
+      if ("stack" in err) {
+        const stack = err.stack;
+        if (typeof stack === "string") return stack;
+      }
+      if ("message" in err) {
+        const msg = err.message;
+        if (typeof msg === "string") return msg;
+      }
+    }
+    return String(err);
+  } catch {
+    return "Sandbox execution threw a non-stringifiable error";
+  }
+}
 function truncateUtf8ToBytes(text, maxBytes) {
   if (maxBytes <= 0) return "";
   const buf = Buffer.from(text, "utf8");
@@ -72,29 +98,177 @@ function serializeDoneFrame(payload) {
       type: "done",
       ok: false,
       error: `Result is not JSON-serializable: ${serializeErr instanceof Error ? serializeErr.message : String(serializeErr)}`,
-      logs: payload.logs
+      logs: payload.logs,
+      ...typeof payload.unawaitedCalls === "number" && payload.unawaitedCalls > 0 ? { unawaitedCalls: payload.unawaitedCalls } : {}
     });
   }
 }
-function runCodeModeRunner(input = process.stdin, output = process.stdout, onDone = (code) => process.exit(code)) {
+function runCodeModeRunner(input = process.stdin, output = process.stdout, onDone) {
+  const origExit = process.exit;
+  const origStdoutWrite = process.stdout.write;
+  const origStderrWrite = process.stderr.write;
+  const rawWrite = output.write.bind(output);
+  const handleDone = onDone ?? ((code) => origExit(code));
   const logs = [];
   const sandboxConsole = createSandboxConsole(logs);
   let nextCallId = 1;
   const pendingCalls = /* @__PURE__ */ new Map();
   let started = false;
   let finished = false;
+  function countPendingCalls(kind) {
+    let count = 0;
+    for (const entry of pendingCalls.values()) {
+      if (entry.kind === kind) count += 1;
+    }
+    return count;
+  }
   function sendFrame(msg) {
     const serialized = msg.type === "done" ? serializeDoneFrame(msg) : JSON.stringify(msg);
-    output.write(`${serialized}
+    rawWrite(`${serialized}
 `);
   }
-  function invokeRpc(server, tool, args) {
-    return new Promise((resolveCall, rejectCall) => {
-      const id = nextCallId++;
-      pendingCalls.set(id, { resolve: resolveCall, reject: rejectCall });
-      sendFrame({ type: "rpc_call", id, server, tool, args });
+  function sendFrameAndFlush(msg) {
+    const serialized = msg.type === "done" ? serializeDoneFrame(msg) : JSON.stringify(msg);
+    const line = `${serialized}
+`;
+    return new Promise((resolveFlush) => {
+      let settledFlush = false;
+      const doneFlush = () => {
+        if (settledFlush) return;
+        settledFlush = true;
+        resolveFlush();
+      };
+      try {
+        const accepted = rawWrite(line, doneFlush);
+        if (accepted && typeof output.once !== "function" && rawWrite.length < 2) {
+          doneFlush();
+        }
+      } catch {
+        doneFlush();
+      }
     });
   }
+  function normalizeDiscoverRequest(items) {
+    const distinctServers = /* @__PURE__ */ new Set();
+    const unscopedQueries = [];
+    const scopedEntries = [];
+    let limit;
+    const visit = (item) => {
+      if (typeof item === "string") {
+        const trimmed = item.trim();
+        if (trimmed) unscopedQueries.push(trimmed);
+        return;
+      }
+      if (Array.isArray(item)) {
+        for (const el of item) visit(el);
+        return;
+      }
+      if (item && typeof item === "object") {
+        const obj = item;
+        const rawServer = typeof obj.server === "string" ? obj.server.trim() : typeof obj.namespace === "string" ? obj.namespace.trim() : "";
+        const objQueries = [];
+        if (typeof obj.query === "string") {
+          const trimmed = obj.query.trim();
+          if (trimmed) objQueries.push(trimmed);
+        }
+        if (Array.isArray(obj.queries)) {
+          for (const q of obj.queries) {
+            if (typeof q === "string") {
+              const trimmed = q.trim();
+              if (trimmed) objQueries.push(trimmed);
+            }
+          }
+        }
+        if (typeof obj.limit === "number" && Number.isFinite(obj.limit)) {
+          limit = Math.max(1, Math.min(Math.floor(obj.limit), 30));
+        }
+        if (rawServer) {
+          distinctServers.add(rawServer);
+          scopedEntries.push({ server: rawServer, queries: objQueries });
+        } else {
+          unscopedQueries.push(...objQueries);
+        }
+      }
+    };
+    for (const item of items) visit(item);
+    if (distinctServers.size === 1 && unscopedQueries.length === 0) {
+      const onlyServer = [...distinctServers][0];
+      return {
+        queries: scopedEntries.flatMap((e) => e.queries),
+        server: onlyServer,
+        ...limit !== void 0 ? { limit } : {}
+      };
+    }
+    const queries = [...unscopedQueries];
+    for (const entry of scopedEntries) {
+      if (entry.queries.length === 0) {
+        queries.push(entry.server);
+      } else {
+        for (const q of entry.queries) {
+          queries.push(`${entry.server} ${q}`);
+        }
+      }
+    }
+    return {
+      queries,
+      ...limit !== void 0 ? { limit } : {}
+    };
+  }
+  function invokeDiscover(...items) {
+    const req = normalizeDiscoverRequest(items);
+    const id = nextCallId++;
+    return new Promise((resolveDiscover, rejectDiscover) => {
+      pendingCalls.set(id, {
+        kind: "discover",
+        resolve: (val) => resolveDiscover(typeof val === "string" ? val : String(val ?? "")),
+        reject: rejectDiscover
+      });
+      sendFrame({
+        type: "rpc_discover",
+        id,
+        queries: req.queries,
+        ...req.server ? { server: req.server } : {},
+        ...req.limit !== void 0 ? { limit: req.limit } : {}
+      });
+    });
+  }
+  function invokeRpc(server, tool, args) {
+    let clonedArgs;
+    try {
+      clonedArgs = structuredClone(args ?? {});
+    } catch (cloneErr) {
+      return Promise.reject(
+        new Error(
+          `Arguments are not JSON-serializable: ${cloneErr instanceof Error ? cloneErr.message : String(cloneErr)}`
+        )
+      );
+    }
+    let serializedCall;
+    const id = nextCallId++;
+    try {
+      serializedCall = JSON.stringify({ type: "rpc_call", id, server, tool, args: clonedArgs });
+    } catch (serializeErr) {
+      return Promise.reject(
+        new Error(
+          `Arguments are not JSON-serializable: ${serializeErr instanceof Error ? serializeErr.message : String(serializeErr)}`
+        )
+      );
+    }
+    return new Promise((resolveCall, rejectCall) => {
+      pendingCalls.set(id, { kind: "call", resolve: resolveCall, reject: rejectCall });
+      rawWrite(`${serializedCall}
+`);
+    });
+  }
+  const makeStreamRedirect = (logFn) => ((chunk, encodingOrCb, cb) => {
+    const encoding = typeof encodingOrCb === "string" ? encodingOrCb : "utf8";
+    const callback = typeof encodingOrCb === "function" ? encodingOrCb : cb;
+    const raw = Buffer.isBuffer(chunk) ? chunk.toString(encoding) : chunk instanceof Uint8Array ? Buffer.from(chunk).toString(encoding) : String(chunk);
+    const stripped = raw.endsWith("\n") ? raw.slice(0, -1) : raw;
+    logFn(stripped);
+    if (typeof callback === "function") callback(null);
+    return true;
+  });
   const rl = createInterface({ input, crlfDelay: Infinity });
   rl.on("line", async (line) => {
     const trimmed = line.trim();
@@ -115,30 +289,149 @@ function runCodeModeRunner(input = process.stdin, output = process.stdout, onDon
     }
     if (msg.type === "run" && !started) {
       started = true;
+      const lockStdio = output === process.stdout;
+      if (lockStdio) {
+        process.stdout.write = makeStreamRedirect(sandboxConsole.log);
+        process.stderr.write = makeStreamRedirect(sandboxConsole.error);
+        process.exit = (() => {
+          throw new Error("process.exit is disabled inside Code Mode sandbox");
+        });
+      }
       try {
         const servers = Array.isArray(msg.servers) ? msg.servers.filter((s) => typeof s === "string") : [];
         const mcp = createMcpProxy(servers, invokeRpc);
-        const fn = new AsyncFunction("mcp", "console", msg.code);
-        const result = await fn(mcp, sandboxConsole);
+        const workingStore = /* @__PURE__ */ new Map();
+        let totalStoreBytes = 0;
+        if (msg.storeSnapshot && typeof msg.storeSnapshot === "object" && !Array.isArray(msg.storeSnapshot)) {
+          for (const [k, v] of Object.entries(msg.storeSnapshot)) {
+            if (isValidStoreKey(k) && typeof v === "string") {
+              workingStore.set(k, v);
+              totalStoreBytes += storeEntryBytes(k, v);
+            }
+          }
+        }
+        const storeWrites = /* @__PURE__ */ new Map();
+        let vmJsonParse = JSON.parse;
+        const load = (key) => {
+          if (!isValidStoreKey(key)) {
+            throw new TypeError("Invalid session store key: must be a non-empty string and not a forbidden property name.");
+          }
+          const raw = workingStore.get(key);
+          if (raw === void 0) return void 0;
+          return vmJsonParse(raw);
+        };
+        const store = (key, value) => {
+          if (!isValidStoreKey(key)) {
+            throw new TypeError("Invalid session store key: must be a non-empty string and not a forbidden property name.");
+          }
+          if (value === void 0) {
+            const prev2 = workingStore.get(key);
+            if (prev2 !== void 0) {
+              totalStoreBytes -= storeEntryBytes(key, prev2);
+              workingStore.delete(key);
+            }
+            storeWrites.set(key, null);
+            return;
+          }
+          let serialized;
+          try {
+            const cloned = structuredClone(value);
+            serialized = JSON.stringify(cloned);
+          } catch (err) {
+            throw new TypeError(
+              `Store value for "${key}" is not JSON-serializable: ${err instanceof Error ? err.message : String(err)}`
+            );
+          }
+          if (typeof serialized !== "string") {
+            throw new TypeError(`Store value for "${key}" is not JSON-serializable.`);
+          }
+          const valBytes = Buffer.byteLength(serialized, "utf8");
+          if (valBytes > MAX_STORE_VALUE_BYTES) {
+            throw new RangeError(
+              `Store value for "${key}" exceeds ${MAX_STORE_VALUE_BYTES} bytes (${valBytes} bytes).`
+            );
+          }
+          if (!workingStore.has(key) && workingStore.size >= MAX_STORE_KEYS) {
+            throw new RangeError(`Session store key limit exceeded (max ${MAX_STORE_KEYS}).`);
+          }
+          const prev = workingStore.get(key);
+          const prevBytes = prev !== void 0 ? storeEntryBytes(key, prev) : 0;
+          const nextBytes = storeEntryBytes(key, serialized);
+          const nextTotal = totalStoreBytes - prevBytes + nextBytes;
+          if (nextTotal > MAX_STORE_TOTAL_BYTES) {
+            throw new RangeError(`Session store total size limit exceeded (max ${MAX_STORE_TOTAL_BYTES} bytes).`);
+          }
+          workingStore.set(key, serialized);
+          totalStoreBytes = nextTotal;
+          storeWrites.set(key, serialized);
+        };
+        const vmSandbox = {
+          mcp,
+          api: invokeDiscover,
+          store,
+          load,
+          console: sandboxConsole,
+          Buffer,
+          URL,
+          URLSearchParams,
+          TextEncoder,
+          TextDecoder,
+          structuredClone,
+          crypto: globalThis.crypto
+        };
+        const vmCtx = vm.createContext(vmSandbox, {
+          codeGeneration: { strings: false, wasm: false }
+        });
+        vmJsonParse = vm.runInContext("JSON.parse", vmCtx);
+        const result = await Promise.resolve(
+          vm.runInContext(`(async function() {
+${msg.code}
+})()`, vmCtx)
+        );
+        const unawaitedCalls = countPendingCalls("call");
+        pendingCalls.clear();
+        let clonedResult;
+        try {
+          clonedResult = result === void 0 ? null : structuredClone(result);
+        } catch (cloneErr) {
+          finished = true;
+          await sendFrameAndFlush({
+            type: "done",
+            ok: false,
+            error: `Result is not JSON-serializable: ${cloneErr instanceof Error ? cloneErr.message : String(cloneErr)}`,
+            logs,
+            ...unawaitedCalls > 0 ? { unawaitedCalls } : {}
+          });
+          return;
+        }
         finished = true;
-        sendFrame({
+        await sendFrameAndFlush({
           type: "done",
           ok: true,
-          result: result === void 0 ? null : result,
-          logs
+          result: clonedResult,
+          logs,
+          ...unawaitedCalls > 0 ? { unawaitedCalls } : {},
+          ...storeWrites.size > 0 ? { storeWrites: Object.fromEntries(storeWrites) } : {}
         });
-        rl.close();
-        onDone(0);
       } catch (err) {
+        const unawaitedCalls = countPendingCalls("call");
+        pendingCalls.clear();
         finished = true;
-        sendFrame({
+        await sendFrameAndFlush({
           type: "done",
           ok: false,
-          error: err && typeof err === "object" && "stack" in err ? String(err.stack) : String(err),
-          logs
+          error: formatSandboxError(err),
+          logs,
+          ...unawaitedCalls > 0 ? { unawaitedCalls } : {}
         });
+      } finally {
+        if (lockStdio) {
+          process.exit = origExit;
+          process.stdout.write = origStdoutWrite;
+          process.stderr.write = origStderrWrite;
+        }
         rl.close();
-        onDone(0);
+        handleDone(0);
       }
     }
   });
@@ -148,7 +441,7 @@ function runCodeModeRunner(input = process.stdin, output = process.stdout, onDon
     }
     pendingCalls.clear();
     if (!finished && !started) {
-      onDone(0);
+      handleDone(0);
     }
   });
 }
@@ -167,6 +460,9 @@ if (isMainModule()) {
 export {
   MAX_RUNNER_LOGS,
   MAX_RUNNER_LOG_BYTES,
+  MAX_STORE_KEYS,
+  MAX_STORE_TOTAL_BYTES,
+  MAX_STORE_VALUE_BYTES,
   createMcpProxy,
   createSandboxConsole,
   runCodeModeRunner,

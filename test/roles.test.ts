@@ -3601,6 +3601,7 @@ test("Wave 3 (Feature 11): standalone agy-pre-tool-hook.mjs enforces fast-path, 
         PASEO_FACTORY_STATE_DIR: stateDir,
         PASEO_FACTORY_PROJECT: slug,
         PASEO_FACTORY_TASK: "T-WT",
+        PASEO_FACTORY_DISPOSITION: "engineer",
         PASEO_FACTORY_AGY_PLUGINS_DIR: agyPluginsDir,
       },
     });
@@ -3739,6 +3740,7 @@ test("Wave 3 (Iteration 2): standalone agy-pre-tool-hook.mjs prevents process.cw
     delete env.PASEO_FACTORY_PROJECT_ROOT;
     delete env.PASEO_FACTORY_CORRELATION;
     delete env.PASEO_FACTORY_TASK;
+    delete env.PASEO_FACTORY_DISPOSITION;
     for (const [k, v] of Object.entries(envOverrides)) {
       if (v === undefined) delete env[k];
       else env[k] = v;
@@ -3808,21 +3810,21 @@ test("Wave 3 (Iteration 2): standalone agy-pre-tool-hook.mjs prevents process.cw
   assert.equal(
     runHook(
       { toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_codemode", ToolName: "helper_search" } } },
-      { PASEO_FACTORY_CORRELATION: "cor_py_1", PASEO_FACTORY_PROJECT_ROOT: expoRepo },
+      { PASEO_FACTORY_CORRELATION: "cor_py_1", PASEO_FACTORY_PROJECT_ROOT: expoRepo, PASEO_FACTORY_DISPOSITION: "engineer" },
     ).decision,
     "deny",
   );
   assert.equal(
     runHook(
       { toolCall: { name: "read_file", args: { Path: expoSkillMd } } },
-      { PASEO_FACTORY_CORRELATION: "cor_py_1", PASEO_FACTORY_PROJECT_ROOT: expoRepo },
+      { PASEO_FACTORY_CORRELATION: "cor_py_1", PASEO_FACTORY_PROJECT_ROOT: expoRepo, PASEO_FACTORY_DISPOSITION: "engineer" },
     ).decision,
     "deny",
   );
   assert.equal(
     runHook(
       { toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_zai-vision", ToolName: "analyze_image" } } },
-      { PASEO_FACTORY_CORRELATION: "cor_py_1", PASEO_FACTORY_PROJECT_ROOT: expoRepo },
+      { PASEO_FACTORY_CORRELATION: "cor_py_1", PASEO_FACTORY_PROJECT_ROOT: expoRepo, PASEO_FACTORY_DISPOSITION: "engineer" },
     ).decision,
     "allow",
   );
@@ -4045,6 +4047,7 @@ test("Wave 3 (Iteration 3): standalone agy-pre-tool-hook.mjs passes complete Row
     delete env.PASEO_FACTORY_PROJECT_ROOT;
     delete env.PASEO_FACTORY_CORRELATION;
     delete env.PASEO_FACTORY_TASK;
+    delete env.PASEO_FACTORY_DISPOSITION;
     for (const [k, v] of Object.entries(envOverrides)) {
       if (v === undefined) delete env[k];
       else env[k] = v;
@@ -4467,4 +4470,246 @@ test("v0.34.1 Q3/Q9 / ADR 0082 Wave 3: mixed-provider kickoff prompts surface [C
   assert.match(agySys, /Antigravity seats:.*paseo-factory_helper_codemode/);
   assert.match(agySys, /paseo-factory_helper_<name>/);
   assert.match(agySys, /Approved Repo MCPs \(\.mcp\.json \/ \.pi\/mcp\.json\) run via Code Mode across all 4 Peer providers \(Pi, Claude Code, Codex, OpenCode, and Antigravity\)/);
+});
+
+test("ADR 0084: roles.ts stamps PASEO_FACTORY_DISPOSITION when contracted or taskless and strips stale disposition on uncontracted tasks", (t) => {
+  const dir = makeTempDir("roles-disposition-env-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+  writeFileSync(
+    join(userHome, ".pi", "agent", "mcp.json"),
+    JSON.stringify({ mcpServers: { exa: { url: "https://mcp.exa.ai/mcp" } } }),
+  );
+
+  const repoDir = makeGitRepo(dir);
+  const resolved = resolveProject(repoDir);
+  assert.ok(resolved.ok);
+  const slug = resolved.ok ? resolved.slug : "";
+  writeProjectRegistration(stateDir, slug, { root: repoDir });
+
+  const projectDir = join(stateDir, "projects", slug);
+  mkdirSync(projectDir, { recursive: true });
+  writeFileSync(
+    join(projectDir, "ledger.jsonl"),
+    [
+      { seq: 1, ts: new Date().toISOString(), event: "contract_set", task: "T-SCOUT", workspace: repoDir, gate: "true", artifact: "README.md", disposition: "scout" },
+      { seq: 2, ts: new Date().toISOString(), event: "contract_set", task: "T-DEFAULT", workspace: repoDir, gate: "true", artifact: "README.md" },
+    ]
+      .map((e) => JSON.stringify(e))
+      .join("\n") + "\n",
+  );
+
+  const wtScout = join(projectDir, "worktrees", "T-SCOUT");
+  const wtDefault = join(projectDir, "worktrees", "T-DEFAULT");
+  const wtUncontracted = join(projectDir, "worktrees", "T-UNCONTRACTED");
+  mkdirSync(wtScout, { recursive: true });
+  mkdirSync(wtDefault, { recursive: true });
+  mkdirSync(wtUncontracted, { recursive: true });
+
+  // 1. factoryEnvFor: taskless -> engineer, contracted -> disposition (or engineer), uncontracted -> omitted
+  const tasklessEnv = factoryEnvFor("agent", { stateDir, project: { root: repoDir, slug }, userHome });
+  assert.equal(tasklessEnv.PASEO_FACTORY_DISPOSITION, "engineer");
+
+  const scoutEnv = factoryEnvFor("agent", { stateDir, project: { root: repoDir, slug }, task: "T-SCOUT", userHome });
+  assert.equal(scoutEnv.PASEO_FACTORY_DISPOSITION, "scout");
+
+  const defaultEnv = factoryEnvFor("agent", { stateDir, project: { root: repoDir, slug }, task: "T-DEFAULT", userHome });
+  assert.equal(defaultEnv.PASEO_FACTORY_DISPOSITION, "engineer");
+
+  const uncontractedEnv = factoryEnvFor("agent", {
+    stateDir,
+    project: { root: repoDir, slug },
+    task: "T-UNCONTRACTED",
+    userHome,
+    environment: { PASEO_FACTORY_DISPOSITION: "engineer" },
+  });
+  assert.equal("PASEO_FACTORY_DISPOSITION" in uncontractedEnv, false);
+
+  // 2. injectRoleOnCreate & applyProviderExecutionFence: contracted stamps env, bridge env, and --disposition; uncontracted strips stale env and omits both
+  const createdScout = injectRoleOnCreate<AgentCreateRequest>(
+    { config: { provider: "claude/claude-sonnet-4-5", cwd: wtScout, title: "T-SCOUT" } },
+    stateDir,
+    userHome,
+  );
+  assert.ok(createdScout);
+  assert.equal(createdScout.env?.PASEO_FACTORY_DISPOSITION, "scout");
+  const scoutMcps = createdScout.config.mcpServers as Record<string, { env?: Record<string, string>; args?: string[] }>;
+  assert.equal(scoutMcps.paseo_factory?.env?.PASEO_FACTORY_DISPOSITION, "scout");
+  assert.deepEqual(
+    scoutMcps.paseo_helper_codemode?.args?.slice(
+      scoutMcps.paseo_helper_codemode.args.indexOf("--disposition"),
+      scoutMcps.paseo_helper_codemode.args.indexOf("--disposition") + 2,
+    ),
+    ["--disposition", "scout"],
+  );
+
+  const createdUncontracted = injectRoleOnCreate<AgentCreateRequest>(
+    {
+      config: { provider: "claude/claude-sonnet-4-5", cwd: wtUncontracted, title: "T-UNCONTRACTED" },
+      env: { PASEO_FACTORY_DISPOSITION: "engineer" },
+    },
+    stateDir,
+    userHome,
+  );
+  assert.ok(createdUncontracted);
+  assert.equal(Object.hasOwn(createdUncontracted.env ?? {}, "PASEO_FACTORY_DISPOSITION"), false);
+  const uncontractedMcps = createdUncontracted.config.mcpServers as Record<string, { env?: Record<string, string>; args?: string[] }>;
+  assert.equal(Object.hasOwn(uncontractedMcps.paseo_factory?.env ?? {}, "PASEO_FACTORY_DISPOSITION"), false);
+  assert.equal(uncontractedMcps.paseo_helper_codemode?.args?.includes("--disposition"), false);
+
+  const createdTaskless = injectRoleOnCreate<AgentCreateRequest>(
+    { config: { provider: "claude/claude-sonnet-4-5", cwd: repoDir, title: "Peer" }, env: { PASEO_FACTORY_SEAT: "agent" } },
+    stateDir,
+    userHome,
+  );
+  assert.ok(createdTaskless);
+  assert.equal(createdTaskless.env?.PASEO_FACTORY_DISPOSITION, "engineer");
+  const tasklessMcps = createdTaskless.config.mcpServers as Record<string, { env?: Record<string, string> }>;
+  assert.equal(tasklessMcps.paseo_factory?.env?.PASEO_FACTORY_DISPOSITION, "engineer");
+
+  // 3. injectSessionEnv (reopen & perSessionAgyMcp bridge backfill)
+  const reopenedScout = injectSessionEnv(
+    {
+      agentId: "agy-scout-1",
+      provider: "antigravity/gemini-2.5-pro",
+      cwd: wtScout,
+      env: {} as Record<string, string>,
+      purpose: "interactive",
+      mcpServers: {} as Record<string, unknown>,
+    },
+    stateDir,
+    userHome,
+    { perSessionAgyMcp: true },
+  );
+  assert.ok(reopenedScout);
+  assert.equal(reopenedScout.env.PASEO_FACTORY_DISPOSITION, "scout");
+  const reopenedScoutMcps = reopenedScout.mcpServers as Record<string, { env?: Record<string, string>; args?: string[] }> | undefined;
+  assert.equal(reopenedScoutMcps?.paseo_factory?.env?.PASEO_FACTORY_DISPOSITION, "scout");
+  assert.ok(reopenedScoutMcps?.paseo_helper_codemode?.args?.includes("--disposition"));
+
+  const reopenedUncontracted = injectSessionEnv(
+    {
+      agentId: "agy-uncontracted-1",
+      provider: "antigravity/gemini-2.5-pro",
+      cwd: wtUncontracted,
+      env: { PASEO_FACTORY_DISPOSITION: "engineer" } as Record<string, string>,
+      purpose: "interactive",
+      mcpServers: {} as Record<string, unknown>,
+    },
+    stateDir,
+    userHome,
+    { perSessionAgyMcp: true },
+  );
+  assert.ok(reopenedUncontracted);
+  assert.equal(Object.hasOwn(reopenedUncontracted.env, "PASEO_FACTORY_DISPOSITION"), false);
+  const reopenedUncontractedMcps = reopenedUncontracted.mcpServers as Record<string, { env?: Record<string, string>; args?: string[] }> | undefined;
+  assert.equal(Object.hasOwn(reopenedUncontractedMcps?.paseo_factory?.env ?? {}, "PASEO_FACTORY_DISPOSITION"), false);
+  assert.equal(reopenedUncontractedMcps?.paseo_helper_codemode?.args?.includes("--disposition"), false);
+});
+
+test("ADR 0084: standalone agy-pre-tool-hook.mjs fails closed on uncontracted task without disposition and survives corrupt JSONL lines", (t) => {
+  const dir = makeTempDir("roles-agy-hook-failclosed-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  const agyPluginsDir = join(userHome, ".gemini", "config", "plugins");
+  const standaloneDir = join(dir, "standalone");
+  mkdirSync(standaloneDir, { recursive: true });
+  const copiedHook = join(standaloneDir, "agy-pre-tool-hook.mjs");
+  writeFileSync(copiedHook, readFileSync(join(repoRoot, "plugin", "bin", "agy-pre-tool-hook.mjs"), "utf8"));
+
+  const repoDir = makeGitRepo(dir);
+  const resolved = resolveProject(repoDir);
+  assert.ok(resolved.ok);
+  const slug = resolved.ok ? resolved.slug : "";
+  writeProjectRegistration(stateDir, slug, { root: repoDir });
+
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+  writeFileSync(
+    join(userHome, ".pi", "agent", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        exa: { url: "https://mcp.exa.ai/mcp" },
+        "zai-vision": { command: process.execPath, args: ["-e", "0"], env: { Z_AI_API_KEY: "test-zai" } },
+      },
+    }),
+  );
+  mkdirSync(join(agyPluginsDir, "paseo-factory"), { recursive: true });
+  writeFileSync(
+    join(agyPluginsDir, "paseo-factory", "mcp_config.json"),
+    JSON.stringify({
+      mcpServers: {
+        paseo_factory: { command: process.execPath, args: ["bridge.mjs"] },
+        helper_codemode: { command: process.execPath, args: ["helper-codemode.mjs"] },
+        "helper_zai-vision": { command: process.execPath, args: ["-e", "0"] },
+      },
+    }),
+  );
+
+  const wtUncontracted = join(stateDir, "projects", slug, "worktrees", "T-UNCONTRACTED");
+  const wtResilient = join(stateDir, "projects", slug, "worktrees", "T-RESILIENT");
+  mkdirSync(wtUncontracted, { recursive: true });
+  mkdirSync(wtResilient, { recursive: true });
+
+  writeFileSync(
+    join(stateDir, "projects", slug, "ledger.jsonl"),
+    [
+      "{corrupt-leading-jsonl",
+      JSON.stringify({ event: "contract_set", task: "T-RESILIENT", workspace: repoDir, disposition: "scout" }),
+      JSON.stringify({ event: "spawn_dispatched", task: "T-RESILIENT", worktree: wtResilient }),
+      '{"event":"mid_write_trailing_partial"',
+    ].join("\n"),
+  );
+
+  const runHook = (task: string, worktree: string, toolCall: unknown) => {
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      HOME: userHome,
+      PASEO_FACTORY_SEAT: "agent",
+      PASEO_FACTORY_STATE_DIR: stateDir,
+      PASEO_FACTORY_PROJECT: slug,
+      PASEO_FACTORY_TASK: task,
+      PASEO_FACTORY_AGY_PLUGINS_DIR: agyPluginsDir,
+    };
+    delete env.PASEO_FACTORY_DISPOSITION;
+    const res = spawnSync(process.execPath, [copiedHook], {
+      cwd: worktree,
+      input: JSON.stringify({ toolCall, workspacePaths: [worktree] }),
+      encoding: "utf8",
+      env: env as NodeJS.ProcessEnv,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(res.stdout.trim()) as { decision: string; reason?: string };
+  };
+
+  // 1. Uncontracted task without PASEO_FACTORY_DISPOSITION fails closed
+  const uncontractedCodemode = runHook("T-UNCONTRACTED", wtUncontracted, {
+    name: "call_mcp_tool",
+    args: { ServerName: "paseo-factory_helper_codemode", ToolName: "helper_search" },
+  });
+  assert.equal(uncontractedCodemode.decision, "deny");
+  assert.match(uncontractedCodemode.reason ?? "", /no resolvable disposition \(fail-closed\)/);
+
+  const uncontractedPassthrough = runHook("T-UNCONTRACTED", wtUncontracted, {
+    name: "call_mcp_tool",
+    args: { ServerName: "paseo-factory_helper_zai-vision", ToolName: "analyze_image" },
+  });
+  assert.equal(uncontractedPassthrough.decision, "deny");
+  assert.match(uncontractedPassthrough.reason ?? "", /no resolvable disposition \(fail-closed\)/);
+
+  // 2. Resilient JSONL line parsing resolves scout contract & worktree despite corrupt leading/trailing lines
+  const resilientCodemode = runHook("T-RESILIENT", wtResilient, {
+    name: "call_mcp_tool",
+    args: { ServerName: "paseo-factory_helper_codemode", ToolName: "helper_search" },
+  });
+  assert.equal(resilientCodemode.decision, "allow");
+
+  const resilientWrite = runHook("T-RESILIENT", wtResilient, {
+    name: "write_file",
+    args: { Path: join(wtResilient, "src", "index.ts"), CodeContent: "export const x = 1;\n" },
+  });
+  assert.equal(resilientWrite.decision, "deny");
+  assert.match(resilientWrite.reason ?? "", /read-only-disposition-fence/);
 });

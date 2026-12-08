@@ -15,6 +15,24 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  MAX_REF_EXPANSIONS,
+  MAX_SCHEMA_DEPTH,
+  MAX_SCHEMA_TYPE_CHARS,
+  buildCollisionContext,
+  buildServerLookup,
+  formatToolsAsDts,
+  resolveUpstreamToolName,
+  schemaToTsType,
+  shortIdentHash,
+  toValidIdent,
+  type CollisionContext,
+} from "./codemode-declarations.ts";
+import {
+  formatServerInventoryHeader,
+  searchToolsMultiQuery,
+  selectRoundRobinTools,
+} from "./codemode-discovery.ts";
 import { readCorrelations, type SeatCorrelationRecord } from "./correlations.ts";
 import { isReadOnlyPeerDisposition, type PeerDisposition } from "./events.ts";
 import {
@@ -31,6 +49,7 @@ import {
 import { projectLedgerStreams } from "./ledger-project.ts";
 import { createJsonRpcTransport } from "./mcp/json-rpc.ts";
 import {
+  MAX_RUNNER_OLD_SPACE_MB,
   buildOsNetworkIsolatedSpawn,
   probeOsNetworkSandbox,
   type OsNetworkSandboxProbeResult,
@@ -40,13 +59,35 @@ import { readProjectRegistration, resolveProject } from "./project.ts";
 import { readProjectSettings } from "./project-settings.ts";
 import { inspectRepoMcps } from "./repo-capabilities.ts";
 
+export {
+  MAX_REF_EXPANSIONS,
+  MAX_RUNNER_OLD_SPACE_MB,
+  MAX_SCHEMA_DEPTH,
+  MAX_SCHEMA_TYPE_CHARS,
+  buildCollisionContext,
+  buildServerLookup,
+  formatToolsAsDts,
+  resolveUpstreamToolName,
+  schemaToTsType,
+  shortIdentHash,
+  toValidIdent,
+  type CollisionContext,
+};
 export const MAX_CODE_BYTES = 32 * 1024;
 export const MAX_RETURN_BYTES = 16 * 1024;
+export const MAX_TRACE_BYTES = 5_120;
+export const MAX_PARTIAL_LOGS_BYTES = 1_536;
+export const MAX_RESULT_PREVIEW_BYTES = 6_144;
+export const MAX_STORE_KEYS = 64;
+export const MAX_STORE_VALUE_BYTES = 128 * 1024;
+export const MAX_STORE_TOTAL_BYTES = 512 * 1024;
 export const DEFAULT_EXECUTE_TIMEOUT_MS = 15_000;
 export const MIN_EXECUTE_TIMEOUT_MS = 200;
 export const MAX_EXECUTE_TIMEOUT_MS = 60_000;
 export const MAX_TOOLS_LIST_PAGES = 20;
 export const MAX_ARGS_PREVIEW_CHARS = 200;
+export const DEFAULT_MAX_CONCURRENT_RUNNERS = 2;
+export const CONFIG_CACHE_TTL_MS = 2_000;
 
 export const DEFAULT_DENY_TOOLS: ReadonlySet<string> = new Set([
   "delete_project",
@@ -83,6 +124,7 @@ export interface HelperExecuteTraceEntry {
   tool: string;
   ok: boolean;
   blocked: boolean;
+  cancelled?: boolean;
   ms: number;
   resultBytes: number;
   argsPreview: string;
@@ -98,9 +140,13 @@ export interface HelperExecuteStats {
 export interface HelperExecuteResult {
   ok: boolean;
   result?: unknown;
+  resultPreview?: string;
   error?: string;
   logs: string[];
   _trace: HelperExecuteTraceEntry[];
+  _traceTruncated?: boolean;
+  truncated?: boolean;
+  unawaitedCalls?: number;
   stats: HelperExecuteStats;
 }
 
@@ -124,6 +170,7 @@ export interface UpstreamToolDef {
   name: string;
   description?: string;
   inputSchema?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
 }
 
 export interface CodeModeCliFlags {
@@ -155,7 +202,7 @@ export interface ResolvedGatewayContext {
   projectSlug?: string;
   projectRoot?: string;
   worktreeRoot?: string;
-  disposition: PeerDisposition;
+  disposition?: PeerDisposition;
   task?: string;
   correlationId?: string;
   agentId?: string;
@@ -341,11 +388,9 @@ function loadLooseTaskContract(
   if (typeof projectSlug === "string" && projectSlug.trim() !== "") {
     candidates.push(join(stateDir, "projects", projectSlug.trim(), "ledger.jsonl"));
   }
-  if (!projectSlug) {
-    for (const stream of projectLedgerStreams(stateDir)) {
-      if (!candidates.includes(stream.path) && existsSync(stream.path)) {
-        candidates.push(stream.path);
-      }
+  for (const stream of projectLedgerStreams(stateDir)) {
+    if (!candidates.includes(stream.path) && existsSync(stream.path)) {
+      candidates.push(stream.path);
     }
   }
   const rootLedger = join(stateDir, "ledger.jsonl");
@@ -586,12 +631,12 @@ export function resolveGatewayContext(
     nonWorktreeCandidates.find((c): c is string => typeof c === "string" && c !== "") ??
     worktreeRoot;
 
-  const disposition =
+  const resolvedDisposition =
     parseDisposition(contract?.disposition) ??
     parseDisposition(cliFlags.disposition) ??
     parseDisposition(env.PASEO_FACTORY_DISPOSITION) ??
-    parseDisposition(pEnv.PASEO_FACTORY_DISPOSITION) ??
-    "engineer";
+    parseDisposition(pEnv.PASEO_FACTORY_DISPOSITION);
+  const disposition = resolvedDisposition ?? (task ? undefined : "engineer");
 
   const denyTools = new Set<string>(DEFAULT_DENY_TOOLS);
   if (cliFlags.denyTools) {
@@ -614,7 +659,7 @@ export function resolveGatewayContext(
     ...(effectiveSlug !== undefined ? { projectSlug: effectiveSlug } : {}),
     ...(projectRoot !== undefined ? { projectRoot } : {}),
     ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
-    disposition,
+    ...(disposition !== undefined ? { disposition } : {}),
     ...(task !== undefined ? { task } : {}),
     ...(record?.correlationId ?? correlationId ? { correlationId: record?.correlationId ?? correlationId } : {}),
     ...(record?.agentId ?? agentId ? { agentId: record?.agentId ?? agentId } : {}),
@@ -623,91 +668,13 @@ export function resolveGatewayContext(
   };
 }
 
-// ---- Identifier & .d.ts Generation -----------------------------------------
-
-export function toValidIdent(name: string): string {
-  let ident = name.replace(/[^a-zA-Z0-9_$]/g, "_");
-  if (/^[0-9]/.test(ident)) ident = `_${ident}`;
-  if (!ident) ident = "_";
-  return ident;
-}
-
-function isSimpleJsIdent(name: string): boolean {
-  return /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(name);
-}
-
-export function schemaToTsType(schema: unknown, depth = 0): string {
-  if (!schema || typeof schema !== "object") return "unknown";
-  const s = schema as Record<string, unknown>;
-  if (Array.isArray(s.enum) && s.enum.length > 0) {
-    return s.enum.map((v) => JSON.stringify(v)).join(" | ");
-  }
-  if (Array.isArray(s.type)) {
-    return s.type.map((t) => schemaToTsType({ ...s, type: t }, depth)).join(" | ");
-  }
-  if (s.type === "string") return "string";
-  if (s.type === "number" || s.type === "integer") return "number";
-  if (s.type === "boolean") return "boolean";
-  if (s.type === "null") return "null";
-  if (s.type === "array") {
-    return `Array<${schemaToTsType(s.items, depth + 1)}>`;
-  }
-  if (s.type === "object" || (s.properties && typeof s.properties === "object")) {
-    if (depth >= 2 || !s.properties || typeof s.properties !== "object") {
-      return "Record<string, unknown>";
-    }
-    const req = new Set(Array.isArray(s.required) ? s.required.filter((r): r is string => typeof r === "string") : []);
-    const fields = Object.entries(s.properties as Record<string, unknown>).map(([k, v]) => {
-      const opt = req.has(k) ? "" : "?";
-      const propKey = isSimpleJsIdent(k) ? k : JSON.stringify(k);
-      return `${propKey}${opt}: ${schemaToTsType(v, depth + 1)}`;
-    });
-    return fields.length > 0 ? `{ ${fields.join("; ")} }` : "Record<string, unknown>";
-  }
-  if (Array.isArray(s.anyOf)) return s.anyOf.map((item) => schemaToTsType(item, depth + 1)).join(" | ");
-  if (Array.isArray(s.oneOf)) return s.oneOf.map((item) => schemaToTsType(item, depth + 1)).join(" | ");
-  return "unknown";
-}
-
-export function formatToolsAsDts(
-  entries: ReadonlyArray<{ server: string; tool: UpstreamToolDef }>,
-): string {
-  const byServer = new Map<string, UpstreamToolDef[]>();
-  for (const entry of entries) {
-    let list = byServer.get(entry.server);
-    if (!list) {
-      list = [];
-      byServer.set(entry.server, list);
-    }
-    list.push(entry.tool);
-  }
-  const chunks: string[] = [];
-  for (const [server, tools] of byServer) {
-    const serverIdent = toValidIdent(server);
-    const lines = [`declare namespace mcp.${serverIdent} {`];
-    for (const tool of tools) {
-      const desc = String(tool.description ?? "")
-        .replace(/\s+/g, " ")
-        .replace(/\*\//g, "* /")
-        .trim()
-        .slice(0, 140);
-      if (desc) lines.push(`  /** ${desc} */`);
-      const argType = schemaToTsType(tool.inputSchema, 0);
-      const toolIdent = toValidIdent(tool.name);
-      const optionalArg = argType === "Record<string, unknown>" ? "?" : "";
-      lines.push(`  function ${toolIdent}(args${optionalArg}: ${argType}): Promise<unknown>;`);
-    }
-    lines.push("}");
-    chunks.push(lines.join("\n"));
-  }
-  return chunks.join("\n\n");
-}
+// ---- Identifier & .d.ts Generation (re-exported from ./codemode-declarations.ts) ----
 
 // ---- Upstream MCP Clients (stdio + Streamable HTTP/SSE) ---------------------
 
 export interface UpstreamClient {
-  listTools(opts?: { refresh?: boolean }): Promise<UpstreamToolDef[]>;
-  callTool(tool: string, args: unknown): Promise<unknown>;
+  listTools(opts?: { refresh?: boolean; signal?: AbortSignal }): Promise<UpstreamToolDef[]>;
+  callTool(tool: string, args: unknown, opts?: { signal?: AbortSignal }): Promise<unknown>;
   close(): Promise<void>;
 }
 
@@ -723,9 +690,33 @@ function resolveUpstreamTimeoutMs(rawTimeout: number | undefined, fallbackMs: nu
   return rawTimeout > 3600 ? rawTimeout : rawTimeout * 1000;
 }
 
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(new UpstreamRpcError("Cancelled", { errorCode: "cancelled" }));
+  }
+  return new Promise<T>((resolveRace, rejectRace) => {
+    const onAbort = () => {
+      rejectRace(new UpstreamRpcError("Cancelled", { errorCode: "cancelled" }));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener("abort", onAbort);
+        resolveRace(val);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        rejectRace(err);
+      },
+    );
+  });
+}
+
 export class StdioUpstreamClient implements UpstreamClient {
   readonly name: string;
   readonly cfg: GatewayUpstreamServerConfig;
+  private readonly defaultRoot?: string;
   private nextId = 1;
   private pending = new Map<number, PendingStdioRequest>();
   private proc: ChildProcessWithoutNullStreams | null = null;
@@ -733,9 +724,10 @@ export class StdioUpstreamClient implements UpstreamClient {
   private initPromise: Promise<void> | null = null;
   private stdoutBuffer: Buffer = Buffer.alloc(0);
 
-  constructor(name: string, cfg: GatewayUpstreamServerConfig) {
+  constructor(name: string, cfg: GatewayUpstreamServerConfig, defaultRoot?: string) {
     this.name = name;
     this.cfg = cfg;
+    this.defaultRoot = defaultRoot;
   }
 
   private rejectAllPending(err: Error): void {
@@ -748,6 +740,33 @@ export class StdioUpstreamClient implements UpstreamClient {
   private handleParsedMessage(msg: unknown): void {
     if (!msg || typeof msg !== "object") return;
     const record = msg as Record<string, unknown>;
+    if (typeof record.method === "string") {
+      if (record.id === undefined || record.id === null) {
+        if (record.method === "notifications/tools/list_changed") {
+          this.toolsCache = null;
+        }
+        return;
+      }
+      if (!this.proc?.stdin.writable) return;
+      if (record.method === "ping") {
+        this.proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: record.id, result: {} })}\n`);
+      } else if (record.method === "roots/list") {
+        const rootDir = this.cfg.repoRoot ?? this.defaultRoot;
+        const roots = rootDir
+          ? [{ uri: pathToFileURL(rootDir).href, name: basename(rootDir) }]
+          : [];
+        this.proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: record.id, result: { roots } })}\n`);
+      } else {
+        this.proc.stdin.write(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            id: record.id,
+            error: { code: -32601, message: `Method not found: ${record.method}` },
+          })}\n`,
+        );
+      }
+      return;
+    }
     if (record.id === undefined || record.id === null) return;
     const id = typeof record.id === "number" ? record.id : Number(record.id);
     const entry = this.pending.get(id);
@@ -838,6 +857,7 @@ export class StdioUpstreamClient implements UpstreamClient {
       const child = spawn(this.cfg.command, this.cfg.args ?? [], {
         env: { ...process.env, ...(this.cfg.env ?? {}) },
         stdio: ["pipe", "pipe", "pipe"],
+        detached: process.platform !== "win32",
       });
       this.proc = child;
 
@@ -857,8 +877,10 @@ export class StdioUpstreamClient implements UpstreamClient {
             errorCode: "rpc_error",
           }),
         );
-        this.proc = null;
-        this.initPromise = null;
+        if (this.proc === child) {
+          this.proc = null;
+          this.initPromise = null;
+        }
       });
 
       child.on("exit", (code, signal) => {
@@ -868,8 +890,10 @@ export class StdioUpstreamClient implements UpstreamClient {
             { errorCode: "rpc_error" },
           ),
         );
-        this.proc = null;
-        this.initPromise = null;
+        if (this.proc === child) {
+          this.proc = null;
+          this.initPromise = null;
+        }
       });
 
       try {
@@ -893,7 +917,15 @@ export class StdioUpstreamClient implements UpstreamClient {
     this.proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
   }
 
-  private request(method: string, params: unknown, timeoutMs = 20_000): Promise<Record<string, unknown>> {
+  private request(
+    method: string,
+    params: unknown,
+    timeoutMs = 20_000,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    if (signal?.aborted) {
+      return Promise.reject(new UpstreamRpcError("Cancelled", { errorCode: "cancelled" }));
+    }
     return new Promise((resolveReq, rejectReq) => {
       if (!this.proc || !this.proc.stdin.writable) {
         rejectReq(
@@ -904,21 +936,37 @@ export class StdioUpstreamClient implements UpstreamClient {
         return;
       }
       const id = this.nextId++;
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+      };
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        cleanup();
         rejectReq(
           new UpstreamRpcError(`Upstream "${this.name}" timed out on ${method}`, {
             errorCode: "rpc_error",
           }),
         );
       }, timeoutMs);
+      const onAbort = () => {
+        if (!this.pending.has(id)) return;
+        this.pending.delete(id);
+        cleanup();
+        this.notify("notifications/cancelled", {
+          requestId: id,
+          reason: typeof signal?.reason === "string" ? signal.reason : "Execution finished or timed out",
+        });
+        rejectReq(new UpstreamRpcError("Cancelled", { errorCode: "cancelled" }));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
       this.pending.set(id, {
         resolve: (val) => {
-          clearTimeout(timer);
+          cleanup();
           resolveReq((val && typeof val === "object" ? val : {}) as Record<string, unknown>);
         },
         reject: (err) => {
-          clearTimeout(timer);
+          cleanup();
           rejectReq(err);
         },
       });
@@ -926,17 +974,28 @@ export class StdioUpstreamClient implements UpstreamClient {
     });
   }
 
-  async listTools(opts?: { refresh?: boolean }): Promise<UpstreamToolDef[]> {
+  async listTools(opts?: { refresh?: boolean; signal?: AbortSignal }): Promise<UpstreamToolDef[]> {
+    if (opts?.signal?.aborted) {
+      throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+    }
     if (opts?.refresh) {
       this.toolsCache = null;
     }
     if (this.toolsCache) return this.toolsCache;
-    await this.ensureConnected();
+    await raceWithAbort(this.ensureConnected(), opts?.signal);
+    if (opts?.signal?.aborted) {
+      throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+    }
 
     const collected: UpstreamToolDef[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < MAX_TOOLS_LIST_PAGES; page += 1) {
-      const res = await this.request("tools/list", cursor !== undefined ? { cursor } : {});
+      const res = await this.request(
+        "tools/list",
+        cursor !== undefined ? { cursor } : {},
+        20_000,
+        opts?.signal,
+      );
       const pageTools = Array.isArray(res?.tools) ? (res.tools as UpstreamToolDef[]) : [];
       collected.push(...pageTools);
       const nextCursor =
@@ -948,24 +1007,56 @@ export class StdioUpstreamClient implements UpstreamClient {
     return this.toolsCache;
   }
 
-  async callTool(tool: string, args: unknown): Promise<unknown> {
-    await this.ensureConnected();
+  async callTool(tool: string, args: unknown, opts?: { signal?: AbortSignal }): Promise<unknown> {
+    if (opts?.signal?.aborted) {
+      throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+    }
+    await raceWithAbort(this.ensureConnected(), opts?.signal);
+    if (opts?.signal?.aborted) {
+      throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+    }
     const timeoutMs = resolveUpstreamTimeoutMs(this.cfg.timeout, 30_000);
-    return this.request("tools/call", { name: tool, arguments: args ?? {} }, timeoutMs);
+    return this.request("tools/call", { name: tool, arguments: args ?? {} }, timeoutMs, opts?.signal);
   }
 
   async close(): Promise<void> {
+    const proc = this.proc;
+    this.proc = null;
+    this.initPromise = null;
+    this.toolsCache = null;
     this.rejectAllPending(new UpstreamRpcError(`Upstream "${this.name}" closed`, { errorCode: "rpc_error" }));
-    if (this.proc) {
+    if (!proc) return;
+    try {
+      proc.stdin.end();
+    } catch {
+      // ignore stdin close error
+    }
+    if (proc.exitCode !== null || proc.signalCode !== null) {
+      return;
+    }
+    const sendSignal = (sig: NodeJS.Signals) => {
+      if (process.platform !== "win32" && typeof proc.pid === "number" && proc.pid > 0) {
+        try {
+          process.kill(-proc.pid, sig);
+          return;
+        } catch {
+          // fallback to direct proc.kill
+        }
+      }
       try {
-        this.proc.kill("SIGTERM");
+        proc.kill(sig);
       } catch {
         // ignore kill error
       }
-      this.proc = null;
-    }
-    this.initPromise = null;
-    this.toolsCache = null;
+    };
+    sendSignal("SIGTERM");
+    const killTimer = setTimeout(() => {
+      sendSignal("SIGKILL");
+    }, 500);
+    killTimer.unref();
+    proc.once("exit", () => {
+      clearTimeout(killTimer);
+    });
   }
 }
 
@@ -1004,15 +1095,18 @@ export class HttpUpstreamClient implements UpstreamClient {
   private async postJsonRpc(
     payload: Record<string, unknown>,
     headers: Record<string, string>,
+    signal?: AbortSignal,
   ): Promise<Response> {
     if (!this.cfg.url) {
       throw new UpstreamRpcError(`Upstream "${this.name}" is missing url`, { errorCode: "rpc_error" });
     }
+    const timeoutSignal = AbortSignal.timeout(resolveUpstreamTimeoutMs(this.cfg.timeout, 25_000));
+    const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
     return fetch(this.cfg.url, {
       method: "POST",
       headers,
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(resolveUpstreamTimeoutMs(this.cfg.timeout, 25_000)),
+      signal: combinedSignal,
     });
   }
 
@@ -1022,7 +1116,11 @@ export class HttpUpstreamClient implements UpstreamClient {
     isNotification = false,
     retriedAuth = false,
     retriedSession = false,
+    signal?: AbortSignal,
   ): Promise<unknown> {
+    if (signal?.aborted) {
+      throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+    }
     const headers = this.resolveHeaders();
     if (this.sessionId) headers["mcp-session-id"] = this.sessionId;
 
@@ -1030,16 +1128,34 @@ export class HttpUpstreamClient implements UpstreamClient {
       ? { jsonrpc: "2.0", method, params }
       : { jsonrpc: "2.0", id: this.nextId++, method, params };
 
-    let res = await this.postJsonRpc(payload, headers);
+    let res: Response;
+    try {
+      res = await this.postJsonRpc(payload, headers, signal);
+    } catch (err) {
+      if (signal?.aborted) {
+        throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+      }
+      throw err;
+    }
     const sid = res.headers.get("mcp-session-id");
     if (sid) this.sessionId = sid;
 
     if (res.status === 401) {
       void res.body?.cancel().catch(() => {});
       if (!retriedAuth) {
+        if (signal?.aborted) {
+          throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+        }
         const refreshedHeaders = this.resolveHeaders();
         if (this.sessionId) refreshedHeaders["mcp-session-id"] = this.sessionId;
-        res = await this.postJsonRpc(payload, refreshedHeaders);
+        try {
+          res = await this.postJsonRpc(payload, refreshedHeaders, signal);
+        } catch (err) {
+          if (signal?.aborted) {
+            throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+          }
+          throw err;
+        }
         const retrySid = res.headers.get("mcp-session-id");
         if (retrySid) this.sessionId = retrySid;
       }
@@ -1056,8 +1172,8 @@ export class HttpUpstreamClient implements UpstreamClient {
       void res.body?.cancel().catch(() => {});
       this.sessionId = null;
       this.initPromise = null;
-      await this.ensureConnected();
-      return this.rpc(method, params, isNotification, retriedAuth, true);
+      await raceWithAbort(this.ensureConnected(), signal);
+      return this.rpc(method, params, isNotification, retriedAuth, true, signal);
     }
 
     if (!res.ok) {
@@ -1075,24 +1191,37 @@ export class HttpUpstreamClient implements UpstreamClient {
     }
 
     const ct = (res.headers.get("content-type") ?? "").toLowerCase();
-    const rawText = await res.text();
+    let rawText: string;
+    try {
+      rawText = await res.text();
+    } catch (err) {
+      if (signal?.aborted) {
+        throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+      }
+      throw err;
+    }
     if (!rawText.trim()) return null;
 
     let msg: Record<string, unknown> | undefined;
     if (ct.includes("text/event-stream")) {
       const messages: Array<Record<string, unknown>> = [];
-      for (const line of rawText.split(/\r?\n/)) {
-        if (line.startsWith("data:")) {
-          const data = line.slice(5).trim();
-          if (!data || data === "[DONE]") continue;
-          try {
-            const parsed = JSON.parse(data) as unknown;
-            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-              messages.push(parsed as Record<string, unknown>);
-            }
-          } catch {
-            // ignore non-json SSE comments/chunks
+      for (const block of rawText.split(/\r?\n\r?\n/)) {
+        const dataLines: string[] = [];
+        for (const line of block.split(/\r?\n/)) {
+          if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).replace(/^ /, ""));
           }
+        }
+        if (dataLines.length === 0) continue;
+        const joined = dataLines.join("\n").trim();
+        if (!joined || joined === "[DONE]") continue;
+        try {
+          const parsed = JSON.parse(joined) as unknown;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            messages.push(parsed as Record<string, unknown>);
+          }
+        } catch {
+          // ignore non-json SSE comments/chunks
         }
       }
       msg = messages.find((m) => m.id === payload.id) ?? messages[messages.length - 1];
@@ -1140,21 +1269,32 @@ export class HttpUpstreamClient implements UpstreamClient {
     return this.initPromise;
   }
 
-  async listTools(opts?: { refresh?: boolean }): Promise<UpstreamToolDef[]> {
+  async listTools(opts?: { refresh?: boolean; signal?: AbortSignal }): Promise<UpstreamToolDef[]> {
+    if (opts?.signal?.aborted) {
+      throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+    }
     if (opts?.refresh) {
       this.toolsCache = null;
       this.sessionId = null;
       this.initPromise = null;
     }
     if (this.toolsCache) return this.toolsCache;
-    await this.ensureConnected();
+    await raceWithAbort(this.ensureConnected(), opts?.signal);
+    if (opts?.signal?.aborted) {
+      throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+    }
 
     const collected: UpstreamToolDef[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < MAX_TOOLS_LIST_PAGES; page += 1) {
-      const res = (await this.rpc("tools/list", cursor !== undefined ? { cursor } : {})) as
-        | Record<string, unknown>
-        | null;
+      const res = (await this.rpc(
+        "tools/list",
+        cursor !== undefined ? { cursor } : {},
+        false,
+        false,
+        false,
+        opts?.signal,
+      )) as Record<string, unknown> | null;
       const pageTools = Array.isArray(res?.tools) ? (res.tools as UpstreamToolDef[]) : [];
       collected.push(...pageTools);
       const nextCursor =
@@ -1166,9 +1306,15 @@ export class HttpUpstreamClient implements UpstreamClient {
     return this.toolsCache;
   }
 
-  async callTool(tool: string, args: unknown): Promise<unknown> {
-    await this.ensureConnected();
-    return this.rpc("tools/call", { name: tool, arguments: args ?? {} });
+  async callTool(tool: string, args: unknown, opts?: { signal?: AbortSignal }): Promise<unknown> {
+    if (opts?.signal?.aborted) {
+      throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+    }
+    await raceWithAbort(this.ensureConnected(), opts?.signal);
+    if (opts?.signal?.aborted) {
+      throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+    }
+    return this.rpc("tools/call", { name: tool, arguments: args ?? {} }, false, false, false, opts?.signal);
   }
 
   async close(): Promise<void> {
@@ -1198,28 +1344,6 @@ function isWriteVerbTool(toolName: string): boolean {
     WRITE_VERB_RE.test(ident) ||
     CAMEL_WRITE_VERB_RE.test(ident)
   );
-}
-
-function buildServerLookup(serverNames: readonly string[]): Map<string, string> {
-  const lookup = new Map<string, string>();
-  for (const s of serverNames) {
-    lookup.set(s, s);
-  }
-  for (const s of serverNames) {
-    const ident = toValidIdent(s);
-    if (!lookup.has(ident)) {
-      lookup.set(ident, s);
-    }
-  }
-  return lookup;
-}
-
-function resolveUpstreamToolName(tools: readonly UpstreamToolDef[], requestedTool: string): string {
-  const exact = tools.find((t) => t.name === requestedTool);
-  if (exact) return exact.name;
-  const byIdent = tools.find((t) => toValidIdent(t.name) === requestedTool);
-  if (byIdent) return byIdent.name;
-  return requestedTool;
 }
 
 export function formatArgsPreview(args: unknown): string {
@@ -1274,59 +1398,229 @@ export function normalizeUpstreamResult(res: unknown): { value: unknown; rawByte
   return { value: res, rawBytes: Buffer.byteLength(JSON.stringify(res), "utf8") };
 }
 
+function truncateUtf8ToBytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || text === "") return "";
+  const buf = Buffer.from(text, "utf8");
+  if (buf.length <= maxBytes) return text;
+  let cut = maxBytes;
+  while (cut > 0 && (buf[cut]! & 0b1100_0000) === 0b1000_0000) {
+    cut -= 1;
+  }
+  return buf.subarray(0, cut).toString("utf8");
+}
+
+function truncateUtf8TailToBytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || text === "") return "";
+  const buf = Buffer.from(text, "utf8");
+  if (buf.length <= maxBytes) return text;
+  let start = buf.length - maxBytes;
+  while (start < buf.length && (buf[start]! & 0b1100_0000) === 0b1000_0000) {
+    start += 1;
+  }
+  return buf.subarray(start).toString("utf8");
+}
+
+function compactTraceEntry(entry: HelperExecuteTraceEntry): HelperExecuteTraceEntry {
+  return {
+    ...entry,
+    argsPreview: entry.argsPreview.slice(0, 60),
+    ...(entry.error ? { error: entry.error.slice(0, 100) } : {}),
+  };
+}
+
+export function sliceTraceToBudget(
+  trace: readonly HelperExecuteTraceEntry[],
+  maxTraceBytes = MAX_TRACE_BYTES,
+): { entries: HelperExecuteTraceEntry[]; truncated: boolean } {
+  if (Buffer.byteLength(JSON.stringify(trace), "utf8") <= maxTraceBytes) {
+    return { entries: [...trace], truncated: false };
+  }
+
+  const priorityIndices: number[] = [];
+  const otherIndices: number[] = [];
+  for (let i = 0; i < trace.length; i += 1) {
+    const entry = trace[i]!;
+    if (entry.blocked || !entry.ok) {
+      priorityIndices.push(i);
+    } else {
+      otherIndices.push(i);
+    }
+  }
+
+  const renderIndices = (indices: ReadonlySet<number>, compact: boolean): HelperExecuteTraceEntry[] => {
+    const sorted = [...indices].sort((a, b) => a - b);
+    return sorted.map((idx) => (compact ? compactTraceEntry(trace[idx]!) : trace[idx]!));
+  };
+
+  let compact = false;
+  const selected = new Set<number>();
+  const allPriorityFull = priorityIndices.map((i) => trace[i]!);
+  if (Buffer.byteLength(JSON.stringify(allPriorityFull), "utf8") <= maxTraceBytes) {
+    for (const i of priorityIndices) selected.add(i);
+  } else {
+    compact = true;
+    for (const i of priorityIndices) {
+      selected.add(i);
+      const cand = renderIndices(selected, true);
+      if (Buffer.byteLength(JSON.stringify(cand), "utf8") > maxTraceBytes) {
+        selected.delete(i);
+        break;
+      }
+    }
+  }
+
+  let lo = 0;
+  let hi = otherIndices.length - 1;
+  let takeHead = true;
+  while (lo <= hi) {
+    const idx = takeHead ? otherIndices[lo++]! : otherIndices[hi--]!;
+    takeHead = !takeHead;
+    selected.add(idx);
+    const cand = renderIndices(selected, compact);
+    if (Buffer.byteLength(JSON.stringify(cand), "utf8") > maxTraceBytes) {
+      selected.delete(idx);
+      if (!compact && selected.size === priorityIndices.length) {
+        compact = true;
+        selected.add(idx);
+        const compactCand = renderIndices(selected, true);
+        if (Buffer.byteLength(JSON.stringify(compactCand), "utf8") > maxTraceBytes) {
+          selected.delete(idx);
+        }
+      }
+    }
+  }
+
+  return {
+    entries: renderIndices(selected, compact),
+    truncated: true,
+  };
+}
+
+function buildBoundedLogs(logs: readonly string[], maxBytes: number): string[] {
+  if (maxBytes <= 0 || logs.length === 0) return [];
+  const out: string[] = [];
+  for (const line of logs) {
+    const next = [...out, line];
+    if (Buffer.byteLength(JSON.stringify(next), "utf8") <= maxBytes) {
+      out.push(line);
+    } else {
+      const remaining = maxBytes - Buffer.byteLength(JSON.stringify(out), "utf8") - 8;
+      if (remaining > 0) {
+        const clipped = truncateUtf8ToBytes(line, remaining);
+        if (clipped && Buffer.byteLength(JSON.stringify([...out, clipped]), "utf8") <= maxBytes) {
+          out.push(clipped);
+        }
+      }
+      break;
+    }
+  }
+  return out;
+}
+
+function buildResultPreview(result: unknown, maxBytes: number): string | undefined {
+  if (result === undefined || maxBytes <= 0) return undefined;
+  let raw: string;
+  if (typeof result === "string") {
+    raw = result;
+  } else {
+    try {
+      raw = JSON.stringify(result);
+    } catch {
+      raw = String(result);
+    }
+    if (typeof raw !== "string") raw = String(result);
+  }
+  if (Buffer.byteLength(raw, "utf8") <= maxBytes) return raw;
+  const marker = "\n...[omitted]...\n";
+  const markerBytes = Buffer.byteLength(marker, "utf8");
+  if (maxBytes <= markerBytes + 8) {
+    return truncateUtf8ToBytes(raw, maxBytes);
+  }
+  const half = Math.floor((maxBytes - markerBytes) / 2);
+  const head = truncateUtf8ToBytes(raw, half);
+  const tailBudget = maxBytes - markerBytes - Buffer.byteLength(head, "utf8");
+  const tail = truncateUtf8TailToBytes(raw, tailBudget);
+  return `${head}${marker}${tail}`;
+}
+
 function finalizeExecuteOutput(
   payload: Omit<HelperExecuteResult, "stats">,
   upstreamBytes: number,
   trace: HelperExecuteTraceEntry[],
 ): HelperExecuteResult {
-  const buildWithStats = (base: Omit<HelperExecuteResult, "stats">): HelperExecuteResult => {
+  const fixpointBuild = (base: Omit<HelperExecuteResult, "stats">): HelperExecuteResult => {
     const draft: HelperExecuteResult = {
       ...base,
       stats: { upstreamBytes, returnedBytes: 0, subCalls: trace.length },
     };
+    let prev = -1;
     let bytes = Buffer.byteLength(JSON.stringify(draft), "utf8");
-    draft.stats.returnedBytes = bytes;
-    bytes = Buffer.byteLength(JSON.stringify(draft), "utf8");
+    while (bytes !== prev) {
+      prev = bytes;
+      draft.stats.returnedBytes = bytes;
+      bytes = Buffer.byteLength(JSON.stringify(draft), "utf8");
+    }
     draft.stats.returnedBytes = bytes;
     return draft;
   };
 
-  const full = buildWithStats(payload);
-  if (full.stats.returnedBytes <= MAX_RETURN_BYTES) {
-    return full;
-  }
-
-  const errMsg = `Output exceeded ${MAX_RETURN_BYTES} bytes (${full.stats.returnedBytes} bytes). Filter or aggregate data inside your script before returning.`;
-  let boundedTrace = [...trace];
-  let candidate = buildWithStats({
-    ok: false,
-    error: errMsg,
-    logs: [],
-    _trace: boundedTrace,
+  // Stage 1: decouple _trace budget (<= MAX_TRACE_BYTES) so high sub-call scripts succeed cleanly.
+  const traceSlice = sliceTraceToBudget(trace, MAX_TRACE_BYTES);
+  const stage1 = fixpointBuild({
+    ...payload,
+    _trace: traceSlice.entries,
+    ...(traceSlice.truncated ? { _traceTruncated: true } : {}),
   });
-
-  if (candidate.stats.returnedBytes > MAX_RETURN_BYTES) {
-    boundedTrace = boundedTrace.map((entry) => ({
-      ...entry,
-      argsPreview: entry.argsPreview.slice(0, 60),
-      ...(entry.error ? { error: entry.error.slice(0, 100) } : {}),
-    }));
-    candidate = buildWithStats({
-      ok: false,
-      error: errMsg,
-      logs: [],
-      _trace: boundedTrace,
-    });
+  if (stage1.stats.returnedBytes <= MAX_RETURN_BYTES) {
+    return stage1;
   }
 
-  while (candidate.stats.returnedBytes > MAX_RETURN_BYTES && boundedTrace.length > 0) {
-    boundedTrace.pop();
-    candidate = buildWithStats({
+  // Stage 2: result + logs exceeded budget; return truncated=true with bounded resultPreview, logs, and _trace.
+  const truncNotice = `Output exceeded ${MAX_RETURN_BYTES} bytes (${stage1.stats.returnedBytes} bytes). Filter or aggregate data inside your script before returning.`;
+  const origError =
+    payload.ok === false && typeof payload.error === "string" && payload.error.trim() !== ""
+      ? truncateUtf8ToBytes(payload.error.trim(), 512)
+      : "";
+  const errMsg = origError ? `${origError} | ${truncNotice}` : truncNotice;
+
+  let previewBudget = MAX_RESULT_PREVIEW_BYTES;
+  let resultPreview = buildResultPreview(payload.result, previewBudget);
+  let boundedLogs = buildBoundedLogs(payload.logs, MAX_PARTIAL_LOGS_BYTES);
+  let boundedTrace = [...traceSlice.entries];
+  let traceTruncated = traceSlice.truncated;
+  let traceCompacted = false;
+
+  const buildStage2 = (errText: string): HelperExecuteResult =>
+    fixpointBuild({
       ok: false,
-      error: errMsg,
-      logs: [],
+      truncated: true,
+      error: errText,
+      logs: boundedLogs,
+      ...(resultPreview !== undefined ? { resultPreview } : {}),
       _trace: boundedTrace,
+      ...(traceTruncated ? { _traceTruncated: true } : {}),
+      ...(payload.unawaitedCalls !== undefined ? { unawaitedCalls: payload.unawaitedCalls } : {}),
     });
+
+  let candidate = buildStage2(errMsg);
+  while (candidate.stats.returnedBytes > MAX_RETURN_BYTES) {
+    if (resultPreview !== undefined) {
+      previewBudget = Math.floor(previewBudget / 2);
+      resultPreview = previewBudget >= 64 ? buildResultPreview(payload.result, previewBudget) : undefined;
+    } else if (boundedLogs.length > 0) {
+      boundedLogs.pop();
+    } else if (!traceCompacted && boundedTrace.length > 0) {
+      traceCompacted = true;
+      traceTruncated = true;
+      boundedTrace = boundedTrace.map(compactTraceEntry);
+    } else if (boundedTrace.length > 0) {
+      traceTruncated = true;
+      boundedTrace.pop();
+    } else {
+      candidate = buildStage2(truncateUtf8ToBytes(errMsg, 256));
+      break;
+    }
+    candidate = buildStage2(errMsg);
   }
 
   return candidate;
@@ -1338,25 +1632,30 @@ export const GATEWAY_TOOLS = [
   {
     name: "helper_search",
     description:
-      "Search available Helper MCP tools across configured servers and return compact TypeScript signatures (`declare namespace mcp.<server>`). Call this first to inspect exact tool names and parameter types before calling `helper_execute`.",
+      "Search Helper MCP tools (BM25 + round-robin) and return TypeScript signatures (`declare namespace mcp.<server>`). Supports `query` or `queries[]` before calling `helper_execute`.",
     inputSchema: {
       type: "object",
       properties: {
         query: {
           type: "string",
-          description: "Keyword filter matching server name, tool name, description, or argument names.",
+          description: "Keyword query matching server, tool, description, or schema.",
+        },
+        queries: {
+          type: "array",
+          items: { type: "string" },
+          description: "Multiple queries merged and deduplicated in one call.",
         },
         server: {
           type: "string",
-          description: "Optional exact upstream server name filter.",
+          description: "Optional exact server name filter.",
         },
         limit: {
           type: "integer",
-          description: "Max matching tools to return (default 10, max 30).",
+          description: "Max tools to return (default 10, max 30).",
         },
         refresh: {
           type: "boolean",
-          description: "Force-refresh upstream tool schemas and credentials before searching.",
+          description: "Force-refresh upstream schemas and credentials.",
         },
       },
     },
@@ -1364,17 +1663,17 @@ export const GATEWAY_TOOLS = [
   {
     name: "helper_execute",
     description:
-      "Execute a short async JavaScript body inside an isolated OS/Node sandbox with `mcp.<server>.<tool>(args)` RPC bindings. Use loops, `Promise.all`, and `.filter()`/`.map()` inside the script and `return` only the concise final data needed.",
+      "Run async JS in an isolated sandbox with `mcp.<server>.<tool>(args)`, `await api(...queries)` for discovery, and session `store(k, v)`/`load(k)`. Filter/aggregate and `return` concise data.",
     inputSchema: {
       type: "object",
       properties: {
         code: {
           type: "string",
-          description: "Async function body using `mcp.<server>.<tool>(args)` and ending with `return ...`.",
+          description: "Async JS body ending with `return ...`.",
         },
         timeoutMs: {
           type: "integer",
-          description: "Optional execution timeout in ms (200..60000, default 15000).",
+          description: "Timeout in ms (200..60000, default 15000).",
         },
       },
       required: ["code"],
@@ -1390,32 +1689,144 @@ export interface CodeModeGatewayOptions {
   upstreamConfigs?: Record<string, GatewayUpstreamServerConfig>;
   probeOsSandbox?: () => OsNetworkSandboxProbeResult;
   nodePath?: string;
+  maxConcurrentRunners?: number;
+  lazyContext?: boolean;
+}
+
+const FORBIDDEN_STORE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isValidStoreKey(key: unknown): key is string {
+  return typeof key === "string" && key !== "" && !FORBIDDEN_STORE_KEYS.has(key);
+}
+
+function storeEntryBytes(key: string, serializedJson: string): number {
+  return Buffer.byteLength(key, "utf8") + Buffer.byteLength(serializedJson, "utf8");
 }
 
 export interface CodeModeGateway {
   readonly context: ResolvedGatewayContext;
-  handleHelperSearch(args?: Record<string, unknown>): Promise<HelperSearchResult & { _seatDenied?: boolean }>;
+  handleHelperSearch(
+    args?: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<HelperSearchResult & { _seatDenied?: boolean }>;
   handleHelperExecute(args?: Record<string, unknown>): Promise<HelperExecuteResult & { _seatDenied?: boolean }>;
   handleRpcMessage(msg: unknown, write: (payload: unknown) => void): Promise<void>;
   shutdownUpstreams(): Promise<void>;
 }
 
 export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): CodeModeGateway {
-  const baseContext = resolveGatewayContext(options.cliFlags ?? {});
-  const context: ResolvedGatewayContext = {
-    ...baseContext,
-    ...options.context,
-    denyTools: options.context?.denyTools
-      ? new Set(options.context.denyTools)
-      : baseContext.denyTools,
-  };
+  let resolvedContext: ResolvedGatewayContext | null = null;
+  const sessionStore = new Map<string, string>();
+
+  function applySessionStoreWrites(rawWrites: unknown): string | null {
+    if (rawWrites === undefined) return null;
+    if (!rawWrites || typeof rawWrites !== "object" || Array.isArray(rawWrites)) {
+      return "Invalid session store writes payload.";
+    }
+    const staged = new Map(sessionStore);
+    let totalBytes = 0;
+    for (const [k, v] of staged) {
+      totalBytes += storeEntryBytes(k, v);
+    }
+    for (const [key, val] of Object.entries(rawWrites as Record<string, unknown>)) {
+      if (!isValidStoreKey(key)) {
+        return `Invalid session store key "${String(key)}".`;
+      }
+      if (val === null) {
+        const prev = staged.get(key);
+        if (prev !== undefined) {
+          totalBytes -= storeEntryBytes(key, prev);
+          staged.delete(key);
+        }
+        continue;
+      }
+      if (typeof val !== "string") {
+        return `Invalid session store value type for key "${key}".`;
+      }
+      const valBytes = Buffer.byteLength(val, "utf8");
+      if (valBytes > MAX_STORE_VALUE_BYTES) {
+        return `Session store value for "${key}" exceeds ${MAX_STORE_VALUE_BYTES} bytes (${valBytes} bytes).`;
+      }
+      if (!staged.has(key) && staged.size >= MAX_STORE_KEYS) {
+        return `Session store key limit exceeded (max ${MAX_STORE_KEYS}).`;
+      }
+      const prev = staged.get(key);
+      const prevBytes = prev !== undefined ? storeEntryBytes(key, prev) : 0;
+      const nextBytes = storeEntryBytes(key, val);
+      const nextTotal = totalBytes - prevBytes + nextBytes;
+      if (nextTotal > MAX_STORE_TOTAL_BYTES) {
+        return `Session store total size limit exceeded (max ${MAX_STORE_TOTAL_BYTES} bytes).`;
+      }
+      staged.set(key, val);
+      totalBytes = nextTotal;
+    }
+    sessionStore.clear();
+    for (const [k, v] of staged) {
+      sessionStore.set(k, v);
+    }
+    return null;
+  }
+
+  function buildGatewayContext(): ResolvedGatewayContext {
+    const baseContext = resolveGatewayContext(options.cliFlags ?? {});
+    const merged: ResolvedGatewayContext = {
+      ...baseContext,
+      ...options.context,
+      denyTools: options.context?.denyTools
+        ? new Set(options.context.denyTools)
+        : baseContext.denyTools,
+    };
+    if (
+      options.context?.task &&
+      options.context?.disposition === undefined &&
+      baseContext.task === undefined
+    ) {
+      delete merged.disposition;
+    }
+    return merged;
+  }
+
+  function getContext(): ResolvedGatewayContext {
+    if (resolvedContext === null) {
+      resolvedContext = buildGatewayContext();
+    }
+    return resolvedContext;
+  }
+
+  if (options.lazyContext !== true) {
+    resolvedContext = buildGatewayContext();
+  }
+
   const hasExplicitUpstreams = options.upstreamConfigs !== undefined;
   const clients = new Map<string, UpstreamClient>();
   let cachedConfigs: Record<string, GatewayUpstreamServerConfig> | null = null;
+  let cachedConfigsAt = 0;
+
+  const maxConcurrentRunners = Math.max(
+    1,
+    typeof options.maxConcurrentRunners === "number" && Number.isFinite(options.maxConcurrentRunners)
+      ? Math.floor(options.maxConcurrentRunners)
+      : DEFAULT_MAX_CONCURRENT_RUNNERS,
+  );
+  let activeRunners = 0;
+  const runnerWaiters: Array<() => void> = [];
+
+  function releaseRunnerSlot(): void {
+    const next = runnerWaiters.shift();
+    if (next) {
+      next();
+    } else {
+      activeRunners = Math.max(0, activeRunners - 1);
+    }
+  }
 
   function checkSeatPermission(): string | null {
+    const context = getContext();
     if (context.role !== "agent") {
       return `Helper Code Mode gateway is Peer-only (received role="${context.role ?? "unbound"}").`;
+    }
+    if (context.task && !context.disposition) {
+      return `Helper Code Mode gateway denied: active Task "${context.task}" has no resolvable disposition (fail-closed).`;
     }
     if (!hasExplicitUpstreams && context.stateDir && !context.projectSlug && !context.projectRoot) {
       return "Helper Code Mode gateway denied: no active Project context could be resolved (fail-closed).";
@@ -1424,6 +1835,7 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
   }
 
   function helperOptions(): HelperMcpOptions {
+    const context = getContext();
     return {
       stateDir: context.stateDir,
       userHome: context.userHome,
@@ -1436,19 +1848,26 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
     if (options.upstreamConfigs !== undefined) {
       return options.upstreamConfigs;
     }
-    if (cachedConfigs !== null && !opts?.refresh) {
+    if (cachedConfigs !== null && !opts?.refresh && Date.now() - cachedConfigsAt < CONFIG_CACHE_TTL_MS) {
       return cachedConfigs;
     }
+    const context = getContext();
     const partitions = resolvePeerHelperMcpPartitions({
       ...helperOptions(),
       role: context.role ?? "agent",
       ...(context.projectSlug ? { projectSlug: context.projectSlug } : {}),
       ...(context.projectRoot ? { projectRoot: context.projectRoot } : {}),
       ...(context.worktreeRoot ? { worktreeRoot: context.worktreeRoot } : {}),
-      disposition: context.disposition,
+      ...(context.disposition !== undefined ? { disposition: context.disposition } : {}),
       ...(context.provider ? { provider: context.provider } : {}),
     });
     cachedConfigs = partitions.wrapped;
+    cachedConfigsAt = Date.now();
+    for (const serverName of [...clients.keys()]) {
+      if (!Object.hasOwn(partitions.wrapped, serverName)) {
+        await closeClient(serverName);
+      }
+    }
     return cachedConfigs;
   }
 
@@ -1461,6 +1880,7 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
 
   async function verifyRepoMcpTrust(serverName: string, cfg: GatewayUpstreamServerConfig): Promise<void> {
     if (cfg.origin !== "repo") return;
+    const context = getContext();
     if (hasExplicitUpstreams && (!context.stateDir || !context.projectSlug || !context.projectRoot)) {
       return;
     }
@@ -1539,9 +1959,10 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
     await verifyRepoMcpTrust(serverName, cfg);
     const existing = clients.get(serverName);
     if (existing) return existing;
+    const context = getContext();
     const client: UpstreamClient = cfg.url
-      ? new HttpUpstreamClient(serverName, cfg, () => (context.stateDir ? helperOptions() : undefined))
-      : new StdioUpstreamClient(serverName, cfg);
+      ? new HttpUpstreamClient(serverName, cfg, () => (getContext().stateDir ? helperOptions() : undefined))
+      : new StdioUpstreamClient(serverName, cfg, context.worktreeRoot ?? context.projectRoot);
     clients.set(serverName, client);
     return client;
   }
@@ -1551,6 +1972,7 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
     cfg: GatewayUpstreamServerConfig,
     candidateTool: string,
   ): string | null {
+    const context = getContext();
     if (NATIVE_PASSTHROUGH_MCPS.has(server)) {
       return `Server "${server}" is Native passthrough and cannot be invoked through Code Mode.`;
     }
@@ -1585,12 +2007,26 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
     clients.clear();
   }
 
-  async function handleHelperSearch(args: Record<string, unknown> = {}): Promise<HelperSearchResult & { _seatDenied?: boolean }> {
+  async function handleHelperSearch(
+    args: Record<string, unknown> = {},
+    signal?: AbortSignal,
+  ): Promise<HelperSearchResult & { _seatDenied?: boolean }> {
     const seatErr = checkSeatPermission();
     if (seatErr) {
       return {
         _seatDenied: true,
         error: seatErr,
+        totalServers: 0,
+        totalTools: 0,
+        matchedCount: 0,
+        returnedCount: 0,
+        dts: "",
+      };
+    }
+
+    if (signal?.aborted) {
+      return {
+        error: "Cancelled",
         totalServers: 0,
         totalTools: 0,
         matchedCount: 0,
@@ -1615,7 +2051,11 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
       };
     }
     const targetServer = typeof args.server === "string" && args.server.trim() ? args.server.trim() : undefined;
-    const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
+    const singleQuery = typeof args.query === "string" ? args.query.trim() : "";
+    const arrayQueries = Array.isArray(args.queries)
+      ? args.queries.filter((q): q is string => typeof q === "string").map((q) => q.trim())
+      : [];
+    const mergedQueries = [...(singleQuery ? [singleQuery] : []), ...arrayQueries].filter(Boolean);
     const rawLimit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.floor(args.limit) : 10;
     const limit = Math.max(1, Math.min(rawLimit, 30));
 
@@ -1627,16 +2067,40 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
     const connectionErrors: HelperSearchConnectionError[] = [];
 
     for (const name of serverNames) {
+      if (signal?.aborted) {
+        return {
+          error: "Cancelled",
+          totalServers: Object.keys(configs).length,
+          totalTools: allEntries.length,
+          matchedCount: 0,
+          returnedCount: 0,
+          dts: "",
+        };
+      }
       try {
         const client = await getClient(name, configs);
         if (!client) continue;
         const cfg = configs[name]!;
-        const tools = await client.listTools({ refresh });
+        const tools = await client.listTools({ refresh, signal });
         for (const tool of tools) {
           if (evaluateToolPolicy(name, cfg, tool.name) !== null) continue;
           allEntries.push({ server: name, tool });
         }
       } catch (err) {
+        if (
+          signal?.aborted ||
+          (err instanceof UpstreamRpcError && err.errorCode === "cancelled") ||
+          (err instanceof Error && err.name === "AbortError")
+        ) {
+          return {
+            error: "Cancelled",
+            totalServers: Object.keys(configs).length,
+            totalTools: allEntries.length,
+            matchedCount: 0,
+            returnedCount: 0,
+            dts: "",
+          };
+        }
         const errorCode =
           err instanceof UpstreamRpcError
             ? (err.errorCode ?? (err.httpStatus === 401 || err.httpStatus === 403 ? "auth_expired" : undefined))
@@ -1649,25 +2113,32 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
       }
     }
 
-    const tokens = query ? query.split(/\s+/).filter(Boolean) : [];
-    const matched = allEntries.filter(({ server, tool }) => {
-      if (tokens.length === 0) return true;
-      const props =
-        tool.inputSchema && typeof tool.inputSchema.properties === "object" && tool.inputSchema.properties !== null
-          ? Object.keys(tool.inputSchema.properties as Record<string, unknown>).join(" ")
-          : "";
-      const haystack = `${server} ${tool.name} ${tool.description ?? ""} ${props}`.toLowerCase();
-      return tokens.every((token) => haystack.includes(token));
-    });
+    let matchedCount = 0;
+    let sliced: Array<{ server: string; tool: UpstreamToolDef }>;
+    if (mergedQueries.length === 0) {
+      matchedCount = allEntries.length;
+      sliced = targetServer ? allEntries.slice(0, limit) : selectRoundRobinTools(allEntries, limit);
+    } else {
+      const searchRes = searchToolsMultiQuery(allEntries, mergedQueries, limit);
+      sliced = searchRes.matched;
+      matchedCount = searchRes.totalMatched;
+    }
 
-    const sliced = matched.slice(0, limit);
+    let dts = "";
+    if (allEntries.length > 0 && sliced.length > 0) {
+      const collisionCtx = buildCollisionContext(allEntries, Object.keys(configs));
+      const header = formatServerInventoryHeader(allEntries);
+      const body = formatToolsAsDts(sliced, collisionCtx);
+      dts = header ? `${header}\n${body}` : body;
+    }
+
     return {
       totalServers: Object.keys(configs).length,
       totalTools: allEntries.length,
-      matchedCount: matched.length,
+      matchedCount,
       returnedCount: sliced.length,
       ...(connectionErrors.length > 0 ? { connectionErrors } : {}),
-      dts: formatToolsAsDts(sliced),
+      dts,
     };
   }
 
@@ -1728,6 +2199,7 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
       );
     }
 
+    const context = getContext();
     if (!context.runnerPath || !existsSync(context.runnerPath)) {
       return finalizeExecuteOutput(
         {
@@ -1743,7 +2215,12 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
 
     const resolvedRunnerPath = realpathWithFallback(context.runnerPath);
     const nodePath = options.nodePath ?? process.execPath;
-    const nodeArgs = ["--permission", "--disable-proto=delete", resolvedRunnerPath];
+    const nodeArgs = [
+      "--permission",
+      "--disable-proto=delete",
+      `--max-old-space-size=${MAX_RUNNER_OLD_SPACE_MB}`,
+      resolvedRunnerPath,
+    ];
     const spawnSpec = buildOsNetworkIsolatedSpawn(sandboxProbe, nodePath, nodeArgs);
     const runnerEnv: NodeJS.ProcessEnv = isElectronNodeBinary(nodePath)
       ? { ELECTRON_RUN_AS_NODE: "1" }
@@ -1767,14 +2244,75 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
         _seatDenied: true,
       };
     }
+
+    const deadline = Date.now() + timeoutMs;
+    if (activeRunners < maxConcurrentRunners) {
+      activeRunners += 1;
+    } else {
+      const acquired = await new Promise<boolean>((resolveWait) => {
+        const waitMs = Math.max(1, deadline - Date.now());
+        let doneWaiting = false;
+        const wake = () => {
+          if (doneWaiting) return;
+          doneWaiting = true;
+          clearTimeout(waitTimer);
+          resolveWait(true);
+        };
+        const waitTimer = setTimeout(() => {
+          if (doneWaiting) return;
+          doneWaiting = true;
+          const idx = runnerWaiters.indexOf(wake);
+          if (idx !== -1) runnerWaiters.splice(idx, 1);
+          resolveWait(false);
+        }, waitMs);
+        runnerWaiters.push(wake);
+      });
+      if (!acquired) {
+        return finalizeExecuteOutput(
+          {
+            ok: false,
+            error: `Timed out waiting for Code Mode execution slot after ${timeoutMs}ms`,
+            logs: [],
+            _trace: [],
+          },
+          0,
+          [],
+        );
+      }
+    }
+
+    const remainingBeforeSpawn = deadline - Date.now();
+    if (remainingBeforeSpawn <= 0) {
+      releaseRunnerSlot();
+      return finalizeExecuteOutput(
+        {
+          ok: false,
+          error: `Timed out waiting for Code Mode execution slot after ${timeoutMs}ms`,
+          logs: [],
+          _trace: [],
+        },
+        0,
+        [],
+      );
+    }
+    const remainingMs = Math.max(1, remainingBeforeSpawn);
+
     const serverNames = Object.keys(configs);
     const serverLookup = buildServerLookup(serverNames);
-    const runnerServerNames = [...new Set([...serverNames, ...serverNames.map(toValidIdent)])];
+    const runnerServerNames = [...serverLookup.keys()];
 
     const trace: HelperExecuteTraceEntry[] = [];
     let upstreamBytes = 0;
 
     return new Promise((resolveExec) => {
+      let slotReleased = false;
+      const releaseSlotOnce = () => {
+        if (!slotReleased) {
+          slotReleased = true;
+          releaseRunnerSlot();
+        }
+      };
+
       let child: ChildProcessWithoutNullStreams;
       try {
         child = spawn(spawnSpec.command, spawnSpec.args, {
@@ -1782,6 +2320,7 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
           stdio: ["pipe", "pipe", "pipe"],
         });
       } catch (err) {
+        releaseSlotOnce();
         resolveExec(
           finalizeExecuteOutput(
             {
@@ -1797,31 +2336,52 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
         return;
       }
 
+      let closing = false;
       let settled = false;
       let stderrBuf = "";
+      const execAbort = new AbortController();
+      const pendingRpcHandlers = new Set<Promise<void>>();
       const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
 
       const finish = (payload: Omit<HelperExecuteResult, "stats">) => {
         if (settled) return;
         settled = true;
+        closing = true;
         clearTimeout(timer);
         rl.close();
+        releaseSlotOnce();
         resolveExec(finalizeExecuteOutput(payload, upstreamBytes, trace));
       };
 
+      const abortAndDrain = async (reason: string): Promise<void> => {
+        closing = true;
+        clearTimeout(timer);
+        rl.close();
+        execAbort.abort(reason);
+        if (pendingRpcHandlers.size > 0) {
+          await Promise.race([
+            Promise.allSettled([...pendingRpcHandlers]),
+            new Promise<void>((resolveCap) => setTimeout(resolveCap, 200)),
+          ]);
+        }
+      };
+
       const timer = setTimeout(() => {
+        if (closing || settled) return;
         try {
           child.kill("SIGKILL");
         } catch {
           // ignore kill failure
         }
-        finish({
-          ok: false,
-          error: `Sandbox timed out after ${timeoutMs}ms (SIGKILL)`,
-          logs: [],
-          _trace: trace,
+        void abortAndDrain(`Sandbox timed out after ${timeoutMs}ms`).then(() => {
+          finish({
+            ok: false,
+            error: `Sandbox timed out after ${timeoutMs}ms (SIGKILL)`,
+            logs: [],
+            _trace: trace,
+          });
         });
-      }, timeoutMs);
+      }, remainingMs);
 
       child.stderr.on("data", (d: Buffer | string) => {
         if (stderrBuf.length < 2048) {
@@ -1830,16 +2390,19 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
       });
 
       child.on("error", (err) => {
-        finish({
-          ok: false,
-          error: `Sandbox spawn error: ${err.message}`,
-          logs: [],
-          _trace: trace,
+        if (closing || settled) return;
+        void abortAndDrain(`Sandbox spawn error: ${err.message}`).then(() => {
+          finish({
+            ok: false,
+            error: `Sandbox spawn error: ${err.message}`,
+            logs: [],
+            _trace: trace,
+          });
         });
       });
 
       const sendRpcResult = (frame: { id: number; ok: boolean; value?: unknown; error?: string }) => {
-        if (settled || !child.stdin.writable) return;
+        if (closing || settled || !child.stdin.writable) return;
         try {
           child.stdin.write(`${JSON.stringify({ type: "rpc_result", ...frame })}\n`);
         } catch {
@@ -1847,7 +2410,7 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
         }
       };
 
-      rl.on("line", async (line) => {
+      rl.on("line", (line) => {
         const trimmed = line.trim();
         if (!trimmed) return;
         let msg: Record<string, unknown>;
@@ -1858,132 +2421,262 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
         }
 
         if (msg.type === "done") {
-          finish({
-            ok: Boolean(msg.ok),
-            ...(msg.ok ? { result: msg.result } : { error: String(msg.error ?? "Sandbox execution failed") }),
-            logs: Array.isArray(msg.logs) ? msg.logs.map(String) : [],
-            _trace: trace,
+          if (closing || settled) return;
+          closing = true;
+          const unawaitedCalls =
+            typeof msg.unawaitedCalls === "number" &&
+            Number.isFinite(msg.unawaitedCalls) &&
+            msg.unawaitedCalls > 0
+              ? Math.floor(msg.unawaitedCalls)
+              : undefined;
+          const msgOk = Boolean(msg.ok);
+          const rawStoreWrites = msg.storeWrites;
+          void abortAndDrain("Execution finished").then(() => {
+            let finalOk = msgOk;
+            let finalError = msgOk ? undefined : String(msg.error ?? "Sandbox execution failed");
+            if (msgOk && rawStoreWrites !== undefined) {
+              const storeErr = applySessionStoreWrites(rawStoreWrites);
+              if (storeErr !== null) {
+                finalOk = false;
+                finalError = storeErr;
+              }
+            }
+            finish({
+              ok: finalOk,
+              ...(finalOk ? { result: msg.result } : { error: finalError }),
+              logs: Array.isArray(msg.logs) ? msg.logs.map(String) : [],
+              _trace: trace,
+              ...(unawaitedCalls !== undefined ? { unawaitedCalls } : {}),
+            });
           });
           return;
         }
 
-        if (msg.type === "rpc_call") {
-          const startedAt = Date.now();
+        if (msg.type === "rpc_discover") {
+          if (closing || settled || execAbort.signal.aborted) return;
           const callId = Number(msg.id);
-          const rawServer = typeof msg.server === "string" ? msg.server : "";
-          const requestedTool = typeof msg.tool === "string" ? msg.tool : "";
-          const toolArgs = msg.args;
-          const server = serverLookup.get(rawServer) ?? rawServer;
-          const argsPreview = formatArgsPreview(toolArgs);
-
-          const checkPolicyForTool = (candidateTool: string): string | null => {
-            if (!Object.hasOwn(configs, server)) {
-              return `Server "${server}" is not permitted in this scope.`;
+          const rawQueries = Array.isArray(msg.queries)
+            ? msg.queries.filter((q): q is string => typeof q === "string")
+            : [];
+          const targetServer =
+            typeof msg.server === "string" && msg.server.trim() !== ""
+              ? msg.server.trim()
+              : undefined;
+          const rawLimit =
+            typeof msg.limit === "number" && Number.isFinite(msg.limit)
+              ? Math.floor(msg.limit)
+              : 15;
+          const limit = Math.max(1, Math.min(rawLimit, 30));
+          const runDiscover = async (): Promise<void> => {
+            try {
+              const searchRes = await handleHelperSearch(
+                {
+                  queries: rawQueries,
+                  ...(targetServer ? { server: targetServer } : {}),
+                  limit,
+                },
+                execAbort.signal,
+              );
+              if (settled || closing || execAbort.signal.aborted) return;
+              if (searchRes.error) {
+                sendRpcResult({ id: callId, ok: false, error: searchRes.error });
+              } else {
+                sendRpcResult({ id: callId, ok: true, value: searchRes.dts });
+              }
+            } catch (err) {
+              if (settled || closing || execAbort.signal.aborted) return;
+              sendRpcResult({
+                id: callId,
+                ok: false,
+                error: err instanceof Error ? err.message : String(err),
+              });
             }
-            return evaluateToolPolicy(server, configs[server]!, candidateTool);
           };
+          let tracked!: Promise<void>;
+          tracked = runDiscover().finally(() => {
+            pendingRpcHandlers.delete(tracked);
+          });
+          pendingRpcHandlers.add(tracked);
+          return;
+        }
 
-          const preDenyReason = checkPolicyForTool(requestedTool);
-          if (preDenyReason) {
-            trace.push({
-              server,
-              tool: requestedTool,
-              ok: false,
-              blocked: true,
-              ms: Date.now() - startedAt,
-              resultBytes: 0,
-              argsPreview,
-              error: preDenyReason,
-            });
-            sendRpcResult({ id: callId, ok: false, error: preDenyReason });
-            return;
-          }
+        if (msg.type === "rpc_call") {
+          if (closing || settled || execAbort.signal.aborted) return;
+          const runRpcCall = async (): Promise<void> => {
+            const startedAt = Date.now();
+            const callId = Number(msg.id);
+            const rawServer = typeof msg.server === "string" ? msg.server : "";
+            const requestedTool = typeof msg.tool === "string" ? msg.tool : "";
+            const toolArgs = msg.args;
+            const server = serverLookup.get(rawServer) ?? rawServer;
+            const argsPreview = formatArgsPreview(toolArgs);
 
-          let resolvedToolName = requestedTool;
-          try {
-            const client = await getClient(server, configs);
-            if (!client) {
-              throw new UpstreamRpcError(`Server "${server}" is unavailable.`, { errorCode: "rpc_error" });
-            }
-            let tools = await client.listTools();
-            resolvedToolName = resolveUpstreamToolName(tools, requestedTool);
+            const checkPolicyForTool = (candidateTool: string): string | null => {
+              if (!Object.hasOwn(configs, server)) {
+                return `Server "${server}" is not permitted in this scope.`;
+              }
+              return evaluateToolPolicy(server, configs[server]!, candidateTool);
+            };
 
-            const resolvedDenyReason = checkPolicyForTool(resolvedToolName);
-            if (resolvedDenyReason) {
+            const preDenyReason = checkPolicyForTool(requestedTool);
+            if (preDenyReason) {
               trace.push({
                 server,
-                tool: resolvedToolName,
+                tool: requestedTool,
                 ok: false,
                 blocked: true,
                 ms: Date.now() - startedAt,
                 resultBytes: 0,
                 argsPreview,
-                error: resolvedDenyReason,
+                error: preDenyReason,
               });
-              sendRpcResult({ id: callId, ok: false, error: resolvedDenyReason });
+              sendRpcResult({ id: callId, ok: false, error: preDenyReason });
               return;
             }
 
-            let rawRes: unknown;
+            let resolvedToolName = requestedTool;
             try {
-              rawRes = await client.callTool(resolvedToolName, toolArgs);
-            } catch (callErr) {
-              if (callErr instanceof UpstreamRpcError && callErr.code === -32601) {
-                tools = await client.listTools({ refresh: true });
-                resolvedToolName = resolveUpstreamToolName(tools, requestedTool);
-                const recheckDenyReason = checkPolicyForTool(resolvedToolName);
-                if (recheckDenyReason) {
-                  trace.push({
-                    server,
-                    tool: resolvedToolName,
-                    ok: false,
-                    blocked: true,
-                    ms: Date.now() - startedAt,
-                    resultBytes: 0,
-                    argsPreview,
-                    error: recheckDenyReason,
-                  });
-                  sendRpcResult({ id: callId, ok: false, error: recheckDenyReason });
-                  return;
-                }
-                rawRes = await client.callTool(resolvedToolName, toolArgs);
-              } else {
-                throw callErr;
+              const client = await getClient(server, configs);
+              if (!client) {
+                throw new UpstreamRpcError(`Server "${server}" is unavailable.`, { errorCode: "rpc_error" });
               }
-            }
+              let tools = await client.listTools({ signal: execAbort.signal });
+              resolvedToolName = resolveUpstreamToolName(tools, requestedTool);
 
-            const { value, rawBytes } = normalizeUpstreamResult(rawRes);
-            upstreamBytes += rawBytes;
-            trace.push({
-              server,
-              tool: resolvedToolName,
-              ok: true,
-              blocked: false,
-              ms: Date.now() - startedAt,
-              resultBytes: rawBytes,
-              argsPreview,
-            });
-            sendRpcResult({ id: callId, ok: true, value });
-          } catch (err) {
-            const errMsg = err instanceof Error ? err.message : String(err);
-            const isBlocked = err instanceof UpstreamRpcError && err.errorCode === "approval_required";
-            trace.push({
-              server,
-              tool: resolvedToolName,
-              ok: false,
-              blocked: isBlocked,
-              ms: Date.now() - startedAt,
-              resultBytes: 0,
-              argsPreview,
-              error: errMsg,
-            });
-            sendRpcResult({ id: callId, ok: false, error: errMsg });
-          }
+              const resolvedDenyReason = checkPolicyForTool(resolvedToolName);
+              if (resolvedDenyReason) {
+                trace.push({
+                  server,
+                  tool: resolvedToolName,
+                  ok: false,
+                  blocked: true,
+                  ms: Date.now() - startedAt,
+                  resultBytes: 0,
+                  argsPreview,
+                  error: resolvedDenyReason,
+                });
+                sendRpcResult({ id: callId, ok: false, error: resolvedDenyReason });
+                return;
+              }
+
+              if (settled || closing || execAbort.signal.aborted) {
+                trace.push({
+                  server,
+                  tool: resolvedToolName,
+                  ok: false,
+                  blocked: false,
+                  cancelled: true,
+                  ms: Date.now() - startedAt,
+                  resultBytes: 0,
+                  argsPreview,
+                  error: "Cancelled (script exited before awaiting sub-call or timed out)",
+                });
+                return;
+              }
+
+              let rawRes: unknown;
+              try {
+                rawRes = await client.callTool(resolvedToolName, toolArgs, { signal: execAbort.signal });
+              } catch (callErr) {
+                if (callErr instanceof UpstreamRpcError && callErr.code === -32601) {
+                  tools = await client.listTools({ refresh: true, signal: execAbort.signal });
+                  resolvedToolName = resolveUpstreamToolName(tools, requestedTool);
+                  const recheckDenyReason = checkPolicyForTool(resolvedToolName);
+                  if (recheckDenyReason) {
+                    trace.push({
+                      server,
+                      tool: resolvedToolName,
+                      ok: false,
+                      blocked: true,
+                      ms: Date.now() - startedAt,
+                      resultBytes: 0,
+                      argsPreview,
+                      error: recheckDenyReason,
+                    });
+                    sendRpcResult({ id: callId, ok: false, error: recheckDenyReason });
+                    return;
+                  }
+                  if (settled || closing || execAbort.signal.aborted) {
+                    trace.push({
+                      server,
+                      tool: resolvedToolName,
+                      ok: false,
+                      blocked: false,
+                      cancelled: true,
+                      ms: Date.now() - startedAt,
+                      resultBytes: 0,
+                      argsPreview,
+                      error: "Cancelled (script exited before awaiting sub-call or timed out)",
+                    });
+                    return;
+                  }
+                  rawRes = await client.callTool(resolvedToolName, toolArgs, { signal: execAbort.signal });
+                } else {
+                  throw callErr;
+                }
+              }
+
+              const { value, rawBytes } = normalizeUpstreamResult(rawRes);
+              upstreamBytes += rawBytes;
+              trace.push({
+                server,
+                tool: resolvedToolName,
+                ok: true,
+                blocked: false,
+                ms: Date.now() - startedAt,
+                resultBytes: rawBytes,
+                argsPreview,
+              });
+              sendRpcResult({ id: callId, ok: true, value });
+            } catch (err) {
+              const isCancelled =
+                closing ||
+                settled ||
+                execAbort.signal.aborted ||
+                (err instanceof UpstreamRpcError && err.errorCode === "cancelled") ||
+                (err instanceof Error && err.name === "AbortError");
+              if (isCancelled) {
+                trace.push({
+                  server,
+                  tool: resolvedToolName,
+                  ok: false,
+                  blocked: false,
+                  cancelled: true,
+                  ms: Date.now() - startedAt,
+                  resultBytes: 0,
+                  argsPreview,
+                  error: "Cancelled (script exited before awaiting sub-call or timed out)",
+                });
+                return;
+              }
+              const errMsg = err instanceof Error ? err.message : String(err);
+              const isBlocked = err instanceof UpstreamRpcError && err.errorCode === "approval_required";
+              trace.push({
+                server,
+                tool: resolvedToolName,
+                ok: false,
+                blocked: isBlocked,
+                ms: Date.now() - startedAt,
+                resultBytes: 0,
+                argsPreview,
+                error: errMsg,
+              });
+              sendRpcResult({ id: callId, ok: false, error: errMsg });
+            }
+          };
+          let tracked!: Promise<void>;
+          tracked = runRpcCall().finally(() => {
+            pendingRpcHandlers.delete(tracked);
+          });
+          pendingRpcHandlers.add(tracked);
         }
       });
 
       child.on("exit", (codeExit, signal) => {
-        if (!settled) {
+        if (closing || settled) return;
+        void abortAndDrain(
+          `Sandbox exited unexpectedly (code=${codeExit ?? "null"}, signal=${signal ?? "null"})`,
+        ).then(() => {
           finish({
             ok: false,
             error: `Sandbox exited unexpectedly (code=${codeExit ?? "null"}, signal=${signal ?? "null"})${
@@ -1992,18 +2685,23 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
             logs: [],
             _trace: trace,
           });
-        }
+        });
       });
 
       try {
-        child.stdin.write(`${JSON.stringify({ type: "run", code, servers: runnerServerNames })}\n`);
+        const storeSnapshot = Object.fromEntries(sessionStore);
+        child.stdin.write(
+          `${JSON.stringify({ type: "run", code, servers: runnerServerNames, storeSnapshot })}\n`,
+        );
       } catch (err) {
-        finish({
-          ok: false,
-          error: `Failed to write run frame to sandbox: ${err instanceof Error ? err.message : String(err)}`,
-          logs: [],
-          _trace: trace,
-        });
+        if (!closing && !settled) {
+          finish({
+            ok: false,
+            error: `Failed to write run frame to sandbox: ${err instanceof Error ? err.message : String(err)}`,
+            logs: [],
+            _trace: trace,
+          });
+        }
       }
     });
   }
@@ -2098,7 +2796,9 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
   }
 
   return {
-    context,
+    get context() {
+      return getContext();
+    },
     handleHelperSearch,
     handleHelperExecute,
     handleRpcMessage,
@@ -2119,6 +2819,7 @@ function isMainModule(): boolean {
 if (isMainModule()) {
   const gateway = createCodeModeGateway({
     cliFlags: parseCodeModeCliArgs(process.argv.slice(2)),
+    lazyContext: true,
   });
   const transport = createJsonRpcTransport(
     (msg) => gateway.handleRpcMessage(msg, (payload) => transport.write(payload)),

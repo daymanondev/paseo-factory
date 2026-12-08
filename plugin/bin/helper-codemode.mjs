@@ -9,6 +9,742 @@ import { basename as basename5, dirname as dirname5, isAbsolute as isAbsolute5, 
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+// src/codemode-declarations.ts
+import { createHash } from "node:crypto";
+var MAX_SCHEMA_TYPE_CHARS = 1200;
+var MAX_SCHEMA_DEPTH = 5;
+var MAX_REF_EXPANSIONS = 32;
+var MAX_PROP_COMMENT_CHARS = 80;
+function toValidIdent(name) {
+  let ident = name.replace(/[^a-zA-Z0-9_$]/g, "_");
+  if (/^[0-9]/.test(ident)) ident = `_${ident}`;
+  if (!ident) ident = "_";
+  return ident;
+}
+function shortIdentHash(raw) {
+  return createHash("sha256").update(raw).digest("hex").slice(0, 4);
+}
+function isSimpleJsIdent(name) {
+  return /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(name);
+}
+function buildServerLookup(serverNames) {
+  const lookup = /* @__PURE__ */ new Map();
+  const groups = /* @__PURE__ */ new Map();
+  for (const s of serverNames) {
+    lookup.set(s, s);
+    const ident = toValidIdent(s);
+    let list = groups.get(ident);
+    if (!list) {
+      list = [];
+      groups.set(ident, list);
+    }
+    list.push(s);
+  }
+  for (const [ident, list] of groups) {
+    if (list.length === 1) {
+      const only = list[0];
+      if (!lookup.has(ident)) lookup.set(ident, only);
+    } else {
+      for (const s of list) {
+        const disambig = `${ident}_${shortIdentHash(s)}`;
+        if (!lookup.has(disambig)) lookup.set(disambig, s);
+      }
+    }
+  }
+  return lookup;
+}
+function resolveUpstreamToolName(tools, requestedTool) {
+  const exact = tools.find((t) => t.name === requestedTool);
+  if (exact) return exact.name;
+  const disambig = tools.find(
+    (t) => `${toValidIdent(t.name)}_${shortIdentHash(t.name)}` === requestedTool
+  );
+  if (disambig) return disambig.name;
+  const byIdent = tools.filter((t) => toValidIdent(t.name) === requestedTool);
+  if (byIdent.length === 1) return byIdent[0].name;
+  return requestedTool;
+}
+function buildCollisionContext(allEntries, allServerNames) {
+  const uniqueServers = new Set(allServerNames ?? []);
+  const toolsByServer = /* @__PURE__ */ new Map();
+  for (const entry of allEntries) {
+    uniqueServers.add(entry.server);
+    let toolSet = toolsByServer.get(entry.server);
+    if (!toolSet) {
+      toolSet = /* @__PURE__ */ new Set();
+      toolsByServer.set(entry.server, toolSet);
+    }
+    toolSet.add(entry.tool.name);
+  }
+  const serverGroups = /* @__PURE__ */ new Map();
+  for (const s of uniqueServers) {
+    const ident = toValidIdent(s);
+    let group = serverGroups.get(ident);
+    if (!group) {
+      group = [];
+      serverGroups.set(ident, group);
+    }
+    group.push(s);
+  }
+  const serverIdents = /* @__PURE__ */ new Map();
+  for (const [ident, group] of serverGroups) {
+    if (group.length === 1) {
+      serverIdents.set(group[0], ident);
+    } else {
+      for (const s of group) {
+        serverIdents.set(s, `${ident}_${shortIdentHash(s)}`);
+      }
+    }
+  }
+  const toolIdentsByServer = /* @__PURE__ */ new Map();
+  for (const [server, toolNames] of toolsByServer) {
+    const toolGroups = /* @__PURE__ */ new Map();
+    for (const name of toolNames) {
+      const ident = toValidIdent(name);
+      let group = toolGroups.get(ident);
+      if (!group) {
+        group = [];
+        toolGroups.set(ident, group);
+      }
+      group.push(name);
+    }
+    const map = /* @__PURE__ */ new Map();
+    for (const [ident, group] of toolGroups) {
+      if (group.length === 1) {
+        map.set(group[0], ident);
+      } else {
+        for (const name of group) {
+          map.set(name, `${ident}_${shortIdentHash(name)}`);
+        }
+      }
+    }
+    toolIdentsByServer.set(server, map);
+  }
+  return { serverIdents, toolIdentsByServer };
+}
+function resolveJsonPointer(root, ref) {
+  if (typeof ref !== "string") return void 0;
+  if (ref === "#") return root;
+  if (!ref.startsWith("#/")) return void 0;
+  const segments = ref.slice(2).split("/");
+  let current = root;
+  for (const rawSeg of segments) {
+    if (current === null || typeof current !== "object") return void 0;
+    let seg = rawSeg;
+    try {
+      seg = decodeURIComponent(rawSeg);
+    } catch {
+      seg = rawSeg;
+    }
+    seg = seg.replace(/~1/g, "/").replace(/~0/g, "~");
+    if (Array.isArray(current)) {
+      const idx = Number(seg);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= current.length) return void 0;
+      current = current[idx];
+    } else {
+      const rec = current;
+      if (!Object.hasOwn(rec, seg)) return void 0;
+      current = rec[seg];
+    }
+  }
+  return current;
+}
+function sanitizeComment(raw, maxChars) {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw.replace(/\s+/g, " ").replace(/\*\//g, "* /").trim();
+  if (!cleaned) return "";
+  if (cleaned.length <= maxChars) return cleaned;
+  return `${cleaned.slice(0, Math.max(0, maxChars - 3))}...`;
+}
+function isObjectRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function applyNullable(rendered, schema) {
+  if (schema.nullable !== true) return rendered;
+  if (rendered === "null" || rendered.endsWith("| null") || rendered.split(" | ").includes("null")) {
+    return rendered;
+  }
+  return `${rendered} | null`;
+}
+function resolveRefTarget(s, state) {
+  if (typeof s.$ref !== "string") return void 0;
+  if (state.refExpansions >= MAX_REF_EXPANSIONS) return void 0;
+  const target = resolveJsonPointer(state.rootSchema, s.$ref);
+  if (!isObjectRecord(target)) return void 0;
+  if (state.seen.has(target)) return void 0;
+  state.refExpansions += 1;
+  return target;
+}
+function isMergeableObjectSchema(s) {
+  return s.type === "object" || isObjectRecord(s.properties) || isObjectRecord(s.additionalProperties) || Array.isArray(s.required) && !s.type && !s.anyOf && !s.oneOf && !s.enum && !Object.hasOwn(s, "const");
+}
+function isObjectLikeSchema(s) {
+  if (!isObjectRecord(s)) return false;
+  return s.type === "object" || isObjectRecord(s.properties) || isObjectRecord(s.additionalProperties);
+}
+function mergeAllOfObjects(items, parent, state) {
+  const mergedProps = {};
+  const mergedRequired = /* @__PURE__ */ new Set();
+  let additionalProps;
+  const absorb = (obj) => {
+    let curr = obj;
+    const pushed = [];
+    try {
+      while (typeof curr.$ref === "string") {
+        const target = resolveRefTarget(curr, state);
+        if (!target) return false;
+        state.seen.add(target);
+        pushed.push(target);
+        curr = target;
+      }
+      if (!isMergeableObjectSchema(curr)) return false;
+      if (isObjectRecord(curr.properties)) {
+        for (const [k, v] of Object.entries(curr.properties)) {
+          mergedProps[k] = v;
+        }
+      }
+      if (Array.isArray(curr.required)) {
+        for (const r of curr.required) {
+          if (typeof r === "string") mergedRequired.add(r);
+        }
+      }
+      if (curr.additionalProperties !== void 0) {
+        additionalProps = curr.additionalProperties;
+      }
+      return true;
+    } finally {
+      for (const t of pushed) state.seen.delete(t);
+    }
+  };
+  for (const item of items) {
+    if (!isObjectRecord(item) || !absorb(item)) return null;
+  }
+  if (isObjectRecord(parent.properties)) {
+    for (const [k, v] of Object.entries(parent.properties)) {
+      mergedProps[k] = v;
+    }
+  }
+  if (Array.isArray(parent.required)) {
+    for (const r of parent.required) {
+      if (typeof r === "string") mergedRequired.add(r);
+    }
+  }
+  if (parent.additionalProperties !== void 0 && additionalProps === void 0) {
+    additionalProps = parent.additionalProperties;
+  }
+  return {
+    type: "object",
+    ...Object.keys(mergedProps).length > 0 ? { properties: mergedProps } : {},
+    ...mergedRequired.size > 0 ? { required: [...mergedRequired] } : {},
+    ...additionalProps !== void 0 ? { additionalProperties: additionalProps } : {},
+    ...parent.nullable === true ? { nullable: true } : {}
+  };
+}
+function renderObjectSchema(s, depth, charBudget, state) {
+  if (depth >= MAX_SCHEMA_DEPTH) {
+    state.hitBudget = true;
+    return "Record<string, unknown>";
+  }
+  const hasProps = isObjectRecord(s.properties) && Object.keys(s.properties).length > 0;
+  const hasTypedAdditional = isObjectRecord(s.additionalProperties) && Object.keys(s.additionalProperties).length > 0;
+  if (!hasProps) {
+    if (hasTypedAdditional) {
+      const valBudget = Math.max(0, charBudget - "Record<string, >".length);
+      const valType = renderNode(s.additionalProperties, depth + 1, valBudget, state);
+      return `Record<string, ${valType}>`;
+    }
+    return "Record<string, unknown>";
+  }
+  const propEntries = Object.entries(s.properties);
+  const req = new Set(
+    Array.isArray(s.required) ? s.required.filter((r) => typeof r === "string") : []
+  );
+  const fields = [];
+  let usedChars = 0;
+  const innerBudget = Math.max(0, charBudget - 4);
+  for (const [k, v] of propEntries) {
+    const sepLen = fields.length > 0 ? 2 : 0;
+    const opt = req.has(k) ? "" : "?";
+    const propKey = isSimpleJsIdent(k) ? k : JSON.stringify(k);
+    let commentPrefix = "";
+    if (state.includeComments && isObjectRecord(v)) {
+      const desc = sanitizeComment(v.description, MAX_PROP_COMMENT_CHARS);
+      if (desc) commentPrefix = `/* ${desc} */ `;
+    }
+    let header = `${commentPrefix}${propKey}${opt}: `;
+    if (commentPrefix && usedChars + sepLen + header.length + 10 > innerBudget) {
+      state.hitBudget = true;
+      commentPrefix = "";
+      header = `${propKey}${opt}: `;
+    }
+    const availForVal = innerBudget - usedChars - sepLen - header.length;
+    if (availForVal < 8) {
+      state.hitBudget = true;
+      if (depth > 0) return "Record<string, unknown>";
+      break;
+    }
+    let valType = renderNode(v, depth + 1, availForVal, state);
+    if (valType.length > availForVal) {
+      state.hitBudget = true;
+      if (depth > 0) return "Record<string, unknown>";
+      const fallback = isObjectLikeSchema(v) ? "Record<string, unknown>" : "unknown";
+      if (fallback.length <= availForVal) {
+        valType = fallback;
+      } else {
+        break;
+      }
+    }
+    const fieldStr = `${header}${valType}`;
+    fields.push(fieldStr);
+    usedChars += sepLen + fieldStr.length;
+  }
+  if (hasTypedAdditional) {
+    const sepLen = fields.length > 0 ? 2 : 0;
+    const prefix = "[key: string]: ";
+    const availForAdd = innerBudget - usedChars - sepLen - prefix.length;
+    if (availForAdd >= 7) {
+      const addType = renderNode(s.additionalProperties, depth + 1, availForAdd, state);
+      if (addType.length <= availForAdd) {
+        fields.push(`${prefix}${addType}`);
+        usedChars += sepLen + prefix.length + addType.length;
+      }
+    }
+  }
+  if (depth === 0 && fields.length < propEntries.length) {
+    const indexSig = "[key: string]: unknown";
+    while (fields.length > 0 && usedChars + 2 + indexSig.length > innerBudget) {
+      const popped = fields.pop();
+      usedChars -= popped.length + (fields.length > 0 ? 2 : 0);
+    }
+    if (usedChars + (fields.length > 0 ? 2 : 0) + indexSig.length <= innerBudget) {
+      fields.push(indexSig);
+    }
+  }
+  return fields.length > 0 ? `{ ${fields.join("; ")} }` : "Record<string, unknown>";
+}
+function renderNode(schema, depth, charBudget, state) {
+  if (!isObjectRecord(schema)) return "unknown";
+  const s = schema;
+  if (typeof s.$ref === "string") {
+    const target = resolveRefTarget(s, state);
+    if (!target) {
+      return applyNullable(isObjectLikeSchema(s) ? "Record<string, unknown>" : "unknown", s);
+    }
+    state.seen.add(target);
+    try {
+      const rendered = renderNode(target, depth, charBudget, state);
+      return applyNullable(rendered, s);
+    } finally {
+      state.seen.delete(target);
+    }
+  }
+  if (Object.hasOwn(s, "const")) {
+    return applyNullable(JSON.stringify(s.const) ?? "unknown", s);
+  }
+  if (Array.isArray(s.enum) && s.enum.length > 0) {
+    const union = s.enum.map((v) => JSON.stringify(v) ?? "unknown").join(" | ");
+    return applyNullable(union, s);
+  }
+  if (Array.isArray(s.allOf) && s.allOf.length > 0) {
+    const merged = mergeAllOfObjects(s.allOf, s, state);
+    if (merged) {
+      return applyNullable(renderObjectSchema(merged, depth, charBudget, state), s);
+    }
+    if (depth >= MAX_SCHEMA_DEPTH) {
+      return applyNullable("unknown", s);
+    }
+    const perPart = Math.max(24, Math.floor(charBudget / s.allOf.length));
+    const parts = s.allOf.map((item) => renderNode(item, depth + 1, perPart, state)).filter((t, i, arr) => arr.indexOf(t) === i);
+    const nonUnknown = parts.filter((p) => p !== "unknown");
+    const effective = nonUnknown.length > 0 ? nonUnknown : parts;
+    const joined = effective.map((p) => p.includes(" | ") ? `(${p})` : p).join(" & ");
+    return applyNullable(joined || "unknown", s);
+  }
+  if (Array.isArray(s.type)) {
+    const rest = { ...s };
+    delete rest.$ref;
+    const perPart = Math.max(16, Math.floor(charBudget / Math.max(1, s.type.length)));
+    const parts = s.type.map((t) => renderNode({ ...rest, type: t }, depth, perPart, state)).filter((t, i, arr) => arr.indexOf(t) === i);
+    return applyNullable(parts.join(" | ") || "unknown", s);
+  }
+  if (s.type === "string") return applyNullable("string", s);
+  if (s.type === "number" || s.type === "integer") return applyNullable("number", s);
+  if (s.type === "boolean") return applyNullable("boolean", s);
+  if (s.type === "null") return "null";
+  if (s.type === "array") {
+    if (depth >= MAX_SCHEMA_DEPTH) {
+      state.hitBudget = true;
+      return applyNullable("Array<unknown>", s);
+    }
+    const itemBudget = Math.max(0, charBudget - "Array<>".length);
+    const itemType = renderNode(s.items, depth + 1, itemBudget, state);
+    return applyNullable(`Array<${itemType}>`, s);
+  }
+  if (s.type === "object" || isObjectRecord(s.properties) || isObjectRecord(s.additionalProperties)) {
+    return applyNullable(renderObjectSchema(s, depth, charBudget, state), s);
+  }
+  const unionSource = Array.isArray(s.anyOf) ? s.anyOf : Array.isArray(s.oneOf) ? s.oneOf : null;
+  if (unionSource && unionSource.length > 0) {
+    if (depth >= MAX_SCHEMA_DEPTH) {
+      state.hitBudget = true;
+      return applyNullable("unknown", s);
+    }
+    const perBranch = Math.max(24, Math.floor(charBudget / unionSource.length));
+    const parts = unionSource.map((item) => renderNode(item, depth + 1, perBranch, state)).filter((t, i, arr) => arr.indexOf(t) === i);
+    return applyNullable(parts.join(" | ") || "unknown", s);
+  }
+  return applyNullable("unknown", s);
+}
+function schemaToTsType(schema, depth = 0, ctx) {
+  const maxChars = ctx?.maxChars ?? MAX_SCHEMA_TYPE_CHARS;
+  const rootSchema = ctx?.rootSchema ?? schema;
+  const baseRefExpansions = ctx?.refExpansions ?? 0;
+  const runPass = (includeComments) => {
+    const state = {
+      rootSchema,
+      seen: new Set(ctx?.seen),
+      refExpansions: baseRefExpansions,
+      maxChars,
+      includeComments,
+      hitBudget: false
+    };
+    const text = renderNode(schema, depth, maxChars, state);
+    return { text, hitBudget: state.hitBudget };
+  };
+  if (ctx?.includeComments === false) {
+    return runPass(false).text;
+  }
+  const pass1 = runPass(true);
+  if (!pass1.hitBudget && pass1.text.length <= maxChars) {
+    return pass1.text;
+  }
+  const pass2 = runPass(false);
+  return pass2.text;
+}
+function formatToolsAsDts(entries, collisionCtx) {
+  if (entries.length === 0) return "";
+  const ctx = collisionCtx ?? buildCollisionContext(entries);
+  const byServer = /* @__PURE__ */ new Map();
+  for (const entry of entries) {
+    let list = byServer.get(entry.server);
+    if (!list) {
+      list = [];
+      byServer.set(entry.server, list);
+    }
+    list.push(entry.tool);
+  }
+  const chunks = [];
+  for (const [server, tools] of byServer) {
+    const serverIdent = ctx.serverIdents.get(server) ?? toValidIdent(server);
+    const toolMap = ctx.toolIdentsByServer.get(server);
+    const lines = [`declare namespace mcp.${serverIdent} {`];
+    for (const tool of tools) {
+      const desc = sanitizeComment(tool.description, 140);
+      if (desc) lines.push(`  /** ${desc} */`);
+      const argType = schemaToTsType(tool.inputSchema, 0);
+      const toolIdent = toolMap?.get(tool.name) ?? toValidIdent(tool.name);
+      const optionalArg = argType === "Record<string, unknown>" ? "?" : "";
+      const hasOutputSchema = tool.outputSchema !== void 0 && tool.outputSchema !== null && typeof tool.outputSchema === "object" && Object.keys(tool.outputSchema).length > 0;
+      const returnType = hasOutputSchema ? schemaToTsType(tool.outputSchema, 0) : "unknown";
+      lines.push(`  function ${toolIdent}(args${optionalArg}: ${argType}): Promise<${returnType}>;`);
+    }
+    lines.push("}");
+    chunks.push(lines.join("\n"));
+  }
+  return chunks.join("\n\n");
+}
+
+// src/codemode-discovery.ts
+var BM25_K1 = 1.2;
+var BM25_B = 0.75;
+var NAME_WEIGHT = 3;
+var NAMESPACE_WEIGHT = 0.5;
+var STOP_WORDS = /* @__PURE__ */ new Set([
+  "a",
+  "an",
+  "the",
+  "and",
+  "or",
+  "of",
+  "to",
+  "in",
+  "on",
+  "for",
+  "with",
+  "by",
+  "from",
+  "is",
+  "are",
+  "be",
+  "as",
+  "at",
+  "it",
+  "this",
+  "that"
+]);
+function canonicalKey(name) {
+  return name.trim().toLowerCase().replace(/[^a-z0-9_$]/g, "_");
+}
+function stemToken(token) {
+  if (/^\d+$/.test(token)) return token;
+  if (token.length > 4 && token.endsWith("ies")) {
+    return `${token.slice(0, -3)}y`;
+  }
+  if (token.length > 4 && (token.endsWith("sses") || token.endsWith("xes") || token.endsWith("zes") || token.endsWith("ches") || token.endsWith("shes"))) {
+    return token.slice(0, -2);
+  }
+  if (token.length > 3 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") && !token.endsWith("is")) {
+    return token.slice(0, -1);
+  }
+  return token;
+}
+function tokenizeText(text) {
+  if (!text) return [];
+  const split = text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/[^a-zA-Z0-9]+/g, " ").toLowerCase().trim();
+  if (!split) return [];
+  const tokens = [];
+  for (const raw of split.split(/\s+/)) {
+    if (!raw) continue;
+    const isNumeric = /^\d+$/.test(raw);
+    if (!isNumeric && raw.length < 2) continue;
+    if (STOP_WORDS.has(raw)) continue;
+    tokens.push(stemToken(raw));
+  }
+  return tokens;
+}
+function extractSchemaSearchText(schema, rootSchema = schema, seen = /* @__PURE__ */ new Set(), depth = 0) {
+  if (!schema || typeof schema !== "object" || depth > 6) return "";
+  if (Array.isArray(schema)) {
+    const items = [];
+    for (const item of schema) {
+      const part = extractSchemaSearchText(item, rootSchema, seen, depth + 1);
+      if (part) items.push(part);
+    }
+    return items.join(" ");
+  }
+  const s = schema;
+  if (seen.has(s)) return "";
+  seen.add(s);
+  const chunks = [];
+  try {
+    if (typeof s.$ref === "string") {
+      const target = resolveJsonPointer(rootSchema, s.$ref);
+      if (target && typeof target === "object" && !seen.has(target)) {
+        const refText = extractSchemaSearchText(target, rootSchema, seen, depth + 1);
+        if (refText) chunks.push(refText);
+      }
+    }
+    if (typeof s.title === "string" && s.title.trim()) chunks.push(s.title);
+    if (typeof s.description === "string" && s.description.trim()) chunks.push(s.description);
+    if (Object.hasOwn(s, "const")) {
+      const c = s.const;
+      if (typeof c === "string" || typeof c === "number" || typeof c === "boolean") {
+        chunks.push(String(c));
+      }
+    }
+    if (Array.isArray(s.enum)) {
+      for (const v of s.enum) {
+        if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+          chunks.push(String(v));
+        }
+      }
+    }
+    if (s.properties && typeof s.properties === "object" && !Array.isArray(s.properties)) {
+      for (const [propName, propSchema] of Object.entries(s.properties)) {
+        chunks.push(propName);
+        const sub = extractSchemaSearchText(propSchema, rootSchema, seen, depth + 1);
+        if (sub) chunks.push(sub);
+      }
+    }
+    if (s.items !== void 0) {
+      const sub = extractSchemaSearchText(s.items, rootSchema, seen, depth + 1);
+      if (sub) chunks.push(sub);
+    }
+    if (s.additionalProperties && typeof s.additionalProperties === "object") {
+      const sub = extractSchemaSearchText(s.additionalProperties, rootSchema, seen, depth + 1);
+      if (sub) chunks.push(sub);
+    }
+    for (const key of ["allOf", "anyOf", "oneOf"]) {
+      const arr = s[key];
+      if (Array.isArray(arr)) {
+        for (const branch of arr) {
+          const sub = extractSchemaSearchText(branch, rootSchema, seen, depth + 1);
+          if (sub) chunks.push(sub);
+        }
+      }
+    }
+  } finally {
+    seen.delete(s);
+  }
+  return chunks.join(" ");
+}
+function countTermFreqs(tokens) {
+  const tf = /* @__PURE__ */ new Map();
+  for (const tok of tokens) {
+    tf.set(tok, (tf.get(tok) ?? 0) + 1);
+  }
+  return tf;
+}
+function fieldBm25(tf, dl, avgdl, idf, weight) {
+  if (tf <= 0 || dl <= 0 || avgdl <= 0) return 0;
+  const denom = tf + BM25_K1 * (1 - BM25_B + BM25_B * (dl / avgdl));
+  return weight * idf * (tf * (BM25_K1 + 1) / denom);
+}
+function isExactToolMatch(server, toolName, query) {
+  const norm = query.trim().toLowerCase();
+  if (!norm) return false;
+  const rawTool = toolName.trim().toLowerCase();
+  const identTool = toValidIdent(toolName).toLowerCase();
+  const canonTool = canonicalKey(toolName);
+  const canonQuery = canonicalKey(norm);
+  if (rawTool === norm || identTool === norm || canonTool === norm || !/\s/.test(norm) && /[a-z0-9]/.test(canonQuery) && canonTool === canonQuery) {
+    return true;
+  }
+  const qualifiedRaw = `${server}.${toolName}`.toLowerCase();
+  const qualifiedIdent = `${toValidIdent(server)}.${toValidIdent(toolName)}`.toLowerCase();
+  return qualifiedRaw === norm || qualifiedIdent === norm;
+}
+function rankToolsBm25(entries, query) {
+  if (entries.length === 0) return [];
+  const trimmedQuery = query.trim();
+  if (!trimmedQuery) return [];
+  const queryTerms = [...new Set(tokenizeText(trimmedQuery))];
+  const docs = entries.map((entry) => {
+    const nameTokens = tokenizeText(entry.tool.name);
+    const nsTokens = tokenizeText(entry.server);
+    const schemaText = [
+      extractSchemaSearchText(entry.tool.inputSchema),
+      extractSchemaSearchText(entry.tool.outputSchema)
+    ].filter(Boolean).join(" ");
+    const bodyTokens = tokenizeText(`${entry.tool.description ?? ""} ${schemaText}`);
+    const nameTf = countTermFreqs(nameTokens);
+    const nsTf = countTermFreqs(nsTokens);
+    const bodyTf = countTermFreqs(bodyTokens);
+    const allTerms = /* @__PURE__ */ new Set([...nameTf.keys(), ...nsTf.keys(), ...bodyTf.keys()]);
+    return {
+      entry,
+      nameTokens,
+      nsTokens,
+      bodyTokens,
+      nameTf,
+      nsTf,
+      bodyTf,
+      allTerms
+    };
+  });
+  const N = docs.length;
+  const avgNameDl = docs.reduce((acc, d) => acc + d.nameTokens.length, 0) / N || 1;
+  const avgNsDl = docs.reduce((acc, d) => acc + d.nsTokens.length, 0) / N || 1;
+  const avgBodyDl = docs.reduce((acc, d) => acc + d.bodyTokens.length, 0) / N || 1;
+  const idfs = /* @__PURE__ */ new Map();
+  for (const term of queryTerms) {
+    let df = 0;
+    for (const d of docs) {
+      if (d.allTerms.has(term)) df += 1;
+    }
+    idfs.set(term, Math.log(1 + (N - df + 0.5) / (df + 0.5)));
+  }
+  const queryTermSet = new Set(queryTerms);
+  const ranked = [];
+  for (const doc of docs) {
+    const exactMatch = isExactToolMatch(doc.entry.server, doc.entry.tool.name, trimmedQuery);
+    let coveredTerms = 0;
+    let score = 0;
+    for (const term of queryTerms) {
+      const idf = idfs.get(term) ?? 0;
+      const inDoc = doc.allTerms.has(term);
+      if (inDoc) coveredTerms += 1;
+      score += fieldBm25(doc.nameTf.get(term) ?? 0, doc.nameTokens.length, avgNameDl, idf, NAME_WEIGHT);
+      score += fieldBm25(doc.nsTf.get(term) ?? 0, doc.nsTokens.length, avgNsDl, idf, NAMESPACE_WEIGHT);
+      score += fieldBm25(doc.bodyTf.get(term) ?? 0, doc.bodyTokens.length, avgBodyDl, idf, 1);
+    }
+    if (doc.nameTokens.length > 0 && queryTermSet.size > 0 && doc.nameTokens.every((t) => queryTermSet.has(t))) {
+      score += NAME_WEIGHT;
+    }
+    if (!exactMatch && coveredTerms === 0) continue;
+    ranked.push({
+      entry: doc.entry,
+      score,
+      exactMatch,
+      coveredTerms
+    });
+  }
+  ranked.sort((a, b) => {
+    if (a.exactMatch !== b.exactMatch) return a.exactMatch ? -1 : 1;
+    if (a.coveredTerms !== b.coveredTerms) return b.coveredTerms - a.coveredTerms;
+    if (a.score !== b.score) return b.score - a.score;
+    if (a.entry.server !== b.entry.server) return a.entry.server < b.entry.server ? -1 : 1;
+    if (a.entry.tool.name !== b.entry.tool.name) {
+      return a.entry.tool.name < b.entry.tool.name ? -1 : 1;
+    }
+    return 0;
+  });
+  return ranked;
+}
+function searchToolsMultiQuery(entries, queries, limit) {
+  const cleanQueries = queries.map((q) => q.trim()).filter(Boolean);
+  if (cleanQueries.length === 0 || entries.length === 0) {
+    return { matched: [], totalMatched: 0 };
+  }
+  const maxOut = Math.max(0, Math.floor(limit));
+  const perQuery = cleanQueries.map((q) => rankToolsBm25(entries, q));
+  const maxRankLen = perQuery.reduce((m, list) => Math.max(m, list.length), 0);
+  const seen = /* @__PURE__ */ new Set();
+  const merged = [];
+  for (let rank = 0; rank < maxRankLen; rank += 1) {
+    for (const list of perQuery) {
+      if (rank >= list.length) continue;
+      const entry = list[rank].entry;
+      if (!seen.has(entry)) {
+        seen.add(entry);
+        merged.push(entry);
+      }
+    }
+  }
+  return {
+    matched: merged.slice(0, maxOut),
+    totalMatched: merged.length
+  };
+}
+function selectRoundRobinTools(entries, limit) {
+  const maxOut = Math.max(0, Math.floor(limit));
+  if (maxOut === 0 || entries.length === 0) return [];
+  const buckets = /* @__PURE__ */ new Map();
+  for (const entry of entries) {
+    let list = buckets.get(entry.server);
+    if (!list) {
+      list = [];
+      buckets.set(entry.server, list);
+    }
+    list.push(entry);
+  }
+  const lists = [...buckets.values()];
+  const out = [];
+  for (let idx = 0; out.length < maxOut; idx += 1) {
+    let progressed = false;
+    for (const list of lists) {
+      if (idx < list.length) {
+        out.push(list[idx]);
+        progressed = true;
+        if (out.length >= maxOut) break;
+      }
+    }
+    if (!progressed) break;
+  }
+  return out;
+}
+function formatServerInventoryHeader(entries) {
+  if (entries.length === 0) return "";
+  const counts = /* @__PURE__ */ new Map();
+  for (const entry of entries) {
+    counts.set(entry.server, (counts.get(entry.server) ?? 0) + 1);
+  }
+  const parts = [...counts.entries()].map(
+    ([server, count]) => `${server} (${count === 1 ? "1 tool" : `${count} tools`})`
+  );
+  return `// Servers: ${parts.join(", ")}`;
+}
+
 // src/correlations.ts
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -76,7 +812,7 @@ function inspectOpenDesignHost(environment = process.env) {
 }
 
 // src/helper-mcp-sync.ts
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 import { existsSync as existsSync6, accessSync, constants, readdirSync as readdirSync4, readFileSync as readFileSync7, lstatSync as lstatSync2, mkdirSync as mkdirSync5, rmSync as rmSync2, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename as basename3, delimiter, dirname as dirname4, isAbsolute as isAbsolute3, join as join7, resolve as resolve4 } from "node:path";
@@ -96,7 +832,7 @@ function readHelperJson(path, strict = false) {
 
 // src/project.ts
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 import { copyFileSync, existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync3, readdirSync as readdirSync2, realpathSync, statSync, unlinkSync, writeFileSync as writeFileSync4 } from "node:fs";
 import { isAbsolute, basename, join as join3, parse, resolve as resolve2 } from "node:path";
 
@@ -139,7 +875,7 @@ function resolveProject(cwd) {
   } catch {
     return { ok: false, reason: `the git common dir ${commonDirAbs} of ${root} does not exist on disk` };
   }
-  const hash = createHash("sha1").update(gitCommonDir).digest("hex").slice(0, 6);
+  const hash = createHash2("sha1").update(gitCommonDir).digest("hex").slice(0, 6);
   return { ok: true, root, gitCommonDir, slug: `${basename(root)}-${hash}` };
 }
 function projectStateDir(stateDir, projectSlug) {
@@ -344,7 +1080,7 @@ function readProjectSettings(state, slug) {
 }
 
 // src/repo-capabilities.ts
-import { createHash as createHash2 } from "node:crypto";
+import { createHash as createHash3 } from "node:crypto";
 import { existsSync as existsSync5, lstatSync, readdirSync as readdirSync3, readFileSync as readFileSync6, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
 import { basename as basename2, dirname as dirname3, isAbsolute as isAbsolute2, join as join6, relative, resolve as resolve3, sep } from "node:path";
 var ASCII_CONTROL_RE2 = /[\u0000-\u001f\u007f]/;
@@ -373,7 +1109,7 @@ function computeRepoMcpSha256(entry) {
     serverUrl: safe.serverUrl,
     headers: safe.headers
   };
-  return createHash2("sha256").update(canonicalJson(payload)).digest("hex");
+  return createHash3("sha256").update(canonicalJson(payload)).digest("hex");
 }
 function resolveRealRoot(projectRoot) {
   if (!projectRoot || projectRoot.trim() === "") return null;
@@ -550,7 +1286,7 @@ var READ_ONLY_HELPER_MCPS = /* @__PURE__ */ new Set([
   "open-design"
 ]);
 function canonicalToolKey(name) {
-  return name.trim().toLowerCase().replace(/-/g, "_");
+  return name.trim().toLowerCase().replace(/[^a-z0-9_$]/g, "_");
 }
 var READ_ONLY_TOOL_ALLOWLISTS = {
   supabase: /* @__PURE__ */ new Set([
@@ -684,7 +1420,7 @@ function paths(options) {
   return { userHome, peerHome: options.roleHome ?? join7(options.stateDir, "pi-agent/agent"), pi: options.piAgentDir ?? join7(userHome, ".pi/agent"), ag: join7(userHome, ".gemini/antigravity/mcp_oauth_tokens.json") };
 }
 function helperOAuthPath(agentDir, name) {
-  return join7(agentDir, "mcp-oauth", `sha256-${createHash3("sha256").update(name).digest("hex")}`, "tokens.json");
+  return join7(agentDir, "mcp-oauth", `sha256-${createHash4("sha256").update(name).digest("hex")}`, "tokens.json");
 }
 function helperMcpSecretsPath(stateDir) {
   return join7(stateDir, "helper-mcp-secrets.json");
@@ -1270,7 +2006,7 @@ function resolvePeerHelperMcpPartitions(options) {
   return { passthrough, wrapped, wrappedRepoNames };
 }
 function fingerprint(server, bundle, staticSecret) {
-  return createHash3("sha256").update(JSON.stringify([server.command, server.args, server.env, server.url, server.headers, bundle?.tokens, staticSecret])).digest("hex");
+  return createHash4("sha256").update(JSON.stringify([server.command, server.args, server.env, server.url, server.headers, bundle?.tokens, staticSecret])).digest("hex");
 }
 
 // src/ledger-project.ts
@@ -1426,6 +2162,7 @@ import { accessSync as accessSync2, constants as fsConstants, statSync as statSy
 import { delimiter as delimiter2, join as join9 } from "node:path";
 var DARWIN_SANDBOX_EXEC_PATH = "/usr/bin/sandbox-exec";
 var DARWIN_SANDBOX_PROFILE = "(version 1)(allow default)(deny network*)";
+var MAX_RUNNER_OLD_SPACE_MB = 192;
 var cachedDefaultProbe;
 function isElectronBinary(execPath) {
   return /Paseo Helper/i.test(execPath) || /electron/i.test(execPath) || process.versions.electron !== void 0;
@@ -1478,6 +2215,13 @@ function runProbe(options) {
     return execCheckFn(candidate);
   };
   const execProbe = options?.execProbe ?? ((command, args) => defaultExecProbe(nodePath, command, args));
+  const probeNodeArgs = [
+    "--permission",
+    "--disable-proto=delete",
+    `--max-old-space-size=${MAX_RUNNER_OLD_SPACE_MB}`,
+    "-e",
+    "0"
+  ];
   if (platform === "darwin") {
     if (!checkExecutable(DARWIN_SANDBOX_EXEC_PATH)) {
       return {
@@ -1490,10 +2234,7 @@ function runProbe(options) {
       "-p",
       DARWIN_SANDBOX_PROFILE,
       nodePath,
-      "--permission",
-      "--disable-proto=delete",
-      "-e",
-      "0"
+      ...probeNodeArgs
     ]);
     if (probe.ok) {
       return {
@@ -1522,8 +2263,7 @@ function runProbe(options) {
         "/proc",
         "--",
         nodePath,
-        "-e",
-        "0"
+        ...probeNodeArgs
       ]);
       if (bwrapProbe.ok) {
         return {
@@ -1535,7 +2275,7 @@ function runProbe(options) {
     }
     const unsharePath = findExecutable("unshare", envPath, checkExecutable);
     if (unsharePath) {
-      const unshareProbe = execProbe(unsharePath, ["-rn", "--", nodePath, "-e", "0"]);
+      const unshareProbe = execProbe(unsharePath, ["-rn", "--", nodePath, ...probeNodeArgs]);
       if (unshareProbe.ok) {
         return {
           supported: true,
@@ -1819,11 +2559,19 @@ function isElectronNodeBinary(execPath) {
 // src/helper-codemode.ts
 var MAX_CODE_BYTES = 32 * 1024;
 var MAX_RETURN_BYTES = 16 * 1024;
+var MAX_TRACE_BYTES = 5120;
+var MAX_PARTIAL_LOGS_BYTES = 1536;
+var MAX_RESULT_PREVIEW_BYTES = 6144;
+var MAX_STORE_KEYS = 64;
+var MAX_STORE_VALUE_BYTES = 128 * 1024;
+var MAX_STORE_TOTAL_BYTES = 512 * 1024;
 var DEFAULT_EXECUTE_TIMEOUT_MS = 15e3;
 var MIN_EXECUTE_TIMEOUT_MS = 200;
 var MAX_EXECUTE_TIMEOUT_MS = 6e4;
 var MAX_TOOLS_LIST_PAGES = 20;
 var MAX_ARGS_PREVIEW_CHARS = 200;
+var DEFAULT_MAX_CONCURRENT_RUNNERS = 2;
+var CONFIG_CACHE_TTL_MS = 2e3;
 var DEFAULT_DENY_TOOLS = /* @__PURE__ */ new Set([
   "delete_project",
   "pause_project",
@@ -1981,11 +2729,9 @@ function loadLooseTaskContract(stateDir, task, projectSlug) {
   if (typeof projectSlug === "string" && projectSlug.trim() !== "") {
     candidates.push(join10(stateDir, "projects", projectSlug.trim(), "ledger.jsonl"));
   }
-  if (!projectSlug) {
-    for (const stream of projectLedgerStreams(stateDir)) {
-      if (!candidates.includes(stream.path) && existsSync8(stream.path)) {
-        candidates.push(stream.path);
-      }
+  for (const stream of projectLedgerStreams(stateDir)) {
+    if (!candidates.includes(stream.path) && existsSync8(stream.path)) {
+      candidates.push(stream.path);
     }
   }
   const rootLedger = join10(stateDir, "ledger.jsonl");
@@ -2161,7 +2907,8 @@ function resolveGatewayContext(cliFlags, deps) {
   ].map((c) => parseTaskWorktreePath(stateDir, c, effectiveSlug)?.root).find((c) => c !== void 0);
   const worktreeRoot = explicitCliWorktree ?? explicitEnvWorktree ?? contractWorktree ?? matchedWorktreeRoot;
   const projectRoot = nonWorktreeCandidates.find((c) => typeof c === "string" && c !== "") ?? worktreeRoot;
-  const disposition = parseDisposition(contract?.disposition) ?? parseDisposition(cliFlags.disposition) ?? parseDisposition(env.PASEO_FACTORY_DISPOSITION) ?? parseDisposition(pEnv.PASEO_FACTORY_DISPOSITION) ?? "engineer";
+  const resolvedDisposition = parseDisposition(contract?.disposition) ?? parseDisposition(cliFlags.disposition) ?? parseDisposition(env.PASEO_FACTORY_DISPOSITION) ?? parseDisposition(pEnv.PASEO_FACTORY_DISPOSITION);
+  const disposition = resolvedDisposition ?? (task ? void 0 : "engineer");
   const denyTools = new Set(DEFAULT_DENY_TOOLS);
   if (cliFlags.denyTools) {
     for (const tool of cliFlags.denyTools) {
@@ -2179,7 +2926,7 @@ function resolveGatewayContext(cliFlags, deps) {
     ...effectiveSlug !== void 0 ? { projectSlug: effectiveSlug } : {},
     ...projectRoot !== void 0 ? { projectRoot } : {},
     ...worktreeRoot !== void 0 ? { worktreeRoot } : {},
-    disposition,
+    ...disposition !== void 0 ? { disposition } : {},
     ...task !== void 0 ? { task } : {},
     ...record?.correlationId ?? correlationId ? { correlationId: record?.correlationId ?? correlationId } : {},
     ...record?.agentId ?? agentId ? { agentId: record?.agentId ?? agentId } : {},
@@ -2187,92 +2934,48 @@ function resolveGatewayContext(cliFlags, deps) {
     runnerPath
   };
 }
-function toValidIdent(name) {
-  let ident = name.replace(/[^a-zA-Z0-9_$]/g, "_");
-  if (/^[0-9]/.test(ident)) ident = `_${ident}`;
-  if (!ident) ident = "_";
-  return ident;
-}
-function isSimpleJsIdent(name) {
-  return /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(name);
-}
-function schemaToTsType(schema, depth = 0) {
-  if (!schema || typeof schema !== "object") return "unknown";
-  const s = schema;
-  if (Array.isArray(s.enum) && s.enum.length > 0) {
-    return s.enum.map((v) => JSON.stringify(v)).join(" | ");
-  }
-  if (Array.isArray(s.type)) {
-    return s.type.map((t) => schemaToTsType({ ...s, type: t }, depth)).join(" | ");
-  }
-  if (s.type === "string") return "string";
-  if (s.type === "number" || s.type === "integer") return "number";
-  if (s.type === "boolean") return "boolean";
-  if (s.type === "null") return "null";
-  if (s.type === "array") {
-    return `Array<${schemaToTsType(s.items, depth + 1)}>`;
-  }
-  if (s.type === "object" || s.properties && typeof s.properties === "object") {
-    if (depth >= 2 || !s.properties || typeof s.properties !== "object") {
-      return "Record<string, unknown>";
-    }
-    const req = new Set(Array.isArray(s.required) ? s.required.filter((r) => typeof r === "string") : []);
-    const fields = Object.entries(s.properties).map(([k, v]) => {
-      const opt = req.has(k) ? "" : "?";
-      const propKey = isSimpleJsIdent(k) ? k : JSON.stringify(k);
-      return `${propKey}${opt}: ${schemaToTsType(v, depth + 1)}`;
-    });
-    return fields.length > 0 ? `{ ${fields.join("; ")} }` : "Record<string, unknown>";
-  }
-  if (Array.isArray(s.anyOf)) return s.anyOf.map((item) => schemaToTsType(item, depth + 1)).join(" | ");
-  if (Array.isArray(s.oneOf)) return s.oneOf.map((item) => schemaToTsType(item, depth + 1)).join(" | ");
-  return "unknown";
-}
-function formatToolsAsDts(entries) {
-  const byServer = /* @__PURE__ */ new Map();
-  for (const entry of entries) {
-    let list = byServer.get(entry.server);
-    if (!list) {
-      list = [];
-      byServer.set(entry.server, list);
-    }
-    list.push(entry.tool);
-  }
-  const chunks = [];
-  for (const [server, tools] of byServer) {
-    const serverIdent = toValidIdent(server);
-    const lines = [`declare namespace mcp.${serverIdent} {`];
-    for (const tool of tools) {
-      const desc = String(tool.description ?? "").replace(/\s+/g, " ").replace(/\*\//g, "* /").trim().slice(0, 140);
-      if (desc) lines.push(`  /** ${desc} */`);
-      const argType = schemaToTsType(tool.inputSchema, 0);
-      const toolIdent = toValidIdent(tool.name);
-      const optionalArg = argType === "Record<string, unknown>" ? "?" : "";
-      lines.push(`  function ${toolIdent}(args${optionalArg}: ${argType}): Promise<unknown>;`);
-    }
-    lines.push("}");
-    chunks.push(lines.join("\n"));
-  }
-  return chunks.join("\n\n");
-}
 function resolveUpstreamTimeoutMs(rawTimeout, fallbackMs) {
   if (typeof rawTimeout !== "number" || !Number.isFinite(rawTimeout) || rawTimeout <= 0) {
     return fallbackMs;
   }
   return rawTimeout > 3600 ? rawTimeout : rawTimeout * 1e3;
 }
+function raceWithAbort(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(new UpstreamRpcError("Cancelled", { errorCode: "cancelled" }));
+  }
+  return new Promise((resolveRace, rejectRace) => {
+    const onAbort = () => {
+      rejectRace(new UpstreamRpcError("Cancelled", { errorCode: "cancelled" }));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener("abort", onAbort);
+        resolveRace(val);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        rejectRace(err);
+      }
+    );
+  });
+}
 var StdioUpstreamClient = class {
   name;
   cfg;
+  defaultRoot;
   nextId = 1;
   pending = /* @__PURE__ */ new Map();
   proc = null;
   toolsCache = null;
   initPromise = null;
   stdoutBuffer = Buffer.alloc(0);
-  constructor(name, cfg) {
+  constructor(name, cfg, defaultRoot) {
     this.name = name;
     this.cfg = cfg;
+    this.defaultRoot = defaultRoot;
   }
   rejectAllPending(err) {
     for (const [, entry] of this.pending) {
@@ -2283,6 +2986,34 @@ var StdioUpstreamClient = class {
   handleParsedMessage(msg) {
     if (!msg || typeof msg !== "object") return;
     const record = msg;
+    if (typeof record.method === "string") {
+      if (record.id === void 0 || record.id === null) {
+        if (record.method === "notifications/tools/list_changed") {
+          this.toolsCache = null;
+        }
+        return;
+      }
+      if (!this.proc?.stdin.writable) return;
+      if (record.method === "ping") {
+        this.proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: record.id, result: {} })}
+`);
+      } else if (record.method === "roots/list") {
+        const rootDir = this.cfg.repoRoot ?? this.defaultRoot;
+        const roots = rootDir ? [{ uri: pathToFileURL(rootDir).href, name: basename5(rootDir) }] : [];
+        this.proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: record.id, result: { roots } })}
+`);
+      } else {
+        this.proc.stdin.write(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            id: record.id,
+            error: { code: -32601, message: `Method not found: ${record.method}` }
+          })}
+`
+        );
+      }
+      return;
+    }
     if (record.id === void 0 || record.id === null) return;
     const id = typeof record.id === "number" ? record.id : Number(record.id);
     const entry = this.pending.get(id);
@@ -2364,7 +3095,8 @@ var StdioUpstreamClient = class {
       this.stdoutBuffer = Buffer.alloc(0);
       const child = spawn(this.cfg.command, this.cfg.args ?? [], {
         env: { ...process.env, ...this.cfg.env ?? {} },
-        stdio: ["pipe", "pipe", "pipe"]
+        stdio: ["pipe", "pipe", "pipe"],
+        detached: process.platform !== "win32"
       });
       this.proc = child;
       child.stderr.on("data", () => {
@@ -2380,8 +3112,10 @@ var StdioUpstreamClient = class {
             errorCode: "rpc_error"
           })
         );
-        this.proc = null;
-        this.initPromise = null;
+        if (this.proc === child) {
+          this.proc = null;
+          this.initPromise = null;
+        }
       });
       child.on("exit", (code, signal) => {
         this.rejectAllPending(
@@ -2390,8 +3124,10 @@ var StdioUpstreamClient = class {
             { errorCode: "rpc_error" }
           )
         );
-        this.proc = null;
-        this.initPromise = null;
+        if (this.proc === child) {
+          this.proc = null;
+          this.initPromise = null;
+        }
       });
       try {
         await this.request("initialize", {
@@ -2414,7 +3150,10 @@ var StdioUpstreamClient = class {
     this.proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}
 `);
   }
-  request(method, params, timeoutMs = 2e4) {
+  request(method, params, timeoutMs = 2e4, signal) {
+    if (signal?.aborted) {
+      return Promise.reject(new UpstreamRpcError("Cancelled", { errorCode: "cancelled" }));
+    }
     return new Promise((resolveReq, rejectReq) => {
       if (!this.proc || !this.proc.stdin.writable) {
         rejectReq(
@@ -2425,21 +3164,37 @@ var StdioUpstreamClient = class {
         return;
       }
       const id = this.nextId++;
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+      };
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        cleanup();
         rejectReq(
           new UpstreamRpcError(`Upstream "${this.name}" timed out on ${method}`, {
             errorCode: "rpc_error"
           })
         );
       }, timeoutMs);
+      const onAbort = () => {
+        if (!this.pending.has(id)) return;
+        this.pending.delete(id);
+        cleanup();
+        this.notify("notifications/cancelled", {
+          requestId: id,
+          reason: typeof signal?.reason === "string" ? signal.reason : "Execution finished or timed out"
+        });
+        rejectReq(new UpstreamRpcError("Cancelled", { errorCode: "cancelled" }));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
       this.pending.set(id, {
         resolve: (val) => {
-          clearTimeout(timer);
+          cleanup();
           resolveReq(val && typeof val === "object" ? val : {});
         },
         reject: (err) => {
-          clearTimeout(timer);
+          cleanup();
           rejectReq(err);
         }
       });
@@ -2448,15 +3203,26 @@ var StdioUpstreamClient = class {
     });
   }
   async listTools(opts) {
+    if (opts?.signal?.aborted) {
+      throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+    }
     if (opts?.refresh) {
       this.toolsCache = null;
     }
     if (this.toolsCache) return this.toolsCache;
-    await this.ensureConnected();
+    await raceWithAbort(this.ensureConnected(), opts?.signal);
+    if (opts?.signal?.aborted) {
+      throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+    }
     const collected = [];
     let cursor;
     for (let page = 0; page < MAX_TOOLS_LIST_PAGES; page += 1) {
-      const res = await this.request("tools/list", cursor !== void 0 ? { cursor } : {});
+      const res = await this.request(
+        "tools/list",
+        cursor !== void 0 ? { cursor } : {},
+        2e4,
+        opts?.signal
+      );
       const pageTools = Array.isArray(res?.tools) ? res.tools : [];
       collected.push(...pageTools);
       const nextCursor = typeof res?.nextCursor === "string" && res.nextCursor.trim() !== "" ? res.nextCursor.trim() : void 0;
@@ -2466,22 +3232,52 @@ var StdioUpstreamClient = class {
     this.toolsCache = collected;
     return this.toolsCache;
   }
-  async callTool(tool, args) {
-    await this.ensureConnected();
+  async callTool(tool, args, opts) {
+    if (opts?.signal?.aborted) {
+      throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+    }
+    await raceWithAbort(this.ensureConnected(), opts?.signal);
+    if (opts?.signal?.aborted) {
+      throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+    }
     const timeoutMs = resolveUpstreamTimeoutMs(this.cfg.timeout, 3e4);
-    return this.request("tools/call", { name: tool, arguments: args ?? {} }, timeoutMs);
+    return this.request("tools/call", { name: tool, arguments: args ?? {} }, timeoutMs, opts?.signal);
   }
   async close() {
-    this.rejectAllPending(new UpstreamRpcError(`Upstream "${this.name}" closed`, { errorCode: "rpc_error" }));
-    if (this.proc) {
-      try {
-        this.proc.kill("SIGTERM");
-      } catch {
-      }
-      this.proc = null;
-    }
+    const proc = this.proc;
+    this.proc = null;
     this.initPromise = null;
     this.toolsCache = null;
+    this.rejectAllPending(new UpstreamRpcError(`Upstream "${this.name}" closed`, { errorCode: "rpc_error" }));
+    if (!proc) return;
+    try {
+      proc.stdin.end();
+    } catch {
+    }
+    if (proc.exitCode !== null || proc.signalCode !== null) {
+      return;
+    }
+    const sendSignal = (sig) => {
+      if (process.platform !== "win32" && typeof proc.pid === "number" && proc.pid > 0) {
+        try {
+          process.kill(-proc.pid, sig);
+          return;
+        } catch {
+        }
+      }
+      try {
+        proc.kill(sig);
+      } catch {
+      }
+    };
+    sendSignal("SIGTERM");
+    const killTimer = setTimeout(() => {
+      sendSignal("SIGKILL");
+    }, 500);
+    killTimer.unref();
+    proc.once("exit", () => {
+      clearTimeout(killTimer);
+    });
   }
 };
 var HttpUpstreamClient = class {
@@ -2506,31 +3302,54 @@ var HttpUpstreamClient = class {
       ...dynamicHeaders
     };
   }
-  async postJsonRpc(payload, headers) {
+  async postJsonRpc(payload, headers, signal) {
     if (!this.cfg.url) {
       throw new UpstreamRpcError(`Upstream "${this.name}" is missing url`, { errorCode: "rpc_error" });
     }
+    const timeoutSignal = AbortSignal.timeout(resolveUpstreamTimeoutMs(this.cfg.timeout, 25e3));
+    const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
     return fetch(this.cfg.url, {
       method: "POST",
       headers,
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(resolveUpstreamTimeoutMs(this.cfg.timeout, 25e3))
+      signal: combinedSignal
     });
   }
-  async rpc(method, params, isNotification = false, retriedAuth = false, retriedSession = false) {
+  async rpc(method, params, isNotification = false, retriedAuth = false, retriedSession = false, signal) {
+    if (signal?.aborted) {
+      throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+    }
     const headers = this.resolveHeaders();
     if (this.sessionId) headers["mcp-session-id"] = this.sessionId;
     const payload = isNotification ? { jsonrpc: "2.0", method, params } : { jsonrpc: "2.0", id: this.nextId++, method, params };
-    let res = await this.postJsonRpc(payload, headers);
+    let res;
+    try {
+      res = await this.postJsonRpc(payload, headers, signal);
+    } catch (err) {
+      if (signal?.aborted) {
+        throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+      }
+      throw err;
+    }
     const sid = res.headers.get("mcp-session-id");
     if (sid) this.sessionId = sid;
     if (res.status === 401) {
       void res.body?.cancel().catch(() => {
       });
       if (!retriedAuth) {
+        if (signal?.aborted) {
+          throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+        }
         const refreshedHeaders = this.resolveHeaders();
         if (this.sessionId) refreshedHeaders["mcp-session-id"] = this.sessionId;
-        res = await this.postJsonRpc(payload, refreshedHeaders);
+        try {
+          res = await this.postJsonRpc(payload, refreshedHeaders, signal);
+        } catch (err) {
+          if (signal?.aborted) {
+            throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+          }
+          throw err;
+        }
         const retrySid = res.headers.get("mcp-session-id");
         if (retrySid) this.sessionId = retrySid;
       }
@@ -2548,8 +3367,8 @@ var HttpUpstreamClient = class {
       });
       this.sessionId = null;
       this.initPromise = null;
-      await this.ensureConnected();
-      return this.rpc(method, params, isNotification, retriedAuth, true);
+      await raceWithAbort(this.ensureConnected(), signal);
+      return this.rpc(method, params, isNotification, retriedAuth, true, signal);
     }
     if (!res.ok) {
       void res.body?.cancel().catch(() => {
@@ -2566,22 +3385,35 @@ var HttpUpstreamClient = class {
       return null;
     }
     const ct = (res.headers.get("content-type") ?? "").toLowerCase();
-    const rawText = await res.text();
+    let rawText;
+    try {
+      rawText = await res.text();
+    } catch (err) {
+      if (signal?.aborted) {
+        throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+      }
+      throw err;
+    }
     if (!rawText.trim()) return null;
     let msg;
     if (ct.includes("text/event-stream")) {
       const messages = [];
-      for (const line of rawText.split(/\r?\n/)) {
-        if (line.startsWith("data:")) {
-          const data = line.slice(5).trim();
-          if (!data || data === "[DONE]") continue;
-          try {
-            const parsed = JSON.parse(data);
-            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-              messages.push(parsed);
-            }
-          } catch {
+      for (const block of rawText.split(/\r?\n\r?\n/)) {
+        const dataLines = [];
+        for (const line of block.split(/\r?\n/)) {
+          if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).replace(/^ /, ""));
           }
+        }
+        if (dataLines.length === 0) continue;
+        const joined = dataLines.join("\n").trim();
+        if (!joined || joined === "[DONE]") continue;
+        try {
+          const parsed = JSON.parse(joined);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            messages.push(parsed);
+          }
+        } catch {
         }
       }
       msg = messages.find((m) => m.id === payload.id) ?? messages[messages.length - 1];
@@ -2627,17 +3459,30 @@ var HttpUpstreamClient = class {
     return this.initPromise;
   }
   async listTools(opts) {
+    if (opts?.signal?.aborted) {
+      throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+    }
     if (opts?.refresh) {
       this.toolsCache = null;
       this.sessionId = null;
       this.initPromise = null;
     }
     if (this.toolsCache) return this.toolsCache;
-    await this.ensureConnected();
+    await raceWithAbort(this.ensureConnected(), opts?.signal);
+    if (opts?.signal?.aborted) {
+      throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+    }
     const collected = [];
     let cursor;
     for (let page = 0; page < MAX_TOOLS_LIST_PAGES; page += 1) {
-      const res = await this.rpc("tools/list", cursor !== void 0 ? { cursor } : {});
+      const res = await this.rpc(
+        "tools/list",
+        cursor !== void 0 ? { cursor } : {},
+        false,
+        false,
+        false,
+        opts?.signal
+      );
       const pageTools = Array.isArray(res?.tools) ? res.tools : [];
       collected.push(...pageTools);
       const nextCursor = typeof res?.nextCursor === "string" && res.nextCursor.trim() !== "" ? res.nextCursor.trim() : void 0;
@@ -2647,9 +3492,15 @@ var HttpUpstreamClient = class {
     this.toolsCache = collected;
     return this.toolsCache;
   }
-  async callTool(tool, args) {
-    await this.ensureConnected();
-    return this.rpc("tools/call", { name: tool, arguments: args ?? {} });
+  async callTool(tool, args, opts) {
+    if (opts?.signal?.aborted) {
+      throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+    }
+    await raceWithAbort(this.ensureConnected(), opts?.signal);
+    if (opts?.signal?.aborted) {
+      throw new UpstreamRpcError("Cancelled", { errorCode: "cancelled" });
+    }
+    return this.rpc("tools/call", { name: tool, arguments: args ?? {} }, false, false, false, opts?.signal);
   }
   async close() {
     this.initPromise = null;
@@ -2669,26 +3520,6 @@ function isWriteVerbTool(toolName) {
   const trimmed = toolName.trim();
   const ident = toValidIdent(trimmed);
   return WRITE_VERB_RE.test(trimmed) || CAMEL_WRITE_VERB_RE.test(trimmed) || WRITE_VERB_RE.test(ident) || CAMEL_WRITE_VERB_RE.test(ident);
-}
-function buildServerLookup(serverNames) {
-  const lookup = /* @__PURE__ */ new Map();
-  for (const s of serverNames) {
-    lookup.set(s, s);
-  }
-  for (const s of serverNames) {
-    const ident = toValidIdent(s);
-    if (!lookup.has(ident)) {
-      lookup.set(ident, s);
-    }
-  }
-  return lookup;
-}
-function resolveUpstreamToolName(tools, requestedTool) {
-  const exact = tools.find((t) => t.name === requestedTool);
-  if (exact) return exact.name;
-  const byIdent = tools.find((t) => toValidIdent(t.name) === requestedTool);
-  if (byIdent) return byIdent.name;
-  return requestedTool;
 }
 function formatArgsPreview(args) {
   let raw;
@@ -2733,112 +3564,357 @@ function normalizeUpstreamResult(res) {
   }
   return { value: res, rawBytes: Buffer.byteLength(JSON.stringify(res), "utf8") };
 }
+function truncateUtf8ToBytes(text, maxBytes) {
+  if (maxBytes <= 0 || text === "") return "";
+  const buf = Buffer.from(text, "utf8");
+  if (buf.length <= maxBytes) return text;
+  let cut = maxBytes;
+  while (cut > 0 && (buf[cut] & 192) === 128) {
+    cut -= 1;
+  }
+  return buf.subarray(0, cut).toString("utf8");
+}
+function truncateUtf8TailToBytes(text, maxBytes) {
+  if (maxBytes <= 0 || text === "") return "";
+  const buf = Buffer.from(text, "utf8");
+  if (buf.length <= maxBytes) return text;
+  let start = buf.length - maxBytes;
+  while (start < buf.length && (buf[start] & 192) === 128) {
+    start += 1;
+  }
+  return buf.subarray(start).toString("utf8");
+}
+function compactTraceEntry(entry) {
+  return {
+    ...entry,
+    argsPreview: entry.argsPreview.slice(0, 60),
+    ...entry.error ? { error: entry.error.slice(0, 100) } : {}
+  };
+}
+function sliceTraceToBudget(trace, maxTraceBytes = MAX_TRACE_BYTES) {
+  if (Buffer.byteLength(JSON.stringify(trace), "utf8") <= maxTraceBytes) {
+    return { entries: [...trace], truncated: false };
+  }
+  const priorityIndices = [];
+  const otherIndices = [];
+  for (let i = 0; i < trace.length; i += 1) {
+    const entry = trace[i];
+    if (entry.blocked || !entry.ok) {
+      priorityIndices.push(i);
+    } else {
+      otherIndices.push(i);
+    }
+  }
+  const renderIndices = (indices, compact2) => {
+    const sorted = [...indices].sort((a, b) => a - b);
+    return sorted.map((idx) => compact2 ? compactTraceEntry(trace[idx]) : trace[idx]);
+  };
+  let compact = false;
+  const selected = /* @__PURE__ */ new Set();
+  const allPriorityFull = priorityIndices.map((i) => trace[i]);
+  if (Buffer.byteLength(JSON.stringify(allPriorityFull), "utf8") <= maxTraceBytes) {
+    for (const i of priorityIndices) selected.add(i);
+  } else {
+    compact = true;
+    for (const i of priorityIndices) {
+      selected.add(i);
+      const cand = renderIndices(selected, true);
+      if (Buffer.byteLength(JSON.stringify(cand), "utf8") > maxTraceBytes) {
+        selected.delete(i);
+        break;
+      }
+    }
+  }
+  let lo = 0;
+  let hi = otherIndices.length - 1;
+  let takeHead = true;
+  while (lo <= hi) {
+    const idx = takeHead ? otherIndices[lo++] : otherIndices[hi--];
+    takeHead = !takeHead;
+    selected.add(idx);
+    const cand = renderIndices(selected, compact);
+    if (Buffer.byteLength(JSON.stringify(cand), "utf8") > maxTraceBytes) {
+      selected.delete(idx);
+      if (!compact && selected.size === priorityIndices.length) {
+        compact = true;
+        selected.add(idx);
+        const compactCand = renderIndices(selected, true);
+        if (Buffer.byteLength(JSON.stringify(compactCand), "utf8") > maxTraceBytes) {
+          selected.delete(idx);
+        }
+      }
+    }
+  }
+  return {
+    entries: renderIndices(selected, compact),
+    truncated: true
+  };
+}
+function buildBoundedLogs(logs, maxBytes) {
+  if (maxBytes <= 0 || logs.length === 0) return [];
+  const out = [];
+  for (const line of logs) {
+    const next = [...out, line];
+    if (Buffer.byteLength(JSON.stringify(next), "utf8") <= maxBytes) {
+      out.push(line);
+    } else {
+      const remaining = maxBytes - Buffer.byteLength(JSON.stringify(out), "utf8") - 8;
+      if (remaining > 0) {
+        const clipped = truncateUtf8ToBytes(line, remaining);
+        if (clipped && Buffer.byteLength(JSON.stringify([...out, clipped]), "utf8") <= maxBytes) {
+          out.push(clipped);
+        }
+      }
+      break;
+    }
+  }
+  return out;
+}
+function buildResultPreview(result, maxBytes) {
+  if (result === void 0 || maxBytes <= 0) return void 0;
+  let raw;
+  if (typeof result === "string") {
+    raw = result;
+  } else {
+    try {
+      raw = JSON.stringify(result);
+    } catch {
+      raw = String(result);
+    }
+    if (typeof raw !== "string") raw = String(result);
+  }
+  if (Buffer.byteLength(raw, "utf8") <= maxBytes) return raw;
+  const marker = "\n...[omitted]...\n";
+  const markerBytes = Buffer.byteLength(marker, "utf8");
+  if (maxBytes <= markerBytes + 8) {
+    return truncateUtf8ToBytes(raw, maxBytes);
+  }
+  const half = Math.floor((maxBytes - markerBytes) / 2);
+  const head = truncateUtf8ToBytes(raw, half);
+  const tailBudget = maxBytes - markerBytes - Buffer.byteLength(head, "utf8");
+  const tail = truncateUtf8TailToBytes(raw, tailBudget);
+  return `${head}${marker}${tail}`;
+}
 function finalizeExecuteOutput(payload, upstreamBytes, trace) {
-  const buildWithStats = (base) => {
+  const fixpointBuild = (base) => {
     const draft = {
       ...base,
       stats: { upstreamBytes, returnedBytes: 0, subCalls: trace.length }
     };
+    let prev = -1;
     let bytes = Buffer.byteLength(JSON.stringify(draft), "utf8");
-    draft.stats.returnedBytes = bytes;
-    bytes = Buffer.byteLength(JSON.stringify(draft), "utf8");
+    while (bytes !== prev) {
+      prev = bytes;
+      draft.stats.returnedBytes = bytes;
+      bytes = Buffer.byteLength(JSON.stringify(draft), "utf8");
+    }
     draft.stats.returnedBytes = bytes;
     return draft;
   };
-  const full = buildWithStats(payload);
-  if (full.stats.returnedBytes <= MAX_RETURN_BYTES) {
-    return full;
-  }
-  const errMsg = `Output exceeded ${MAX_RETURN_BYTES} bytes (${full.stats.returnedBytes} bytes). Filter or aggregate data inside your script before returning.`;
-  let boundedTrace = [...trace];
-  let candidate = buildWithStats({
-    ok: false,
-    error: errMsg,
-    logs: [],
-    _trace: boundedTrace
+  const traceSlice = sliceTraceToBudget(trace, MAX_TRACE_BYTES);
+  const stage1 = fixpointBuild({
+    ...payload,
+    _trace: traceSlice.entries,
+    ...traceSlice.truncated ? { _traceTruncated: true } : {}
   });
-  if (candidate.stats.returnedBytes > MAX_RETURN_BYTES) {
-    boundedTrace = boundedTrace.map((entry) => ({
-      ...entry,
-      argsPreview: entry.argsPreview.slice(0, 60),
-      ...entry.error ? { error: entry.error.slice(0, 100) } : {}
-    }));
-    candidate = buildWithStats({
-      ok: false,
-      error: errMsg,
-      logs: [],
-      _trace: boundedTrace
-    });
+  if (stage1.stats.returnedBytes <= MAX_RETURN_BYTES) {
+    return stage1;
   }
-  while (candidate.stats.returnedBytes > MAX_RETURN_BYTES && boundedTrace.length > 0) {
-    boundedTrace.pop();
-    candidate = buildWithStats({
-      ok: false,
-      error: errMsg,
-      logs: [],
-      _trace: boundedTrace
-    });
+  const truncNotice = `Output exceeded ${MAX_RETURN_BYTES} bytes (${stage1.stats.returnedBytes} bytes). Filter or aggregate data inside your script before returning.`;
+  const origError = payload.ok === false && typeof payload.error === "string" && payload.error.trim() !== "" ? truncateUtf8ToBytes(payload.error.trim(), 512) : "";
+  const errMsg = origError ? `${origError} | ${truncNotice}` : truncNotice;
+  let previewBudget = MAX_RESULT_PREVIEW_BYTES;
+  let resultPreview = buildResultPreview(payload.result, previewBudget);
+  let boundedLogs = buildBoundedLogs(payload.logs, MAX_PARTIAL_LOGS_BYTES);
+  let boundedTrace = [...traceSlice.entries];
+  let traceTruncated = traceSlice.truncated;
+  let traceCompacted = false;
+  const buildStage2 = (errText) => fixpointBuild({
+    ok: false,
+    truncated: true,
+    error: errText,
+    logs: boundedLogs,
+    ...resultPreview !== void 0 ? { resultPreview } : {},
+    _trace: boundedTrace,
+    ...traceTruncated ? { _traceTruncated: true } : {},
+    ...payload.unawaitedCalls !== void 0 ? { unawaitedCalls: payload.unawaitedCalls } : {}
+  });
+  let candidate = buildStage2(errMsg);
+  while (candidate.stats.returnedBytes > MAX_RETURN_BYTES) {
+    if (resultPreview !== void 0) {
+      previewBudget = Math.floor(previewBudget / 2);
+      resultPreview = previewBudget >= 64 ? buildResultPreview(payload.result, previewBudget) : void 0;
+    } else if (boundedLogs.length > 0) {
+      boundedLogs.pop();
+    } else if (!traceCompacted && boundedTrace.length > 0) {
+      traceCompacted = true;
+      traceTruncated = true;
+      boundedTrace = boundedTrace.map(compactTraceEntry);
+    } else if (boundedTrace.length > 0) {
+      traceTruncated = true;
+      boundedTrace.pop();
+    } else {
+      candidate = buildStage2(truncateUtf8ToBytes(errMsg, 256));
+      break;
+    }
+    candidate = buildStage2(errMsg);
   }
   return candidate;
 }
 var GATEWAY_TOOLS = [
   {
     name: "helper_search",
-    description: "Search available Helper MCP tools across configured servers and return compact TypeScript signatures (`declare namespace mcp.<server>`). Call this first to inspect exact tool names and parameter types before calling `helper_execute`.",
+    description: "Search Helper MCP tools (BM25 + round-robin) and return TypeScript signatures (`declare namespace mcp.<server>`). Supports `query` or `queries[]` before calling `helper_execute`.",
     inputSchema: {
       type: "object",
       properties: {
         query: {
           type: "string",
-          description: "Keyword filter matching server name, tool name, description, or argument names."
+          description: "Keyword query matching server, tool, description, or schema."
+        },
+        queries: {
+          type: "array",
+          items: { type: "string" },
+          description: "Multiple queries merged and deduplicated in one call."
         },
         server: {
           type: "string",
-          description: "Optional exact upstream server name filter."
+          description: "Optional exact server name filter."
         },
         limit: {
           type: "integer",
-          description: "Max matching tools to return (default 10, max 30)."
+          description: "Max tools to return (default 10, max 30)."
         },
         refresh: {
           type: "boolean",
-          description: "Force-refresh upstream tool schemas and credentials before searching."
+          description: "Force-refresh upstream schemas and credentials."
         }
       }
     }
   },
   {
     name: "helper_execute",
-    description: "Execute a short async JavaScript body inside an isolated OS/Node sandbox with `mcp.<server>.<tool>(args)` RPC bindings. Use loops, `Promise.all`, and `.filter()`/`.map()` inside the script and `return` only the concise final data needed.",
+    description: "Run async JS in an isolated sandbox with `mcp.<server>.<tool>(args)`, `await api(...queries)` for discovery, and session `store(k, v)`/`load(k)`. Filter/aggregate and `return` concise data.",
     inputSchema: {
       type: "object",
       properties: {
         code: {
           type: "string",
-          description: "Async function body using `mcp.<server>.<tool>(args)` and ending with `return ...`."
+          description: "Async JS body ending with `return ...`."
         },
         timeoutMs: {
           type: "integer",
-          description: "Optional execution timeout in ms (200..60000, default 15000)."
+          description: "Timeout in ms (200..60000, default 15000)."
         }
       },
       required: ["code"]
     }
   }
 ];
+var FORBIDDEN_STORE_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+function isValidStoreKey(key) {
+  return typeof key === "string" && key !== "" && !FORBIDDEN_STORE_KEYS.has(key);
+}
+function storeEntryBytes(key, serializedJson) {
+  return Buffer.byteLength(key, "utf8") + Buffer.byteLength(serializedJson, "utf8");
+}
 function createCodeModeGateway(options = {}) {
-  const baseContext = resolveGatewayContext(options.cliFlags ?? {});
-  const context2 = {
-    ...baseContext,
-    ...options.context,
-    denyTools: options.context?.denyTools ? new Set(options.context.denyTools) : baseContext.denyTools
-  };
+  let resolvedContext = null;
+  const sessionStore = /* @__PURE__ */ new Map();
+  function applySessionStoreWrites(rawWrites) {
+    if (rawWrites === void 0) return null;
+    if (!rawWrites || typeof rawWrites !== "object" || Array.isArray(rawWrites)) {
+      return "Invalid session store writes payload.";
+    }
+    const staged = new Map(sessionStore);
+    let totalBytes = 0;
+    for (const [k, v] of staged) {
+      totalBytes += storeEntryBytes(k, v);
+    }
+    for (const [key, val] of Object.entries(rawWrites)) {
+      if (!isValidStoreKey(key)) {
+        return `Invalid session store key "${String(key)}".`;
+      }
+      if (val === null) {
+        const prev2 = staged.get(key);
+        if (prev2 !== void 0) {
+          totalBytes -= storeEntryBytes(key, prev2);
+          staged.delete(key);
+        }
+        continue;
+      }
+      if (typeof val !== "string") {
+        return `Invalid session store value type for key "${key}".`;
+      }
+      const valBytes = Buffer.byteLength(val, "utf8");
+      if (valBytes > MAX_STORE_VALUE_BYTES) {
+        return `Session store value for "${key}" exceeds ${MAX_STORE_VALUE_BYTES} bytes (${valBytes} bytes).`;
+      }
+      if (!staged.has(key) && staged.size >= MAX_STORE_KEYS) {
+        return `Session store key limit exceeded (max ${MAX_STORE_KEYS}).`;
+      }
+      const prev = staged.get(key);
+      const prevBytes = prev !== void 0 ? storeEntryBytes(key, prev) : 0;
+      const nextBytes = storeEntryBytes(key, val);
+      const nextTotal = totalBytes - prevBytes + nextBytes;
+      if (nextTotal > MAX_STORE_TOTAL_BYTES) {
+        return `Session store total size limit exceeded (max ${MAX_STORE_TOTAL_BYTES} bytes).`;
+      }
+      staged.set(key, val);
+      totalBytes = nextTotal;
+    }
+    sessionStore.clear();
+    for (const [k, v] of staged) {
+      sessionStore.set(k, v);
+    }
+    return null;
+  }
+  function buildGatewayContext() {
+    const baseContext = resolveGatewayContext(options.cliFlags ?? {});
+    const merged = {
+      ...baseContext,
+      ...options.context,
+      denyTools: options.context?.denyTools ? new Set(options.context.denyTools) : baseContext.denyTools
+    };
+    if (options.context?.task && options.context?.disposition === void 0 && baseContext.task === void 0) {
+      delete merged.disposition;
+    }
+    return merged;
+  }
+  function getContext() {
+    if (resolvedContext === null) {
+      resolvedContext = buildGatewayContext();
+    }
+    return resolvedContext;
+  }
+  if (options.lazyContext !== true) {
+    resolvedContext = buildGatewayContext();
+  }
   const hasExplicitUpstreams = options.upstreamConfigs !== void 0;
   const clients = /* @__PURE__ */ new Map();
   let cachedConfigs = null;
+  let cachedConfigsAt = 0;
+  const maxConcurrentRunners = Math.max(
+    1,
+    typeof options.maxConcurrentRunners === "number" && Number.isFinite(options.maxConcurrentRunners) ? Math.floor(options.maxConcurrentRunners) : DEFAULT_MAX_CONCURRENT_RUNNERS
+  );
+  let activeRunners = 0;
+  const runnerWaiters = [];
+  function releaseRunnerSlot() {
+    const next = runnerWaiters.shift();
+    if (next) {
+      next();
+    } else {
+      activeRunners = Math.max(0, activeRunners - 1);
+    }
+  }
   function checkSeatPermission() {
+    const context2 = getContext();
     if (context2.role !== "agent") {
       return `Helper Code Mode gateway is Peer-only (received role="${context2.role ?? "unbound"}").`;
+    }
+    if (context2.task && !context2.disposition) {
+      return `Helper Code Mode gateway denied: active Task "${context2.task}" has no resolvable disposition (fail-closed).`;
     }
     if (!hasExplicitUpstreams && context2.stateDir && !context2.projectSlug && !context2.projectRoot) {
       return "Helper Code Mode gateway denied: no active Project context could be resolved (fail-closed).";
@@ -2846,6 +3922,7 @@ function createCodeModeGateway(options = {}) {
     return null;
   }
   function helperOptions() {
+    const context2 = getContext();
     return {
       stateDir: context2.stateDir,
       userHome: context2.userHome,
@@ -2857,19 +3934,26 @@ function createCodeModeGateway(options = {}) {
     if (options.upstreamConfigs !== void 0) {
       return options.upstreamConfigs;
     }
-    if (cachedConfigs !== null && !opts?.refresh) {
+    if (cachedConfigs !== null && !opts?.refresh && Date.now() - cachedConfigsAt < CONFIG_CACHE_TTL_MS) {
       return cachedConfigs;
     }
+    const context2 = getContext();
     const partitions = resolvePeerHelperMcpPartitions({
       ...helperOptions(),
       role: context2.role ?? "agent",
       ...context2.projectSlug ? { projectSlug: context2.projectSlug } : {},
       ...context2.projectRoot ? { projectRoot: context2.projectRoot } : {},
       ...context2.worktreeRoot ? { worktreeRoot: context2.worktreeRoot } : {},
-      disposition: context2.disposition,
+      ...context2.disposition !== void 0 ? { disposition: context2.disposition } : {},
       ...context2.provider ? { provider: context2.provider } : {}
     });
     cachedConfigs = partitions.wrapped;
+    cachedConfigsAt = Date.now();
+    for (const serverName of [...clients.keys()]) {
+      if (!Object.hasOwn(partitions.wrapped, serverName)) {
+        await closeClient(serverName);
+      }
+    }
     return cachedConfigs;
   }
   async function closeClient(serverName) {
@@ -2881,6 +3965,7 @@ function createCodeModeGateway(options = {}) {
   }
   async function verifyRepoMcpTrust(serverName, cfg) {
     if (cfg.origin !== "repo") return;
+    const context2 = getContext();
     if (hasExplicitUpstreams && (!context2.stateDir || !context2.projectSlug || !context2.projectRoot)) {
       return;
     }
@@ -2952,11 +4037,13 @@ function createCodeModeGateway(options = {}) {
     await verifyRepoMcpTrust(serverName, cfg);
     const existing = clients.get(serverName);
     if (existing) return existing;
-    const client = cfg.url ? new HttpUpstreamClient(serverName, cfg, () => context2.stateDir ? helperOptions() : void 0) : new StdioUpstreamClient(serverName, cfg);
+    const context2 = getContext();
+    const client = cfg.url ? new HttpUpstreamClient(serverName, cfg, () => getContext().stateDir ? helperOptions() : void 0) : new StdioUpstreamClient(serverName, cfg, context2.worktreeRoot ?? context2.projectRoot);
     clients.set(serverName, client);
     return client;
   }
   function evaluateToolPolicy(server, cfg, candidateTool) {
+    const context2 = getContext();
     if (NATIVE_PASSTHROUGH_MCPS.has(server)) {
       return `Server "${server}" is Native passthrough and cannot be invoked through Code Mode.`;
     }
@@ -2990,12 +4077,22 @@ function createCodeModeGateway(options = {}) {
     }
     clients.clear();
   }
-  async function handleHelperSearch(args = {}) {
+  async function handleHelperSearch(args = {}, signal) {
     const seatErr = checkSeatPermission();
     if (seatErr) {
       return {
         _seatDenied: true,
         error: seatErr,
+        totalServers: 0,
+        totalTools: 0,
+        matchedCount: 0,
+        returnedCount: 0,
+        dts: ""
+      };
+    }
+    if (signal?.aborted) {
+      return {
+        error: "Cancelled",
         totalServers: 0,
         totalTools: 0,
         matchedCount: 0,
@@ -3019,23 +4116,45 @@ function createCodeModeGateway(options = {}) {
       };
     }
     const targetServer = typeof args.server === "string" && args.server.trim() ? args.server.trim() : void 0;
-    const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
+    const singleQuery = typeof args.query === "string" ? args.query.trim() : "";
+    const arrayQueries = Array.isArray(args.queries) ? args.queries.filter((q) => typeof q === "string").map((q) => q.trim()) : [];
+    const mergedQueries = [...singleQuery ? [singleQuery] : [], ...arrayQueries].filter(Boolean);
     const rawLimit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.floor(args.limit) : 10;
     const limit = Math.max(1, Math.min(rawLimit, 30));
     const serverNames = targetServer ? Object.hasOwn(configs, targetServer) ? [targetServer] : [] : Object.keys(configs);
     const allEntries = [];
     const connectionErrors = [];
     for (const name of serverNames) {
+      if (signal?.aborted) {
+        return {
+          error: "Cancelled",
+          totalServers: Object.keys(configs).length,
+          totalTools: allEntries.length,
+          matchedCount: 0,
+          returnedCount: 0,
+          dts: ""
+        };
+      }
       try {
         const client = await getClient(name, configs);
         if (!client) continue;
         const cfg = configs[name];
-        const tools = await client.listTools({ refresh });
+        const tools = await client.listTools({ refresh, signal });
         for (const tool of tools) {
           if (evaluateToolPolicy(name, cfg, tool.name) !== null) continue;
           allEntries.push({ server: name, tool });
         }
       } catch (err) {
+        if (signal?.aborted || err instanceof UpstreamRpcError && err.errorCode === "cancelled" || err instanceof Error && err.name === "AbortError") {
+          return {
+            error: "Cancelled",
+            totalServers: Object.keys(configs).length,
+            totalTools: allEntries.length,
+            matchedCount: 0,
+            returnedCount: 0,
+            dts: ""
+          };
+        }
         const errorCode = err instanceof UpstreamRpcError ? err.errorCode ?? (err.httpStatus === 401 || err.httpStatus === 403 ? "auth_expired" : void 0) : void 0;
         connectionErrors.push({
           server: name,
@@ -3044,21 +4163,31 @@ function createCodeModeGateway(options = {}) {
         });
       }
     }
-    const tokens = query ? query.split(/\s+/).filter(Boolean) : [];
-    const matched = allEntries.filter(({ server, tool }) => {
-      if (tokens.length === 0) return true;
-      const props = tool.inputSchema && typeof tool.inputSchema.properties === "object" && tool.inputSchema.properties !== null ? Object.keys(tool.inputSchema.properties).join(" ") : "";
-      const haystack = `${server} ${tool.name} ${tool.description ?? ""} ${props}`.toLowerCase();
-      return tokens.every((token) => haystack.includes(token));
-    });
-    const sliced = matched.slice(0, limit);
+    let matchedCount = 0;
+    let sliced;
+    if (mergedQueries.length === 0) {
+      matchedCount = allEntries.length;
+      sliced = targetServer ? allEntries.slice(0, limit) : selectRoundRobinTools(allEntries, limit);
+    } else {
+      const searchRes = searchToolsMultiQuery(allEntries, mergedQueries, limit);
+      sliced = searchRes.matched;
+      matchedCount = searchRes.totalMatched;
+    }
+    let dts = "";
+    if (allEntries.length > 0 && sliced.length > 0) {
+      const collisionCtx = buildCollisionContext(allEntries, Object.keys(configs));
+      const header = formatServerInventoryHeader(allEntries);
+      const body = formatToolsAsDts(sliced, collisionCtx);
+      dts = header ? `${header}
+${body}` : body;
+    }
     return {
       totalServers: Object.keys(configs).length,
       totalTools: allEntries.length,
-      matchedCount: matched.length,
+      matchedCount,
       returnedCount: sliced.length,
       ...connectionErrors.length > 0 ? { connectionErrors } : {},
-      dts: formatToolsAsDts(sliced)
+      dts
     };
   }
   async function handleHelperExecute(args = {}) {
@@ -3109,6 +4238,7 @@ function createCodeModeGateway(options = {}) {
         []
       );
     }
+    const context2 = getContext();
     if (!context2.runnerPath || !existsSync8(context2.runnerPath)) {
       return finalizeExecuteOutput(
         {
@@ -3123,7 +4253,12 @@ function createCodeModeGateway(options = {}) {
     }
     const resolvedRunnerPath = realpathWithFallback(context2.runnerPath);
     const nodePath = options.nodePath ?? process.execPath;
-    const nodeArgs = ["--permission", "--disable-proto=delete", resolvedRunnerPath];
+    const nodeArgs = [
+      "--permission",
+      "--disable-proto=delete",
+      `--max-old-space-size=${MAX_RUNNER_OLD_SPACE_MB}`,
+      resolvedRunnerPath
+    ];
     const spawnSpec = buildOsNetworkIsolatedSpawn(sandboxProbe, nodePath, nodeArgs);
     const runnerEnv = isElectronNodeBinary(nodePath) ? { ELECTRON_RUN_AS_NODE: "1" } : {};
     let configs;
@@ -3144,12 +4279,69 @@ function createCodeModeGateway(options = {}) {
         _seatDenied: true
       };
     }
+    const deadline = Date.now() + timeoutMs;
+    if (activeRunners < maxConcurrentRunners) {
+      activeRunners += 1;
+    } else {
+      const acquired = await new Promise((resolveWait) => {
+        const waitMs = Math.max(1, deadline - Date.now());
+        let doneWaiting = false;
+        const wake = () => {
+          if (doneWaiting) return;
+          doneWaiting = true;
+          clearTimeout(waitTimer);
+          resolveWait(true);
+        };
+        const waitTimer = setTimeout(() => {
+          if (doneWaiting) return;
+          doneWaiting = true;
+          const idx = runnerWaiters.indexOf(wake);
+          if (idx !== -1) runnerWaiters.splice(idx, 1);
+          resolveWait(false);
+        }, waitMs);
+        runnerWaiters.push(wake);
+      });
+      if (!acquired) {
+        return finalizeExecuteOutput(
+          {
+            ok: false,
+            error: `Timed out waiting for Code Mode execution slot after ${timeoutMs}ms`,
+            logs: [],
+            _trace: []
+          },
+          0,
+          []
+        );
+      }
+    }
+    const remainingBeforeSpawn = deadline - Date.now();
+    if (remainingBeforeSpawn <= 0) {
+      releaseRunnerSlot();
+      return finalizeExecuteOutput(
+        {
+          ok: false,
+          error: `Timed out waiting for Code Mode execution slot after ${timeoutMs}ms`,
+          logs: [],
+          _trace: []
+        },
+        0,
+        []
+      );
+    }
+    const remainingMs = Math.max(1, remainingBeforeSpawn);
     const serverNames = Object.keys(configs);
     const serverLookup = buildServerLookup(serverNames);
-    const runnerServerNames = [.../* @__PURE__ */ new Set([...serverNames, ...serverNames.map(toValidIdent)])];
+    const runnerServerNames = [...serverLookup.keys()];
     const trace = [];
     let upstreamBytes = 0;
     return new Promise((resolveExec) => {
+      let slotReleased = false;
+      const releaseSlotOnce = () => {
+        if (!slotReleased) {
+          slotReleased = true;
+          releaseRunnerSlot();
+        }
+      };
       let child;
       try {
         child = spawn(spawnSpec.command, spawnSpec.args, {
@@ -3157,6 +4349,7 @@ function createCodeModeGateway(options = {}) {
           stdio: ["pipe", "pipe", "pipe"]
         });
       } catch (err) {
+        releaseSlotOnce();
         resolveExec(
           finalizeExecuteOutput(
             {
@@ -3171,50 +4364,73 @@ function createCodeModeGateway(options = {}) {
         );
         return;
       }
+      let closing = false;
       let settled = false;
       let stderrBuf = "";
+      const execAbort = new AbortController();
+      const pendingRpcHandlers = /* @__PURE__ */ new Set();
       const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
       const finish = (payload) => {
         if (settled) return;
         settled = true;
+        closing = true;
         clearTimeout(timer);
         rl.close();
+        releaseSlotOnce();
         resolveExec(finalizeExecuteOutput(payload, upstreamBytes, trace));
       };
+      const abortAndDrain = async (reason) => {
+        closing = true;
+        clearTimeout(timer);
+        rl.close();
+        execAbort.abort(reason);
+        if (pendingRpcHandlers.size > 0) {
+          await Promise.race([
+            Promise.allSettled([...pendingRpcHandlers]),
+            new Promise((resolveCap) => setTimeout(resolveCap, 200))
+          ]);
+        }
+      };
       const timer = setTimeout(() => {
+        if (closing || settled) return;
         try {
           child.kill("SIGKILL");
         } catch {
         }
-        finish({
-          ok: false,
-          error: `Sandbox timed out after ${timeoutMs}ms (SIGKILL)`,
-          logs: [],
-          _trace: trace
+        void abortAndDrain(`Sandbox timed out after ${timeoutMs}ms`).then(() => {
+          finish({
+            ok: false,
+            error: `Sandbox timed out after ${timeoutMs}ms (SIGKILL)`,
+            logs: [],
+            _trace: trace
+          });
         });
-      }, timeoutMs);
+      }, remainingMs);
       child.stderr.on("data", (d) => {
         if (stderrBuf.length < 2048) {
           stderrBuf += Buffer.isBuffer(d) ? d.toString("utf8") : String(d);
         }
       });
       child.on("error", (err) => {
-        finish({
-          ok: false,
-          error: `Sandbox spawn error: ${err.message}`,
-          logs: [],
-          _trace: trace
+        if (closing || settled) return;
+        void abortAndDrain(`Sandbox spawn error: ${err.message}`).then(() => {
+          finish({
+            ok: false,
+            error: `Sandbox spawn error: ${err.message}`,
+            logs: [],
+            _trace: trace
+          });
         });
       });
       const sendRpcResult = (frame) => {
-        if (settled || !child.stdin.writable) return;
+        if (closing || settled || !child.stdin.writable) return;
         try {
           child.stdin.write(`${JSON.stringify({ type: "rpc_result", ...frame })}
 `);
         } catch {
         }
       };
-      rl.on("line", async (line) => {
+      rl.on("line", (line) => {
         const trimmed = line.trim();
         if (!trimmed) return;
         let msg;
@@ -3224,142 +4440,257 @@ function createCodeModeGateway(options = {}) {
           return;
         }
         if (msg.type === "done") {
-          finish({
-            ok: Boolean(msg.ok),
-            ...msg.ok ? { result: msg.result } : { error: String(msg.error ?? "Sandbox execution failed") },
-            logs: Array.isArray(msg.logs) ? msg.logs.map(String) : [],
-            _trace: trace
+          if (closing || settled) return;
+          closing = true;
+          const unawaitedCalls = typeof msg.unawaitedCalls === "number" && Number.isFinite(msg.unawaitedCalls) && msg.unawaitedCalls > 0 ? Math.floor(msg.unawaitedCalls) : void 0;
+          const msgOk = Boolean(msg.ok);
+          const rawStoreWrites = msg.storeWrites;
+          void abortAndDrain("Execution finished").then(() => {
+            let finalOk = msgOk;
+            let finalError = msgOk ? void 0 : String(msg.error ?? "Sandbox execution failed");
+            if (msgOk && rawStoreWrites !== void 0) {
+              const storeErr = applySessionStoreWrites(rawStoreWrites);
+              if (storeErr !== null) {
+                finalOk = false;
+                finalError = storeErr;
+              }
+            }
+            finish({
+              ok: finalOk,
+              ...finalOk ? { result: msg.result } : { error: finalError },
+              logs: Array.isArray(msg.logs) ? msg.logs.map(String) : [],
+              _trace: trace,
+              ...unawaitedCalls !== void 0 ? { unawaitedCalls } : {}
+            });
           });
           return;
         }
-        if (msg.type === "rpc_call") {
-          const startedAt = Date.now();
+        if (msg.type === "rpc_discover") {
+          if (closing || settled || execAbort.signal.aborted) return;
           const callId = Number(msg.id);
-          const rawServer = typeof msg.server === "string" ? msg.server : "";
-          const requestedTool = typeof msg.tool === "string" ? msg.tool : "";
-          const toolArgs = msg.args;
-          const server = serverLookup.get(rawServer) ?? rawServer;
-          const argsPreview = formatArgsPreview(toolArgs);
-          const checkPolicyForTool = (candidateTool) => {
-            if (!Object.hasOwn(configs, server)) {
-              return `Server "${server}" is not permitted in this scope.`;
+          const rawQueries = Array.isArray(msg.queries) ? msg.queries.filter((q) => typeof q === "string") : [];
+          const targetServer = typeof msg.server === "string" && msg.server.trim() !== "" ? msg.server.trim() : void 0;
+          const rawLimit = typeof msg.limit === "number" && Number.isFinite(msg.limit) ? Math.floor(msg.limit) : 15;
+          const limit = Math.max(1, Math.min(rawLimit, 30));
+          const runDiscover = async () => {
+            try {
+              const searchRes = await handleHelperSearch(
+                {
+                  queries: rawQueries,
+                  ...targetServer ? { server: targetServer } : {},
+                  limit
+                },
+                execAbort.signal
+              );
+              if (settled || closing || execAbort.signal.aborted) return;
+              if (searchRes.error) {
+                sendRpcResult({ id: callId, ok: false, error: searchRes.error });
+              } else {
+                sendRpcResult({ id: callId, ok: true, value: searchRes.dts });
+              }
+            } catch (err) {
+              if (settled || closing || execAbort.signal.aborted) return;
+              sendRpcResult({
+                id: callId,
+                ok: false,
+                error: err instanceof Error ? err.message : String(err)
+              });
             }
-            return evaluateToolPolicy(server, configs[server], candidateTool);
           };
-          const preDenyReason = checkPolicyForTool(requestedTool);
-          if (preDenyReason) {
-            trace.push({
-              server,
-              tool: requestedTool,
-              ok: false,
-              blocked: true,
-              ms: Date.now() - startedAt,
-              resultBytes: 0,
-              argsPreview,
-              error: preDenyReason
-            });
-            sendRpcResult({ id: callId, ok: false, error: preDenyReason });
-            return;
-          }
-          let resolvedToolName = requestedTool;
-          try {
-            const client = await getClient(server, configs);
-            if (!client) {
-              throw new UpstreamRpcError(`Server "${server}" is unavailable.`, { errorCode: "rpc_error" });
-            }
-            let tools = await client.listTools();
-            resolvedToolName = resolveUpstreamToolName(tools, requestedTool);
-            const resolvedDenyReason = checkPolicyForTool(resolvedToolName);
-            if (resolvedDenyReason) {
+          let tracked;
+          tracked = runDiscover().finally(() => {
+            pendingRpcHandlers.delete(tracked);
+          });
+          pendingRpcHandlers.add(tracked);
+          return;
+        }
+        if (msg.type === "rpc_call") {
+          if (closing || settled || execAbort.signal.aborted) return;
+          const runRpcCall = async () => {
+            const startedAt = Date.now();
+            const callId = Number(msg.id);
+            const rawServer = typeof msg.server === "string" ? msg.server : "";
+            const requestedTool = typeof msg.tool === "string" ? msg.tool : "";
+            const toolArgs = msg.args;
+            const server = serverLookup.get(rawServer) ?? rawServer;
+            const argsPreview = formatArgsPreview(toolArgs);
+            const checkPolicyForTool = (candidateTool) => {
+              if (!Object.hasOwn(configs, server)) {
+                return `Server "${server}" is not permitted in this scope.`;
+              }
+              return evaluateToolPolicy(server, configs[server], candidateTool);
+            };
+            const preDenyReason = checkPolicyForTool(requestedTool);
+            if (preDenyReason) {
               trace.push({
                 server,
-                tool: resolvedToolName,
+                tool: requestedTool,
                 ok: false,
                 blocked: true,
                 ms: Date.now() - startedAt,
                 resultBytes: 0,
                 argsPreview,
-                error: resolvedDenyReason
+                error: preDenyReason
               });
-              sendRpcResult({ id: callId, ok: false, error: resolvedDenyReason });
+              sendRpcResult({ id: callId, ok: false, error: preDenyReason });
               return;
             }
-            let rawRes;
+            let resolvedToolName = requestedTool;
             try {
-              rawRes = await client.callTool(resolvedToolName, toolArgs);
-            } catch (callErr) {
-              if (callErr instanceof UpstreamRpcError && callErr.code === -32601) {
-                tools = await client.listTools({ refresh: true });
-                resolvedToolName = resolveUpstreamToolName(tools, requestedTool);
-                const recheckDenyReason = checkPolicyForTool(resolvedToolName);
-                if (recheckDenyReason) {
-                  trace.push({
-                    server,
-                    tool: resolvedToolName,
-                    ok: false,
-                    blocked: true,
-                    ms: Date.now() - startedAt,
-                    resultBytes: 0,
-                    argsPreview,
-                    error: recheckDenyReason
-                  });
-                  sendRpcResult({ id: callId, ok: false, error: recheckDenyReason });
-                  return;
-                }
-                rawRes = await client.callTool(resolvedToolName, toolArgs);
-              } else {
-                throw callErr;
+              const client = await getClient(server, configs);
+              if (!client) {
+                throw new UpstreamRpcError(`Server "${server}" is unavailable.`, { errorCode: "rpc_error" });
               }
+              let tools = await client.listTools({ signal: execAbort.signal });
+              resolvedToolName = resolveUpstreamToolName(tools, requestedTool);
+              const resolvedDenyReason = checkPolicyForTool(resolvedToolName);
+              if (resolvedDenyReason) {
+                trace.push({
+                  server,
+                  tool: resolvedToolName,
+                  ok: false,
+                  blocked: true,
+                  ms: Date.now() - startedAt,
+                  resultBytes: 0,
+                  argsPreview,
+                  error: resolvedDenyReason
+                });
+                sendRpcResult({ id: callId, ok: false, error: resolvedDenyReason });
+                return;
+              }
+              if (settled || closing || execAbort.signal.aborted) {
+                trace.push({
+                  server,
+                  tool: resolvedToolName,
+                  ok: false,
+                  blocked: false,
+                  cancelled: true,
+                  ms: Date.now() - startedAt,
+                  resultBytes: 0,
+                  argsPreview,
+                  error: "Cancelled (script exited before awaiting sub-call or timed out)"
+                });
+                return;
+              }
+              let rawRes;
+              try {
+                rawRes = await client.callTool(resolvedToolName, toolArgs, { signal: execAbort.signal });
+              } catch (callErr) {
+                if (callErr instanceof UpstreamRpcError && callErr.code === -32601) {
+                  tools = await client.listTools({ refresh: true, signal: execAbort.signal });
+                  resolvedToolName = resolveUpstreamToolName(tools, requestedTool);
+                  const recheckDenyReason = checkPolicyForTool(resolvedToolName);
+                  if (recheckDenyReason) {
+                    trace.push({
+                      server,
+                      tool: resolvedToolName,
+                      ok: false,
+                      blocked: true,
+                      ms: Date.now() - startedAt,
+                      resultBytes: 0,
+                      argsPreview,
+                      error: recheckDenyReason
+                    });
+                    sendRpcResult({ id: callId, ok: false, error: recheckDenyReason });
+                    return;
+                  }
+                  if (settled || closing || execAbort.signal.aborted) {
+                    trace.push({
+                      server,
+                      tool: resolvedToolName,
+                      ok: false,
+                      blocked: false,
+                      cancelled: true,
+                      ms: Date.now() - startedAt,
+                      resultBytes: 0,
+                      argsPreview,
+                      error: "Cancelled (script exited before awaiting sub-call or timed out)"
+                    });
+                    return;
+                  }
+                  rawRes = await client.callTool(resolvedToolName, toolArgs, { signal: execAbort.signal });
+                } else {
+                  throw callErr;
+                }
+              }
+              const { value, rawBytes } = normalizeUpstreamResult(rawRes);
+              upstreamBytes += rawBytes;
+              trace.push({
+                server,
+                tool: resolvedToolName,
+                ok: true,
+                blocked: false,
+                ms: Date.now() - startedAt,
+                resultBytes: rawBytes,
+                argsPreview
+              });
+              sendRpcResult({ id: callId, ok: true, value });
+            } catch (err) {
+              const isCancelled = closing || settled || execAbort.signal.aborted || err instanceof UpstreamRpcError && err.errorCode === "cancelled" || err instanceof Error && err.name === "AbortError";
+              if (isCancelled) {
+                trace.push({
+                  server,
+                  tool: resolvedToolName,
+                  ok: false,
+                  blocked: false,
+                  cancelled: true,
+                  ms: Date.now() - startedAt,
+                  resultBytes: 0,
+                  argsPreview,
+                  error: "Cancelled (script exited before awaiting sub-call or timed out)"
+                });
+                return;
+              }
+              const errMsg = err instanceof Error ? err.message : String(err);
+              const isBlocked = err instanceof UpstreamRpcError && err.errorCode === "approval_required";
+              trace.push({
+                server,
+                tool: resolvedToolName,
+                ok: false,
+                blocked: isBlocked,
+                ms: Date.now() - startedAt,
+                resultBytes: 0,
+                argsPreview,
+                error: errMsg
+              });
+              sendRpcResult({ id: callId, ok: false, error: errMsg });
             }
-            const { value, rawBytes } = normalizeUpstreamResult(rawRes);
-            upstreamBytes += rawBytes;
-            trace.push({
-              server,
-              tool: resolvedToolName,
-              ok: true,
-              blocked: false,
-              ms: Date.now() - startedAt,
-              resultBytes: rawBytes,
-              argsPreview
-            });
-            sendRpcResult({ id: callId, ok: true, value });
-          } catch (err) {
-            const errMsg = err instanceof Error ? err.message : String(err);
-            const isBlocked = err instanceof UpstreamRpcError && err.errorCode === "approval_required";
-            trace.push({
-              server,
-              tool: resolvedToolName,
-              ok: false,
-              blocked: isBlocked,
-              ms: Date.now() - startedAt,
-              resultBytes: 0,
-              argsPreview,
-              error: errMsg
-            });
-            sendRpcResult({ id: callId, ok: false, error: errMsg });
-          }
+          };
+          let tracked;
+          tracked = runRpcCall().finally(() => {
+            pendingRpcHandlers.delete(tracked);
+          });
+          pendingRpcHandlers.add(tracked);
         }
       });
       child.on("exit", (codeExit, signal) => {
-        if (!settled) {
+        if (closing || settled) return;
+        void abortAndDrain(
+          `Sandbox exited unexpectedly (code=${codeExit ?? "null"}, signal=${signal ?? "null"})`
+        ).then(() => {
           finish({
             ok: false,
             error: `Sandbox exited unexpectedly (code=${codeExit ?? "null"}, signal=${signal ?? "null"})${stderrBuf.trim() ? `: ${stderrBuf.trim()}` : ""}`,
             logs: [],
             _trace: trace
           });
-        }
+        });
       });
       try {
-        child.stdin.write(`${JSON.stringify({ type: "run", code, servers: runnerServerNames })}
-`);
+        const storeSnapshot = Object.fromEntries(sessionStore);
+        child.stdin.write(
+          `${JSON.stringify({ type: "run", code, servers: runnerServerNames, storeSnapshot })}
+`
+        );
       } catch (err) {
-        finish({
-          ok: false,
-          error: `Failed to write run frame to sandbox: ${err instanceof Error ? err.message : String(err)}`,
-          logs: [],
-          _trace: trace
-        });
+        if (!closing && !settled) {
+          finish({
+            ok: false,
+            error: `Failed to write run frame to sandbox: ${err instanceof Error ? err.message : String(err)}`,
+            logs: [],
+            _trace: trace
+          });
+        }
       }
     });
   }
@@ -3444,7 +4775,9 @@ function createCodeModeGateway(options = {}) {
     });
   }
   return {
-    context: context2,
+    get context() {
+      return getContext();
+    },
     handleHelperSearch,
     handleHelperExecute,
     handleRpcMessage,
@@ -3462,7 +4795,8 @@ function isMainModule() {
 }
 if (isMainModule()) {
   const gateway = createCodeModeGateway({
-    cliFlags: parseCodeModeCliArgs(process.argv.slice(2))
+    cliFlags: parseCodeModeCliArgs(process.argv.slice(2)),
+    lazyContext: true
   });
   const transport = createJsonRpcTransport(
     (msg) => gateway.handleRpcMessage(msg, (payload) => transport.write(payload)),
@@ -3491,19 +4825,33 @@ if (isMainModule()) {
   transport.start();
 }
 export {
+  CONFIG_CACHE_TTL_MS,
   DEFAULT_DENY_TOOLS,
   DEFAULT_EXECUTE_TIMEOUT_MS,
+  DEFAULT_MAX_CONCURRENT_RUNNERS,
   GATEWAY_TOOLS,
   HttpUpstreamClient,
   MAX_ARGS_PREVIEW_CHARS,
   MAX_CODE_BYTES,
   MAX_EXECUTE_TIMEOUT_MS,
+  MAX_PARTIAL_LOGS_BYTES,
+  MAX_REF_EXPANSIONS,
+  MAX_RESULT_PREVIEW_BYTES,
   MAX_RETURN_BYTES,
+  MAX_RUNNER_OLD_SPACE_MB,
+  MAX_SCHEMA_DEPTH,
+  MAX_SCHEMA_TYPE_CHARS,
+  MAX_STORE_KEYS,
+  MAX_STORE_TOTAL_BYTES,
+  MAX_STORE_VALUE_BYTES,
   MAX_TOOLS_LIST_PAGES,
+  MAX_TRACE_BYTES,
   MIN_EXECUTE_TIMEOUT_MS,
   StdioUpstreamClient,
   UpstreamRpcError,
   WRITE_VERB_RE,
+  buildCollisionContext,
+  buildServerLookup,
   createCodeModeGateway,
   defaultRunnerPath,
   formatArgsPreview,
@@ -3514,6 +4862,9 @@ export {
   parseTaskWorktreePath,
   readParentProcessEnv,
   resolveGatewayContext,
+  resolveUpstreamToolName,
   schemaToTsType,
+  shortIdentHash,
+  sliceTraceToBudget,
   toValidIdent
 };

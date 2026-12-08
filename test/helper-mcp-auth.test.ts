@@ -1383,17 +1383,26 @@ test("ADR 0082 Wave 3: resolveProjectHelperMcpRoster populates transportMode and
   assert.match(leadRendered, /pending-repo \[http · approval_required · Code Mode\] — pending Owner approval before dispatch/);
   assert.match(leadRendered, /paseo_helper_codemode/);
   assert.match(leadRendered, /paseo-factory_helper_codemode/);
+  assert.match(leadRendered, /`query`\/`queries`/);
+  assert.match(leadRendered, /`api\(\.\.\.\)`/);
+  assert.match(leadRendered, /`store`\/`load`/);
   assert.match(leadRendered, /Approved Repo MCPs \(\.mcp\.json \/ \.pi\/mcp\.json\) run via Code Mode across all 4 Peer providers \(Pi, Claude Code, Codex, OpenCode, and Antigravity\)/);
   assert.doesNotMatch(leadRendered, /Antigravity lazy mode supports machine Helper MCPs only/);
 
   const claudePeer = renderHelperMcpRoster(roster, { role: "agent", provider: "claude" });
   assert.match(claudePeer, /Invoke \[Code Mode\] servers via `paseo_helper_codemode`/);
+  assert.match(claudePeer, /`query`\/`queries`/);
+  assert.match(claudePeer, /`api\(\.\.\.\)`/);
+  assert.match(claudePeer, /`store`\/`load`/);
   assert.match(claudePeer, /\[Passthrough\] servers via their native MCP tools/);
   assert.doesNotMatch(claudePeer, /paseo-factory_helper_codemode/);
   assert.match(claudePeer, /Approved Repo MCPs \(\.mcp\.json \/ \.pi\/mcp\.json\) run via Code Mode \(`paseo_helper_codemode`\)/);
 
   const agyPeer = renderHelperMcpRoster(roster, { role: "agent", provider: "antigravity" });
   assert.match(agyPeer, /Antigravity seats: invoke \[Code Mode\] servers via `paseo-factory_helper_codemode`/);
+  assert.match(agyPeer, /`query`\/`queries`/);
+  assert.match(agyPeer, /`api\(\.\.\.\)`/);
+  assert.match(agyPeer, /`store`\/`load`/);
   assert.match(agyPeer, /\[Passthrough\] servers via `paseo-factory_helper_<name>`/);
   assert.match(agyPeer, /Approved Repo MCPs \(\.mcp\.json \/ \.pi\/mcp\.json\) run via Code Mode across all 4 Peer providers \(Pi, Claude Code, Codex, OpenCode, and Antigravity\)/);
 

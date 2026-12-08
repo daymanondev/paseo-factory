@@ -30,6 +30,7 @@ export interface ProbeOsSandboxOptions {
 
 const DARWIN_SANDBOX_EXEC_PATH = "/usr/bin/sandbox-exec";
 const DARWIN_SANDBOX_PROFILE = "(version 1)(allow default)(deny network*)";
+export const MAX_RUNNER_OLD_SPACE_MB = 192;
 
 let cachedDefaultProbe: OsNetworkSandboxProbeResult | undefined;
 
@@ -96,6 +97,13 @@ function runProbe(options?: ProbeOsSandboxOptions): OsNetworkSandboxProbeResult 
   };
   const execProbe =
     options?.execProbe ?? ((command: string, args: string[]) => defaultExecProbe(nodePath, command, args));
+  const probeNodeArgs = [
+    "--permission",
+    "--disable-proto=delete",
+    `--max-old-space-size=${MAX_RUNNER_OLD_SPACE_MB}`,
+    "-e",
+    "0",
+  ];
 
   if (platform === "darwin") {
     if (!checkExecutable(DARWIN_SANDBOX_EXEC_PATH)) {
@@ -109,10 +117,7 @@ function runProbe(options?: ProbeOsSandboxOptions): OsNetworkSandboxProbeResult 
       "-p",
       DARWIN_SANDBOX_PROFILE,
       nodePath,
-      "--permission",
-      "--disable-proto=delete",
-      "-e",
-      "0",
+      ...probeNodeArgs,
     ]);
     if (probe.ok) {
       return {
@@ -142,8 +147,7 @@ function runProbe(options?: ProbeOsSandboxOptions): OsNetworkSandboxProbeResult 
         "/proc",
         "--",
         nodePath,
-        "-e",
-        "0",
+        ...probeNodeArgs,
       ]);
       if (bwrapProbe.ok) {
         return {
@@ -156,7 +160,7 @@ function runProbe(options?: ProbeOsSandboxOptions): OsNetworkSandboxProbeResult 
 
     const unsharePath = findExecutable("unshare", envPath, checkExecutable);
     if (unsharePath) {
-      const unshareProbe = execProbe(unsharePath, ["-rn", "--", nodePath, "-e", "0"]);
+      const unshareProbe = execProbe(unsharePath, ["-rn", "--", nodePath, ...probeNodeArgs]);
       if (unshareProbe.ok) {
         return {
           supported: true,

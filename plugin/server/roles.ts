@@ -148,6 +148,16 @@ function peerSkillContext(stateDir: string, projectSlug: string, task?: string, 
   return { ...context, contract, skills: resolveRoleSkillsForProject({ ...context, role: "peer" }) };
 }
 
+function resolveEffectivePeerDisposition(
+  role: RoleName,
+  peerContext: { contract?: { disposition?: PeerDisposition } } | undefined,
+  task?: string,
+): PeerDisposition | undefined {
+  if (role !== "agent") return undefined;
+  if (peerContext?.contract !== undefined) return peerContext.contract.disposition ?? "engineer";
+  return task === undefined ? "engineer" : undefined;
+}
+
 // ---- the PASEO_FACTORY_* env channel -------------------------------------------------------
 
 /**
@@ -167,6 +177,7 @@ export function factoryEnvFor(
   ensureFactoryBinScripts(input.stateDir);
   const environment = restoreLegacyUiEnvironment({ ...process.env, ...input.environment });
   const peerContext = role === "agent" ? peerSkillContext(input.stateDir, input.project.slug, input.task, input.userHome, input.project.root) : undefined;
+  const effectiveDisposition = resolveEffectivePeerDisposition(role, peerContext, input.task);
   const effectiveRoot =
     peerContext?.projectRoot ??
     (input.project.root.trim() !== ""
@@ -185,7 +196,7 @@ export function factoryEnvFor(
       : {}),
     ...(peerContext ? {
       task: input.task, configuredPacks: peerContext.configuredPacks, contractSkills: peerContext.contractSkills,
-      ...(peerContext.contract?.disposition !== undefined ? { disposition: peerContext.contract.disposition } : {}),
+      ...(effectiveDisposition !== undefined ? { disposition: effectiveDisposition } : {}),
     } : {}),
     sourceAgentDir: join(input.userHome ?? homedir(), ".pi", "agent"),
     helperMcpSources: { userHome: input.userHome ?? homedir() },
@@ -198,6 +209,9 @@ export function factoryEnvFor(
   };
   if (input.project.root !== "") env.PASEO_FACTORY_PROJECT_ROOT = input.project.root;
   if (input.task !== undefined) env.PASEO_FACTORY_TASK = input.task;
+  if (role === "agent" && effectiveDisposition !== undefined) {
+    env.PASEO_FACTORY_DISPOSITION = effectiveDisposition;
+  }
   if (input.correlationId !== undefined && input.correlationId !== "") {
     env.PASEO_FACTORY_CORRELATION = input.correlationId;
   }
@@ -403,6 +417,7 @@ function buildPaseoFactoryBridgeServer(input: {
   projectSlug: string;
   workspace: string;
   task?: string;
+  disposition?: PeerDisposition;
 }) {
   const correlationId = typeof input.correlationId === "string" && input.correlationId.trim() !== "" ? input.correlationId.trim() : undefined;
   return {
@@ -430,6 +445,9 @@ function buildPaseoFactoryBridgeServer(input: {
       PASEO_FACTORY_SEAT: input.role,
       PASEO_FACTORY_STATE_DIR: input.stateDir,
       PASEO_FACTORY_PROJECT: input.projectSlug,
+      ...(input.role === "agent" && input.disposition !== undefined
+        ? { PASEO_FACTORY_DISPOSITION: input.disposition }
+        : {}),
     },
   };
 }
@@ -614,7 +632,7 @@ export function applyProviderExecutionFence<T extends AgentCreateRequest["config
   const peerSkills = peerContext?.skills;
   const registeredRoot = readProjectRegistration(stateDir, projectSlug)?.root;
   const effectiveProjectRoot = peerContext?.projectRoot ?? registeredRoot ?? config.cwd;
-  const effectiveDisposition = role === "agent" ? (peerContext?.contract?.disposition ?? "engineer") : undefined;
+  const effectiveDisposition = resolveEffectivePeerDisposition(role, peerContext, task);
   if (peerSkills && !isLiveContract) nextConfig.systemPrompt = `${config.systemPrompt ?? ""}\n\n${renderPeerSkillScope(peerSkills)}`.trim();
   // Never pass `labels` inside `config` to Paseo's strict `agent.create` validator
   delete nextConfig.labels;
@@ -652,6 +670,7 @@ export function applyProviderExecutionFence<T extends AgentCreateRequest["config
       projectSlug,
       workspace: config.cwd,
       ...(task !== undefined ? { task } : {}),
+      ...(effectiveDisposition !== undefined ? { disposition: effectiveDisposition } : {}),
     });
     nextConfig.mcpServers = {
       ...existingMcp,
@@ -888,11 +907,15 @@ function buildCreateEnv(
   baseEnv: Record<string, string> | undefined,
   factoryEnv: Record<string, string>,
   isLiveContract: boolean,
+  role?: RoleName,
 ): Record<string, string> {
   const nextEnv: Record<string, string> = {
     ...(baseEnv ?? {}),
     ...factoryEnv,
   };
+  if (role === "agent" && !Object.hasOwn(factoryEnv, "PASEO_FACTORY_DISPOSITION")) {
+    delete nextEnv.PASEO_FACTORY_DISPOSITION;
+  }
   if (isLiveContract) {
     nextEnv.PASEO_FACTORY_CONTRACT_MODE = "live";
   } else {
@@ -1046,7 +1069,7 @@ export function injectRoleOnCreate<R extends AgentCreateRequest>(
     });
     return sanitizeAgentCreateHookResult({
       config: fencedConfig,
-      env: buildCreateEnv(request.env, nextFactoryEnv, isLiveContract),
+      env: buildCreateEnv(request.env, nextFactoryEnv, isLiveContract, target.role),
     }) as R;
   };
 
@@ -1216,6 +1239,11 @@ function resolveSessionMcpServers(input: {
     input.effectiveFamily === "antigravity" &&
     input.effectiveContractMode !== "live"
   ) {
+    const peerCtx =
+      input.role === "agent"
+        ? peerSkillContext(input.stateDir, input.projectSlug, input.task, input.userHome, input.workspace)
+        : undefined;
+    const effectiveDisposition = resolveEffectivePeerDisposition(input.role, peerCtx, input.task);
     if (!isRecord(nextMcp.paseo_factory)) {
       const { bridgeBinPath } = ensureFactoryBinScripts(input.stateDir);
       nextMcp.paseo_factory = buildPaseoFactoryBridgeServer({
@@ -1226,11 +1254,11 @@ function resolveSessionMcpServers(input: {
         projectSlug: input.projectSlug,
         workspace: input.workspace,
         ...(input.task !== undefined ? { task: input.task } : {}),
+        ...(effectiveDisposition !== undefined ? { disposition: effectiveDisposition } : {}),
       });
       changed = true;
     }
-    if (input.role === "agent") {
-      const peerCtx = peerSkillContext(input.stateDir, input.projectSlug, input.task, input.userHome, input.workspace);
+    if (peerCtx !== undefined) {
       const registeredRoot = readProjectRegistration(input.stateDir, input.projectSlug)?.root;
       const effectiveProjectRoot = peerCtx.projectRoot ?? registeredRoot ?? input.workspace;
       const worktreeRoot =
@@ -1245,7 +1273,7 @@ function resolveSessionMcpServers(input: {
         projectSlug: input.projectSlug,
         projectRoot: effectiveProjectRoot,
         ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
-        disposition: peerCtx.contract?.disposition ?? "engineer",
+        ...(effectiveDisposition !== undefined ? { disposition: effectiveDisposition } : {}),
         ...(input.task !== undefined ? { task: input.task } : {}),
       });
       for (const [name, serverConfig] of Object.entries(helperMcps)) {
@@ -1366,19 +1394,23 @@ export function injectSessionEnv<
     task?: string;
     correlationId?: string;
   }): R & { appendSystemPrompt?: string[] } => {
+    const nextFactoryEnv = factoryEnvFor(resolved.role, {
+      stateDir,
+      project: resolved.envProject,
+      ...(resolved.task !== undefined ? { task: resolved.task } : {}),
+      ...(resolved.correlationId !== undefined ? { correlationId: resolved.correlationId } : {}),
+      userHome,
+      provider: request.provider ?? undefined,
+      environment: request.env,
+      ...(typeof request.cwd === "string" && request.cwd.trim() !== "" ? { worktreeRoot: request.cwd } : {}),
+    });
     const nextEnv: Record<string, string> = {
       ...restoreLegacyUiEnvironment(request.env ?? {}),
-      ...factoryEnvFor(resolved.role, {
-        stateDir,
-        project: resolved.envProject,
-        ...(resolved.task !== undefined ? { task: resolved.task } : {}),
-        ...(resolved.correlationId !== undefined ? { correlationId: resolved.correlationId } : {}),
-        userHome,
-        provider: request.provider ?? undefined,
-        environment: request.env,
-        ...(typeof request.cwd === "string" && request.cwd.trim() !== "" ? { worktreeRoot: request.cwd } : {}),
-      }),
+      ...nextFactoryEnv,
     };
+    if (resolved.role === "agent" && !Object.hasOwn(nextFactoryEnv, "PASEO_FACTORY_DISPOSITION")) {
+      delete nextEnv.PASEO_FACTORY_DISPOSITION;
+    }
     const effectiveContractMode =
       nextEnv.PASEO_FACTORY_CONTRACT_MODE ?? request.config?.env?.PASEO_FACTORY_CONTRACT_MODE;
     const effectiveFamily = resolveEffectiveProviderFamily(

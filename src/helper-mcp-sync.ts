@@ -23,7 +23,7 @@ export const READ_ONLY_HELPER_MCPS: ReadonlySet<string> = new Set([
 export type HelperMcpReadOnlyAccess = "full" | "curated" | "none";
 
 export function canonicalToolKey(name: string): string {
-  return name.trim().toLowerCase().replace(/-/g, "_");
+  return name.trim().toLowerCase().replace(/[^a-z0-9_$]/g, "_");
 }
 
 export const READ_ONLY_TOOL_ALLOWLISTS: Readonly<Record<string, ReadonlySet<string>>> = {
@@ -1316,7 +1316,7 @@ export function renderHelperMcpRoster(
     if (isNonAgyPeer) {
       if (hasCodemode) {
         invocationHints.push(
-          `Invoke [Code Mode] servers via \`paseo_helper_codemode\` (\`helper_search\`, \`helper_execute\` as \`mcp.<server>.<tool>(args)\`)${
+          `Invoke [Code Mode] servers via \`paseo_helper_codemode\` (\`helper_search\` with \`query\`/\`queries\`, \`helper_execute\` with \`mcp.<server>.<tool>(args)\`, \`api(...)\`, \`store\`/\`load\`)${
             hasPassthrough ? " and [Passthrough] servers via their native MCP tools" : ""
           }.`,
         );
@@ -1326,7 +1326,7 @@ export function renderHelperMcpRoster(
     } else if (isAgyPeer) {
       if (hasCodemode) {
         invocationHints.push(
-          `Antigravity seats: invoke [Code Mode] servers via \`paseo-factory_helper_codemode\` (\`helper_search\`, \`helper_execute\` as \`mcp.<server>.<tool>(args)\`)${
+          `Antigravity seats: invoke [Code Mode] servers via \`paseo-factory_helper_codemode\` (\`helper_search\` with \`query\`/\`queries\`, \`helper_execute\` with \`mcp.<server>.<tool>(args)\`, \`api(...)\`, \`store\`/\`load\`)${
             hasPassthrough ? " and [Passthrough] servers via `paseo-factory_helper_<name>`" : ""
           }, not legacy <name> or <name>_mcp.`,
         );
@@ -1338,7 +1338,7 @@ export function renderHelperMcpRoster(
     } else {
       if (hasCodemode) {
         invocationHints.push(
-          `Non-Antigravity Peers: invoke [Code Mode] servers via \`paseo_helper_codemode\` (\`helper_search\`, \`helper_execute\`); Antigravity seats: invoke [Code Mode] servers via \`paseo-factory_helper_codemode\`${
+          `Non-Antigravity Peers: invoke [Code Mode] servers via \`paseo_helper_codemode\` (\`helper_search\` with \`query\`/\`queries\`, \`helper_execute\` with \`api(...)\`, \`store\`/\`load\`); Antigravity seats: invoke [Code Mode] servers via \`paseo-factory_helper_codemode\`${
             hasPassthrough ? " and [Passthrough] servers via `paseo-factory_helper_<name>` (e.g. `paseo-factory_helper_zai-vision`)" : ""
           }, not legacy <name> or <name>_mcp.`,
         );

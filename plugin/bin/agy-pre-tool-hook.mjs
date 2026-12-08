@@ -2761,7 +2761,7 @@ var READ_ONLY_HELPER_MCPS = /* @__PURE__ */ new Set([
   "open-design"
 ]);
 function canonicalToolKey(name) {
-  return name.trim().toLowerCase().replace(/-/g, "_");
+  return name.trim().toLowerCase().replace(/[^a-z0-9_$]/g, "_");
 }
 var READ_ONLY_TOOL_ALLOWLISTS = {
   supabase: /* @__PURE__ */ new Set([
@@ -4175,8 +4175,13 @@ function loadLooseTaskContract(stateDir, task, projectSlug) {
       let worktree;
       for (const line of lines) {
         if (!line.trim()) continue;
-        const evt = JSON.parse(line);
-        if (evt.task === task) {
+        let evt;
+        try {
+          evt = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (evt && typeof evt === "object" && evt.task === task) {
           if (evt.event === "contract_set") contract = evt;
           if (evt.event === "spawn_dispatched" && typeof evt.worktree === "string" && evt.worktree.trim() !== "") {
             worktree = evt.worktree.trim();
@@ -4271,6 +4276,7 @@ function resolveEffectiveAgyScope(ctx) {
   return {
     stateDir,
     userHome,
+    ...task ? { task } : {},
     ...effectiveSlug ? { effectiveSlug } : {},
     ...effectiveProjectRoot ? { effectiveProjectRoot } : {},
     ...worktreeRoot ? { worktreeRoot } : {},
@@ -4430,6 +4436,12 @@ function evaluateAgyCallMcpTool(ctx, input) {
   }
   if (ctx.seat !== "agent") {
     return { decision: "allow" };
+  }
+  if (scope.task && disposition === void 0) {
+    return {
+      decision: "deny",
+      reason: `Helper/Repo MCP "${server}" is denied because active Task "${scope.task}" has no resolvable disposition (fail-closed).`
+    };
   }
   if (!effectiveSlug && !effectiveProjectRoot) {
     return {
@@ -5217,8 +5229,13 @@ function loadContractForTask(stateDir, task, projectSlug) {
       let worktree = null;
       for (const line of lines) {
         if (!line.trim()) continue;
-        const evt = JSON.parse(line);
-        if (evt.task === task) {
+        let evt;
+        try {
+          evt = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (evt && typeof evt === "object" && evt.task === task) {
           if (evt.event === "contract_set") contract = evt;
           if (evt.event === "spawn_dispatched" && evt.worktree) worktree = evt.worktree;
         }

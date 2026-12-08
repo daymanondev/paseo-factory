@@ -87,7 +87,7 @@ test("provisionPiAgentHome materializes a clean supervisor Pi harness home (v0.0
     defaultModel: "glm-5.3",
     defaultThinkingLevel: "medium",
     packages: [],
-    extensions: ["-builtin:llama.cpp"],
+    extensions: ["-builtin:llama.cpp", "-builtin:codemode", "-builtin:tool-search"],
     quietStartup: true,
     defaultProjectTrust: "never",
     defaultTools: ["read", "bash", "grep", "find", "ls"],
@@ -270,7 +270,8 @@ test("each role gets its skills policy: lead and agent filtered to role skills, 
   });
   const agentSettings = JSON.parse(readFileSync(join(agentHome, "settings.json"), "utf8"));
   assert.deepEqual(agentSettings.skills, ["!*", `+${join(catalogRoot, "tdd")}`, `+${join(catalogRoot, "diagnosing-bugs")}`, `+${join(catalogRoot, "codebase-design")}`, `+${join(catalogRoot, "frontend-design")}`, `+${join(catalogRoot, "web-design-guidelines")}`, `+${join(catalogRoot, "code-review")}`, `+${join(catalogRoot, "grilling")}`, `+${join(catalogRoot, "domain-modeling")}`, `+${join(catalogRoot, "grill-with-docs")}`, `+${join(catalogRoot, "research")}`, `+${join(catalogRoot, "factory")}`]);
-  assert.deepEqual(agentSettings.extensions, ["-builtin:llama.cpp"]);
+  assert.deepEqual(agentSettings.extensions, ["-builtin:llama.cpp", "-builtin:codemode", "-builtin:tool-search"]);
+  assert.ok(!agentSettings.extensions.includes("-builtin:mcp"), "agent keeps builtin:mcp enabled");
   assert.ok(existsSync(join(agentHome, "mcp.json")), "the agent still gets the sanitized mcp.json");
   assert.ok(lstatSync(join(agentHome, "auth.json")).isSymbolicLink(), "the agent still shares auth");
 
@@ -288,13 +289,15 @@ test("each role gets its skills policy: lead and agent filtered to role skills, 
     `+${join(catalogRoot, "domain-modeling")}`,
     `+${join(catalogRoot, "tdd")}`,
   ]);
-  assert.deepEqual(leadSettings.extensions, ["-builtin:llama.cpp"]);
+  assert.deepEqual(leadSettings.extensions, ["-builtin:llama.cpp", "-builtin:codemode", "-builtin:tool-search"]);
+  assert.ok(!leadSettings.extensions.includes("-builtin:mcp"), "lead keeps builtin:mcp enabled");
 
   // Supervisor alone leaves "skills" out entirely so pi auto-discovers all of ~/.agents/skills.
   const supHome = provisionPiAgentHome({ stateDir, role: "supervisor", sourceAgentDir: source });
   const supSettings = JSON.parse(readFileSync(join(supHome, "settings.json"), "utf8"));
   assert.ok(!("skills" in supSettings), "supervisor keeps skills unfiltered for ~/.agents/skills auto-discovery");
-  assert.deepEqual(supSettings.extensions, ["-builtin:llama.cpp"]);
+  assert.deepEqual(supSettings.extensions, ["-builtin:llama.cpp", "-builtin:codemode", "-builtin:tool-search"]);
+  assert.ok(!supSettings.extensions.includes("-builtin:mcp"), "supervisor keeps builtin:mcp enabled");
 
   // The tool-less headless pass denies every skill and every interactive
   // builtin extension, and never sees an mcp.json — but still shares sessions.
@@ -416,7 +419,7 @@ test("optional sources stay optional: absent stores are not linked, sessions are
   assert.deepEqual(settings, {
     defaultModel: "glm-5.3",
     packages: [],
-    extensions: ["-builtin:llama.cpp"],
+    extensions: ["-builtin:llama.cpp", "-builtin:codemode", "-builtin:tool-search"],
     quietStartup: true,
     defaultProjectTrust: "never",
     defaultTools: ["read", "bash", "grep", "find", "ls"],

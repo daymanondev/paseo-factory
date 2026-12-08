@@ -170,8 +170,13 @@ function loadLooseTaskContract(
       let worktree: string | undefined;
       for (const line of lines) {
         if (!line.trim()) continue;
-        const evt = JSON.parse(line) as Record<string, unknown>;
-        if (evt.task === task) {
+        let evt: Record<string, unknown>;
+        try {
+          evt = JSON.parse(line) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        if (evt && typeof evt === "object" && evt.task === task) {
           if (evt.event === "contract_set") contract = evt;
           if (evt.event === "spawn_dispatched" && typeof evt.worktree === "string" && evt.worktree.trim() !== "") {
             worktree = evt.worktree.trim();
@@ -196,6 +201,7 @@ function loadLooseTaskContract(
 interface ResolvedAgyScope {
   stateDir: string;
   userHome: string;
+  task?: string;
   effectiveSlug?: string;
   effectiveProjectRoot?: string;
   worktreeRoot?: string;
@@ -341,6 +347,7 @@ function resolveEffectiveAgyScope(ctx: AgyHookContext): ResolvedAgyScope {
   return {
     stateDir,
     userHome,
+    ...(task ? { task } : {}),
     ...(effectiveSlug ? { effectiveSlug } : {}),
     ...(effectiveProjectRoot ? { effectiveProjectRoot } : {}),
     ...(worktreeRoot ? { worktreeRoot } : {}),
@@ -534,6 +541,13 @@ export function evaluateAgyCallMcpTool(
 
   if (ctx.seat !== "agent") {
     return { decision: "allow" };
+  }
+
+  if (scope.task && disposition === undefined) {
+    return {
+      decision: "deny",
+      reason: `Helper/Repo MCP "${server}" is denied because active Task "${scope.task}" has no resolvable disposition (fail-closed).`,
+    };
   }
 
   if (!effectiveSlug && !effectiveProjectRoot) {

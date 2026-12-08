@@ -247,14 +247,17 @@ function writeAppendSystemMd(roleHome: string, role: PiAgentRole, appendSystemPr
 /**
  * The generated clean-room settings: the operator's model/thinking defaults
  * (when strings) plus the enforced floor — `packages: []`,
- * `extensions: ["-builtin:llama.cpp"]` (keeping `builtin:mcp`,
- * `builtin:codemode`, and `builtin:tool-search` enabled), `quietStartup`,
- * and `defaultProjectTrust: "always"` so `<project-root>/.pi/mcp.json`
- * overrides work. Lead receives its three core skills; Peer receives Core,
- * enabled Project packs, and explicit Contract skills under `agentsSkillsDir`;
- * `supervisor` leaves `"skills"` out so pi auto-discovers all of
- * `~/.agents/skills`; `headless` denies every skill and every interactive
- * builtin extension on top of the CLI's own `--no-*` flags.
+ * `extensions: ["-builtin:llama.cpp", "-builtin:codemode", "-builtin:tool-search"]`
+ * (keeping `builtin:mcp` enabled while disabling Pi's built-in `codemode` and
+ * `tool-search` to eliminate double-codemode conflicts, ADR 0084),
+ * `quietStartup`, and `defaultProjectTrust: "always"` so
+ * `<project-root>/.pi/mcp.json` overrides work. Lead receives its three core
+ * skills; Peer receives Core, enabled Project packs, and explicit Contract
+ * skills under `agentsSkillsDir`; `supervisor` leaves `"skills"` out so pi
+ * auto-discovers all of `~/.agents/skills`; `headless` denies every skill and
+ * every interactive builtin extension (`-builtin:llama.cpp`, `-builtin:mcp`,
+ * `-builtin:codemode`, `-builtin:tool-search`) on top of the CLI's own
+ * `--no-*` flags.
  */
 function writeSettingsJson(
   sourceAgentDir: string,
@@ -277,7 +280,7 @@ function writeSettingsJson(
   settings.extensions =
     role === "headless"
       ? ["-builtin:llama.cpp", "-builtin:mcp", "-builtin:codemode", "-builtin:tool-search"]
-      : ["-builtin:llama.cpp"];
+      : ["-builtin:llama.cpp", "-builtin:codemode", "-builtin:tool-search"];
   settings.quietStartup = true;
   settings.defaultProjectTrust = defaultProjectTrust;
   if (role === "supervisor" || role === "lead") {
