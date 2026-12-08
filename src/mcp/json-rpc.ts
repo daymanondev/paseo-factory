@@ -1,10 +1,27 @@
 /** JSON-RPC framing is independent of the selected execution mode and role. */
 import type { Readable, Writable } from "node:stream";
-export function createJsonRpcTransport(onMessage: (message: unknown) => Promise<void>, input: Readable = process.stdin, output: Writable = process.stdout) {
+export function createJsonRpcTransport(
+  onMessage: (message: unknown) => Promise<void>,
+  input: Readable = process.stdin,
+  output: Writable = process.stdout,
+  onExit?: () => Promise<void> | void,
+  onError?: (err: unknown, message: unknown) => void,
+) {
   let responseFraming = "newline";
   let stdinBuffer = Buffer.alloc(0);
   let pendingOps = 0;
   let stdinEnded = false;
+  let exitTriggered = false;
+
+  function triggerExit() {
+    if (exitTriggered) return;
+    exitTriggered = true;
+    if (onExit) {
+      void Promise.resolve(onExit()).catch(() => {});
+    } else {
+      process.exit(0);
+    }
+  }
 
   function writeJsonRpcMessage(msg: unknown) {
     const json = JSON.stringify(msg);
@@ -82,11 +99,17 @@ export function createJsonRpcTransport(onMessage: (message: unknown) => Promise<
     pendingOps += 1;
     rpcQueue = rpcQueue
       .then(() => onMessage(parsed))
-      .catch(() => {})
+      .catch((err) => {
+        try {
+          onError?.(err, parsed);
+        } catch {
+          // Ignore error callback failures so pendingOps and queue draining never stall.
+        }
+      })
       .finally(() => {
         pendingOps -= 1;
         if (stdinEnded && pendingOps === 0) {
-          process.exit(0);
+          triggerExit();
         }
       });
   }
@@ -101,7 +124,7 @@ export function createJsonRpcTransport(onMessage: (message: unknown) => Promise<
       stdinEnded = true;
       drainStdinBuffer();
       if (pendingOps === 0) {
-        process.exit(0);
+        triggerExit();
       }
     });
   }

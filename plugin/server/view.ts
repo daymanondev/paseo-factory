@@ -19,7 +19,7 @@ import type { CompanionCatalogEntry, CorePluginCatalogEntry } from "../shared/co
 import { readPluginVersionFromDisk } from "./daemon-cli.ts";
 import type { DaemonPluginSourceStatus } from "./daemon-cli.ts";
 import type { LedgerEvent } from "./core/events.ts";
-import { READ_ONLY_HELPER_MCPS, UNIVERSAL_HELPER_MCPS, detectProjectHelperMcps } from "./core/helper-mcp-sync.ts";
+import { READ_ONLY_HELPER_MCPS, UNIVERSAL_HELPER_MCPS, detectProjectHelperMcps, getHelperMcpTransportMode } from "./core/helper-mcp-sync.ts";
 import type { ClassifiedRepoMcp, HelperMcpServerEntry } from "./core/helper-mcp-sync.ts";
 import type { ProjectSettings } from "./core/project-settings.ts";
 import { foldPanel } from "./panel.ts";
@@ -578,6 +578,7 @@ export function foldProjectHelperMcps(input: {
       ...(server.authMode ? { authMode: server.authMode } : {}),
       trustState: "n/a",
       readOnlySafe: READ_ONLY_HELPER_MCPS.has(server.name),
+      transportMode: getHelperMcpTransportMode(server.name),
     };
   });
 
@@ -600,6 +601,7 @@ export function foldProjectHelperMcps(input: {
       repoSha256: repoMcp.sha256,
       sourceFile: repoMcp.sourceFile,
       readOnlySafe: false,
+      transportMode: "codemode",
     });
   }
 

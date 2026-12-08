@@ -41,11 +41,10 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { isReadOnlyPeerDisposition, type PeerDisposition } from "./events.ts";
-import { classifyRepoMcps, discoverHelperMcps, materializeHelperOAuth, readHelperOAuth, resolveProjectHelperMcps, resolveRoleScopedMcpServers } from "./helper-mcp-sync.ts";
+import { type PeerDisposition } from "./events.ts";
+import { isNativePassthroughMcp, materializeHelperOAuth, readHelperOAuth, resolveProjectHelperMcps, resolveRoleScopedMcpServers } from "./helper-mcp-sync.ts";
 import type { HelperMcpOptions } from "./helper-mcp-sync.ts";
-import { readProjectSettings } from "./project-settings.ts";
-import { discoverRepoMcps, discoverRepoSkills, hasUntrustedPiMcp, inspectPiMcpFile, inspectRepoMcps } from "./repo-capabilities.ts";
+import { discoverRepoSkills, inspectPiMcpFile } from "./repo-capabilities.ts";
 import type { RepoSkillEntry } from "./repo-capabilities.ts";
 import { resolveRoleSkillsForProject } from "./skill-hub.ts";
 import { projectStateDir } from "./project.ts";
@@ -179,13 +178,6 @@ export function provisionPiAgentHome(input: ProvisionPiHomeOptions): string {
     contractSkills: input.contractSkills,
   }) : undefined;
   const repoSkills = input.role === "agent" ? discoverRepoSkills(input.project?.root) : [];
-  const helperMcpOptions: HelperMcpOptions = {
-    stateDir: input.stateDir,
-    piAgentDir: sourceAgentDir,
-    piOnly: input.sourceAgentDir !== undefined && input.helperMcpSources === undefined,
-    ...input.helperMcpSources,
-    roleHome,
-  };
   let defaultProjectTrust: "always" | "never" = "always";
   const trustRoots = Array.from(
     new Set(
@@ -200,32 +192,9 @@ export function provisionPiAgentHome(input: ProvisionPiHomeOptions): string {
     try {
       const piInspections = trustRoots.map((root) => inspectPiMcpFile(root));
       if (piInspections.some((info) => info.exists)) {
-        if (isReadOnlyPeerDisposition(input.disposition)) {
-          defaultProjectTrust = "never";
-        } else {
-          const projectSettings =
-            input.project?.slug && input.project.slug.trim() !== ""
-              ? readProjectSettings(input.stateDir, input.project.slug)
-              : undefined;
-          if (trustRoots.some((root) => hasUntrustedPiMcp(root, projectSettings?.repoMcpTrust))) {
-            defaultProjectTrust = "never";
-          } else {
-            const catalogNames = new Set(
-              discoverHelperMcps(helperMcpOptions).servers.map((server) => server.name),
-            );
-            if (
-              piInspections.some(
-                (info) =>
-                  info.hasInvalidFile ||
-                  info.hasSkippedEntries ||
-                  info.hasDisabledWithoutEnabledFalse ||
-                  info.entries.some((entry) => entry.enabled && catalogNames.has(entry.name)),
-              )
-            ) {
-              defaultProjectTrust = "never";
-            }
-          }
-        }
+        // ADR 0082: Repo `.pi/mcp.json` servers must execute strictly via `paseo_helper_codemode`,
+        // never auto-loaded directly by Pi's `builtin:mcp`.
+        defaultProjectTrust = "never";
       }
     } catch {
       defaultProjectTrust = "never";
@@ -355,33 +324,18 @@ function syncMcpJson(sourceAgentDir: string, roleHome: string, role: PiAgentRole
     ...(input.disposition !== undefined ? { disposition: input.disposition } : {}),
   };
   if (role === "agent") {
-    materializeHelperOAuth(options, readHelperOAuth(options, resolveProjectHelperMcps(scopedOptions)));
+    const passthroughHelpers = resolveProjectHelperMcps(scopedOptions).filter((s) =>
+      isNativePassthroughMcp(s.name),
+    );
+    materializeHelperOAuth(options, readHelperOAuth(options, passthroughHelpers));
   }
-  const mcpServers = resolveRoleScopedMcpServers({ ...scopedOptions, role, pi: true });
-  if (
-    role === "agent" &&
-    input.worktreeRoot &&
-    input.worktreeRoot.trim() !== "" &&
-    (!input.project?.root || resolve(input.worktreeRoot) !== resolve(input.project.root))
-  ) {
-    const wtInspection = inspectRepoMcps(input.worktreeRoot);
-    if (wtInspection.hasInvalidFile || wtInspection.hasSkippedEntries) {
-      for (const r of discoverRepoMcps(input.project?.root)) {
-        delete mcpServers[r.name];
-      }
-    } else if (wtInspection.entries.length > 0) {
-      const wtClassified = classifyRepoMcps({
-        stateDir,
-        projectSlug: input.project?.slug,
-        projectRoot: input.worktreeRoot,
-      });
-      for (const r of wtClassified) {
-        if (r.trustState !== "trusted" || !r.enabled) {
-          delete mcpServers[r.name];
-        }
-      }
-    }
-  }
+  const mcpServers = resolveRoleScopedMcpServers({
+    ...scopedOptions,
+    role,
+    pi: true,
+    ...(input.worktreeRoot !== undefined ? { worktreeRoot: input.worktreeRoot } : {}),
+    ...(input.task !== undefined ? { task: input.task } : {}),
+  });
   mcpServers.paseo_factory = {
     command: process.execPath,
     args: [join(stateDir, "bin", "bridge.mjs"), "--role", role, "--state-dir", stateDir],

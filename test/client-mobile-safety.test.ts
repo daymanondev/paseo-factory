@@ -2448,3 +2448,51 @@ test("ADR 0080 Wave 6: Desktop FactoryShell dispatches factory.helper_mcps.* RPC
     globals.__factoryClientToasts = priorToasts;
   }
 });
+
+test("Wave 4 mobile safety: Helper MCP Code Mode / Passthrough badges and unsupported OS sandbox warning render under goNative() with zero buttons", async () => {
+  const { ProjectPanel } = await load("plugin/client/factory/project-panel.tsx");
+  const { testTheme } = await import("./client-markup.ts");
+  const { createElement } = await import("react");
+  const markup = await mountUnderNativeWindow(async (createRoot, container, act) => {
+    const root = createRoot(container);
+    goNative();
+    try {
+      await act(() =>
+        root.render(
+          createElement(ProjectPanel, {
+            theme: testTheme,
+            panel: modelPanelFixture(),
+            mobile: true,
+            now: Date.now(),
+            daemonError: null,
+            initialUi: { tab: "project" },
+            projectHelperMcpsExplicit: false,
+            osSandbox: { supported: false, kind: "none", detail: "No OS sandbox available" },
+            projectHelperMcps: [
+              { name: "supabase", transport: "http", transportMode: "codemode", origin: "stack", enabled: true, machineEnabled: true, status: "connected", trustState: "n/a", readOnlySafe: false },
+              { name: "open-design", transport: "stdio", transportMode: "passthrough", origin: "universal", enabled: true, machineEnabled: true, status: "connected", trustState: "n/a", readOnlySafe: true },
+            ],
+            actions: { ...modelPanelActions },
+          }),
+        ),
+      );
+      return container.innerHTML;
+    } finally {
+      await act(() => root.unmount());
+    }
+  });
+  const { JSDOM } = (await import(["jsdom"].join(""))) as { JSDOM: new (html: string) => { window: any } };
+  const parsedDom = new JSDOM(`<!doctype html><div>${markup}</div>`);
+  try {
+    const card = parsedDom.window.document.querySelector('[data-testid="project-helper-mcps-card"]');
+    assert.ok(card, "project-helper-mcps-card renders on mobile");
+    assert.equal(card!.querySelectorAll("button").length, 0, "zero <button> elements when badges and sandbox warning render on mobile");
+    const warning = parsedDom.window.document.querySelector('[data-testid="project-helper-mcps-sandbox-warning"]');
+    assert.ok(warning, "sandbox warning banner renders on mobile");
+    assert.match(warning!.textContent ?? "", /No OS sandbox available/);
+    assert.equal(parsedDom.window.document.querySelector('[data-testid="project-helper-mcp-mode-supabase"]')?.textContent, "Code Mode");
+    assert.equal(parsedDom.window.document.querySelector('[data-testid="project-helper-mcp-mode-open-design"]')?.textContent, "Passthrough");
+  } finally {
+    parsedDom.window.close();
+  }
+});

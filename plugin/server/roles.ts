@@ -1,5 +1,5 @@
 import { resolveRoleSkillsForProject, SLP_ROLE_SKILLS } from "./core/skill-hub.ts";
-import { classifyRepoMcps, resolveProjectHelperMcpRoster, resolveRoleScopedMcpServers, syncHelperMcps } from "./core/helper-mcp-sync.ts";
+import { resolveProjectHelperMcpRoster, resolveRoleScopedMcpServers, syncHelperMcps } from "./core/helper-mcp-sync.ts";
 import { buildRoleKickoffPrompt, renderPeerSkillScope } from "./core/roles-contract.ts";
 import { restoreLegacyUiEnvironment } from "./core/companion-tools.ts";
 import { resolveRoleLane } from "./provider-lanes.ts";
@@ -23,7 +23,7 @@ import { projectStateDir, resolveOrBootstrapProject, resolveProject } from "./co
 import { parseLedgerJsonl } from "./core/ledger-validation.ts";
 import { projectTask } from "./core/task-state.ts";
 import { readProjectSettings } from "./core/project-settings.ts";
-import { discoverRepoMcps, discoverRepoSkills, inspectRepoMcps } from "./core/repo-capabilities.ts";
+import { discoverRepoSkills } from "./core/repo-capabilities.ts";
 import { resolveStoreReleaseCapability } from "./core/store-release-capability.ts";
 import type { StoreReleaseCapability } from "./core/store-release-capability.ts";
 import { provisionPiAgentHome } from "./core/pi-home.ts";
@@ -626,6 +626,13 @@ export function applyProviderExecutionFence<T extends AgentCreateRequest["config
     if (providerFamily === "antigravity") {
       provisionAgyPlugin({ stateDir, userHome, agyPluginsDir, perSessionMcp: true });
     }
+    const worktreeRoot =
+      role === "agent" &&
+      effectiveProjectRoot &&
+      config.cwd &&
+      resolve(config.cwd) !== resolve(effectiveProjectRoot)
+        ? config.cwd
+        : undefined;
     const existingMcp = resolveRoleScopedMcpServers({
       stateDir,
       userHome,
@@ -633,27 +640,10 @@ export function applyProviderExecutionFence<T extends AgentCreateRequest["config
       provider: providerFamily,
       projectSlug,
       projectRoot: effectiveProjectRoot,
+      ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
       ...(effectiveDisposition !== undefined ? { disposition: effectiveDisposition } : {}),
+      ...(task !== undefined ? { task } : {}),
     });
-    if (
-      role === "agent" &&
-      effectiveProjectRoot &&
-      config.cwd &&
-      resolve(config.cwd) !== resolve(effectiveProjectRoot)
-    ) {
-      const wtInspection = inspectRepoMcps(config.cwd);
-      if (wtInspection.hasInvalidFile || wtInspection.hasSkippedEntries) {
-        for (const r of discoverRepoMcps(effectiveProjectRoot)) {
-          delete existingMcp[r.name];
-        }
-      } else if (wtInspection.entries.length > 0) {
-        for (const r of classifyRepoMcps({ stateDir, projectSlug, projectRoot: config.cwd })) {
-          if (r.trustState !== "trusted" || !r.enabled) {
-            delete existingMcp[r.name];
-          }
-        }
-      }
-    }
     const bridgeServer = buildPaseoFactoryBridgeServer({
       bridgeBinPath,
       correlationId,
@@ -1241,14 +1231,22 @@ function resolveSessionMcpServers(input: {
     }
     if (input.role === "agent") {
       const peerCtx = peerSkillContext(input.stateDir, input.projectSlug, input.task, input.userHome, input.workspace);
+      const registeredRoot = readProjectRegistration(input.stateDir, input.projectSlug)?.root;
+      const effectiveProjectRoot = peerCtx.projectRoot ?? registeredRoot ?? input.workspace;
+      const worktreeRoot =
+        effectiveProjectRoot && input.workspace && resolve(input.workspace) !== resolve(effectiveProjectRoot)
+          ? input.workspace
+          : undefined;
       const helperMcps = resolveRoleScopedMcpServers({
         stateDir: input.stateDir,
         userHome: input.userHome,
         role: "agent",
         provider: "antigravity",
         projectSlug: input.projectSlug,
-        projectRoot: peerCtx.projectRoot ?? input.workspace,
+        projectRoot: effectiveProjectRoot,
+        ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
         disposition: peerCtx.contract?.disposition ?? "engineer",
+        ...(input.task !== undefined ? { task: input.task } : {}),
       });
       for (const [name, serverConfig] of Object.entries(helperMcps)) {
         if (name !== "paseo" && !Object.hasOwn(nextMcp, name)) {

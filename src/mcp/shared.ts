@@ -340,7 +340,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
   supervisor_inspect_factory: {
     name: "supervisor_inspect_factory",
     description:
-      "Inspect secret-free, context-bounded Factory readiness for the Project (isMobile, detectedPlatforms, hasOrigin, hasStoreManifest, companions, release, storeRelease, skillPacks, helperMcps, openDesign, boolean vault, ghAuth, and pending Setup Proposal summary). Context-triggered only — never call on clear Turn-1 implementation directives.",
+      "Inspect secret-free, context-bounded Factory readiness for the Project (isMobile, detectedPlatforms, hasOrigin, hasStoreManifest, companions, release, storeRelease, skillPacks, helperMcps with transportMode, osSandbox, openDesign, boolean vault, ghAuth, and pending Setup Proposal summary). Context-triggered only — never call on clear Turn-1 implementation directives.",
     inputSchema: {
       type: "object",
       properties: {

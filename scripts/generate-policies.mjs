@@ -39,6 +39,8 @@ const targets = [
   ["src/worktree-policy.ts", "plugin/bin/worktree-policy.mjs"],
   ["src/mcp-launch-policy.ts", "plugin/bin/mcp-launch-policy.mjs"],
   ["src/process-policy.ts", "plugin/bin/process-policy.mjs"],
+  ["src/helper-codemode.ts", "plugin/bin/helper-codemode.mjs"],
+  ["src/helper-codemode-runner.ts", "plugin/bin/helper-codemode-runner.mjs"],
 ];
 const sections = [
   ["src/shell-heredoc-policy.ts", "plugin/bin/agy-pre-tool-hook.mjs", "GENERATED SHELL HEREDOC POLICY", "shellHeredocPolicy"],

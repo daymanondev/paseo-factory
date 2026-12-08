@@ -3,12 +3,12 @@ import { inspectOpenDesignHost } from "./open-design/open-design.ts";
 import { createHash } from "node:crypto";
 import { existsSync, accessSync, constants, readdirSync, readFileSync, lstatSync, mkdirSync, rmSync, symlinkSync, type Dirent } from "node:fs";
 import { homedir } from "node:os";
-import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { isReadOnlyPeerDisposition, type PeerDisposition } from "./events.ts";
 import { readHelperJson as read, writeHelperJson as save } from "./helper-mcp-store.ts";
 import { resolveProject } from "./project.ts";
 import { readProjectSettings, type ProjectSettings } from "./project-settings.ts";
-import { discoverRepoMcps, type DiscoveredRepoMcp } from "./repo-capabilities.ts";
+import { discoverRepoMcps, inspectRepoMcps, type DiscoveredRepoMcp } from "./repo-capabilities.ts";
 import { isValidMcpName } from "./safe-id.ts";
 
 export const UNIVERSAL_HELPER_MCPS = ["exa", "context7", "zai-vision", "sequential-thinking"] as const;
@@ -19,6 +19,23 @@ export const READ_ONLY_HELPER_MCPS: ReadonlySet<string> = new Set([
   "sequential-thinking",
   "open-design",
 ]);
+
+export const NATIVE_PASSTHROUGH_MCPS: ReadonlySet<string> = new Set([
+  "zai-vision",
+  "open-design",
+  "chrome-devtools-mcp",
+  "sequential-thinking",
+]);
+
+export type HelperMcpTransportMode = "codemode" | "passthrough";
+
+export function isNativePassthroughMcp(name: string): boolean {
+  return NATIVE_PASSTHROUGH_MCPS.has(name);
+}
+
+export function getHelperMcpTransportMode(name: string): HelperMcpTransportMode {
+  return NATIVE_PASSTHROUGH_MCPS.has(name) ? "passthrough" : "codemode";
+}
 
 export type HelperMcpTargetProvider = "pi" | "claude" | "codex" | "opencode";
 export const ALL_HELPER_TARGET_PROVIDERS: readonly HelperMcpTargetProvider[] = ["pi", "claude", "codex", "opencode"];
@@ -384,8 +401,20 @@ export function isolateHelperOAuthDirectory(options: HelperMcpOptions, managedNa
   };
   unlink(target);
   mkdirSync(target, { recursive: true, mode: 0o700 });
-  const managed = new Set([...Object.keys(read(join(options.stateDir, "helper-mcp-oauth.json"), true)), ...managedNames]
-    .map(name => basename(dirname(helperOAuthPath("", name)))));
+  let discoveredWrapped: string[] = [];
+  try {
+    discoveredWrapped = discoverHelperMcps(options).servers
+      .filter((s) => !isNativePassthroughMcp(s.name))
+      .map((s) => s.name);
+  } catch {
+    discoveredWrapped = [];
+  }
+  const managed = new Set([
+    ...Object.keys(read(join(options.stateDir, "helper-mcp-oauth.json"), true)),
+    ...Object.keys(readHelperMcpSecrets(options.stateDir)),
+    ...discoveredWrapped,
+    ...managedNames,
+  ].map(name => basename(dirname(helperOAuthPath("", name)))));
   for (const name of managed) unlink(join(target, name));
   const source = join(paths(options).pi, "mcp-oauth");
   let entries: string[] = [];
@@ -425,10 +454,18 @@ export function materializeHelperOAuth(options: HelperMcpOptions, bundles: Recor
   save(oauthPath, nextStored);
 
   for (const name of Object.keys(secrets)) {
-    if (hasStaticOverride(ownGet(secrets, name))) stripPeerOAuthDir(peerHome, name);
+    if (hasStaticOverride(ownGet(secrets, name)) || !isNativePassthroughMcp(name)) stripPeerOAuthDir(peerHome, name);
+  }
+  for (const name of Object.keys(nextStored)) {
+    if (!isNativePassthroughMcp(name)) stripPeerOAuthDir(peerHome, name);
   }
   for (const [name, bundle] of Object.entries(bundles)) {
-    if (UNSAFE_RECORD_KEYS.has(name) || hasStaticOverride(ownGet(secrets, name))) continue;
+    if (UNSAFE_RECORD_KEYS.has(name)) continue;
+    if (!isNativePassthroughMcp(name)) {
+      stripPeerOAuthDir(peerHome, name);
+      continue;
+    }
+    if (hasStaticOverride(ownGet(secrets, name))) continue;
     // Single-Refresher Law (ADR 0076): Peer copies never carry refreshToken.
     const peerBundle: HelperOAuthBundle = {
       serverUrl: bundle.serverUrl,
@@ -765,31 +802,189 @@ function provisionHelperMcpConfig(options: HelperMcpOptions): void {
   if (isPlainRecord(config.mcpServers) && Object.hasOwn(config.mcpServers, "paseo_factory")) mcpServers.paseo_factory = config.mcpServers.paseo_factory;
   save(path, { ...config, mcpServers });
 }
+function isElectronNodeProcess(execPath: string): boolean {
+  return /Paseo Helper/i.test(execPath) || /electron/i.test(execPath) || process.versions.electron !== undefined;
+}
+
 export function resolveRoleScopedMcpServers(
-  options: ProjectHelperMcpOptions & { role: string; pi?: boolean; provider?: string },
+  options: ProjectHelperMcpOptions & {
+    role: string;
+    pi?: boolean;
+    provider?: string;
+    worktreeRoot?: string;
+    extraRepoRoots?: readonly string[];
+    task?: string;
+    nodePath?: string;
+  },
 ): Record<string, unknown> {
   if (options.role !== "agent") return {};
+  const partitions = resolvePeerHelperMcpPartitions(options);
+  if (Object.keys(partitions.wrapped).length === 0) {
+    return partitions.passthrough;
+  }
+
+  const nodePath = options.nodePath ?? process.execPath;
+  const args = [
+    join(options.stateDir, "runtime-bin", "helper-codemode.mjs"),
+    "--state-dir",
+    options.stateDir,
+    "--role",
+    "agent",
+  ];
+  if (options.projectSlug?.trim()) args.push("--project", options.projectSlug.trim());
+  if (options.projectRoot?.trim()) args.push("--project-root", options.projectRoot.trim());
+  if (options.worktreeRoot?.trim()) args.push("--worktree-root", options.worktreeRoot.trim());
+  if (options.disposition !== undefined) args.push("--disposition", options.disposition);
+  if (options.task?.trim()) args.push("--task", options.task.trim());
+  const effectiveProvider = options.pi ? "pi" : options.provider?.trim();
+  if (effectiveProvider) args.push("--provider", effectiveProvider);
+  if (options.userHome?.trim()) args.push("--user-home", options.userHome.trim());
+  if (options.piAgentDir?.trim()) args.push("--pi-agent-dir", options.piAgentDir.trim());
+  if (options.piOnly) args.push("--pi-only");
+
+  return {
+    ...partitions.passthrough,
+    paseo_helper_codemode: {
+      command: nodePath,
+      args,
+      ...(isElectronNodeProcess(nodePath) ? { env: { ELECTRON_RUN_AS_NODE: "1" } } : {}),
+      ...(options.pi ? { exposure: "direct", lifecycle: "lazy" } : { type: "stdio" }),
+    },
+  };
+}
+
+export interface GatewayUpstreamServerConfig {
+  name: string;
+  transport: HelperMcpTransport;
+  origin: "helper" | "repo";
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  baseHeaders?: Record<string, string>;
+  auth?: Record<string, unknown>;
+  timeout?: number;
+  sha256?: string;
+  sourceFile?: string;
+  repoRoot?: string;
+}
+
+export interface ResolvePeerHelperMcpPartitionsOptions extends ProjectHelperMcpOptions {
+  role?: string;
+  pi?: boolean;
+  provider?: string;
+  worktreeRoot?: string;
+  extraRepoRoots?: readonly string[];
+}
+
+export interface PeerHelperMcpPartitions {
+  passthrough: Record<string, unknown>;
+  wrapped: Record<string, GatewayUpstreamServerConfig>;
+  wrappedRepoNames: Set<string>;
+}
+
+export function resolveGatewayServerAuthHeaders(
+  options: HelperMcpOptions,
+  server: { name: string; url?: string; headers?: Record<string, string>; baseHeaders?: Record<string, string> },
+): Record<string, string> {
+  const secrets = readHelperMcpSecrets(options.stateDir);
+  const secret = ownGet<HelperMcpStaticSecret>(secrets, server.name);
+  const oauthBundles = server.url
+    ? readHelperOAuth(options, [
+        {
+          name: server.name,
+          transport: "http",
+          url: server.url,
+          enabled: true,
+          targetProviders: [...ALL_HELPER_TARGET_PROVIDERS],
+          vaultSync: false,
+          sources: ["factory"],
+          status: "connected",
+          authMode: "none",
+        },
+      ])
+    : {};
+  const bundle = ownGet<HelperOAuthBundle>(oauthBundles, server.name);
+  const baseHeaders = server.baseHeaders ?? server.headers;
+  return helperHeaders(
+    {
+      name: server.name,
+      transport: "http",
+      url: server.url,
+      ...(baseHeaders ? { headers: baseHeaders } : {}),
+      enabled: true,
+      targetProviders: [...ALL_HELPER_TARGET_PROVIDERS],
+      vaultSync: false,
+      sources: ["factory"],
+      status: "connected",
+      authMode: "none",
+    },
+    bundle,
+    secret,
+  );
+}
+
+export function resolvePeerHelperMcpPartitions(
+  options: ResolvePeerHelperMcpPartitionsOptions,
+): PeerHelperMcpPartitions {
+  const passthrough: Record<string, unknown> = {};
+  const wrapped: Record<string, GatewayUpstreamServerConfig> = {};
+  const wrappedRepoNames = new Set<string>();
+  if (options.role !== undefined && options.role !== "agent") {
+    return { passthrough, wrapped, wrappedRepoNames };
+  }
+
   const catalog = discoverHelperMcps(options);
   const catalogNames = new Set(catalog.servers.map((s) => s.name));
   const servers = resolveProjectHelperMcps(options);
-  const bundles = readHelperOAuth(options, servers), secrets = readHelperMcpSecrets(options.stateDir);
+  const bundles = readHelperOAuth(options, servers);
+  const secrets = readHelperMcpSecrets(options.stateDir);
   const provider = options.pi ? "pi" : options.provider;
-  // Providers outside the 4 UI target pills (`antigravity`, `copilot`, `omp`)
-  // have no per-provider target toggle, so fall back to `targetProviders.length > 0`
-  // to deliver enabled Helper MCPs to their Peer sessions.
-  const knownTargetProvider = Boolean(provider && ALL_HELPER_TARGET_PROVIDERS.includes(provider as HelperMcpTargetProvider));
-  const result: Record<string, unknown> = Object.fromEntries(servers.filter(s => (knownTargetProvider
-    ? s.targetProviders.includes(provider as HelperMcpTargetProvider) : s.targetProviders.length > 0)).map(s => {
+  const knownTargetProvider = Boolean(
+    provider && ALL_HELPER_TARGET_PROVIDERS.includes(provider as HelperMcpTargetProvider),
+  );
+
+  for (const s of servers) {
+    const allowedForProvider = knownTargetProvider
+      ? s.targetProviders.includes(provider as HelperMcpTargetProvider)
+      : s.targetProviders.length > 0;
+    if (!allowedForProvider) continue;
+
     const secret = ownGet<HelperMcpStaticSecret>(secrets, s.name);
     const bundle = ownGet<HelperOAuthBundle>(bundles, s.name);
-    return [s.name, {
-    ...(s.url ? { url: expand(s.url) } : { command: s.command, args: s.args?.map(expand) }),
-    ...(s.env ? { env: Object.fromEntries(Object.entries(s.env).map(([k, v]) => [k, expand(v)])) } : {}),
-    ...(s.auth && !hasStaticOverride(secret) ? { auth: s.auth } : {}), ...(s.timeout ? { timeout: s.timeout } : {}),
-    ...((s.headers || hasStaticOverride(secret) || valid(bundle)) ? { headers: helperHeaders(s, bundle, secret) } : {}),
-    ...(options.pi ? { exposure: "direct", lifecycle: "lazy" } : { type: s.transport }),
-  }];
-  }));
+    const expandedEnv = s.env
+      ? Object.fromEntries(Object.entries(s.env).map(([k, v]) => [k, expand(v)]))
+      : undefined;
+    const expandedBaseHeaders = s.headers
+      ? Object.fromEntries(Object.entries(s.headers).map(([k, v]) => [k, expand(v)]))
+      : undefined;
+    const computedHeaders =
+      s.headers || hasStaticOverride(secret) || valid(bundle) ? helperHeaders(s, bundle, secret) : undefined;
+
+    if (isNativePassthroughMcp(s.name)) {
+      passthrough[s.name] = {
+        ...(s.url ? { url: expand(s.url) } : { command: s.command, args: s.args?.map(expand) }),
+        ...(expandedEnv ? { env: expandedEnv } : {}),
+        ...(s.auth && !hasStaticOverride(secret) ? { auth: s.auth } : {}),
+        ...(s.timeout ? { timeout: s.timeout } : {}),
+        ...(computedHeaders ? { headers: computedHeaders } : {}),
+        ...(options.pi ? { exposure: "direct", lifecycle: "lazy" } : { type: s.transport }),
+      };
+    } else {
+      wrapped[s.name] = {
+        name: s.name,
+        transport: s.transport,
+        origin: "helper",
+        ...(s.url ? { url: expand(s.url) } : { command: s.command, args: s.args?.map(expand) }),
+        ...(expandedEnv ? { env: expandedEnv } : {}),
+        ...(s.auth && !hasStaticOverride(secret) ? { auth: s.auth } : {}),
+        ...(s.timeout ? { timeout: s.timeout } : {}),
+        ...(computedHeaders ? { headers: computedHeaders } : {}),
+        ...(expandedBaseHeaders ? { baseHeaders: expandedBaseHeaders } : {}),
+      };
+    }
+  }
 
   const normalizedRoot = options.projectRoot?.trim() || undefined;
   const normalizedSlug = options.projectSlug?.trim() || undefined;
@@ -802,28 +997,69 @@ export function resolveRoleScopedMcpServers(
     });
     for (const r of classifiedRepoMcps) {
       if (r.trustState !== "trusted" || !r.enabled) continue;
-      if (Object.hasOwn(result, r.name) || catalogNames.has(r.name)) continue;
-      result[r.name] = {
-        ...(r.url
-          ? { url: expand(r.url) }
-          : { command: r.command, args: (r.args ?? []).map(expand) }),
-        ...(r.env
-          ? { env: Object.fromEntries(Object.entries(r.env).map(([k, v]) => [k, expand(v)])) }
-          : {}),
+      if (Object.hasOwn(passthrough, r.name) || Object.hasOwn(wrapped, r.name) || catalogNames.has(r.name)) continue;
+      const expandedEnv = r.env
+        ? Object.fromEntries(Object.entries(r.env).map(([k, v]) => [k, expand(v)]))
+        : undefined;
+      const expandedHeaders = r.headers
+        ? Object.fromEntries(Object.entries(r.headers).map(([k, v]) => [k, expand(v)]))
+        : undefined;
+      wrappedRepoNames.add(r.name);
+      wrapped[r.name] = {
+        name: r.name,
+        transport: r.transport,
+        origin: "repo",
+        ...(r.url ? { url: expand(r.url) } : { command: r.command, args: (r.args ?? []).map(expand) }),
+        ...(expandedEnv ? { env: expandedEnv } : {}),
         ...(r.timeout ? { timeout: r.timeout } : {}),
-        ...(r.headers
-          ? { headers: Object.fromEntries(Object.entries(r.headers).map(([k, v]) => [k, expand(v)])) }
-          : {}),
-        ...(options.pi ? { exposure: "direct", lifecycle: "lazy" } : { type: r.transport }),
+        ...(expandedHeaders ? { headers: expandedHeaders, baseHeaders: expandedHeaders } : {}),
+        sha256: r.sha256,
+        sourceFile: r.sourceFile,
+        repoRoot: normalizedRoot,
       };
+    }
+
+    const extraRoots: string[] = [];
+    const seenRoots = new Set<string>([resolve(normalizedRoot)]);
+    for (const candidate of [options.worktreeRoot, ...(options.extraRepoRoots ?? [])]) {
+      const trimmed = candidate?.trim();
+      if (!trimmed) continue;
+      const resolvedRoot = resolve(trimmed);
+      if (seenRoots.has(resolvedRoot)) continue;
+      seenRoots.add(resolvedRoot);
+      extraRoots.push(trimmed);
+    }
+    for (const extraRoot of extraRoots) {
+      const inspection = inspectRepoMcps(extraRoot);
+      if (inspection.hasInvalidFile || inspection.hasSkippedEntries) {
+        for (const repoName of wrappedRepoNames) {
+          delete wrapped[repoName];
+        }
+        wrappedRepoNames.clear();
+        break;
+      }
+      if (inspection.entries.length > 0) {
+        const extraClassified = classifyRepoMcps({
+          stateDir: options.stateDir,
+          projectSlug: normalizedSlug,
+          projectRoot: extraRoot,
+        });
+        for (const r of extraClassified) {
+          if (r.trustState !== "trusted" || !r.enabled) {
+            delete wrapped[r.name];
+            wrappedRepoNames.delete(r.name);
+          }
+        }
+      }
     }
   }
 
-  return result;
+  return { passthrough, wrapped, wrappedRepoNames };
 }
 export interface ProjectHelperMcpRosterEntry {
   name: string;
   transport: HelperMcpTransport;
+  transportMode?: HelperMcpTransportMode;
   enabled: boolean;
   status: HelperMcpHealthStatus | "approval_required";
   origin?: "helper" | "repo";
@@ -840,6 +1076,7 @@ export function resolveProjectHelperMcpRoster(
   const roster: ProjectHelperMcpRosterEntry[] = helpers.map((s) => ({
     name: s.name,
     transport: s.transport,
+    transportMode: getHelperMcpTransportMode(s.name),
     enabled: s.enabled,
     status: s.status,
     origin: "helper",
@@ -866,6 +1103,7 @@ export function resolveProjectHelperMcpRoster(
       roster.push({
         name: r.name,
         transport: r.transport,
+        transportMode: "codemode",
         enabled: true,
         status: r.trustState === "trusted" ? "connected" : "approval_required",
         origin: "repo",
@@ -927,35 +1165,84 @@ function normalizeRosterProvider(provider?: string): string | undefined {
   return head === "agy" ? "antigravity" : head;
 }
 
+function entryTransportMode(entry: ProjectHelperMcpRosterEntry): HelperMcpTransportMode {
+  return entry.transportMode ?? (entry.origin === "repo" || entry.trustState !== undefined ? "codemode" : getHelperMcpTransportMode(entry.name));
+}
+
 export function renderHelperMcpRoster(
   servers: readonly ProjectHelperMcpRosterEntry[],
   options?: { role?: "lead" | "agent"; provider?: string },
 ): string {
-  const enabled = servers.filter(s => s.enabled);
+  const enabled = servers.filter((s) => s.enabled);
   const normalizedProvider = normalizeRosterProvider(options?.provider);
-  const includeAntigravityHint =
-    enabled.length > 0 &&
-    !(options?.role === "agent" && normalizedProvider !== undefined && normalizedProvider !== "antigravity");
-  const antigravityHint = includeAntigravityHint
-    ? ["Antigravity seats: call Factory-authenticated Helper MCPs via server name paseo-factory_helper_<name> (e.g. paseo-factory_helper_supabase), not legacy <name> or <name>_mcp."]
+  const isNonAgyPeer =
+    options?.role === "agent" && normalizedProvider !== undefined && normalizedProvider !== "antigravity";
+  const isAgyPeer = options?.role === "agent" && normalizedProvider === "antigravity";
+  const hasCodemode = enabled.some((s) => entryTransportMode(s) === "codemode");
+  const hasPassthrough = enabled.some((s) => entryTransportMode(s) === "passthrough");
+
+  const invocationHints: string[] = [];
+  if (enabled.length > 0) {
+    if (isNonAgyPeer) {
+      if (hasCodemode) {
+        invocationHints.push(
+          `Invoke [Code Mode] servers via \`paseo_helper_codemode\` (\`helper_search\`, \`helper_execute\` as \`mcp.<server>.<tool>(args)\`)${
+            hasPassthrough ? " and [Passthrough] servers via their native MCP tools" : ""
+          }.`,
+        );
+      } else if (hasPassthrough) {
+        invocationHints.push("Invoke [Passthrough] servers via their native MCP tools.");
+      }
+    } else if (isAgyPeer) {
+      if (hasCodemode) {
+        invocationHints.push(
+          `Antigravity seats: invoke [Code Mode] servers via \`paseo-factory_helper_codemode\` (\`helper_search\`, \`helper_execute\` as \`mcp.<server>.<tool>(args)\`)${
+            hasPassthrough ? " and [Passthrough] servers via `paseo-factory_helper_<name>`" : ""
+          }, not legacy <name> or <name>_mcp.`,
+        );
+      } else if (hasPassthrough) {
+        invocationHints.push(
+          "Antigravity seats: invoke [Passthrough] servers via `paseo-factory_helper_<name>` (e.g. `paseo-factory_helper_zai-vision`), not legacy <name> or <name>_mcp.",
+        );
+      }
+    } else {
+      if (hasCodemode) {
+        invocationHints.push(
+          `Non-Antigravity Peers: invoke [Code Mode] servers via \`paseo_helper_codemode\` (\`helper_search\`, \`helper_execute\`); Antigravity seats: invoke [Code Mode] servers via \`paseo-factory_helper_codemode\`${
+            hasPassthrough ? " and [Passthrough] servers via `paseo-factory_helper_<name>` (e.g. `paseo-factory_helper_zai-vision`)" : ""
+          }, not legacy <name> or <name>_mcp.`,
+        );
+      } else if (hasPassthrough) {
+        invocationHints.push(
+          "Antigravity seats: invoke [Passthrough] servers via `paseo-factory_helper_<name>` (e.g. `paseo-factory_helper_zai-vision`), not legacy <name> or <name>_mcp.",
+        );
+      }
+    }
+  }
+
+  const repoNote = enabled.some((s) => s.origin === "repo")
+    ? [
+        isNonAgyPeer
+          ? "Note: Approved Repo MCPs (.mcp.json / .pi/mcp.json) run via Code Mode (`paseo_helper_codemode`)."
+          : "Note: Approved Repo MCPs (.mcp.json / .pi/mcp.json) run via Code Mode across all 4 Peer providers (Pi, Claude Code, Codex, OpenCode, and Antigravity).",
+      ]
     : [];
-  const repoLazyNote = enabled.some((s) => s.origin === "repo")
-    ? ["Note: Repo MCPs (.mcp.json / .pi/mcp.json) mount on Pi, Claude Code, Codex, and OpenCode Peers; Antigravity lazy mode supports machine Helper MCPs only."]
-    : [];
+
   const formatEntry = (s: ProjectHelperMcpRosterEntry): string => {
+    const modeLabel = entryTransportMode(s) === "passthrough" ? "Passthrough" : "Code Mode";
     if (s.trustState === "approval_required" || s.status === "approval_required") {
-      return `${s.name} [${s.transport} · approval_required] — pending Owner approval before dispatch`;
+      return `${s.name} [${s.transport} · approval_required · ${modeLabel}] — pending Owner approval before dispatch`;
     }
     if (s.trustState === "trusted") {
-      return `${s.name} [${s.transport} · repo · trusted]`;
+      return `${s.name} [${s.transport} · repo · trusted · ${modeLabel}]`;
     }
-    return `${s.name} [${s.transport} · ${s.status}]${["auth_expired", "missing_env"].includes(s.status) ? " — WARNING: credentials need Owner attention before dependent dispatch" : ""}`;
+    return `${s.name} [${s.transport} · ${s.status} · ${modeLabel}]${["auth_expired", "missing_env"].includes(s.status) ? " — WARNING: credentials need Owner attention before dependent dispatch" : ""}`;
   };
   return [
     "Available Peer Helper MCPs:",
     ...enabled.map(formatEntry),
-    ...(enabled.length ? antigravityHint : ["none configured"]),
-    ...repoLazyNote,
+    ...(enabled.length ? invocationHints : ["none configured"]),
+    ...repoNote,
   ].join("\n");
 }
 

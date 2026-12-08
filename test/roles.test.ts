@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildRoleKickoffPrompt, LEAD_STORE_RELEASE_LAW, LEAD_WAVE_LAWS, renderRoleAppendSystem, renderRoleContract, renderSeatBootstrapPrompt, SUPERVISOR_OUTCOME_BOUNDARY, SUPERVISOR_STORE_RELEASE_BOUNDARY, SUPERVISOR_STORE_RELEASE_OFF_HINT } from "../src/roles-contract.ts";
 import { setProjectHelperMcps, setProjectStoreReleaseSettings, setRepoMcpTrust } from "../src/project-settings.ts";
+import { resolvePeerHelperMcpPartitions } from "../src/helper-mcp-sync.ts";
 import { discoverRepoMcps } from "../src/repo-capabilities.ts";
 import { buildSeatKickoffPacket } from "../src/preflight.ts";
 import { repokeCompletionFooter } from "../src/disposition-prompt.ts";
@@ -2094,8 +2095,17 @@ test("Peer create refreshes selected OAuth before provider fencing; coordination
     const result = applyProviderExecutionFence({ provider, cwd: dir, mcpServers: { stray: { command: "unused" } } }, { stateDir, userHome, role, projectSlug: "repo", correlationId: "test" });
     const servers = result.mcpServers as any;
     assert.equal(servers.stray, undefined);
-    if (role === "agent" && ["pi", "claude"].includes(provider)) assert.equal(servers.supabase.headers.Authorization, "Bearer valid-test-token");
-    else assert.equal(servers.supabase, undefined);
+    if (role === "agent" && ["pi", "claude"].includes(provider)) {
+      assert.ok(servers.paseo_helper_codemode !== undefined, `${provider}: wrapped supabase routes through paseo_helper_codemode`);
+      assert.equal(servers.supabase, undefined);
+      assert.equal(
+        resolvePeerHelperMcpPartitions({ stateDir, userHome, role: "agent", provider, projectSlug: "repo" }).wrapped.supabase?.headers?.Authorization,
+        "Bearer valid-test-token",
+      );
+    } else {
+      assert.equal(servers.paseo_helper_codemode, undefined);
+      assert.equal(servers.supabase, undefined);
+    }
     if (role === "supervisor" && provider === "opencode") assert.equal((result as any).providerOptions.permission.skill["*"], "allow");
   }
   assert.ok(catalog.roles.supervisor.includes("supervisor_accept_task"));
@@ -2566,9 +2576,11 @@ test("applyProviderExecutionFence attaches per-session paseo_factory and Peer-on
     assert.ok(bridge.args?.includes("--workspace") && bridge.args?.includes(repoDir));
     if (role === "agent") {
       assert.ok(bridge.args?.includes("--task") && bridge.args?.includes("T-01"));
-      assert.ok(servers.exa !== undefined, "Peer receives enabled Helper MCPs on antigravity");
+      assert.ok(servers.paseo_helper_codemode !== undefined, "Peer receives paseo_helper_codemode wrapping enabled Helper MCPs on antigravity");
+      assert.equal(servers.exa, undefined, "raw wrapped exa is retired from Peer mcpServers");
     } else {
       assert.equal(bridge.args?.includes("--task"), false);
+      assert.equal(servers.paseo_helper_codemode, undefined, `${role} never receives Helper Code Mode gateway`);
       assert.equal(servers.exa, undefined, `${role} never receives Helper MCPs`);
     }
   }
@@ -2619,6 +2631,7 @@ test("injectRoleOnCreate threads perSessionAgyMcp into both seat and Task-worktr
     assert.ok(res !== undefined);
     const servers = res.config.mcpServers as Record<string, { args?: string[] }> | undefined;
     assert.ok(servers?.paseo_factory !== undefined, `${role}: paseo_factory attached`);
+    assert.equal(servers.paseo_helper_codemode, undefined, `${role}: Helper Code Mode excluded`);
     assert.equal(servers.exa, undefined, `${role}: Helper MCP excluded`);
     assert.equal("modeId" in res.config, false);
   }
@@ -2637,7 +2650,8 @@ test("injectRoleOnCreate threads perSessionAgyMcp into both seat and Task-worktr
   const peerServers = peerRes.config.mcpServers as Record<string, { args?: string[] }> | undefined;
   assert.ok(peerServers?.paseo_factory !== undefined, "Peer receives per-session paseo_factory");
   assert.ok(peerServers.paseo_factory.args?.includes("--task") && peerServers.paseo_factory.args?.includes("T-09"));
-  assert.ok(peerServers.exa !== undefined, "Peer receives enabled Helper MCPs on agy worker lane");
+  assert.ok(peerServers.paseo_helper_codemode !== undefined, "Peer receives paseo_helper_codemode on agy worker lane");
+  assert.equal(peerServers.exa, undefined);
   assert.equal(existsSync(join(agyPluginDir, "mcp_config.json")), false);
 
   // Explicit false fails closed to <0.17.1 global mcp_config.json
@@ -3133,6 +3147,7 @@ test("injectSessionEnv strips paseo from mcpServers across Factory seats and bac
   assert.ok(legacySupOpen !== undefined);
   assert.equal(legacySupOpen.mcpServers?.paseo, undefined, "paseo MCP stripped from Antigravity Supervisor");
   assert.ok(legacySupOpen.mcpServers?.paseo_factory !== undefined, "paseo_factory backfilled for legacy Antigravity Supervisor");
+  assert.equal(legacySupOpen.mcpServers?.paseo_helper_codemode, undefined, "Supervisor never receives Helper Code Mode gateway");
   assert.equal(legacySupOpen.mcpServers?.exa, undefined, "Supervisor never receives Helper MCPs");
   assert.equal(legacySupOpen.mcpServers?.paseo_factory?.type, "stdio");
   assert.equal(legacySupOpen.mcpServers?.paseo_factory?.env?.ELECTRON_RUN_AS_NODE, "1");
@@ -3164,6 +3179,7 @@ test("injectSessionEnv strips paseo from mcpServers across Factory seats and bac
   assert.ok(legacyLeadOpen !== undefined);
   assert.equal(legacyLeadOpen.mcpServers?.paseo, undefined, "paseo MCP stripped from Antigravity Lead");
   assert.ok(legacyLeadOpen.mcpServers?.paseo_factory !== undefined, "paseo_factory backfilled for legacy Antigravity Lead");
+  assert.equal(legacyLeadOpen.mcpServers?.paseo_helper_codemode, undefined, "Lead never receives Helper Code Mode gateway");
   assert.equal(legacyLeadOpen.mcpServers?.exa, undefined, "Lead never receives Helper MCPs");
   assert.ok(legacyLeadOpen.mcpServers?.paseo_factory?.args?.includes(legacyLeadOpen.env.PASEO_FACTORY_CORRELATION!));
   assert.ok(legacyLeadOpen.mcpServers?.paseo_factory?.args?.includes("lead"));
@@ -3191,7 +3207,8 @@ test("injectSessionEnv strips paseo from mcpServers across Factory seats and bac
   assert.equal(legacyPeerOpen.mcpServers?.paseo_factory?.env?.ELECTRON_RUN_AS_NODE, "1");
   assert.ok(legacyPeerOpen.mcpServers?.paseo_factory?.args?.includes("--task") && legacyPeerOpen.mcpServers?.paseo_factory?.args?.includes("T-LEGACY-AGY"));
   assert.ok(legacyPeerOpen.mcpServers?.paseo_factory?.args?.includes(worktreeDir));
-  assert.ok(legacyPeerOpen.mcpServers?.exa !== undefined, "Antigravity Peer backfills enabled Helper MCPs");
+  assert.ok(legacyPeerOpen.mcpServers?.paseo_helper_codemode !== undefined, "Antigravity Peer backfills paseo_helper_codemode");
+  assert.equal(legacyPeerOpen.mcpServers?.exa, undefined);
 
   // Existing paseo_factory is preserved while paseo is stripped and missing Helper MCPs are added
   const customBridge = { type: "stdio", command: "/custom/node", args: ["bridge.mjs", "--custom"] };
@@ -3212,7 +3229,8 @@ test("injectSessionEnv strips paseo from mcpServers across Factory seats and bac
   assert.ok(existingBridgePeer !== undefined);
   assert.equal(existingBridgePeer.mcpServers?.paseo, undefined);
   assert.deepEqual(existingBridgePeer.mcpServers?.paseo_factory, customBridge, "existing paseo_factory is not overwritten");
-  assert.ok(existingBridgePeer.mcpServers?.exa !== undefined, "missing Helper MCPs still backfilled for Peer");
+  assert.ok(existingBridgePeer.mcpServers?.paseo_helper_codemode !== undefined, "missing paseo_helper_codemode still backfilled for Peer");
+  assert.equal(existingBridgePeer.mcpServers?.exa, undefined);
 
   // Non-Antigravity seats also strip paseo without adding Antigravity backfill
   const codexSupOpen = injectSessionEnv(
@@ -3473,7 +3491,7 @@ test("Wave 3 (Feature 9 & 10): Claude scoped plugin dir & Codex MCP/skills isola
   );
   assert.equal(readdirSync(join(pluginDir, "skills")).includes("stale-expo"), false);
 
-  // Codex Peer: CODEX_HOME absent, Project+Trusted Repo MCPs only, [[skills.config]] denylist
+  // Codex Peer: CODEX_HOME absent, Project+Trusted Repo MCPs wrapped via paseo_helper_codemode, [[skills.config]] denylist
   const codexPeer = injectRoleOnCreate<AgentCreateRequest>(
     { config: { provider: "codex/gpt-5.3-codex", cwd: wt, title: "T-W3" } },
     stateDir,
@@ -3481,9 +3499,41 @@ test("Wave 3 (Feature 9 & 10): Claude scoped plugin dir & Codex MCP/skills isola
   );
   assert.ok(codexPeer);
   assert.equal(codexPeer.env?.CODEX_HOME, undefined);
-  assert.deepEqual(Object.keys(codexPeer.config.mcpServers ?? {}).sort(), ["exa", "paseo_factory", "trusted-db"]);
+  assert.deepEqual(Object.keys(codexPeer.config.mcpServers ?? {}).sort(), ["paseo_factory", "paseo_helper_codemode"]);
   const codexSkills = (codexPeer.config.providerOptions as { skills?: { config?: Array<{ path: string; enabled: boolean }> } }).skills?.config ?? [];
   assert.ok(codexSkills.some((e) => e.path.includes("expo-router") && e.enabled === false));
+
+  // 4-provider wiring (Claude Code, Codex, OpenCode, Pi) forwards worktreeRoot & task and omits paseo_helper_codemode when worktree drifts only-wrapped repo MCP
+  setProjectHelperMcps(stateDir, slug, []);
+  for (const provider of [
+    "claude-code/claude-sonnet-4-5",
+    "codex/gpt-5.3-codex",
+    "opencode/glm-5.1",
+    "pi/zcode/glm-5.3",
+  ] as const) {
+    const fencedClean = applyProviderExecutionFence<AgentCreateRequest["config"]>(
+      { provider, cwd: wt },
+      { role: "agent", stateDir, correlationId: `cor_wt_${provider}`, projectSlug: slug, task: "T-W3", userHome },
+    );
+    const cleanMcps = fencedClean.mcpServers as Record<string, { args?: string[] }> | undefined;
+    assert.ok(cleanMcps?.paseo_helper_codemode !== undefined, `${provider}: trusted repo MCP enables paseo_helper_codemode`);
+    assert.ok(cleanMcps.paseo_helper_codemode.args?.includes("--worktree-root") && cleanMcps.paseo_helper_codemode.args?.includes(wt), `${provider}: passes --worktree-root`);
+    assert.ok(cleanMcps.paseo_helper_codemode.args?.includes("--task") && cleanMcps.paseo_helper_codemode.args?.includes("T-W3"), `${provider}: passes --task`);
+  }
+  writeFileSync(join(wt, ".mcp.json"), "{corrupt-worktree-mcp");
+  for (const provider of [
+    "claude-code/claude-sonnet-4-5",
+    "codex/gpt-5.3-codex",
+    "opencode/glm-5.1",
+    "pi/zcode/glm-5.3",
+  ] as const) {
+    const fencedDrifted = applyProviderExecutionFence<AgentCreateRequest["config"]>(
+      { provider, cwd: wt },
+      { role: "agent", stateDir, correlationId: `cor_drift_${provider}`, projectSlug: slug, task: "T-W3", userHome },
+    );
+    const driftedMcps = fencedDrifted.mcpServers as Record<string, unknown> | undefined;
+    assert.equal(driftedMcps?.paseo_helper_codemode, undefined, `${provider}: corrupt worktree .mcp.json revokes trusted-db and omits paseo_helper_codemode`);
+  }
 });
 
 test("Wave 3 (Feature 11): standalone agy-pre-tool-hook.mjs enforces fast-path, worktree fallback, call_mcp_tool, and read_file", (t) => {
@@ -3529,8 +3579,7 @@ test("Wave 3 (Feature 11): standalone agy-pre-tool-hook.mjs enforces fast-path, 
     JSON.stringify({
       mcpServers: {
         paseo_factory: { command: process.execPath, args: ["bridge.mjs"] },
-        helper_exa: { command: process.execPath, args: ["-e", "0"] },
-        helper_supabase: { command: process.execPath, args: ["-e", "0"] },
+        helper_codemode: { command: process.execPath, args: ["helper-codemode.mjs"] },
       },
     }),
   );
@@ -3560,8 +3609,12 @@ test("Wave 3 (Feature 11): standalone agy-pre-tool-hook.mjs enforces fast-path, 
   };
 
   assert.equal(
-    runStandalone({ name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_exa", ToolName: "search" } }).decision,
+    runStandalone({ name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_codemode", ToolName: "helper_search" } }).decision,
     "allow",
+  );
+  assert.equal(
+    runStandalone({ name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_exa", ToolName: "search" } }).decision,
+    "deny",
   );
   assert.equal(
     runStandalone({ name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_supabase", ToolName: "list" } }).decision,
@@ -3599,9 +3652,9 @@ test("Wave 3 (Feature 12): Lead kickoff roster filters to active Project and omi
   );
   const leadPrompt = lead?.config.systemPrompt ?? "";
   const leadRoster = leadPrompt.slice(leadPrompt.indexOf("Available Peer Helper MCPs:"));
-  assert.match(leadRoster, /\bexa\b/);
+  assert.match(leadRoster, /\bexa \[http · connected · Code Mode\]/);
   assert.doesNotMatch(leadRoster, /\bsupabase\b/);
-  assert.match(leadRoster, /repo-db \[stdio · approval_required\]/);
+  assert.match(leadRoster, /repo-db \[stdio · approval_required · Code Mode\]/);
 
   const resolved = resolveProject(repoDir);
   assert.ok(resolved.ok);
@@ -3635,7 +3688,7 @@ test("Wave 3 (Iteration 2): standalone agy-pre-tool-hook.mjs prevents process.cw
     join(userHome, ".pi", "agent", "mcp.json"),
     JSON.stringify({
       mcpServers: {
-        exa: { url: "https://mcp.exa.ai/mcp" },
+        "zai-vision": { command: process.execPath, args: ["-e", "0"], env: { Z_AI_API_KEY: "test-zai" } },
         "expo-mcp": { url: "https://mcp.expo.dev/mcp" },
       },
     }),
@@ -3646,8 +3699,8 @@ test("Wave 3 (Iteration 2): standalone agy-pre-tool-hook.mjs prevents process.cw
     JSON.stringify({
       mcpServers: {
         paseo_factory: { command: process.execPath, args: ["bridge.mjs"] },
-        helper_exa: { command: process.execPath, args: ["-e", "0"] },
-        "helper_expo-mcp": { command: process.execPath, args: ["-e", "0"] },
+        helper_codemode: { command: process.execPath, args: ["helper-codemode.mjs"] },
+        "helper_zai-vision": { command: process.execPath, args: ["-e", "0"] },
       },
     }),
   );
@@ -3703,14 +3756,14 @@ test("Wave 3 (Iteration 2): standalone agy-pre-tool-hook.mjs prevents process.cw
   // Subcase A: registered pySlug + PASEO_FACTORY_PROJECT_ROOT unset + omitted cwd/workspacePaths from cwd=expoRepo
   assert.equal(
     runHook(
-      { toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_expo-mcp", ToolName: "docs" } } },
+      { toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_codemode", ToolName: "helper_search" } } },
       { PASEO_FACTORY_PROJECT: pySlug },
     ).decision,
     "deny",
   );
   assert.equal(
     runHook(
-      { toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_exa", ToolName: "search" } } },
+      { toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_zai-vision", ToolName: "analyze_image" } } },
       { PASEO_FACTORY_PROJECT: pySlug },
     ).decision,
     "allow",
@@ -3730,7 +3783,7 @@ test("Wave 3 (Iteration 2): standalone agy-pre-tool-hook.mjs prevents process.cw
   // Subcase B: unregistered slug + omitted cwd/workspacePaths + cwd=expoRepo
   assert.equal(
     runHook(
-      { toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_expo-mcp", ToolName: "docs" } } },
+      { toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_codemode", ToolName: "helper_search" } } },
       { PASEO_FACTORY_PROJECT: "unregistered-py" },
     ).decision,
     "deny",
@@ -3745,7 +3798,7 @@ test("Wave 3 (Iteration 2): standalone agy-pre-tool-hook.mjs prevents process.cw
 
   // Subcase C: no slug/root + omitted cwd/workspacePaths + cwd=expoRepo -> fail-closed
   assert.equal(
-    runHook({ toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_exa", ToolName: "search" } } }).decision,
+    runHook({ toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_zai-vision", ToolName: "analyze_image" } } }).decision,
     "deny",
   );
 
@@ -3754,7 +3807,7 @@ test("Wave 3 (Iteration 2): standalone agy-pre-tool-hook.mjs prevents process.cw
   correlations.issue({ correlationId: "cor_py_1", role: "agent", projectSlug: pySlug, projectRoot: pyRepo, task: "T-COR" });
   assert.equal(
     runHook(
-      { toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_expo-mcp", ToolName: "docs" } } },
+      { toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_codemode", ToolName: "helper_search" } } },
       { PASEO_FACTORY_CORRELATION: "cor_py_1", PASEO_FACTORY_PROJECT_ROOT: expoRepo },
     ).decision,
     "deny",
@@ -3768,7 +3821,7 @@ test("Wave 3 (Iteration 2): standalone agy-pre-tool-hook.mjs prevents process.cw
   );
   assert.equal(
     runHook(
-      { toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_exa", ToolName: "search" } } },
+      { toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_zai-vision", ToolName: "analyze_image" } } },
       { PASEO_FACTORY_CORRELATION: "cor_py_1", PASEO_FACTORY_PROJECT_ROOT: expoRepo },
     ).decision,
     "allow",
@@ -3872,8 +3925,12 @@ test("Wave 3 (Iteration 2): injectRoleOnCreate and injectSessionEnv enforce Pi w
   assert.ok(piHome);
   assert.equal(JSON.parse(readFileSync(join(piHome, "settings.json"), "utf8")).defaultProjectTrust, "never");
   assert.equal(JSON.parse(readFileSync(join(piHome, "mcp.json"), "utf8")).mcpServers["shared-db"], undefined);
+  assert.equal(
+    resolvePeerHelperMcpPartitions({ stateDir, userHome, role: "agent", projectSlug: slug, projectRoot: repoDir, worktreeRoot: wt }).wrapped["shared-db"],
+    undefined,
+  );
 
-  // Also verify injectSessionEnv forwards worktree cwd
+  // Also verify injectSessionEnv forwards worktree cwd (keeping defaultProjectTrust: "never" so Pi builtin:mcp never bypasses Code Mode)
   writeFileSync(
     join(wt, ".pi", "mcp.json"),
     JSON.stringify({ mcpServers: { "shared-db": sharedDef } }),
@@ -3883,8 +3940,11 @@ test("Wave 3 (Iteration 2): injectRoleOnCreate and injectSessionEnv enforce Pi w
     stateDir,
     userHome,
   );
-  assert.equal(JSON.parse(readFileSync(join(piHome, "settings.json"), "utf8")).defaultProjectTrust, "always");
-  assert.ok(JSON.parse(readFileSync(join(piHome, "mcp.json"), "utf8")).mcpServers["shared-db"]);
+  assert.equal(JSON.parse(readFileSync(join(piHome, "settings.json"), "utf8")).defaultProjectTrust, "never");
+  assert.ok(JSON.parse(readFileSync(join(piHome, "mcp.json"), "utf8")).mcpServers.paseo_helper_codemode);
+  assert.ok(
+    resolvePeerHelperMcpPartitions({ stateDir, userHome, role: "agent", projectSlug: slug, projectRoot: repoDir, worktreeRoot: wt }).wrapped["shared-db"],
+  );
 
   writeFileSync(
     join(wt, ".pi", "mcp.json"),
@@ -3919,7 +3979,7 @@ test("Wave 3 (Iteration 3): standalone agy-pre-tool-hook.mjs passes complete Row
     join(userHome, ".pi", "agent", "mcp.json"),
     JSON.stringify({
       mcpServers: {
-        exa: { url: "https://mcp.exa.ai/mcp" },
+        "zai-vision": { command: process.execPath, args: ["-e", "0"], env: { Z_AI_API_KEY: "test-zai" } },
         "expo-mcp": { url: "https://mcp.expo.dev/mcp" },
       },
     }),
@@ -3930,8 +3990,8 @@ test("Wave 3 (Iteration 3): standalone agy-pre-tool-hook.mjs passes complete Row
     JSON.stringify({
       mcpServers: {
         paseo_factory: { command: process.execPath, args: ["bridge.mjs"] },
-        helper_exa: { command: process.execPath, args: ["-e", "0"] },
-        "helper_expo-mcp": { command: process.execPath, args: ["-e", "0"] },
+        helper_codemode: { command: process.execPath, args: ["helper-codemode.mjs"] },
+        "helper_zai-vision": { command: process.execPath, args: ["-e", "0"] },
       },
     }),
   );
@@ -4161,7 +4221,7 @@ test("Wave 3 (Iteration 3): standalone agy-pre-tool-hook.mjs passes complete Row
     "allow",
   );
 
-  // Row 5: agent + unregistered-py + payload.cwd=expoRepo (both git & non-git) + workspacePaths=[expoRepo] -> deny expo-mcp
+  // Row 5: agent + unregistered-py + payload.cwd=expoRepo (both git & non-git) + workspacePaths=[expoRepo] -> deny codemode (expo-mcp not enabled), allow zai-vision passthrough
   for (const expoTarget of [expoGitRepo, expoNonGitRepo]) {
     assert.equal(
       runStandalone(
@@ -4169,7 +4229,7 @@ test("Wave 3 (Iteration 3): standalone agy-pre-tool-hook.mjs passes complete Row
         {
           cwd: expoTarget,
           workspacePaths: [expoTarget],
-          toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_expo-mcp", ToolName: "docs" } },
+          toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_codemode", ToolName: "helper_search" } },
         },
         { PASEO_FACTORY_PROJECT: "unregistered-py" },
       ).decision,
@@ -4181,7 +4241,7 @@ test("Wave 3 (Iteration 3): standalone agy-pre-tool-hook.mjs passes complete Row
         {
           cwd: expoTarget,
           workspacePaths: [expoTarget],
-          toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_exa", ToolName: "search" } },
+          toolCall: { name: "call_mcp_tool", args: { ServerName: "paseo-factory_helper_zai-vision", ToolName: "analyze_image" } },
         },
         { PASEO_FACTORY_PROJECT: "unregistered-py" },
       ).decision,
@@ -4338,7 +4398,7 @@ test("M7 R4: factoryEnvFor, injectRoleOnCreate, and injectSessionEnv pin default
   }
 });
 
-test("v0.34.1 Q3/Q9: mixed-provider kickoff prompts gate Antigravity server-name hint and include Repo MCP lazy note", (t) => {
+test("v0.34.1 Q3/Q9 / ADR 0082 Wave 3: mixed-provider kickoff prompts surface [Code Mode]/[Passthrough] labels, provider-scoped gateway instructions, and 4-provider + Antigravity Repo MCP note", (t) => {
   const dir = makeTempDir("roles-mixed-roster-");
   disposeDir(t, dir);
   const stateDir = join(dir, "state");
@@ -4347,7 +4407,12 @@ test("v0.34.1 Q3/Q9: mixed-provider kickoff prompts gate Antigravity server-name
   mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
   writeFileSync(
     join(userHome, ".pi", "agent", "mcp.json"),
-    JSON.stringify({ mcpServers: { exa: { url: "https://mcp.exa.ai/mcp" } } }),
+    JSON.stringify({
+      mcpServers: {
+        exa: { url: "https://mcp.exa.ai/mcp" },
+        "zai-vision": { command: process.execPath, args: ["-e", "0"], env: { Z_AI_API_KEY: "test-zai" } },
+      },
+    }),
   );
 
   const repoDir = makeGitRepo(join(dir, "app"));
@@ -4365,31 +4430,41 @@ test("v0.34.1 Q3/Q9: mixed-provider kickoff prompts gate Antigravity server-name
   const wt = join(stateDir, "projects", slug, "worktrees", "T-MIX");
   mkdirSync(wt, { recursive: true });
 
-  // Lead (any provider) keeps Antigravity hint + Repo MCP note
+  // Lead (any provider) keeps both Non-Antigravity & Antigravity gateway hints + 5-surface Code Mode Repo MCP note
   const piLead = injectRoleOnCreate<AgentCreateRequest>(
     { config: { provider: "pi/zcode/glm-5.3", cwd: repoDir, title: "Lead" }, env: { PASEO_FACTORY_SEAT: "lead" } },
     stateDir,
     userHome,
   );
-  assert.match(piLead?.config.systemPrompt ?? "", /Antigravity seats:.*paseo-factory_helper_/);
-  assert.match(piLead?.config.systemPrompt ?? "", /Repo MCPs \(\.mcp\.json \/ \.pi\/mcp\.json\) mount on Pi, Claude Code, Codex, and OpenCode Peers/);
+  const leadSys = piLead?.config.systemPrompt ?? "";
+  assert.match(leadSys, /exa \[http · connected · Code Mode\]/);
+  assert.match(leadSys, /zai-vision \[stdio · connected · Passthrough\]/);
+  assert.match(leadSys, /local-repo-srv \[stdio · repo · trusted · Code Mode\]/);
+  assert.match(leadSys, /paseo_helper_codemode/);
+  assert.match(leadSys, /Antigravity seats:.*paseo-factory_helper_codemode/);
+  assert.match(leadSys, /Approved Repo MCPs \(\.mcp\.json \/ \.pi\/mcp\.json\) run via Code Mode across all 4 Peer providers \(Pi, Claude Code, Codex, OpenCode, and Antigravity\)/);
 
-  // Non-Antigravity Peers (pi, claude, codex) omit Antigravity server-name hint while keeping Repo MCP note
+  // Non-Antigravity Peers (pi, claude, codex) reference paseo_helper_codemode and omit Antigravity hints
   for (const provider of ["pi/zcode/glm-5.3", "claude/claude-sonnet-4-5", "codex/gpt-5.3-codex"]) {
     const peer = injectRoleOnCreate<AgentCreateRequest>(
       { config: { provider, cwd: wt, title: "T-MIX" } },
       stateDir,
       userHome,
     );
-    assert.doesNotMatch(peer?.config.systemPrompt ?? "", /Antigravity seats:/, `${provider} Peer should omit Antigravity hint`);
-    assert.match(peer?.config.systemPrompt ?? "", /Repo MCPs \(\.mcp\.json \/ \.pi\/mcp\.json\) mount on Pi, Claude Code, Codex, and OpenCode Peers/);
+    const sys = peer?.config.systemPrompt ?? "";
+    assert.doesNotMatch(sys, /Antigravity seats:/, `${provider} Peer should omit Antigravity hint`);
+    assert.match(sys, /Invoke \[Code Mode\] servers via `paseo_helper_codemode`/);
+    assert.match(sys, /Approved Repo MCPs \(\.mcp\.json \/ \.pi\/mcp\.json\) run via Code Mode \(`paseo_helper_codemode`\)/);
   }
 
-  // Antigravity Peer keeps Antigravity server-name hint
+  // Antigravity Peer references paseo-factory_helper_codemode + paseo-factory_helper_<name> for Passthrough + Antigravity Repo MCP Code Mode note
   const agyPeer = injectRoleOnCreate<AgentCreateRequest>(
     { config: { provider: "antigravity/gemini-2.5-pro", cwd: wt, title: "T-MIX" } },
     stateDir,
     userHome,
   );
-  assert.match(agyPeer?.config.systemPrompt ?? "", /Antigravity seats:.*paseo-factory_helper_/);
+  const agySys = agyPeer?.config.systemPrompt ?? "";
+  assert.match(agySys, /Antigravity seats:.*paseo-factory_helper_codemode/);
+  assert.match(agySys, /paseo-factory_helper_<name>/);
+  assert.match(agySys, /Approved Repo MCPs \(\.mcp\.json \/ \.pi\/mcp\.json\) run via Code Mode across all 4 Peer providers \(Pi, Claude Code, Codex, OpenCode, and Antigravity\)/);
 });

@@ -182,15 +182,30 @@ test("FACTORY_VIEW_VERSION stays 5 and FactoryViewSchema accepts legacy and Wave
 
   const parsedView = FactoryViewSchema.parse({
     ...baseView,
-    projectHelperMcps: [helperEntry],
+    projectHelperMcps: [{ ...helperEntry, transportMode: "codemode" as const }],
     projectHelperMcpsExplicit: false,
+    osSandbox: { supported: true, kind: "sandbox-exec" },
     repoSkills: [repoSkill],
     skillHub: parsedHub,
   });
   assert.equal(parsedView.projectHelperMcps?.[0]?.name, "exa");
+  assert.equal(parsedView.projectHelperMcps?.[0]?.transportMode, "codemode");
   assert.equal(parsedView.projectHelperMcpsExplicit, false);
+  assert.deepEqual(parsedView.osSandbox, { supported: true, kind: "sandbox-exec" });
   assert.equal(parsedView.repoSkills?.[0]?.name, "repo-flow");
   assert.equal(parsedView.skillHub?.installedSkills[0]?.overridesGlobal, true);
+
+  const unsupportedView = FactoryViewSchema.parse({
+    ...baseView,
+    projectHelperMcps: [{ ...helperEntry, name: "open-design", transportMode: "passthrough" as const }],
+    osSandbox: { supported: false, kind: "none", detail: "Neither bwrap nor unshare is usable" },
+  });
+  assert.equal(unsupportedView.projectHelperMcps?.[0]?.transportMode, "passthrough");
+  assert.deepEqual(unsupportedView.osSandbox, {
+    supported: false,
+    kind: "none",
+    detail: "Neither bwrap nor unshare is usable",
+  });
 });
 
 test("foldProjectHelperMcps handles null project, origin taxonomy, readOnlySafe, explicit overrides, repo MCP trust, and zero secret exposure", () => {
@@ -276,17 +291,20 @@ test("foldProjectHelperMcps handles null project, origin taxonomy, readOnlySafe,
   assert.equal(folded.projectHelperMcpsExplicit, true);
   const byName = new Map(folded.projectHelperMcps.map((m) => [m.name, m]));
 
-  // Origin taxonomy & readOnlySafe
+  // Origin taxonomy, readOnlySafe & transportMode
   assert.equal(byName.get("exa")?.origin, "universal");
   assert.equal(byName.get("exa")?.readOnlySafe, true);
+  assert.equal(byName.get("exa")?.transportMode, "codemode");
   assert.equal(byName.get("exa")?.enabled, false, "explicit helperMcps: [] disables catalog servers");
   assert.equal(byName.get("exa")?.machineEnabled, true);
   assert.equal(byName.get("exa")?.trustState, "n/a");
 
   assert.equal(byName.get("open-design")?.origin, "universal");
   assert.equal(byName.get("open-design")?.readOnlySafe, true);
+  assert.equal(byName.get("open-design")?.transportMode, "passthrough");
 
   assert.equal(byName.get("supabase")?.origin, "stack");
+  assert.equal(byName.get("supabase")?.transportMode, "codemode");
   assert.equal(byName.get("supabase")?.readOnlySafe, false);
   assert.equal(byName.get("supabase")?.status, "missing_env");
   assert.equal(byName.get("supabase")?.statusDetail, "Missing SUPABASE_ACCESS_TOKEN");
@@ -315,10 +333,13 @@ test("foldProjectHelperMcps handles null project, origin taxonomy, readOnlySafe,
   assert.equal(trusted?.machineEnabled, false);
   assert.equal(trusted?.status, "connected");
   assert.equal(trusted?.trustState, "trusted");
+  assert.equal(trusted?.transportMode, "codemode");
+  assert.equal(pending?.transportMode, "codemode");
 
   const repoDis = byName.get("repo-disabled");
   assert.equal(repoDis?.enabled, false);
   assert.equal(repoDis?.status, "disabled");
+  assert.equal(repoDis?.transportMode, "codemode");
 
   // Zero secret exposure anywhere in serialized projection
   const serialized = JSON.stringify(folded);

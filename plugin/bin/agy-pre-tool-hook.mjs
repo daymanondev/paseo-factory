@@ -1616,7 +1616,7 @@ var sharedTools = {
   },
   supervisor_inspect_factory: {
     name: "supervisor_inspect_factory",
-    description: "Inspect secret-free, context-bounded Factory readiness for the Project (isMobile, detectedPlatforms, hasOrigin, hasStoreManifest, companions, release, storeRelease, skillPacks, helperMcps, openDesign, boolean vault, ghAuth, and pending Setup Proposal summary). Context-triggered only \u2014 never call on clear Turn-1 implementation directives.",
+    description: "Inspect secret-free, context-bounded Factory readiness for the Project (isMobile, detectedPlatforms, hasOrigin, hasStoreManifest, companions, release, storeRelease, skillPacks, helperMcps with transportMode, osSandbox, openDesign, boolean vault, ghAuth, and pending Setup Proposal summary). Context-triggered only \u2014 never call on clear Turn-1 implementation directives.",
     inputSchema: {
       type: "object",
       properties: {
@@ -2760,6 +2760,15 @@ var READ_ONLY_HELPER_MCPS = /* @__PURE__ */ new Set([
   "sequential-thinking",
   "open-design"
 ]);
+var NATIVE_PASSTHROUGH_MCPS = /* @__PURE__ */ new Set([
+  "zai-vision",
+  "open-design",
+  "chrome-devtools-mcp",
+  "sequential-thinking"
+]);
+function isNativePassthroughMcp(name) {
+  return NATIVE_PASSTHROUGH_MCPS.has(name);
+}
 var ALL_HELPER_TARGET_PROVIDERS = ["pi", "claude", "codex", "opencode"];
 var UNSAFE_RECORD_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
 function isPlainRecord(value) {
@@ -3216,26 +3225,53 @@ function resolveProjectHelperMcps(options) {
   }
   return enabled;
 }
-function resolveRoleScopedMcpServers(options) {
-  if (options.role !== "agent") return {};
+function resolvePeerHelperMcpPartitions(options) {
+  const passthrough = {};
+  const wrapped = {};
+  const wrappedRepoNames = /* @__PURE__ */ new Set();
+  if (options.role !== void 0 && options.role !== "agent") {
+    return { passthrough, wrapped, wrappedRepoNames };
+  }
   const catalog = discoverHelperMcps(options);
   const catalogNames = new Set(catalog.servers.map((s) => s.name));
   const servers = resolveProjectHelperMcps(options);
-  const bundles = readHelperOAuth(options, servers), secrets = readHelperMcpSecrets(options.stateDir);
+  const bundles = readHelperOAuth(options, servers);
+  const secrets = readHelperMcpSecrets(options.stateDir);
   const provider = options.pi ? "pi" : options.provider;
-  const knownTargetProvider = Boolean(provider && ALL_HELPER_TARGET_PROVIDERS.includes(provider));
-  const result = Object.fromEntries(servers.filter((s) => knownTargetProvider ? s.targetProviders.includes(provider) : s.targetProviders.length > 0).map((s) => {
+  const knownTargetProvider = Boolean(
+    provider && ALL_HELPER_TARGET_PROVIDERS.includes(provider)
+  );
+  for (const s of servers) {
+    const allowedForProvider = knownTargetProvider ? s.targetProviders.includes(provider) : s.targetProviders.length > 0;
+    if (!allowedForProvider) continue;
     const secret = ownGet(secrets, s.name);
     const bundle = ownGet(bundles, s.name);
-    return [s.name, {
-      ...s.url ? { url: expand(s.url) } : { command: s.command, args: s.args?.map(expand) },
-      ...s.env ? { env: Object.fromEntries(Object.entries(s.env).map(([k, v]) => [k, expand(v)])) } : {},
-      ...s.auth && !hasStaticOverride(secret) ? { auth: s.auth } : {},
-      ...s.timeout ? { timeout: s.timeout } : {},
-      ...s.headers || hasStaticOverride(secret) || valid(bundle) ? { headers: helperHeaders(s, bundle, secret) } : {},
-      ...options.pi ? { exposure: "direct", lifecycle: "lazy" } : { type: s.transport }
-    }];
-  }));
+    const expandedEnv = s.env ? Object.fromEntries(Object.entries(s.env).map(([k, v]) => [k, expand(v)])) : void 0;
+    const expandedBaseHeaders = s.headers ? Object.fromEntries(Object.entries(s.headers).map(([k, v]) => [k, expand(v)])) : void 0;
+    const computedHeaders = s.headers || hasStaticOverride(secret) || valid(bundle) ? helperHeaders(s, bundle, secret) : void 0;
+    if (isNativePassthroughMcp(s.name)) {
+      passthrough[s.name] = {
+        ...s.url ? { url: expand(s.url) } : { command: s.command, args: s.args?.map(expand) },
+        ...expandedEnv ? { env: expandedEnv } : {},
+        ...s.auth && !hasStaticOverride(secret) ? { auth: s.auth } : {},
+        ...s.timeout ? { timeout: s.timeout } : {},
+        ...computedHeaders ? { headers: computedHeaders } : {},
+        ...options.pi ? { exposure: "direct", lifecycle: "lazy" } : { type: s.transport }
+      };
+    } else {
+      wrapped[s.name] = {
+        name: s.name,
+        transport: s.transport,
+        origin: "helper",
+        ...s.url ? { url: expand(s.url) } : { command: s.command, args: s.args?.map(expand) },
+        ...expandedEnv ? { env: expandedEnv } : {},
+        ...s.auth && !hasStaticOverride(secret) ? { auth: s.auth } : {},
+        ...s.timeout ? { timeout: s.timeout } : {},
+        ...computedHeaders ? { headers: computedHeaders } : {},
+        ...expandedBaseHeaders ? { baseHeaders: expandedBaseHeaders } : {}
+      };
+    }
+  }
   const normalizedRoot = options.projectRoot?.trim() || void 0;
   const normalizedSlug = options.projectSlug?.trim() || void 0;
   const allowRepoMcps = options.disposition === void 0 || !isReadOnlyPeerDisposition(options.disposition);
@@ -3247,17 +3283,58 @@ function resolveRoleScopedMcpServers(options) {
     });
     for (const r of classifiedRepoMcps) {
       if (r.trustState !== "trusted" || !r.enabled) continue;
-      if (Object.hasOwn(result, r.name) || catalogNames.has(r.name)) continue;
-      result[r.name] = {
+      if (Object.hasOwn(passthrough, r.name) || Object.hasOwn(wrapped, r.name) || catalogNames.has(r.name)) continue;
+      const expandedEnv = r.env ? Object.fromEntries(Object.entries(r.env).map(([k, v]) => [k, expand(v)])) : void 0;
+      const expandedHeaders = r.headers ? Object.fromEntries(Object.entries(r.headers).map(([k, v]) => [k, expand(v)])) : void 0;
+      wrappedRepoNames.add(r.name);
+      wrapped[r.name] = {
+        name: r.name,
+        transport: r.transport,
+        origin: "repo",
         ...r.url ? { url: expand(r.url) } : { command: r.command, args: (r.args ?? []).map(expand) },
-        ...r.env ? { env: Object.fromEntries(Object.entries(r.env).map(([k, v]) => [k, expand(v)])) } : {},
+        ...expandedEnv ? { env: expandedEnv } : {},
         ...r.timeout ? { timeout: r.timeout } : {},
-        ...r.headers ? { headers: Object.fromEntries(Object.entries(r.headers).map(([k, v]) => [k, expand(v)])) } : {},
-        ...options.pi ? { exposure: "direct", lifecycle: "lazy" } : { type: r.transport }
+        ...expandedHeaders ? { headers: expandedHeaders, baseHeaders: expandedHeaders } : {},
+        sha256: r.sha256,
+        sourceFile: r.sourceFile,
+        repoRoot: normalizedRoot
       };
     }
+    const extraRoots = [];
+    const seenRoots = /* @__PURE__ */ new Set([(0, import_node_path6.resolve)(normalizedRoot)]);
+    for (const candidate of [options.worktreeRoot, ...options.extraRepoRoots ?? []]) {
+      const trimmed = candidate?.trim();
+      if (!trimmed) continue;
+      const resolvedRoot = (0, import_node_path6.resolve)(trimmed);
+      if (seenRoots.has(resolvedRoot)) continue;
+      seenRoots.add(resolvedRoot);
+      extraRoots.push(trimmed);
+    }
+    for (const extraRoot of extraRoots) {
+      const inspection = inspectRepoMcps(extraRoot);
+      if (inspection.hasInvalidFile || inspection.hasSkippedEntries) {
+        for (const repoName of wrappedRepoNames) {
+          delete wrapped[repoName];
+        }
+        wrappedRepoNames.clear();
+        break;
+      }
+      if (inspection.entries.length > 0) {
+        const extraClassified = classifyRepoMcps({
+          stateDir: options.stateDir,
+          projectSlug: normalizedSlug,
+          projectRoot: extraRoot
+        });
+        for (const r of extraClassified) {
+          if (r.trustState !== "trusted" || !r.enabled) {
+            delete wrapped[r.name];
+            wrappedRepoNames.delete(r.name);
+          }
+        }
+      }
+    }
   }
-  return result;
+  return { passthrough, wrapped, wrappedRepoNames };
 }
 function fingerprint(server, bundle, staticSecret) {
   return (0, import_node_crypto3.createHash)("sha256").update(JSON.stringify([server.command, server.args, server.env, server.url, server.headers, bundle?.tokens, staticSecret])).digest("hex");
@@ -3855,6 +3932,8 @@ var ROLE_PROMPTS = {
 };
 
 // src/agy-home.ts
+var AGY_HELPER_CODEMODE_KEY = "helper_codemode";
+var AGY_HELPER_CODEMODE_SERVER_NAME = "paseo-factory_helper_codemode";
 function isTempDirPath(p) {
   const resolved = (0, import_node_path11.resolve)(p);
   const sysTmp = (0, import_node_path11.resolve)((0, import_node_os4.tmpdir)());
@@ -4155,8 +4234,9 @@ function evaluateAgyCallMcpTool(ctx, input) {
   }
   const scope = resolveEffectiveAgyScope(ctx);
   const { stateDir, userHome, effectiveSlug, effectiveProjectRoot, worktreeRoot, disposition } = scope;
-  const helperKeys = readProvisionedHelperKeys(ctx, stateDir, userHome);
-  const provisionedHelperNames = new Set(helperKeys.map((k) => k.slice("helper_".length)));
+  const helperKeys = readProvisionedHelperKeys(ctx, stateDir, userHome).filter(
+    (k) => k !== AGY_HELPER_CODEMODE_KEY
+  );
   const helperMatch = matchProvisionedHelper(server, helperKeys);
   let catalogNames = /* @__PURE__ */ new Set();
   let catalogReadError = false;
@@ -4211,10 +4291,19 @@ function evaluateAgyCallMcpTool(ctx, input) {
     for (const rawName of inspection.rawNames) allRepoMcpNames.add(rawName);
   }
   const lowerServer = server.toLowerCase();
+  const isCodemodeServer = lowerServer === AGY_HELPER_CODEMODE_SERVER_NAME.toLowerCase();
+  const isCodemodeAlias = lowerServer === "helper_codemode" || lowerServer === "paseo_helper_codemode";
   let catalogAliasMatch = null;
   for (const name of catalogNames) {
     if (aliasVariantsFor(name).has(lowerServer)) {
       catalogAliasMatch = agyHelperMcpServerName(name);
+      break;
+    }
+  }
+  let passthroughAliasName = null;
+  for (const name of NATIVE_PASSTHROUGH_MCPS) {
+    if (aliasVariantsFor(name).has(lowerServer)) {
+      passthroughAliasName = name;
       break;
     }
   }
@@ -4225,7 +4314,7 @@ function evaluateAgyCallMcpTool(ctx, input) {
       break;
     }
   }
-  const isHelperOrRepoTarget = lowerServer.startsWith("paseo-factory_helper_") || helperMatch !== null || catalogAliasMatch !== null || repoAliasMatch;
+  const isHelperOrRepoTarget = isCodemodeServer || isCodemodeAlias || lowerServer.startsWith("paseo-factory_helper_") || helperMatch !== null || catalogAliasMatch !== null || passthroughAliasName !== null || repoAliasMatch;
   if (!isHelperOrRepoTarget) {
     return { decision: "allow" };
   }
@@ -4260,15 +4349,17 @@ function evaluateAgyCallMcpTool(ctx, input) {
       };
     }
   }
-  let allowedServers;
+  let partitions;
   try {
-    allowedServers = resolveRoleScopedMcpServers({
+    partitions = resolvePeerHelperMcpPartitions({
       stateDir,
       userHome,
       role: "agent",
       provider: "antigravity",
       ...effectiveSlug ? { projectSlug: effectiveSlug } : {},
       ...effectiveProjectRoot ? { projectRoot: effectiveProjectRoot } : {},
+      ...worktreeRoot ? { worktreeRoot } : {},
+      ...extraRepoRoots.length > 0 ? { extraRepoRoots } : {},
       ...disposition !== void 0 ? { disposition } : {}
     });
   } catch {
@@ -4277,58 +4368,60 @@ function evaluateAgyCallMcpTool(ctx, input) {
       reason: `Helper/Repo MCP "${server}" is denied because Project MCP permissions could not be resolved (fail-closed).`
     };
   }
-  for (const { root, inspection } of extraInspections) {
-    if (inspection.hasInvalidFile || inspection.hasSkippedEntries) {
-      for (const name of projectRepoMcpNames) {
-        delete allowedServers[name];
-      }
-      break;
+  const wrappedNames = Object.keys(partitions.wrapped);
+  const hasWrapped = wrappedNames.length >= 1;
+  if (isCodemodeServer) {
+    if (hasWrapped) {
+      return { decision: "allow" };
     }
-    if (inspection.entries.length > 0) {
-      const wtClassified = classifyRepoMcps({
-        stateDir,
-        projectSlug: effectiveSlug,
-        projectRoot: root
-      });
-      for (const r of wtClassified) {
-        if (r.trustState !== "trusted" || !r.enabled) {
-          delete allowedServers[r.name];
-        }
+    return {
+      decision: "deny",
+      reason: `Helper Code Mode gateway "${server}" is disabled because no wrapped Helper or trusted Repo MCP servers are enabled for this Project${disposition ? ` (${disposition})` : ""}.`
+    };
+  }
+  if (isCodemodeAlias) {
+    if (hasWrapped) {
+      return {
+        decision: "deny",
+        reason: `Do not call "${server}"; call "${AGY_HELPER_CODEMODE_SERVER_NAME}" instead.`
+      };
+    }
+    return {
+      decision: "deny",
+      reason: `Helper Code Mode gateway "${server}" is disabled because no wrapped Helper or trusted Repo MCP servers are enabled for this Project${disposition ? ` (${disposition})` : ""}.`
+    };
+  }
+  for (const pName of NATIVE_PASSTHROUGH_MCPS) {
+    if (lowerServer === agyHelperMcpServerName(pName).toLowerCase()) {
+      if (Object.hasOwn(partitions.passthrough, pName)) {
+        return { decision: "allow" };
       }
+      return {
+        decision: "deny",
+        reason: `Helper/Repo MCP "${server}" is not enabled for this Project${disposition ? ` (${disposition})` : ""}.`
+      };
+    }
+    if (aliasVariantsFor(pName).has(lowerServer)) {
+      if (Object.hasOwn(partitions.passthrough, pName)) {
+        return {
+          decision: "deny",
+          reason: `Do not call unauthenticated "${server}"; call Factory-authenticated Helper MCP "${agyHelperMcpServerName(pName)}" instead.`
+        };
+      }
+      return {
+        decision: "deny",
+        reason: `Helper/Repo MCP "${server}" is not enabled for this Project${disposition ? ` (${disposition})` : ""}.`
+      };
     }
   }
-  const allowedFactoryNames = new Set(
-    Object.keys(allowedServers).map((name) => agyHelperMcpServerName(name).toLowerCase())
+  const isEnabledWrappedTarget = wrappedNames.some(
+    (name) => lowerServer === agyHelperMcpServerName(name).toLowerCase() || aliasVariantsFor(name).has(lowerServer)
   );
-  if (helperMatch?.isAlias) {
-    if (allowedFactoryNames.has(helperMatch.factoryServerName.toLowerCase())) {
-      return {
-        decision: "deny",
-        reason: `Do not call unauthenticated "${server}"; call Factory-authenticated Helper MCP "${helperMatch.factoryServerName}" instead.`
-      };
-    }
+  if (isEnabledWrappedTarget) {
     return {
       decision: "deny",
-      reason: `Helper/Repo MCP "${server}" is not enabled for this Project${disposition ? ` (${disposition})` : ""}.`
+      reason: `"${server}" is wrapped behind Helper Code Mode gateway; call "${AGY_HELPER_CODEMODE_SERVER_NAME}" (helper_search / helper_execute) instead.`
     };
-  }
-  if (catalogAliasMatch !== null) {
-    if (allowedFactoryNames.has(catalogAliasMatch.toLowerCase())) {
-      return {
-        decision: "deny",
-        reason: `Do not call unauthenticated "${server}"; call Factory-authenticated Helper MCP "${catalogAliasMatch}" instead.`
-      };
-    }
-    return {
-      decision: "deny",
-      reason: `Helper/Repo MCP "${server}" is not enabled for this Project${disposition ? ` (${disposition})` : ""}.`
-    };
-  }
-  if (allowedFactoryNames.has(lowerServer)) {
-    return { decision: "allow" };
-  }
-  if (Object.hasOwn(allowedServers, server) && projectRepoMcpNames.has(server) && !catalogNames.has(server) && !provisionedHelperNames.has(server)) {
-    return { decision: "allow" };
   }
   return {
     decision: "deny",

@@ -2552,7 +2552,7 @@ function inspectOpenDesignHost(environment = process.env) {
 import { createHash as createHash4 } from "node:crypto";
 import { existsSync as existsSync6, accessSync, constants, readdirSync as readdirSync6, readFileSync as readFileSync11, lstatSync as lstatSync2, mkdirSync as mkdirSync8, rmSync as rmSync4, symlinkSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { basename as basename7, delimiter, dirname as dirname9, isAbsolute as isAbsolute5, join as join11 } from "node:path";
+import { basename as basename7, delimiter, dirname as dirname9, isAbsolute as isAbsolute5, join as join11, resolve as resolve6 } from "node:path";
 
 // src/project-settings.ts
 import { join as join10 } from "node:path";
@@ -2700,6 +2700,15 @@ function hydrateProjectSettingsFromVault(state, slug, remote, overwriteConfigs) 
 }
 
 // src/helper-mcp-sync.ts
+var NATIVE_PASSTHROUGH_MCPS = /* @__PURE__ */ new Set([
+  "zai-vision",
+  "open-design",
+  "chrome-devtools-mcp",
+  "sequential-thinking"
+]);
+function isNativePassthroughMcp(name) {
+  return NATIVE_PASSTHROUGH_MCPS.has(name);
+}
 var ALL_HELPER_TARGET_PROVIDERS = ["pi", "claude", "codex", "opencode"];
 var UNSAFE_RECORD_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
 function isPlainRecord(value) {
@@ -3049,7 +3058,18 @@ function isolateHelperOAuthDirectory(options, managedNames = []) {
   };
   unlink(target);
   mkdirSync8(target, { recursive: true, mode: 448 });
-  const managed = new Set([...Object.keys(readHelperJson(join11(options.stateDir, "helper-mcp-oauth.json"), true)), ...managedNames].map((name) => basename7(dirname9(helperOAuthPath("", name)))));
+  let discoveredWrapped = [];
+  try {
+    discoveredWrapped = discoverHelperMcps(options).servers.filter((s) => !isNativePassthroughMcp(s.name)).map((s) => s.name);
+  } catch {
+    discoveredWrapped = [];
+  }
+  const managed = new Set([
+    ...Object.keys(readHelperJson(join11(options.stateDir, "helper-mcp-oauth.json"), true)),
+    ...Object.keys(readHelperMcpSecrets(options.stateDir)),
+    ...discoveredWrapped,
+    ...managedNames
+  ].map((name) => basename7(dirname9(helperOAuthPath("", name)))));
   for (const name of managed) unlink(join11(target, name));
   const source = join11(paths(options).pi, "mcp-oauth");
   let entries = [];
@@ -3091,10 +3111,18 @@ function materializeHelperOAuth(options, bundles) {
   }
   writeHelperJson(oauthPath, nextStored);
   for (const name of Object.keys(secrets)) {
-    if (hasStaticOverride(ownGet(secrets, name))) stripPeerOAuthDir(peerHome, name);
+    if (hasStaticOverride(ownGet(secrets, name)) || !isNativePassthroughMcp(name)) stripPeerOAuthDir(peerHome, name);
+  }
+  for (const name of Object.keys(nextStored)) {
+    if (!isNativePassthroughMcp(name)) stripPeerOAuthDir(peerHome, name);
   }
   for (const [name, bundle] of Object.entries(bundles)) {
-    if (UNSAFE_RECORD_KEYS.has(name) || hasStaticOverride(ownGet(secrets, name))) continue;
+    if (UNSAFE_RECORD_KEYS.has(name)) continue;
+    if (!isNativePassthroughMcp(name)) {
+      stripPeerOAuthDir(peerHome, name);
+      continue;
+    }
+    if (hasStaticOverride(ownGet(secrets, name))) continue;
     const peerBundle = {
       serverUrl: bundle.serverUrl,
       ...bundle.clientInfo ? { clientInfo: bundle.clientInfo } : {},
@@ -3759,7 +3787,7 @@ function buildVaultPath(basePath = process.env.PATH ?? "") {
   return segments.join(":");
 }
 function createDefaultVaultRunner() {
-  return (call) => new Promise((resolve7, reject) => {
+  return (call) => new Promise((resolve8, reject) => {
     const childEnv = { ...process.env, ...call.env, GIT_TERMINAL_PROMPT: "0" };
     childEnv.PATH = buildVaultPath(childEnv.PATH);
     execFile(
@@ -3777,7 +3805,7 @@ function createDefaultVaultRunner() {
           reject(new FactoryError("vault-runner-failed", `${call.command} ${call.args.join(" ")}: ${detail}`));
           return;
         }
-        resolve7(stdout);
+        resolve8(stdout);
       }
     );
   });

@@ -6,9 +6,18 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { agyHelperMcpServerName, resolveAgyPluginsDir } from "./agy-home.ts";
+import {
+  AGY_HELPER_CODEMODE_KEY,
+  AGY_HELPER_CODEMODE_SERVER_NAME,
+  agyHelperMcpServerName,
+  resolveAgyPluginsDir,
+} from "./agy-home.ts";
 import type { PeerDisposition } from "./events.ts";
-import { classifyRepoMcps, discoverHelperMcps, resolveRoleScopedMcpServers } from "./helper-mcp-sync.ts";
+import {
+  NATIVE_PASSTHROUGH_MCPS,
+  discoverHelperMcps,
+  resolvePeerHelperMcpPartitions,
+} from "./helper-mcp-sync.ts";
 import { projectLedgerStreams } from "./ledger-project.ts";
 import { readProjectRegistration, resolveProject } from "./project.ts";
 import { readProjectSettings } from "./project-settings.ts";
@@ -412,8 +421,9 @@ export function evaluateAgyCallMcpTool(
 
   const scope = resolveEffectiveAgyScope(ctx);
   const { stateDir, userHome, effectiveSlug, effectiveProjectRoot, worktreeRoot, disposition } = scope;
-  const helperKeys = readProvisionedHelperKeys(ctx, stateDir, userHome);
-  const provisionedHelperNames = new Set(helperKeys.map((k) => k.slice("helper_".length)));
+  const helperKeys = readProvisionedHelperKeys(ctx, stateDir, userHome).filter(
+    (k) => k !== AGY_HELPER_CODEMODE_KEY,
+  );
   const helperMatch = matchProvisionedHelper(server, helperKeys);
 
   let catalogNames = new Set<string>();
@@ -475,11 +485,21 @@ export function evaluateAgyCallMcpTool(
     for (const rawName of inspection.rawNames) allRepoMcpNames.add(rawName);
   }
   const lowerServer = server.toLowerCase();
+  const isCodemodeServer = lowerServer === AGY_HELPER_CODEMODE_SERVER_NAME.toLowerCase();
+  const isCodemodeAlias = lowerServer === "helper_codemode" || lowerServer === "paseo_helper_codemode";
 
   let catalogAliasMatch: string | null = null;
   for (const name of catalogNames) {
     if (aliasVariantsFor(name).has(lowerServer)) {
       catalogAliasMatch = agyHelperMcpServerName(name);
+      break;
+    }
+  }
+
+  let passthroughAliasName: string | null = null;
+  for (const name of NATIVE_PASSTHROUGH_MCPS) {
+    if (aliasVariantsFor(name).has(lowerServer)) {
+      passthroughAliasName = name;
       break;
     }
   }
@@ -493,9 +513,12 @@ export function evaluateAgyCallMcpTool(
   }
 
   const isHelperOrRepoTarget =
+    isCodemodeServer ||
+    isCodemodeAlias ||
     lowerServer.startsWith("paseo-factory_helper_") ||
     helperMatch !== null ||
     catalogAliasMatch !== null ||
+    passthroughAliasName !== null ||
     repoAliasMatch;
 
   if (!isHelperOrRepoTarget) {
@@ -536,15 +559,17 @@ export function evaluateAgyCallMcpTool(
     }
   }
 
-  let allowedServers: Record<string, unknown>;
+  let partitions;
   try {
-    allowedServers = resolveRoleScopedMcpServers({
+    partitions = resolvePeerHelperMcpPartitions({
       stateDir,
       userHome,
       role: "agent",
       provider: "antigravity",
       ...(effectiveSlug ? { projectSlug: effectiveSlug } : {}),
       ...(effectiveProjectRoot ? { projectRoot: effectiveProjectRoot } : {}),
+      ...(worktreeRoot ? { worktreeRoot } : {}),
+      ...(extraRepoRoots.length > 0 ? { extraRepoRoots } : {}),
       ...(disposition !== undefined ? { disposition } : {}),
     });
   } catch {
@@ -554,66 +579,64 @@ export function evaluateAgyCallMcpTool(
     };
   }
 
-  for (const { root, inspection } of extraInspections) {
-    if (inspection.hasInvalidFile || inspection.hasSkippedEntries) {
-      for (const name of projectRepoMcpNames) {
-        delete allowedServers[name];
-      }
-      break;
+  const wrappedNames = Object.keys(partitions.wrapped);
+  const hasWrapped = wrappedNames.length >= 1;
+
+  if (isCodemodeServer) {
+    if (hasWrapped) {
+      return { decision: "allow" };
     }
-    if (inspection.entries.length > 0) {
-      const wtClassified = classifyRepoMcps({
-        stateDir,
-        projectSlug: effectiveSlug,
-        projectRoot: root,
-      });
-      for (const r of wtClassified) {
-        if (r.trustState !== "trusted" || !r.enabled) {
-          delete allowedServers[r.name];
-        }
+    return {
+      decision: "deny",
+      reason: `Helper Code Mode gateway "${server}" is disabled because no wrapped Helper or trusted Repo MCP servers are enabled for this Project${disposition ? ` (${disposition})` : ""}.`,
+    };
+  }
+
+  if (isCodemodeAlias) {
+    if (hasWrapped) {
+      return {
+        decision: "deny",
+        reason: `Do not call "${server}"; call "${AGY_HELPER_CODEMODE_SERVER_NAME}" instead.`,
+      };
+    }
+    return {
+      decision: "deny",
+      reason: `Helper Code Mode gateway "${server}" is disabled because no wrapped Helper or trusted Repo MCP servers are enabled for this Project${disposition ? ` (${disposition})` : ""}.`,
+    };
+  }
+
+  for (const pName of NATIVE_PASSTHROUGH_MCPS) {
+    if (lowerServer === agyHelperMcpServerName(pName).toLowerCase()) {
+      if (Object.hasOwn(partitions.passthrough, pName)) {
+        return { decision: "allow" };
       }
+      return {
+        decision: "deny",
+        reason: `Helper/Repo MCP "${server}" is not enabled for this Project${disposition ? ` (${disposition})` : ""}.`,
+      };
+    }
+    if (aliasVariantsFor(pName).has(lowerServer)) {
+      if (Object.hasOwn(partitions.passthrough, pName)) {
+        return {
+          decision: "deny",
+          reason: `Do not call unauthenticated "${server}"; call Factory-authenticated Helper MCP "${agyHelperMcpServerName(pName)}" instead.`,
+        };
+      }
+      return {
+        decision: "deny",
+        reason: `Helper/Repo MCP "${server}" is not enabled for this Project${disposition ? ` (${disposition})` : ""}.`,
+      };
     }
   }
 
-  const allowedFactoryNames = new Set(
-    Object.keys(allowedServers).map((name) => agyHelperMcpServerName(name).toLowerCase()),
+  const isEnabledWrappedTarget = wrappedNames.some(
+    (name) => lowerServer === agyHelperMcpServerName(name).toLowerCase() || aliasVariantsFor(name).has(lowerServer),
   );
-  if (helperMatch?.isAlias) {
-    if (allowedFactoryNames.has(helperMatch.factoryServerName.toLowerCase())) {
-      return {
-        decision: "deny",
-        reason: `Do not call unauthenticated "${server}"; call Factory-authenticated Helper MCP "${helperMatch.factoryServerName}" instead.`,
-      };
-    }
+  if (isEnabledWrappedTarget) {
     return {
       decision: "deny",
-      reason: `Helper/Repo MCP "${server}" is not enabled for this Project${disposition ? ` (${disposition})` : ""}.`,
+      reason: `"${server}" is wrapped behind Helper Code Mode gateway; call "${AGY_HELPER_CODEMODE_SERVER_NAME}" (helper_search / helper_execute) instead.`,
     };
-  }
-  if (catalogAliasMatch !== null) {
-    if (allowedFactoryNames.has(catalogAliasMatch.toLowerCase())) {
-      return {
-        decision: "deny",
-        reason: `Do not call unauthenticated "${server}"; call Factory-authenticated Helper MCP "${catalogAliasMatch}" instead.`,
-      };
-    }
-    return {
-      decision: "deny",
-      reason: `Helper/Repo MCP "${server}" is not enabled for this Project${disposition ? ` (${disposition})` : ""}.`,
-    };
-  }
-
-  if (allowedFactoryNames.has(lowerServer)) {
-    return { decision: "allow" };
-  }
-
-  if (
-    Object.hasOwn(allowedServers, server) &&
-    projectRepoMcpNames.has(server) &&
-    !catalogNames.has(server) &&
-    !provisionedHelperNames.has(server)
-  ) {
-    return { decision: "allow" };
   }
 
   return {

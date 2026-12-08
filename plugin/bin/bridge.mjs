@@ -985,11 +985,22 @@ function removeTaskWorktree(stateDir, contract, task, events) {
 }
 
 // src/mcp/json-rpc.ts
-function createJsonRpcTransport(onMessage, input = process.stdin, output = process.stdout) {
+function createJsonRpcTransport(onMessage, input = process.stdin, output = process.stdout, onExit, onError) {
   let responseFraming = "newline";
   let stdinBuffer = Buffer.alloc(0);
   let pendingOps = 0;
   let stdinEnded = false;
+  let exitTriggered = false;
+  function triggerExit() {
+    if (exitTriggered) return;
+    exitTriggered = true;
+    if (onExit) {
+      void Promise.resolve(onExit()).catch(() => {
+      });
+    } else {
+      process.exit(0);
+    }
+  }
   function writeJsonRpcMessage(msg) {
     const json = JSON.stringify(msg);
     if (responseFraming === "content-length") {
@@ -1064,11 +1075,15 @@ function createJsonRpcTransport(onMessage, input = process.stdin, output = proce
   let rpcQueue = Promise.resolve();
   function dispatchMessage(parsed) {
     pendingOps += 1;
-    rpcQueue = rpcQueue.then(() => onMessage(parsed)).catch(() => {
+    rpcQueue = rpcQueue.then(() => onMessage(parsed)).catch((err) => {
+      try {
+        onError?.(err, parsed);
+      } catch {
+      }
     }).finally(() => {
       pendingOps -= 1;
       if (stdinEnded && pendingOps === 0) {
-        process.exit(0);
+        triggerExit();
       }
     });
   }
@@ -1081,7 +1096,7 @@ function createJsonRpcTransport(onMessage, input = process.stdin, output = proce
       stdinEnded = true;
       drainStdinBuffer();
       if (pendingOps === 0) {
-        process.exit(0);
+        triggerExit();
       }
     });
   }
@@ -2388,7 +2403,7 @@ var sharedTools = {
   },
   supervisor_inspect_factory: {
     name: "supervisor_inspect_factory",
-    description: "Inspect secret-free, context-bounded Factory readiness for the Project (isMobile, detectedPlatforms, hasOrigin, hasStoreManifest, companions, release, storeRelease, skillPacks, helperMcps, openDesign, boolean vault, ghAuth, and pending Setup Proposal summary). Context-triggered only \u2014 never call on clear Turn-1 implementation directives.",
+    description: "Inspect secret-free, context-bounded Factory readiness for the Project (isMobile, detectedPlatforms, hasOrigin, hasStoreManifest, companions, release, storeRelease, skillPacks, helperMcps with transportMode, osSandbox, openDesign, boolean vault, ghAuth, and pending Setup Proposal summary). Context-triggered only \u2014 never call on clear Turn-1 implementation directives.",
     inputSchema: {
       type: "object",
       properties: {

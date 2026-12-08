@@ -55,7 +55,7 @@ test("policy generation is byte-stable, checks stale output without rewriting, a
   const run = (check = false) => spawnSync(process.execPath, [join(dir, "scripts/generate-policies.mjs"), ...(check ? ["--check"] : [])], { encoding: "utf8", timeout: 30_000 });
   const initialCheck = run(true);
   assert.equal(initialCheck.status, 0, initialCheck.stderr);
-  const files = ["scope.mjs", "ledger-read.mjs", "worktree-policy.mjs", "process-policy.mjs", "task-status.mjs", "history-import.mjs", "history-stage.mjs", "history-upgrade.mjs", "vault.mjs", "bridge.mjs", "driver.mjs", "agy-pre-tool-hook.mjs"];
+  const files = ["scope.mjs", "ledger-read.mjs", "worktree-policy.mjs", "process-policy.mjs", "task-status.mjs", "history-import.mjs", "history-stage.mjs", "history-upgrade.mjs", "vault.mjs", "bridge.mjs", "driver.mjs", "agy-pre-tool-hook.mjs", "helper-codemode.mjs", "helper-codemode-runner.mjs"];
   const before = files.map((file) => readFileSync(join(dir, "plugin/bin", file), "utf8"));
   assert.equal(run().status, 0);
   assert.deepEqual(files.map((file) => readFileSync(join(dir, "plugin/bin", file), "utf8")), before);
@@ -81,11 +81,13 @@ test("policy generation is byte-stable, checks stale output without rewriting, a
     assert.equal(run().status, 0);
     assert.equal(readFileSync(path, "utf8"), original);
   }
-  const missing = join(dir, "plugin/bin/vault.mjs");
-  rmSync(missing);
-  const absent = run(true); assert.equal(absent.status, 1); assert.match(absent.stderr, /vault\.mjs/);
-  assert.equal(existsSync(missing), false, "check never creates a missing installed asset");
-  assert.equal(run().status, 0); assert.equal(run(true).status, 0);
+  for (const missingFile of ["vault.mjs", "helper-codemode.mjs", "helper-codemode-runner.mjs"]) {
+    const missing = join(dir, "plugin/bin", missingFile);
+    rmSync(missing);
+    const absent = run(true); assert.equal(absent.status, 1); assert.match(absent.stderr, new RegExp(missingFile.replace(".", "\\.")));
+    assert.equal(existsSync(missing), false, "check never creates a missing installed asset");
+    assert.equal(run().status, 0); assert.equal(run(true).status, 0);
+  }
   rmSync(join(dir, "node_modules"));
   rmSync(join(dir, "src"), { recursive: true });
   const urls: string[] = [];
@@ -96,7 +98,7 @@ test("policy generation is byte-stable, checks stale output without rewriting, a
     urls.push(pathToFileURL(join(single, "asset.mjs")).href);
   }
   const script = `
-    const [scope, ledger, worktree, outcome, status, history, stage, upgrade, vault] = await Promise.all(${JSON.stringify(urls)}.map(url => import(url)));
+    const [scope, ledger, worktree, outcome, status, history, stage, upgrade, vault, codemode, runner] = await Promise.all(${JSON.stringify(urls)}.map(url => import(url)));
     if (!scope.scopeCoversFile(["src/**/*.ts"], "src/foo.ts")) process.exit(1);
     if (!ledger.readLedgerEvents(${JSON.stringify(join(dir, "absent-ledger"))}).missing) process.exit(1);
     if (!worktree.worktreeIncludeMatches("runtime/**/*.json", "runtime/nested/config.json")) process.exit(1);
@@ -105,6 +107,8 @@ test("policy generation is byte-stable, checks stale output without rewriting, a
     if (stage.readLedgerImports(${JSON.stringify(join(dir, "unopened", "ledger.jsonl"))}).length !== 0) process.exit(1);
     if (!upgrade.preflightUpgrade(${JSON.stringify(join(dir, "unopened"))}).ok) process.exit(1);
     if (vault.readVaultStatus(${JSON.stringify(join(dir, "unopened-home"))}).configured) process.exit(1);
+    if (!Array.isArray(codemode.GATEWAY_TOOLS) || codemode.GATEWAY_TOOLS.length !== 2 || codemode.toValidIdent("1password") !== "_1password") process.exit(1);
+    if (runner.MAX_RUNNER_LOGS !== 50 || typeof runner.createMcpProxy !== "function") process.exit(1);
     const {existsSync} = await import("node:fs");
     if (existsSync(${JSON.stringify(join(dir, "unopened"))}) || existsSync(${JSON.stringify(join(dir, "unopened-home"))})) process.exit(1);
     const {spawn} = await import("node:child_process");

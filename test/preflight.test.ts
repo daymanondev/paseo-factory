@@ -30,9 +30,11 @@ test("Lead kickoff describes Peer helpers and warns before dispatch with missing
   const helperMcps = [{ name: "supabase", transport: "http" as const, status: "auth_expired" as const, enabled: true }];
   const packet = buildSeatKickoffPacket({ role: "lead", projectSlug: "repo", projectRoot: dir, ledgerEvents: [], helperMcps });
   assert.match(packet, /Available Peer Helper MCPs/);
-  assert.match(packet, /supabase \[http · auth_expired\]/);
+  assert.match(packet, /supabase \[http · auth_expired · Code Mode\]/);
   assert.match(packet, /WARNING/);
-  for (const role of ["lead", "agent"] as const) assert.match(buildRoleKickoffPrompt(role, { helperMcps }), /supabase \[http · auth_expired\]/);
+  assert.match(packet, /paseo_helper_codemode/);
+  assert.match(packet, /paseo-factory_helper_codemode/);
+  for (const role of ["lead", "agent"] as const) assert.match(buildRoleKickoffPrompt(role, { helperMcps }), /supabase \[http · auth_expired · Code Mode\]/);
 });
 
 test('linked Owner designs are authoritative in seat kickoff', async t => {
@@ -859,10 +861,11 @@ test("Wave 3 (Feature 12): buildSeatKickoffPacket and buildRoleKickoffPrompt fil
     omitSystemPromptDuplicates: false,
   });
   const roster = packet.slice(packet.indexOf("Available Peer Helper MCPs:"));
-  assert.match(roster, /\bexa\b/);
+  assert.match(roster, /\bexa \[http · connected · Code Mode\]/);
   assert.doesNotMatch(roster, /\bsupabase\b/);
-  assert.match(roster, /trusted-db \[stdio · repo · trusted\]/);
-  assert.match(roster, /pending-api \[http · approval_required\]/);
+  assert.match(roster, /trusted-db \[stdio · repo · trusted · Code Mode\]/);
+  assert.match(roster, /pending-api \[http · approval_required · Code Mode\]/);
+  assert.match(roster, /Approved Repo MCPs \(\.mcp\.json \/ \.pi\/mcp\.json\) run via Code Mode across all 4 Peer providers \(Pi, Claude Code, Codex, OpenCode, and Antigravity\)/);
   assert.equal(packet.includes("SECRET_EXA"), false);
   assert.equal(packet.includes("SECRET_SUPA"), false);
   assert.equal(packet.includes("SECRET_URL"), false);

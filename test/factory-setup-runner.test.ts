@@ -31,6 +31,7 @@ import { readProjectSettings, setRepoMcpTrust } from "../plugin/server/core/proj
 import { discoverRepoMcps } from "../plugin/server/core/repo-capabilities.ts";
 import { createSurfaceHandlers } from "../plugin/server/surface-rpc.ts";
 import { clearGhAuthCache, saveVaultConfig, sealVaultBuffer } from "../plugin/server/core/vault.ts";
+import { sharedTools } from "../src/mcp/shared.ts";
 import { disposeDir, gitCommitAll, makeTempDir } from "./helpers.ts";
 
 function tarHeader(name: string, size: number, typeflag: "0" | "5"): Buffer {
@@ -242,12 +243,15 @@ test("Tier 0 inspectFactoryForProject is secret-free and respects context-budget
   for (const helper of snapshot.helperMcps) {
     assert.deepEqual(
       Object.keys(helper).filter((k) => k !== "statusDetail").sort(),
-      ["approvalRequired", "authMode", "enabled", "machineEnabled", "machineWide", "name", "origin", "scope", "status"],
+      ["approvalRequired", "authMode", "enabled", "machineEnabled", "machineWide", "name", "origin", "scope", "status", "transportMode"],
     );
     assert.equal(helper.scope, "project-scoped");
     assert.equal(helper.machineWide, false);
     assert.equal(helper.approvalRequired, false);
+    assert.ok(helper.transportMode === "codemode" || helper.transportMode === "passthrough");
   }
+  assert.equal(typeof snapshot.osSandbox.supported, "boolean");
+  assert.ok(["sandbox-exec", "bwrap", "unshare", "none"].includes(snapshot.osSandbox.kind));
 });
 
 test("Tier 1 vault_hydrate uses strictly runtimeOnly + projectDir and never touches machine configs or sibling checkouts", async (t) => {
@@ -1467,4 +1471,93 @@ test("ADR 0080 M7-R3: executeFactorySetup and applySetupProposalSteps reject cat
   });
   assert.equal(approved.ok, true, approved.ok ? undefined : approved.error);
   assert.equal(readProjectSettings(stateDir, project.slug).repoMcpTrust?.["repo-only"]?.sha256, repoOnlySha);
+});
+
+test("ADR 0082 Wave 3: inspectFactoryForProject surfaces transportMode + osSandbox (incl. injectable unsupported host) and supervisor_setup_factory exposes zero mode-toggle actions", async (t) => {
+  clearGhAuthCache();
+  t.after(() => clearGhAuthCache());
+
+  const rootDir = makeTempDir("runner-wave3-codemode-inspect-");
+  disposeDir(t, rootDir);
+  const home = join(rootDir, "paseo-home");
+  const stateDir = join(home, "plugin-state", "paseo-factory");
+  const userHome = join(rootDir, "user-home");
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(join(userHome, ".pi", "agent"), { recursive: true });
+
+  const project = makeRepo(t, "wave3-inspect", (dir) => {
+    writeFileSync(join(dir, "index.html"), "<html></html>");
+    writeFileSync(
+      join(dir, ".mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          "repo-helper": { command: process.execPath, args: ["-e", "0"] },
+        },
+      }),
+    );
+  });
+  ensureProjectRegistered(stateDir, project.root);
+
+  writeFileSync(
+    join(userHome, ".pi", "agent", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        exa: { url: "https://mcp.exa.ai/mcp" },
+        "zai-vision": { command: process.execPath, args: ["-e", "0"], env: { Z_AI_API_KEY: "zai-k" } },
+        "chrome-devtools-mcp": { command: process.execPath, args: ["-e", "0"] },
+      },
+    }),
+  );
+
+  const unsupportedDetail = "OS network isolation is unsupported on win32; helper_execute fails closed.";
+  const snap = await inspectFactoryForProject(
+    {
+      stateDir,
+      home,
+      userHome,
+      listPlugins: async () => ({ ok: true, plugins: [] }),
+      vaultRunner: async () => Buffer.from(""),
+      probeOsSandbox: () => ({
+        supported: false,
+        kind: "none",
+        detail: unsupportedDetail,
+      }),
+    },
+    project,
+  );
+
+  assert.deepEqual(snap.osSandbox, {
+    supported: false,
+    kind: "none",
+    detail: unsupportedDetail,
+  });
+
+  const byName = new Map(snap.helperMcps.map((h) => [h.name, h]));
+  assert.equal(byName.get("exa")?.transportMode, "codemode");
+  assert.equal(byName.get("repo-helper")?.transportMode, "codemode");
+  assert.equal(byName.get("zai-vision")?.transportMode, "passthrough");
+  assert.equal(byName.get("chrome-devtools-mcp")?.transportMode, "passthrough");
+
+  const supportedSnap = await inspectFactoryForProject(
+    {
+      stateDir,
+      home,
+      userHome,
+      listPlugins: async () => ({ ok: true, plugins: [] }),
+      vaultRunner: async () => Buffer.from(""),
+      probeOsSandbox: () => ({ supported: true, kind: "sandbox-exec" }),
+    },
+    project,
+  );
+  assert.deepEqual(supportedSnap.osSandbox, { supported: true, kind: "sandbox-exec" });
+
+  // Verify supervisor_setup_factory schema exposes zero mode-toggle actions
+  const setupActions = (sharedTools.supervisor_setup_factory.inputSchema as unknown as {
+    properties: { actions: { items: { properties: { kind: { enum: string[] } } } } };
+  }).properties.actions.items.properties.kind.enum;
+  assert.equal(
+    setupActions.some((kind) => /helper_mcp_mode|codemode|passthrough/i.test(kind)),
+    false,
+    `supervisor_setup_factory must have zero mode-toggle actions (found: ${setupActions.join(", ")})`,
+  );
 });

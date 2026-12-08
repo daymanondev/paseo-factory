@@ -9,8 +9,11 @@
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { resolveRoleScopedMcpServers } from "./helper-mcp-sync.ts";
+import { resolvePeerHelperMcpPartitions } from "./helper-mcp-sync.ts";
 import { isElectronNodeBinary } from "./pi-home.ts";
+
+export const AGY_HELPER_CODEMODE_KEY = "helper_codemode";
+export const AGY_HELPER_CODEMODE_SERVER_NAME = "paseo-factory_helper_codemode";
 
 export interface ProvisionAgyPluginOptions {
   stateDir: string;
@@ -149,13 +152,18 @@ export function factoryBinImportClosure(sourceBinDir: string, entries: readonly 
   return [...seen];
 }
 
-export function ensureFactoryBinScripts(stateDir: string, pluginDir?: string): { bridgeBinPath: string; agyHookBinPath: string } {
+export function ensureFactoryBinScripts(stateDir: string, pluginDir?: string): {
+  bridgeBinPath: string;
+  agyHookBinPath: string;
+  helperCodemodeBinPath: string;
+} {
   const binDir = join(stateDir, "bin");
   mkdirSync(binDir, { recursive: true });
   const sourceBinDir = resolvePluginBinDir(stateDir, pluginDir);
 
   const bridgeBinPath = join(binDir, "bridge.mjs");
   const agyHookBinPath = join(binDir, "agy-pre-tool-hook.mjs");
+  const helperCodemodeBinPath = join(stateDir, "runtime-bin", "helper-codemode.mjs");
 
   if (sourceBinDir !== "") {
     // Both staged binaries plus every sibling module they import, transitively
@@ -185,7 +193,7 @@ export function ensureFactoryBinScripts(stateDir: string, pluginDir?: string): {
       }
     }
   }
-  return { bridgeBinPath, agyHookBinPath };
+  return { bridgeBinPath, agyHookBinPath, helperCodemodeBinPath };
 }
 
 export function resolveAgyPluginsDir(options: ProvisionAgyPluginOptions): string {
@@ -215,7 +223,7 @@ export function agyHelperMcpServerName(name: string): string {
 
 export function provisionAgyPlugin(options: ProvisionAgyPluginOptions): string {
   const nodePath = options.nodePath ?? process.execPath;
-  const { bridgeBinPath, agyHookBinPath } = ensureFactoryBinScripts(options.stateDir, options.pluginDir);
+  const { bridgeBinPath, agyHookBinPath, helperCodemodeBinPath } = ensureFactoryBinScripts(options.stateDir, options.pluginDir);
   const pluginsRoot = resolveAgyPluginsDir(options);
   const pluginDir = join(pluginsRoot, "paseo-factory");
   mkdirSync(pluginDir, { recursive: true });
@@ -235,14 +243,20 @@ export function provisionAgyPlugin(options: ProvisionAgyPluginOptions): string {
     },
   };
   if (!options.perSessionMcp) {
+    mcpServers[AGY_HELPER_CODEMODE_KEY] = {
+      command: nodePath,
+      args: [helperCodemodeBinPath, "--state-dir", options.stateDir],
+      ...(isElectronNodeBinary(nodePath) ? { env: { ELECTRON_RUN_AS_NODE: "1" } } : {}),
+    };
     try {
-      const helperMcps = resolveRoleScopedMcpServers({
+      const { passthrough } = resolvePeerHelperMcpPartitions({
         stateDir: options.stateDir,
         userHome: options.userHome,
         role: "agent",
         provider: "antigravity",
-      }) as Record<string, Record<string, unknown>>;
-      for (const [name, raw] of Object.entries(helperMcps)) {
+      });
+      for (const [name, rawEntry] of Object.entries(passthrough)) {
+        const raw = rawEntry as Record<string, unknown>;
         const key = agyHelperMcpKey(name);
         if (typeof raw.url === "string") {
           mcpServers[key] = {
@@ -258,7 +272,7 @@ export function provisionAgyPlugin(options: ProvisionAgyPluginOptions): string {
         }
       }
     } catch {
-      // Never let Helper MCP discovery block provisioning the paseo_factory bridge.
+      // Never let Helper MCP discovery block provisioning paseo_factory and helper_codemode.
     }
   }
   const mcpConfigJson = { mcpServers };

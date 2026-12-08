@@ -3426,9 +3426,9 @@ test("ADR 0081: read-only GREEN complete claims auto-settle post-reply (worktree
     assert.equal(existsSync(wtScout), false, "scout worktree removed post-reply");
     assert.equal(fake.agents.some((a) => a.id === "peer-ro-scout"), false, "scout peer archived");
     assert.equal(archivedWorkspaces.includes("ws-ro-scout"), true, "scout workspace archived");
+    assert.equal(execFileSync("git", ["branch", "--list", "factory/RO-AUTO-SCOUT"], { cwd: root, encoding: "utf8" }).trim(), "");
+    assert.equal(readProjectRegistration(stateDir, slug)?.taskWorkspaces?.["RO-AUTO-SCOUT"], undefined);
   });
-  assert.equal(execFileSync("git", ["branch", "--list", "factory/RO-AUTO-SCOUT"], { cwd: root, encoding: "utf8" }).trim(), "");
-  assert.equal(readProjectRegistration(stateDir, slug)?.taskWorkspaces?.["RO-AUTO-SCOUT"], undefined);
   assert.equal(factory.ledger.eventsFor("RO-AUTO-SCOUT").findLast((e) => e.event === "attempt_accepted")?.accepted_by, "system");
   const scoutMail = sentMails.find((m) => m.task === "RO-AUTO-SCOUT");
   assert.match(scoutMail?.text ?? "", /auto-settled/i);

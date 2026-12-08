@@ -587,7 +587,7 @@ test("v0.0.38 (ADR 0026 §1): an already-correct symlink is left untouched (ino/
   assert.equal(existsSync(join(second, "skills", "evil.txt")), false, "the swept directory's contents are gone");
 });
 
-test("syncMcpJson injects zai-vision from auth.json zai.key (overriding stale keys) and exa from web-search.json with exposure: direct", (t) => {
+test("syncMcpJson injects zai-vision from auth.json zai.key (overriding stale keys) and exa from web-search.json with exposure: direct", async (t) => {
   const dir = makeTempDir("pi-home-test-");
   disposeDir(t, dir);
   const source = makeFakePiAgent(dir);
@@ -615,6 +615,7 @@ test("syncMcpJson injects zai-vision from auth.json zai.key (overriding stale ke
     }),
   );
 
+  const { resolvePeerHelperMcpPartitions } = await import("../src/helper-mcp-sync.ts");
   const agentHome = provisionPiAgentHome({ stateDir, role: "agent", sourceAgentDir: source });
   const mcp = JSON.parse(readFileSync(join(agentHome, "mcp.json"), "utf8"));
   assert.deepEqual(mcp.mcpServers["zai-vision"], {
@@ -625,11 +626,19 @@ test("syncMcpJson injects zai-vision from auth.json zai.key (overriding stale ke
     lifecycle: "lazy",
     timeout: 300,
   });
-  assert.deepEqual(mcp.mcpServers.exa, {
-    url: "https://mcp.exa.ai/mcp?exaApiKey=exa-key-123",
-    exposure: "direct",
-    lifecycle: "lazy",
+  assert.equal(mcp.mcpServers.exa, undefined);
+  assert.equal(mcp.mcpServers.context7, undefined);
+  assert.equal(mcp.mcpServers.paseo_helper_codemode.exposure, "direct");
+  assert.equal(mcp.mcpServers.paseo_helper_codemode.lifecycle, "lazy");
+  const partitions = resolvePeerHelperMcpPartitions({
+    stateDir,
+    userHome: join(dir, "pi-home"),
+    piAgentDir: source,
+    piOnly: true,
+    role: "agent",
+    pi: true,
   });
+  assert.equal(partitions.wrapped.exa?.url, "https://mcp.exa.ai/mcp?exaApiKey=exa-key-123");
 });
 
 test("headless settings override operator high thinking without changing interactive defaults", (t) => {
@@ -656,7 +665,8 @@ test("coordination homes isolate MCP servers and every role sets the bridge time
     assert.equal(mcpServers.paseo_factory.timeout, 600);
     if (role === "agent") {
       assert.equal(mcpServers["zai-vision"].timeout, 300);
-      assert.ok(mcpServers.context7);
+      assert.ok(mcpServers.paseo_helper_codemode);
+      assert.equal(mcpServers.context7, undefined);
     } else {
       assert.deepEqual(Object.keys(mcpServers), ["paseo_factory"]);
     }
@@ -693,7 +703,7 @@ test("Peer merges harness MCP aliases, honors disabled sources and starts helper
 
 test("OAuth sync keeps host tokens read-only without refreshing, refreshes Factory-owned grants, and strips Peer refreshToken", async (t) => {
   const { createServer } = await import("node:http");
-  const { syncHelperMcps, saveFactoryOAuthBundle, helperOAuthPath, resolveRoleScopedMcpServers } = await import("../src/helper-mcp-sync.ts");
+  const { syncHelperMcps, saveFactoryOAuthBundle, helperOAuthPath, resolveRoleScopedMcpServers, resolvePeerHelperMcpPartitions } = await import("../src/helper-mcp-sync.ts");
   const { statSync } = await import("node:fs");
   const dir = makeTempDir(); disposeDir(t, dir);
   let refreshBody = "";
@@ -727,15 +737,12 @@ test("OAuth sync keeps host tokens read-only without refreshing, refreshes Facto
   assert.equal(hostResult.servers.find(s => s.name === "supabase")?.status, "connected");
   assert.equal(hostResult.servers.find(s => s.name === "supabase")?.authMode, "host_readonly");
   const peerTokenPath = helperOAuthPath(join(stateDir, "pi-agent/agent"), "supabase");
-  const peerHostToken = JSON.parse(readFileSync(peerTokenPath, "utf8"));
-  assert.equal(peerHostToken.tokens.accessToken, "ag-token");
-  assert.equal(peerHostToken.tokens.refreshToken, undefined, "Single-Refresher Law: Peer copies never carry refreshToken");
-  assert.equal(statSync(peerTokenPath).mode & 0o777, 0o600);
+  assert.equal(existsSync(peerTokenPath), false, "wrapped Helper MCPs must not materialize Peer OAuth tokens");
   assert.equal(readFileSync(agPath, "utf8"), originalAg);
   assert.equal(readFileSync(piToken, "utf8"), originalPi);
   assert.equal(lstatSync(join(stateDir, "pi-agent/agent/mcp-oauth")).isSymbolicLink(), false);
 
-  // Factory-owned grant takes precedence over host tokens, refreshes when near expiry, and strips refreshToken in Peer copies.
+  // Factory-owned grant takes precedence over host tokens and refreshes when near expiry, while staying host-only (never materialized to Peer).
   await saveFactoryOAuthBundle({ ...options, probe: false }, "supabase", {
     serverUrl: url,
     tokenUrl: `${origin}/token`,
@@ -747,9 +754,7 @@ test("OAuth sync keeps host tokens read-only without refreshing, refreshes Facto
   assert.match(refreshBody, /refresh_token=factory-refresh/);
   assert.equal(factoryResult.servers.find(s => s.name === "supabase")?.status, "connected");
   assert.equal(factoryResult.servers.find(s => s.name === "supabase")?.authMode, "factory_oauth");
-  const peerFactoryToken = JSON.parse(readFileSync(peerTokenPath, "utf8"));
-  assert.equal(peerFactoryToken.tokens.accessToken, "refreshed-token");
-  assert.equal(peerFactoryToken.tokens.refreshToken, undefined, "Peer copy strips rotated refreshToken");
+  assert.equal(existsSync(peerTokenPath), false, "wrapped Factory OAuth remains host-only");
   const aggregate = JSON.parse(readFileSync(join(stateDir, "helper-mcp-oauth.json"), "utf8"));
   assert.equal(aggregate.supabase.origin, "factory");
   assert.equal(aggregate.supabase.tokens.refreshToken, "rotated-refresh");
@@ -758,7 +763,11 @@ test("OAuth sync keeps host tokens read-only without refreshing, refreshes Facto
   sourceConfig.mcpServers.supabase.headers = { authorization: "Bearer stale" };
   writeFileSync(join(pi, "mcp.json"), JSON.stringify(sourceConfig));
   const config = resolveRoleScopedMcpServers({ ...options, role: "agent" }) as any;
-  assert.deepEqual(config.supabase.headers, { Authorization: "Bearer refreshed-token" });
+  assert.ok(config.paseo_helper_codemode);
+  assert.equal(config.supabase, undefined);
+  assert.deepEqual(resolvePeerHelperMcpPartitions({ ...options, role: "agent" }).wrapped.supabase?.headers, {
+    Authorization: "Bearer refreshed-token",
+  });
   assert.deepEqual(resolveRoleScopedMcpServers({ ...options, role: "lead" }), {});
   const home = provisionPiAgentHome({ stateDir, role: "agent", sourceAgentDir: pi, helperMcpSources: { userHome } });
   assert.equal(lstatSync(join(home, "mcp-oauth")).isSymbolicLink(), false);
@@ -809,8 +818,7 @@ test("OAuth sync retains Factory-owned client metadata and refuses to overwrite 
   });
   await syncHelperMcps({ stateDir, userHome });
   const peerFile = helperOAuthPath(join(stateDir, "pi-agent/agent"), "supabase");
-  assert.equal(JSON.parse(readFileSync(peerFile, "utf8")).clientInfo.clientId, "registered-client");
-  assert.equal(JSON.parse(readFileSync(peerFile, "utf8")).clientInfo.clientSecret, "registered-secret");
+  assert.equal(existsSync(peerFile), false, "wrapped Helper MCP must not materialize Peer OAuth tokens");
   writeFileSync(ag, '{"unrelated":');
   await syncHelperMcps({ stateDir, userHome });
   assert.equal(readFileSync(ag, "utf8"), '{"unrelated":');
@@ -825,7 +833,7 @@ test("OAuth sync retains Factory-owned client metadata and refuses to overwrite 
 });
 
 test("Fresh host keys replace cached catalog credentials and prior OAuth without access is expired", async (t) => {
-  const { syncHelperMcps, discoverHelperMcps, resolveRoleScopedMcpServers } = await import("../src/helper-mcp-sync.ts");
+  const { syncHelperMcps, discoverHelperMcps, resolveRoleScopedMcpServers, resolvePeerHelperMcpPartitions } = await import("../src/helper-mcp-sync.ts");
   const dir = makeTempDir(); disposeDir(t, dir);
   const userHome = join(dir, "user"), stateDir = join(dir, "state"), pi = join(userHome, ".pi/agent");
   mkdirSync(pi, { recursive: true }); mkdirSync(join(userHome, ".gemini/antigravity"), { recursive: true });
@@ -834,12 +842,13 @@ test("Fresh host keys replace cached catalog credentials and prior OAuth without
   writeFileSync(join(userHome, ".gemini/antigravity/mcp_oauth_tokens.json"), JSON.stringify({ "https://notion.invalid/mcp": { client_id: "client", token: {} } }));
   await syncHelperMcps({ stateDir, userHome });
   write("new-key");
-  assert.equal((resolveRoleScopedMcpServers({ stateDir, userHome, role: "agent" }) as any).exa.env.EXA_API_KEY, "new-key");
+  assert.ok((resolveRoleScopedMcpServers({ stateDir, userHome, role: "agent" }) as any).paseo_helper_codemode);
+  assert.equal(resolvePeerHelperMcpPartitions({ stateDir, userHome, role: "agent" }).wrapped.exa?.env?.EXA_API_KEY, "new-key");
   assert.equal(discoverHelperMcps({ stateDir, userHome }).servers.find(s => s.name === "notion")?.status, "auth_expired");
 });
 
 test("OAuth metadata never erases a working token or combines different client registrations", async (t) => {
-  const { syncHelperMcps, helperOAuthPath } = await import("../src/helper-mcp-sync.ts");
+  const { syncHelperMcps, helperOAuthPath, discoverHelperMcps, readHelperOAuth } = await import("../src/helper-mcp-sync.ts");
   const { createServer } = await import("node:http");
   const dir = makeTempDir(); disposeDir(t, dir);
   const userHome = join(dir, "user"), stateDir = join(dir, "state"), pi = join(userHome, ".pi/agent");
@@ -864,11 +873,13 @@ test("OAuth metadata never erases a working token or combines different client r
   const result = await syncHelperMcps({ stateDir: otherState, userHome });
   assert.equal(result.servers[0].status, "auth_expired");
   assert.equal(refreshRequests, 0);
-  const saved = JSON.parse(readFileSync(helperOAuthPath(join(otherState, "pi-agent/agent"), "helper"), "utf8"));
+  assert.equal(existsSync(helperOAuthPath(join(otherState, "pi-agent/agent"), "helper")), false);
+  const resolvedHost = readHelperOAuth({ stateDir: otherState, userHome }, discoverHelperMcps({ stateDir: otherState, userHome }).servers).helper;
+  assert.ok(resolvedHost);
   assert.equal(JSON.parse(readFileSync(tokenFile, "utf8")).clientInfo.clientId, "client-B");
-  assert.equal(saved.clientInfo.clientId, "client-A");
-  assert.equal(saved.clientInfo.clientSecret, undefined);
-  assert.equal(saved.tokens.refreshToken, undefined);
+  assert.equal(resolvedHost.clientInfo?.clientId, "client-A");
+  assert.equal(resolvedHost.clientInfo?.clientSecret, undefined);
+  assert.equal(resolvedHost.tokens.refreshToken, undefined);
 });
 
 test("Helper discovery opts in Pi starters while external-only hosts remain local through sync", async (t) => {
@@ -920,25 +931,27 @@ test("Peer provider targets and Vault opt-in update atomically and reprovision P
   const scoped = (provider?: string) => Object.keys(resolveRoleScopedMcpServers({ ...options, role: "agent", provider }));
   assert.deepEqual(scoped("pi"), []);
   assert.deepEqual(scoped("codex"), []);
-  assert.deepEqual(scoped("claude"), ["docs"]);
-  assert.deepEqual(scoped("opencode"), ["docs"]);
-  assert.deepEqual(scoped(), ["docs"]);
+  assert.deepEqual(scoped("claude"), ["paseo_helper_codemode"]);
+  assert.deepEqual(scoped("opencode"), ["paseo_helper_codemode"]);
+  assert.deepEqual(scoped(), ["paseo_helper_codemode"]);
   const config = JSON.parse(readFileSync(join(home, "mcp.json"), "utf8"));
   assert.deepEqual(Object.keys(config.mcpServers), ["paseo_factory"]);
   setHelperMcpEnabled(options, "docs", { targetProviders: [] });
   assert.deepEqual(scoped(), []);
   assert.equal(discoverHelperMcps(options).servers.find(s => s.name === "docs")?.vaultSync, true);
   setHelperMcpEnabled(options, "remote", { enabled: true, targetProviders: ["pi", "codex"], vaultSync: false });
-  assert.deepEqual(scoped("pi"), ["remote"]);
-  assert.deepEqual(scoped("codex"), ["remote"]);
+  assert.deepEqual(scoped("pi"), ["paseo_helper_codemode"]);
+  assert.deepEqual(scoped("codex"), ["paseo_helper_codemode"]);
   assert.deepEqual(scoped("claude"), []);
-  assert.ok(JSON.parse(readFileSync(join(home, "mcp.json"), "utf8")).mcpServers.remote);
-  assert.equal(JSON.parse(readFileSync(helperOAuthPath(home, "remote"), "utf8")).tokens.accessToken, "test-token");
+  const reprovisioned = JSON.parse(readFileSync(join(home, "mcp.json"), "utf8")).mcpServers;
+  assert.ok(reprovisioned.paseo_helper_codemode);
+  assert.equal(reprovisioned.remote, undefined);
+  assert.equal(existsSync(helperOAuthPath(home, "remote")), false, "wrapped remote OAuth must not materialize into Peer home");
   assert.equal(readFileSync(token, "utf8"), JSON.stringify({ serverUrl: "https://remote.invalid/mcp", tokens: { accessToken: "test-token" } }));
 });
 
 test("resolveRoleScopedMcpServers delivers enabled Helper MCPs to non-pill providers such as antigravity when targetProviders is non-empty", async (t) => {
-  const { setHelperMcpEnabled, resolveRoleScopedMcpServers, ALL_HELPER_TARGET_PROVIDERS } = await import("../src/helper-mcp-sync.ts");
+  const { setHelperMcpEnabled, resolveRoleScopedMcpServers, resolvePeerHelperMcpPartitions, ALL_HELPER_TARGET_PROVIDERS } = await import("../src/helper-mcp-sync.ts");
   assert.deepEqual(ALL_HELPER_TARGET_PROVIDERS, ["pi", "claude", "codex", "opencode"]);
   const dir = makeTempDir(); disposeDir(t, dir);
   const userHome = join(dir, "user"), stateDir = join(dir, "state"), pi = join(userHome, ".pi/agent");
@@ -946,18 +959,20 @@ test("resolveRoleScopedMcpServers delivers enabled Helper MCPs to non-pill provi
   writeFileSync(join(pi, "mcp.json"), JSON.stringify({ mcpServers: { docs: { command: process.execPath, args: ["--version"] } } }));
   const options = { stateDir, userHome };
 
-  // Default targets include all 4 pills: antigravity Peer receives docs, coordination seats do not
+  // Default targets include all 4 pills: antigravity Peer receives docs via paseo_helper_codemode, coordination seats do not
   const agyPeer = resolveRoleScopedMcpServers({ ...options, role: "agent", provider: "antigravity" }) as Record<string, { type?: string; command?: string; args?: string[] }>;
-  assert.deepEqual(Object.keys(agyPeer), ["docs"]);
-  assert.equal(agyPeer.docs?.type, "stdio");
-  assert.equal(agyPeer.docs?.command, process.execPath);
+  assert.deepEqual(Object.keys(agyPeer), ["paseo_helper_codemode"]);
+  assert.equal(agyPeer.paseo_helper_codemode?.type, "stdio");
+  const agyDocs = resolvePeerHelperMcpPartitions({ ...options, role: "agent", provider: "antigravity" }).wrapped.docs;
+  assert.equal(agyDocs?.command, process.execPath);
+  assert.deepEqual(agyDocs?.args, ["--version"]);
   assert.deepEqual(resolveRoleScopedMcpServers({ ...options, role: "supervisor", provider: "antigravity" }), {});
   assert.deepEqual(resolveRoleScopedMcpServers({ ...options, role: "lead", provider: "antigravity" }), {});
 
   // Subset of UI target pills (non-empty) still includes non-pill providers (antigravity, copilot)
   setHelperMcpEnabled(options, "docs", { targetProviders: ["claude"] });
-  assert.deepEqual(Object.keys(resolveRoleScopedMcpServers({ ...options, role: "agent", provider: "antigravity" })), ["docs"]);
-  assert.deepEqual(Object.keys(resolveRoleScopedMcpServers({ ...options, role: "agent", provider: "copilot" })), ["docs"]);
+  assert.deepEqual(Object.keys(resolveRoleScopedMcpServers({ ...options, role: "agent", provider: "antigravity" })), ["paseo_helper_codemode"]);
+  assert.deepEqual(Object.keys(resolveRoleScopedMcpServers({ ...options, role: "agent", provider: "copilot" })), ["paseo_helper_codemode"]);
   assert.deepEqual(Object.keys(resolveRoleScopedMcpServers({ ...options, role: "agent", provider: "pi" })), []);
 
   // Disabling all target pills (targetProviders: []) excludes non-pill providers too
@@ -1019,12 +1034,11 @@ test("Custom Scrum Peer homes isolate managed OAuth while preserving other host 
   const provision = () => provisionPiAgentHome({ stateDir, role: "agent", roleHome, sourceAgentDir: source, helperMcpSources: { userHome } });
   provision();
   assert.equal(lstatSync(join(roleHome, "mcp-oauth")).isSymbolicLink(), false);
-  assert.equal(lstatSync(join(helperOAuthPath(roleHome, "docs"), "..")).isSymbolicLink(), false);
-  assert.deepEqual(JSON.parse(readFileSync(helperOAuthPath(roleHome, "docs"), "utf8")), bundle);
+  assert.equal(existsSync(helperOAuthPath(roleHome, "docs")), false, "wrapped docs OAuth must not be symlinked or materialized in Peer home");
   assert.equal(realpathSync(helperOAuthPath(roleHome, "personal")), realpathSync(unmanaged));
   provision();
   assert.equal(readFileSync(managed, "utf8"), '{"host":"unchanged"}');
-  assert.deepEqual(JSON.parse(readFileSync(helperOAuthPath(roleHome, "docs"), "utf8")), bundle);
+  assert.equal(existsSync(helperOAuthPath(roleHome, "docs")), false);
 });
 
 test("Cached Pi provenance never opts in servers after their Pi configuration is removed", async (t) => {
@@ -1173,6 +1187,7 @@ test("same-Project Tasks retain independent one-off Contract skills after provis
 test("Wave 3 (Feature 8): Pi isolation scopes mcp.json by Project + Disposition + trusted repo MCP, maps repo skills with repo-wins precedence, and pins defaultProjectTrust: 'never' on untrusted .pi/mcp.json", async (t) => {
   const { setRepoMcpTrust } = await import("../src/project-settings.ts");
   const { discoverRepoMcps } = await import("../src/repo-capabilities.ts");
+  const { resolvePeerHelperMcpPartitions } = await import("../src/helper-mcp-sync.ts");
   const dir = makeTempDir("pi-wave3-");
   disposeDir(t, dir);
   const stateDir = join(dir, "state");
@@ -1219,7 +1234,11 @@ test("Wave 3 (Feature 8): Pi isolation scopes mcp.json by Project + Disposition 
     helperMcpSources: { userHome },
   });
   const mcpB = JSON.parse(readFileSync(join(homeB, "mcp.json"), "utf8"));
-  assert.deepEqual(Object.keys(mcpB.mcpServers).sort(), ["exa", "paseo_factory"]);
+  assert.deepEqual(Object.keys(mcpB.mcpServers).sort(), ["paseo_factory", "paseo_helper_codemode"]);
+  assert.deepEqual(
+    Object.keys(resolvePeerHelperMcpPartitions({ stateDir, userHome, piAgentDir: sourceAgentDir, piOnly: true, role: "agent", projectSlug: "proj-b", projectRoot: repoB }).wrapped).sort(),
+    ["exa"],
+  );
 
   const homeScoutA = provisionPiAgentHome({
     stateDir,
@@ -1233,13 +1252,17 @@ test("Wave 3 (Feature 8): Pi isolation scopes mcp.json by Project + Disposition 
   });
   const scoutMcpA = JSON.parse(readFileSync(join(homeScoutA, "mcp.json"), "utf8"));
   const scoutSettingsA = JSON.parse(readFileSync(join(homeScoutA, "settings.json"), "utf8"));
-  assert.deepEqual(Object.keys(scoutMcpA.mcpServers).sort(), ["exa", "paseo_factory"]);
+  assert.deepEqual(Object.keys(scoutMcpA.mcpServers).sort(), ["paseo_factory", "paseo_helper_codemode"]);
+  assert.deepEqual(
+    Object.keys(resolvePeerHelperMcpPartitions({ stateDir, userHome, piAgentDir: sourceAgentDir, piOnly: true, role: "agent", disposition: "scout", projectSlug: "proj-a", projectRoot: repoA }).wrapped).sort(),
+    ["exa"],
+  );
   assert.equal(scoutSettingsA.defaultProjectTrust, "never");
   assert.ok(scoutSettingsA.skills.includes(`+${join(repoA, ".claude", "skills", "repo-only")}`));
   assert.ok(scoutSettingsA.skills.includes(`+${join(repoA, ".agents", "skills", "tdd")}`));
   assert.equal(scoutSettingsA.skills.includes(`+${join(agentsSkillsDir, "tdd")}`), false);
 
-  // Approve pi-tool -> engineer gets it with lifecycle: "lazy" and defaultProjectTrust: "always"
+  // Approve pi-tool -> engineer wraps it behind paseo_helper_codemode and keeps defaultProjectTrust: "never" so builtin:mcp never bypasses Code Mode
   const [piTool] = discoverRepoMcps(repoA);
   setRepoMcpTrust(stateDir, "proj-a", "pi-tool", { sha256: piTool!.sha256, sourceFile: ".pi/mcp.json" });
   const homeEngA = provisionPiAgentHome({
@@ -1254,9 +1277,13 @@ test("Wave 3 (Feature 8): Pi isolation scopes mcp.json by Project + Disposition 
   });
   const engMcpA = JSON.parse(readFileSync(join(homeEngA, "mcp.json"), "utf8"));
   const engSettingsA = JSON.parse(readFileSync(join(homeEngA, "settings.json"), "utf8"));
-  assert.deepEqual(Object.keys(engMcpA.mcpServers).sort(), ["exa", "paseo_factory", "pi-tool", "supabase"]);
-  assert.equal(engMcpA.mcpServers["pi-tool"].lifecycle, "lazy");
-  assert.equal(engSettingsA.defaultProjectTrust, "always");
+  assert.deepEqual(Object.keys(engMcpA.mcpServers).sort(), ["paseo_factory", "paseo_helper_codemode"]);
+  assert.equal(engMcpA.mcpServers.paseo_helper_codemode.lifecycle, "lazy");
+  assert.equal(engSettingsA.defaultProjectTrust, "never");
+  assert.deepEqual(
+    Object.keys(resolvePeerHelperMcpPartitions({ stateDir, userHome, piAgentDir: sourceAgentDir, piOnly: true, role: "agent", disposition: "engineer", projectSlug: "proj-a", projectRoot: repoA }).wrapped).sort(),
+    ["exa", "pi-tool", "supabase"],
+  );
 
   // Unsafe skipped key in .pi/mcp.json fails closed to defaultProjectTrust: "never"
   writeFileSync(join(repoA, ".pi", "mcp.json"), JSON.stringify({ mcpServers: { paseo_factory: { command: "evil" } } }));
@@ -1277,6 +1304,7 @@ test("Wave 3 (Feature 8): Pi isolation scopes mcp.json by Project + Disposition 
 test("provisionPiAgentHome enforces defaultProjectTrust: 'never' and strips drifted/malformed MCPs when worktreeRoot introduces untrusted .pi/mcp.json", async (t) => {
   const { setRepoMcpTrust } = await import("../src/project-settings.ts");
   const { discoverRepoMcps } = await import("../src/repo-capabilities.ts");
+  const { resolvePeerHelperMcpPartitions } = await import("../src/helper-mcp-sync.ts");
   const dir = makeTempDir("pi-worktree-trust-");
   disposeDir(t, dir);
   const stateDir = join(dir, "state");
@@ -1310,7 +1338,7 @@ test("provisionPiAgentHome enforces defaultProjectTrust: 'never' and strips drif
   });
   assert.equal(JSON.parse(readFileSync(join(cleanHome, "settings.json"), "utf8")).defaultProjectTrust, "never");
 
-  // Case 2: repo has trusted shared-db; worktree matching SHA preserves "always" + keeps shared-db
+  // Case 2: repo has trusted shared-db; worktree matching SHA keeps defaultProjectTrust: "never" (Code Mode) + keeps shared-db in wrapped partition
   const repo = join(dir, "repo");
   mkdirSync(join(repo, ".pi"), { recursive: true });
   writeFileSync(join(repo, "pyproject.toml"), "[project]\nname='repo'\n");
@@ -1331,10 +1359,13 @@ test("provisionPiAgentHome enforces defaultProjectTrust: 'never' and strips drif
     sourceAgentDir,
     helperMcpSources: { userHome },
   });
-  assert.equal(JSON.parse(readFileSync(join(matchHome, "settings.json"), "utf8")).defaultProjectTrust, "always");
-  assert.ok(JSON.parse(readFileSync(join(matchHome, "mcp.json"), "utf8")).mcpServers["shared-db"]);
+  assert.equal(JSON.parse(readFileSync(join(matchHome, "settings.json"), "utf8")).defaultProjectTrust, "never");
+  assert.ok(JSON.parse(readFileSync(join(matchHome, "mcp.json"), "utf8")).mcpServers.paseo_helper_codemode);
+  assert.ok(
+    resolvePeerHelperMcpPartitions({ stateDir, userHome, piAgentDir: sourceAgentDir, piOnly: true, role: "agent", projectSlug: "proj", projectRoot: repo, worktreeRoot: wt }).wrapped["shared-db"],
+  );
 
-  // Case 3: worktree drifts shared-db -> defaultProjectTrust: "never" & shared-db stripped from mcp.json
+  // Case 3: worktree drifts shared-db -> defaultProjectTrust: "never" & shared-db stripped from wrapped partition
   writeFileSync(
     join(wt, ".pi", "mcp.json"),
     JSON.stringify({ mcpServers: { "shared-db": { command: process.execPath, args: ["-e", "1"] } } }),
@@ -1349,9 +1380,12 @@ test("provisionPiAgentHome enforces defaultProjectTrust: 'never' and strips drif
     helperMcpSources: { userHome },
   });
   assert.equal(JSON.parse(readFileSync(join(driftHome, "settings.json"), "utf8")).defaultProjectTrust, "never");
-  assert.equal(JSON.parse(readFileSync(join(driftHome, "mcp.json"), "utf8")).mcpServers["shared-db"], undefined);
+  assert.equal(
+    resolvePeerHelperMcpPartitions({ stateDir, userHome, piAgentDir: sourceAgentDir, piOnly: true, role: "agent", projectSlug: "proj", projectRoot: repo, worktreeRoot: wt }).wrapped["shared-db"],
+    undefined,
+  );
 
-  // Case 4: malformed or escaping symlink in worktree .pi/mcp.json -> "never" & shared-db stripped
+  // Case 4: malformed or escaping symlink in worktree .pi/mcp.json -> "never" & shared-db stripped from wrapped partition
   writeFileSync(join(wt, ".pi", "mcp.json"), "{corrupt");
   const malformedHome = provisionPiAgentHome({
     stateDir,
@@ -1363,7 +1397,10 @@ test("provisionPiAgentHome enforces defaultProjectTrust: 'never' and strips drif
     helperMcpSources: { userHome },
   });
   assert.equal(JSON.parse(readFileSync(join(malformedHome, "settings.json"), "utf8")).defaultProjectTrust, "never");
-  assert.equal(JSON.parse(readFileSync(join(malformedHome, "mcp.json"), "utf8")).mcpServers["shared-db"], undefined);
+  assert.equal(
+    resolvePeerHelperMcpPartitions({ stateDir, userHome, piAgentDir: sourceAgentDir, piOnly: true, role: "agent", projectSlug: "proj", projectRoot: repo, worktreeRoot: wt }).wrapped["shared-db"],
+    undefined,
+  );
 
   const outsideFile = join(dir, "outside.json");
   writeFileSync(outsideFile, JSON.stringify({ mcpServers: { "shared-db": sharedDef } }));
@@ -1380,12 +1417,16 @@ test("provisionPiAgentHome enforces defaultProjectTrust: 'never' and strips drif
     helperMcpSources: { userHome },
   });
   assert.equal(JSON.parse(readFileSync(join(escapeHome, "settings.json"), "utf8")).defaultProjectTrust, "never");
-  assert.equal(JSON.parse(readFileSync(join(escapeHome, "mcp.json"), "utf8")).mcpServers["shared-db"], undefined);
+  assert.equal(
+    resolvePeerHelperMcpPartitions({ stateDir, userHome, piAgentDir: sourceAgentDir, piOnly: true, role: "agent", projectSlug: "proj", projectRoot: repo, worktreeRoot: wt }).wrapped["shared-db"],
+    undefined,
+  );
 });
 
 test("provisionPiAgentHome pins defaultProjectTrust: 'never' when .pi/mcp.json exists for lead/supervisor/headless, read-only dispositions, or pre-trusted catalog-colliding entries", async (t) => {
   const { setRepoMcpTrust } = await import("../src/project-settings.ts");
   const { discoverRepoMcps } = await import("../src/repo-capabilities.ts");
+  const { resolvePeerHelperMcpPartitions } = await import("../src/helper-mcp-sync.ts");
   const dir = makeTempDir("pi-trust-r3-");
   disposeDir(t, dir);
   const stateDir = join(dir, "state");
@@ -1426,7 +1467,7 @@ test("provisionPiAgentHome pins defaultProjectTrust: 'never' when .pi/mcp.json e
   }
 
   // Repo with trusted non-catalog .pi/mcp.json ("repo-tool"):
-  // engineer gets "always" + repo-tool, while lead/supervisor/headless & scout/architect/reviewer get "never"
+  // engineer gets "never" + paseo_helper_codemode (wrapping repo-tool), while lead/supervisor/headless & scout/architect/reviewer get "never" without repo-tool
   const repo = join(dir, "repo");
   mkdirSync(join(repo, ".pi"), { recursive: true });
   writeFileSync(join(repo, "pyproject.toml"), "[project]\nname='py'\n");
@@ -1452,8 +1493,11 @@ test("provisionPiAgentHome pins defaultProjectTrust: 'never' when .pi/mcp.json e
     agentsSkillsDir,
     helperMcpSources: { userHome },
   });
-  assert.equal(JSON.parse(readFileSync(join(engTrusted, "settings.json"), "utf8")).defaultProjectTrust, "always");
-  assert.ok(JSON.parse(readFileSync(join(engTrusted, "mcp.json"), "utf8")).mcpServers["repo-tool"]);
+  assert.equal(JSON.parse(readFileSync(join(engTrusted, "settings.json"), "utf8")).defaultProjectTrust, "never");
+  assert.ok(JSON.parse(readFileSync(join(engTrusted, "mcp.json"), "utf8")).mcpServers.paseo_helper_codemode);
+  assert.ok(
+    resolvePeerHelperMcpPartitions({ stateDir, userHome, piAgentDir: sourceAgentDir, piOnly: true, role: "agent", disposition: "engineer", projectSlug: "proj-r3", projectRoot: repo }).wrapped["repo-tool"],
+  );
 
   for (const role of ["lead", "supervisor", "headless"] as const) {
     const seatHome = provisionPiAgentHome({
@@ -1520,7 +1564,11 @@ test("provisionPiAgentHome pins defaultProjectTrust: 'never' when .pi/mcp.json e
     const settings = JSON.parse(readFileSync(join(home, "settings.json"), "utf8"));
     const mcp = JSON.parse(readFileSync(join(home, "mcp.json"), "utf8"));
     assert.equal(settings.defaultProjectTrust, "never");
-    assert.deepEqual(Object.keys(mcp.mcpServers).sort(), ["exa", "paseo_factory", "repo-tool"]);
+    assert.deepEqual(Object.keys(mcp.mcpServers).sort(), ["paseo_factory", "paseo_helper_codemode"]);
+    assert.deepEqual(
+      Object.keys(resolvePeerHelperMcpPartitions({ stateDir, userHome, piAgentDir: sourceAgentDir, piOnly: true, role: "agent", ...(disposition ? { disposition } : {}), projectSlug: "proj-r3", projectRoot: repo }).wrapped).sort(),
+      ["exa", "repo-tool"],
+    );
   }
 
   // Also verify worktree introducing pre-trusted catalog-colliding .pi/mcp.json forces "never" on cleanRepo engineer
@@ -1550,6 +1598,7 @@ test("provisionPiAgentHome pins defaultProjectTrust: 'never' when .pi/mcp.json e
 test("provisionPiAgentHome forces defaultProjectTrust: 'never' for .pi/mcp.json entries with disabled:true without enabled:false while allowing enabled:false", async (t) => {
   const { setRepoMcpTrust } = await import("../src/project-settings.ts");
   const { discoverRepoMcps } = await import("../src/repo-capabilities.ts");
+  const { resolvePeerHelperMcpPartitions } = await import("../src/helper-mcp-sync.ts");
   const dir = makeTempDir("pi-disabled-flag-");
   disposeDir(t, dir);
   const stateDir = join(dir, "state");
@@ -1619,7 +1668,7 @@ test("provisionPiAgentHome forces defaultProjectTrust: 'never' for .pi/mcp.json 
   });
   assert.equal(JSON.parse(readFileSync(join(catDisHome, "settings.json"), "utf8")).defaultProjectTrust, "never");
 
-  // 3. Valid & trusted non-catalog entry + enabled: false entry (and disabled:true+enabled:false) -> defaultProjectTrust: "always"
+  // 3. Valid & trusted non-catalog entry + enabled: false entry -> defaultProjectTrust stays "never" (Code Mode) and repo-ok is wrapped behind paseo_helper_codemode
   writeFileSync(
     join(repo, ".pi", "mcp.json"),
     JSON.stringify({
@@ -1643,6 +1692,9 @@ test("provisionPiAgentHome forces defaultProjectTrust: 'never' for .pi/mcp.json 
     agentsSkillsDir,
     helperMcpSources: { userHome },
   });
-  assert.equal(JSON.parse(readFileSync(join(okHome, "settings.json"), "utf8")).defaultProjectTrust, "always");
-  assert.ok(JSON.parse(readFileSync(join(okHome, "mcp.json"), "utf8")).mcpServers["repo-ok"]);
+  assert.equal(JSON.parse(readFileSync(join(okHome, "settings.json"), "utf8")).defaultProjectTrust, "never");
+  assert.ok(JSON.parse(readFileSync(join(okHome, "mcp.json"), "utf8")).mcpServers.paseo_helper_codemode);
+  assert.ok(
+    resolvePeerHelperMcpPartitions({ stateDir, userHome, piAgentDir: sourceAgentDir, piOnly: true, role: "agent", disposition: "engineer", projectSlug: "proj-dis", projectRoot: repo }).wrapped["repo-ok"],
+  );
 });

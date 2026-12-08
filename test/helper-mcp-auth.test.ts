@@ -21,6 +21,9 @@ import {
   helperOAuthPath,
   READ_ONLY_HELPER_MCPS,
   readHelperOAuth,
+  renderHelperMcpRoster,
+  resolveGatewayServerAuthHeaders,
+  resolvePeerHelperMcpPartitions,
   resolveProjectHelperMcpRoster,
   resolveProjectHelperMcps,
   resolveRoleScopedMcpServers,
@@ -99,8 +102,12 @@ test("ADR 0076: static credential override wins over expired host OAuth, removes
   assert.equal(JSON.stringify(helperMcpRoster(updated.servers)).includes(pat), false);
   assert.equal(readFileSync(join(stateDir, "helper-mcps.json"), "utf8").includes(pat), false);
 
-  const scoped = resolveRoleScopedMcpServers({ ...options, role: "agent" }) as Record<string, { headers?: Record<string, string> }>;
-  assert.equal(scoped.supabase?.headers?.Authorization, `Bearer ${pat}`);
+  const scoped = resolveRoleScopedMcpServers({ ...options, role: "agent" }) as Record<string, unknown>;
+  assert.ok(scoped.paseo_helper_codemode, "wrapped supabase must route through paseo_helper_codemode");
+  assert.equal(scoped.supabase, undefined, "raw wrapped server must not mount directly on Peer");
+  const partitions = resolvePeerHelperMcpPartitions({ ...options, role: "agent" });
+  assert.equal(partitions.wrapped.supabase?.headers?.Authorization, `Bearer ${pat}`);
+  assert.equal(resolveGatewayServerAuthHeaders(options, { name: "supabase", url }).Authorization, `Bearer ${pat}`);
 
   // Clearing auth falls back to host_readonly (which is expired).
   const cleared = await clearHelperMcpAuth(options, "supabase");
@@ -170,9 +177,14 @@ test("ADR 0076: Factory OAuth discovers token_endpoint via RFC 9728, refreshes c
   assert.equal(supa?.authMode, "factory_oauth");
   assert.equal(hasExpiringFactoryOAuth(options, 600), false);
 
-  const peerTokens = JSON.parse(readFileSync(helperOAuthPath(join(stateDir, "pi-agent/agent"), "supa"), "utf8"));
-  assert.equal(peerTokens.tokens.accessToken, "fresh-factory-access");
-  assert.equal(peerTokens.tokens.refreshToken, undefined);
+  assert.equal(
+    existsSync(helperOAuthPath(join(stateDir, "pi-agent/agent"), "supa")),
+    false,
+    "wrapped Helper MCP OAuth must stay host-only and never materialize into Peer mcp-oauth",
+  );
+  const hostOAuth = JSON.parse(readFileSync(join(stateDir, "helper-mcp-oauth.json"), "utf8"));
+  assert.equal(hostOAuth.supa.tokens.accessToken, "fresh-factory-access");
+  assert.equal(hostOAuth.supa.tokens.refreshToken, "fresh-factory-refresh");
 
   // Now simulate refresh failure on expired token and verify error detail is preserved.
   failRefresh = true;
@@ -409,7 +421,7 @@ test("ADR 0076: Surface RPCs and factory helper-mcp CLI manage tokens cleanly wi
   setHelperMcpEnabled({ stateDir, userHome }, "supa", { vaultSync: false });
 });
 
-test("ADR 0076 (v0.30.1): provisionAgyPlugin provisions lazy Helper MCPs with static token at 0o600 and removes mcp_config.json when perSessionMcp is true", async (t) => {
+test("ADR 0082 (Wave 2): provisionAgyPlugin consolidates mcp_config.json to paseo_factory + helper_codemode + passthroughs and removes it when perSessionMcp is true", async (t) => {
   const dir = makeTempDir();
   disposeDir(t, dir);
   const stateDir = join(dir, "state");
@@ -418,7 +430,15 @@ test("ADR 0076 (v0.30.1): provisionAgyPlugin provisions lazy Helper MCPs with st
   mkdirSync(pi, { recursive: true });
   mkdirSync(stateDir, { recursive: true });
 
-  writeFileSync(join(pi, "mcp.json"), JSON.stringify({ mcpServers: { supabase: { url: "https://mcp.supabase.com/mcp" } } }));
+  writeFileSync(
+    join(pi, "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        supabase: { url: "https://mcp.supabase.com/mcp" },
+        "zai-vision": { command: process.execPath, args: ["-e", "0"], env: { Z_AI_API_KEY: "test-zai-key" } },
+      },
+    }),
+  );
   await setHelperMcpStaticToken({ stateDir, userHome, probe: false }, "supabase", { bearerToken: "sbp_agy_static_123" });
 
   const pluginDir = provisionAgyPlugin({ stateDir, userHome });
@@ -427,11 +447,23 @@ test("ADR 0076 (v0.30.1): provisionAgyPlugin provisions lazy Helper MCPs with st
   assert.equal(statSync(mcpConfigPath).mode & 0o777, 0o600);
   const cfg = JSON.parse(readFileSync(mcpConfigPath, "utf8"));
   assert.ok(cfg.mcpServers.paseo_factory);
-  const key = agyHelperMcpKey("supabase");
-  assert.equal(key, "helper_supabase");
+  assert.ok(cfg.mcpServers.helper_codemode);
+  assert.equal(
+    cfg.mcpServers.helper_codemode.args[0],
+    join(stateDir, "runtime-bin", "helper-codemode.mjs"),
+  );
+  assert.equal(cfg.mcpServers[agyHelperMcpKey("supabase")], undefined, "wrapped helper_supabase must be retired from mcp_config.json");
+  assert.ok(cfg.mcpServers[agyHelperMcpKey("zai-vision")], "enabled passthrough zai-vision remains in mcp_config.json");
   assert.equal(agyHelperMcpServerName("supabase"), "paseo-factory_helper_supabase");
-  assert.equal(cfg.mcpServers[key].serverUrl, "https://mcp.supabase.com/mcp");
-  assert.equal(cfg.mcpServers[key].headers.Authorization, "Bearer sbp_agy_static_123");
+
+  // Electron nodePath sets ELECTRON_RUN_AS_NODE=1 on helper_codemode
+  const electronPluginDir = provisionAgyPlugin({
+    stateDir,
+    userHome,
+    nodePath: "/Applications/Paseo.app/Contents/Frameworks/Paseo Helper.app/Contents/MacOS/Paseo Helper",
+  });
+  const electronCfg = JSON.parse(readFileSync(join(electronPluginDir, "mcp_config.json"), "utf8"));
+  assert.equal(electronCfg.mcpServers.helper_codemode.env?.ELECTRON_RUN_AS_NODE, "1");
 
   provisionAgyPlugin({ stateDir, userHome, perSessionMcp: true });
   assert.equal(existsSync(mcpConfigPath), false);
@@ -454,7 +486,7 @@ test("ADR 0076 (v0.30.1): agy-pre-tool-hook enforces Peer-only Helper MCP fence 
     JSON.stringify({
       mcpServers: {
         paseo_factory: { command: "node", args: ["bridge.mjs"] },
-        helper_supabase: { serverUrl: "https://mcp.supabase.com/mcp", headers: { Authorization: "Bearer sbp_x" } },
+        helper_codemode: { command: "node", args: ["helper-codemode.mjs"] },
       },
     }),
   );
@@ -485,16 +517,26 @@ test("ADR 0076 (v0.30.1): agy-pre-tool-hook enforces Peer-only Helper MCP fence 
   };
 
   for (const seat of ["supervisor", "lead"] as const) {
+    const codemodeDeny = callHook(seat, "paseo-factory_helper_codemode");
+    assert.equal(codemodeDeny.decision, "deny");
+    assert.match(codemodeDeny.reason ?? "", /Peer-only/i);
+
     const direct = callHook(seat, "paseo-factory_helper_supabase");
     assert.equal(direct.decision, "deny");
     assert.match(direct.reason ?? "", /Peer-only/i);
+  }
 
+  // Blank workspace without supabase/config.toml or explicit Project helperMcps denies aliases, canonical, and Code Mode gateway (empty wrapped set)
+  mkdirSync(join(homeDir, ".pi", "agent"), { recursive: true });
+  writeFileSync(
+    join(homeDir, ".pi", "agent", "mcp.json"),
+    JSON.stringify({ mcpServers: { supabase: { url: "https://mcp.supabase.com/mcp" } } }),
+  );
+  for (const seat of ["supervisor", "lead"] as const) {
     const alias = callHook(seat, "supabase_mcp");
     assert.equal(alias.decision, "deny");
     assert.match(alias.reason ?? "", /Peer-only/i);
   }
-
-  // Blank workspace without supabase/config.toml or explicit Project helperMcps denies both alias and canonical name (no redirect loop)
   for (const legacy of ["supabase", "supabase_mcp"]) {
     const peerAliasDenied = callHook("agent", legacy);
     assert.equal(peerAliasDenied.decision, "deny");
@@ -502,22 +544,19 @@ test("ADR 0076 (v0.30.1): agy-pre-tool-hook enforces Peer-only Helper MCP fence 
   }
   const peerBlankDenied = callHook("agent", "paseo-factory_helper_supabase");
   assert.equal(peerBlankDenied.decision, "deny");
+  const peerCodemodeEmpty = callHook("agent", "paseo-factory_helper_codemode");
+  assert.equal(peerCodemodeEmpty.decision, "deny");
 
   // Once Project has Supabase configured and supabase is enabled in the user catalog,
-  // legacy aliases redirect to paseo-factory_helper_supabase and the canonical server is allowed
-  mkdirSync(join(homeDir, ".pi", "agent"), { recursive: true });
-  writeFileSync(
-    join(homeDir, ".pi", "agent", "mcp.json"),
-    JSON.stringify({ mcpServers: { supabase: { url: "https://mcp.supabase.com/mcp" } } }),
-  );
+  // legacy aliases and direct wrapped names redirect to paseo-factory_helper_codemode and Code Mode gateway is allowed
   mkdirSync(join(workspaceDir, "supabase"), { recursive: true });
   writeFileSync(join(workspaceDir, "supabase", "config.toml"), "project_id = 'test'\n");
-  for (const legacy of ["supabase", "supabase_mcp"]) {
+  for (const legacy of ["supabase", "supabase_mcp", "paseo-factory_helper_supabase"]) {
     const peerRedirect = callHook("agent", legacy);
     assert.equal(peerRedirect.decision, "deny");
-    assert.match(peerRedirect.reason ?? "", /paseo-factory_helper_supabase/);
+    assert.match(peerRedirect.reason ?? "", /paseo-factory_helper_codemode/);
   }
-  const peerAllowed = callHook("agent", "paseo-factory_helper_supabase");
+  const peerAllowed = callHook("agent", "paseo-factory_helper_codemode");
   assert.equal(peerAllowed.decision, "allow");
 });
 
@@ -745,16 +784,31 @@ test("Wave 1: resolveProjectHelperMcps and resolveRoleScopedMcpServers enforce P
     assert.deepEqual(names, ["context7", "exa", "open-design", "sequential-thinking", "zai-vision"]);
 
     const scoped = resolveRoleScopedMcpServers({ ...opts, role: "agent", projectSlug: resA.slug, projectRoot: repoA, disposition: readOnlyDisp });
-    assert.deepEqual(Object.keys(scoped).sort(), ["context7", "exa", "open-design", "sequential-thinking", "zai-vision"]);
+    assert.deepEqual(Object.keys(scoped).sort(), ["open-design", "paseo_helper_codemode", "sequential-thinking", "zai-vision"]);
+    const partitions = resolvePeerHelperMcpPartitions({ ...opts, role: "agent", projectSlug: resA.slug, projectRoot: repoA, disposition: readOnlyDisp });
+    assert.deepEqual(Object.keys(partitions.wrapped).sort(), ["context7", "exa"]);
+    assert.deepEqual(Object.keys(partitions.passthrough).sort(), ["open-design", "sequential-thinking", "zai-vision"]);
   }
 
-  // Engineer and omitted disposition on role="agent" get full Project selection (including opt-in notion-mcp-server)
+  // Engineer and omitted disposition on role="agent" get passthroughs + paseo_helper_codemode wrapping Project selection (including opt-in notion-mcp-server)
   const scopedEngineer = resolveRoleScopedMcpServers({ ...opts, role: "agent", projectSlug: resA.slug, projectRoot: repoA, disposition: "engineer" });
-  assert.equal("supabase" in scopedEngineer, true);
-  assert.equal("notion-mcp-server" in scopedEngineer, true);
+  assert.equal("paseo_helper_codemode" in scopedEngineer, true);
+  assert.equal("zai-vision" in scopedEngineer, true);
+  assert.equal("chrome-devtools-mcp" in scopedEngineer, true);
+  assert.equal("supabase" in scopedEngineer, false);
+  assert.equal("notion-mcp-server" in scopedEngineer, false);
+  const engPartitions = resolvePeerHelperMcpPartitions({ ...opts, role: "agent", projectSlug: resA.slug, projectRoot: repoA, disposition: "engineer" });
+  assert.equal("supabase" in engPartitions.wrapped, true);
+  assert.equal("notion-mcp-server" in engPartitions.wrapped, true);
   const scopedDefault = resolveRoleScopedMcpServers({ ...opts, role: "agent", projectSlug: resA.slug, projectRoot: repoA });
-  assert.equal("supabase" in scopedDefault, true);
-  assert.equal("notion-mcp-server" in scopedDefault, true);
+  assert.equal("paseo_helper_codemode" in scopedDefault, true);
+  assert.equal("supabase" in scopedDefault, false);
+
+  // Passthrough-only Project selection omits paseo_helper_codemode (0-token overhead when wrapped set is empty)
+  setProjectHelperMcps(stateDir, resA.slug, ["zai-vision", "chrome-devtools-mcp"]);
+  const passthroughOnly = resolveRoleScopedMcpServers({ ...opts, role: "agent", projectSlug: resA.slug, projectRoot: repoA, disposition: "engineer" });
+  assert.deepEqual(Object.keys(passthroughOnly).sort(), ["chrome-devtools-mcp", "zai-vision"]);
+  setProjectHelperMcps(stateDir, resA.slug, [...resolvedAEngineer, "notion-mcp-server"]);
 
   // Supervisor and Lead always get {} regardless of projectSlug/projectRoot/disposition
   for (const seat of ["supervisor", "lead"] as const) {
@@ -782,14 +836,16 @@ test("Wave 1: resolveProjectHelperMcps and resolveRoleScopedMcpServers enforce P
   assert.equal(restored.includes("supabase"), true);
   assert.equal(restored.includes("notion-mcp-server"), false);
 
-  // Backwards compatibility: omitting projectSlug and projectRoot returns all machine-enabled servers (incl. opt-in)
+  // Backwards compatibility: omitting projectSlug and projectRoot returns all machine-enabled servers (wrapped via paseo_helper_codemode)
   const legacyAll = resolveRoleScopedMcpServers({ ...opts, role: "agent" });
-  assert.equal("notion-mcp-server" in legacyAll, true);
-  assert.equal("supabase" in legacyAll, true);
+  assert.equal("paseo_helper_codemode" in legacyAll, true);
+  const legacyPartitions = resolvePeerHelperMcpPartitions({ ...opts, role: "agent" });
+  assert.equal("notion-mcp-server" in legacyPartitions.wrapped, true);
+  assert.equal("supabase" in legacyPartitions.wrapped, true);
 
   // Passing disposition="scout" without projectSlug/projectRoot still enforces READ_ONLY_HELPER_MCPS
   const scoutNoProject = resolveRoleScopedMcpServers({ ...opts, role: "agent", disposition: "scout" });
-  assert.deepEqual(Object.keys(scoutNoProject).sort(), ["context7", "exa", "open-design", "sequential-thinking", "zai-vision"]);
+  assert.deepEqual(Object.keys(scoutNoProject).sort(), ["open-design", "paseo_helper_codemode", "sequential-thinking", "zai-vision"]);
 });
 
 
@@ -863,9 +919,17 @@ test("Wave 2: classifyRepoMcps & resolveRoleScopedMcpServers enforce SHA-256 tru
     projectRoot: repo,
     disposition: "engineer",
   });
-  assert.equal("repo-stdio" in beforeEngineer, false);
-  assert.equal("repo-http" in beforeEngineer, false);
-  assert.equal("exa" in beforeEngineer, true);
+  const beforePartitions = resolvePeerHelperMcpPartitions({
+    ...opts,
+    role: "agent",
+    projectSlug: res.slug,
+    projectRoot: repo,
+    disposition: "engineer",
+  });
+  assert.equal("repo-stdio" in beforePartitions.wrapped, false);
+  assert.equal("repo-http" in beforePartitions.wrapped, false);
+  assert.equal("exa" in beforePartitions.wrapped, true);
+  assert.equal("paseo_helper_codemode" in beforeEngineer, true);
 
   // 2. Approve repo-stdio, repo-http, supabase, and repo-disabled
   setRepoMcpTrust(stateDir, res.slug, "repo-stdio", {
@@ -888,7 +952,7 @@ test("Wave 2: classifyRepoMcps & resolveRoleScopedMcpServers enforce SHA-256 tru
   const afterClassify = classifyRepoMcps({ stateDir, projectSlug: res.slug, projectRoot: repo });
   assert.equal(afterClassify.every((m) => m.trustState === "trusted"), true);
 
-  // 3. Engineer (Pi & non-Pi) receives trusted enabled repo MCPs with expanded env/headers; disabled stays excluded; active Factory supabase wins on collision
+  // 3. Engineer (Pi & non-Pi) receives paseo_helper_codemode wrapping trusted enabled repo MCPs with expanded env/headers; disabled stays excluded; active Factory supabase wins on collision
   const piEngineer = resolveRoleScopedMcpServers({
     ...opts,
     role: "agent",
@@ -897,21 +961,25 @@ test("Wave 2: classifyRepoMcps & resolveRoleScopedMcpServers enforce SHA-256 tru
     projectRoot: repo,
     disposition: "engineer",
   }) as Record<string, Record<string, unknown>>;
-  assert.deepEqual(piEngineer["repo-stdio"], {
-    command: "node",
-    args: ["scripts/mcp.js"],
-    env: { API_TOKEN: "secret-repo-token" },
-    exposure: "direct",
-    lifecycle: "lazy",
+  assert.equal(piEngineer.paseo_helper_codemode?.exposure, "direct");
+  assert.equal(piEngineer.paseo_helper_codemode?.lifecycle, "lazy");
+  assert.equal("repo-stdio" in piEngineer, false);
+  assert.equal("repo-http" in piEngineer, false);
+  const piPartitions = resolvePeerHelperMcpPartitions({
+    ...opts,
+    role: "agent",
+    pi: true,
+    projectSlug: res.slug,
+    projectRoot: repo,
+    disposition: "engineer",
   });
-  assert.deepEqual(piEngineer["repo-http"], {
-    url: "https://repo-tool.example.com/mcp",
-    headers: { Authorization: "Bearer secret-repo-token" },
-    exposure: "direct",
-    lifecycle: "lazy",
-  });
-  assert.equal("repo-disabled" in piEngineer, false);
-  assert.equal(piEngineer.supabase?.url, "https://mcp.supabase.com/mcp", "active machine Helper MCP preserves credentials on collision");
+  assert.equal(piPartitions.wrapped["repo-stdio"]?.command, "node");
+  assert.deepEqual(piPartitions.wrapped["repo-stdio"]?.args, ["scripts/mcp.js"]);
+  assert.deepEqual(piPartitions.wrapped["repo-stdio"]?.env, { API_TOKEN: "secret-repo-token" });
+  assert.equal(piPartitions.wrapped["repo-http"]?.url, "https://repo-tool.example.com/mcp");
+  assert.deepEqual(piPartitions.wrapped["repo-http"]?.headers, { Authorization: "Bearer secret-repo-token" });
+  assert.equal("repo-disabled" in piPartitions.wrapped, false);
+  assert.equal(piPartitions.wrapped.supabase?.url, "https://mcp.supabase.com/mcp", "active machine Helper MCP preserves credentials on collision");
 
   const claudeEngineer = resolveRoleScopedMcpServers({
     ...opts,
@@ -920,13 +988,19 @@ test("Wave 2: classifyRepoMcps & resolveRoleScopedMcpServers enforce SHA-256 tru
     projectRoot: repo,
     disposition: "engineer",
   }) as Record<string, Record<string, unknown>>;
-  assert.equal(claudeEngineer["repo-stdio"]?.type, "stdio");
-  assert.equal(claudeEngineer["repo-http"]?.type, "http");
+  assert.equal(claudeEngineer.paseo_helper_codemode?.type, "stdio");
 
-  // 4. Omitted disposition on role="agent" receives trusted repo MCPs; read-only dispositions strictly exclude ALL repo MCPs
+  // 4. Omitted disposition on role="agent" receives trusted repo MCPs via Code Mode; read-only dispositions strictly exclude ALL repo MCPs
   const omittedDisp = resolveRoleScopedMcpServers({ ...opts, role: "agent", projectRoot: repo });
-  assert.equal("repo-stdio" in omittedDisp, true);
-  assert.equal("repo-http" in omittedDisp, true);
+  assert.equal("paseo_helper_codemode" in omittedDisp, true);
+  assert.equal(
+    "repo-stdio" in resolvePeerHelperMcpPartitions({ ...opts, role: "agent", projectRoot: repo }).wrapped,
+    true,
+  );
+  assert.equal(
+    "repo-http" in resolvePeerHelperMcpPartitions({ ...opts, role: "agent", projectRoot: repo }).wrapped,
+    true,
+  );
 
   for (const readOnlyDisp of ["scout", "architect", "reviewer"] as const) {
     const scoped = resolveRoleScopedMcpServers({
@@ -936,7 +1010,15 @@ test("Wave 2: classifyRepoMcps & resolveRoleScopedMcpServers enforce SHA-256 tru
       projectRoot: repo,
       disposition: readOnlyDisp,
     });
-    assert.deepEqual(Object.keys(scoped).sort(), ["exa"]);
+    assert.deepEqual(Object.keys(scoped).sort(), ["paseo_helper_codemode"]);
+    const roParts = resolvePeerHelperMcpPartitions({
+      ...opts,
+      role: "agent",
+      projectSlug: res.slug,
+      projectRoot: repo,
+      disposition: readOnlyDisp,
+    });
+    assert.deepEqual(Object.keys(roParts.wrapped).sort(), ["exa"]);
   }
 
   // 5. Supervisor and Lead always get {} even with trusted repo MCPs
@@ -948,7 +1030,7 @@ test("Wave 2: classifyRepoMcps & resolveRoleScopedMcpServers enforce SHA-256 tru
   }
 
   // 6. Explicit helperMcps: [] suppresses machine Helper MCPs (and catalog-always-wins blocks same-name repo fallback),
-  //    while non-catalog trusted repo MCPs remain governed by repoMcpTrust
+  //    while non-catalog trusted repo MCPs keep paseo_helper_codemode active
   setProjectHelperMcps(stateDir, res.slug, []);
   const explicitEmpty = resolveRoleScopedMcpServers({
     ...opts,
@@ -957,10 +1039,18 @@ test("Wave 2: classifyRepoMcps & resolveRoleScopedMcpServers enforce SHA-256 tru
     projectRoot: repo,
     disposition: "engineer",
   });
-  assert.equal("exa" in explicitEmpty, false);
-  assert.equal("repo-stdio" in explicitEmpty, true);
-  assert.equal("repo-http" in explicitEmpty, true);
-  assert.equal("supabase" in explicitEmpty, false, "catalog-always-wins: suppressed catalog supabase does not fall back to repo supabase");
+  const explicitEmptyParts = resolvePeerHelperMcpPartitions({
+    ...opts,
+    role: "agent",
+    projectSlug: res.slug,
+    projectRoot: repo,
+    disposition: "engineer",
+  });
+  assert.equal("paseo_helper_codemode" in explicitEmpty, true);
+  assert.equal("exa" in explicitEmptyParts.wrapped, false);
+  assert.equal("repo-stdio" in explicitEmptyParts.wrapped, true);
+  assert.equal("repo-http" in explicitEmptyParts.wrapped, true);
+  assert.equal("supabase" in explicitEmptyParts.wrapped, false, "catalog-always-wins: suppressed catalog supabase does not fall back to repo supabase");
 
   const explicitEmptyRoster = resolveProjectHelperMcpRoster({
     ...opts,
@@ -982,16 +1072,16 @@ test("Wave 2: classifyRepoMcps & resolveRoleScopedMcpServers enforce SHA-256 tru
   );
   const driftedClassify = classifyRepoMcps({ stateDir, projectSlug: res.slug, projectRoot: repo });
   assert.equal(driftedClassify.find((m) => m.name === "repo-stdio")?.trustState, "approval_required");
-  const afterDrift = resolveRoleScopedMcpServers({
+  const afterDriftParts = resolvePeerHelperMcpPartitions({
     ...opts,
     role: "agent",
     projectSlug: res.slug,
     projectRoot: repo,
     disposition: "engineer",
   });
-  assert.equal("repo-stdio" in afterDrift, false);
+  assert.equal("repo-stdio" in afterDriftParts.wrapped, false);
 
-  // 8. Revoking trust via setRepoMcpTrust(..., null) removes trust cleanly
+  // 8. Revoking trust via setRepoMcpTrust(..., null) removes trust cleanly -> wrapped set is now empty so paseo_helper_codemode is omitted!
   setRepoMcpTrust(stateDir, res.slug, "repo-http", null);
   const afterRevoke = resolveRoleScopedMcpServers({
     ...opts,
@@ -1000,7 +1090,28 @@ test("Wave 2: classifyRepoMcps & resolveRoleScopedMcpServers enforce SHA-256 tru
     projectRoot: repo,
     disposition: "engineer",
   });
-  assert.equal("repo-http" in afterRevoke, false);
+  assert.deepEqual(afterRevoke, {}, "0-token omission when all wrapped Helper and Repo MCPs are empty/revoked");
+
+  // 8b. Worktree drift revocation removes repo MCPs BEFORE deciding paseo_helper_codemode omission
+  setRepoMcpTrust(stateDir, res.slug, "repo-http", {
+    sha256: computeRepoMcpSha256(customHttp),
+    sourceFile: ".pi/mcp.json",
+  });
+  const wtDir = join(stateDir, "projects", res.slug, "worktrees", "T-WT-DRIFT");
+  mkdirSync(join(wtDir, ".pi"), { recursive: true });
+  writeFileSync(join(wtDir, ".pi", "mcp.json"), "{corrupt-worktree-mcp");
+  assert.deepEqual(
+    resolveRoleScopedMcpServers({
+      ...opts,
+      role: "agent",
+      projectSlug: res.slug,
+      projectRoot: repo,
+      worktreeRoot: wtDir,
+      disposition: "engineer",
+    }),
+    {},
+    "malformed worktree .pi/mcp.json revokes repo-http before checking wrapped emptiness",
+  );
 
   // 9. M1 Challenger Note #1 regression: projectSlug: "" or "   " falls back to resolveProject(projectRoot)
   setProjectHelperMcps(stateDir, res.slug, ["exa"]);
@@ -1096,8 +1207,10 @@ test("discoverHelperMcps, readHelperOAuth, and resolveRoleScopedMcpServers safel
   const projMcps = resolveProjectHelperMcps(options);
   assert.ok(projMcps.some((s) => s.name === "exa"));
   const scoped = resolveRoleScopedMcpServers({ ...options, role: "agent" });
-  assert.equal(Object.hasOwn(scoped, "toString"), true);
-  assert.equal(Object.hasOwn(scoped, "valueOf"), true);
+  assert.equal(Object.hasOwn(scoped, "paseo_helper_codemode"), true);
+  const partitions = resolvePeerHelperMcpPartitions({ ...options, role: "agent" });
+  assert.equal(Object.hasOwn(partitions.wrapped, "toString"), true);
+  assert.equal(Object.hasOwn(partitions.wrapped, "valueOf"), true);
   assert.equal(hasExpiringFactoryOAuth(options), false);
   await clearHelperMcpAuth(options, "exa");
 });
@@ -1154,8 +1267,17 @@ test("M7 Gap 5 & Gap 7a: filterHelperMcpRosterForProject excludes approval_requi
     role: "agent",
     disposition: "engineer",
   });
-  assert.equal("exa" in engineerScoped, true);
-  assert.equal("custom-db" in engineerScoped, false, "machine-disabled catalog entry must not fall back to repo MCP");
+  assert.equal("paseo_helper_codemode" in engineerScoped, true);
+  const engineerPartitions = resolvePeerHelperMcpPartitions({
+    stateDir,
+    userHome,
+    projectSlug: res.slug,
+    projectRoot: repo,
+    role: "agent",
+    disposition: "engineer",
+  });
+  assert.equal("exa" in engineerPartitions.wrapped, true);
+  assert.equal("custom-db" in engineerPartitions.wrapped, false, "machine-disabled catalog entry must not fall back to repo MCP");
 
   // Gap 5: Lead roster includes approval_required repo MCP, Peer roster / filterHelperMcpRosterForProject excludes it
   const leadRoster = resolveProjectHelperMcpRoster({
@@ -1194,4 +1316,89 @@ test("M7 Gap 5 & Gap 7a: filterHelperMcpRosterForProject excludes approval_requi
     project: { root: repo, slug: res.slug },
   });
   assert.equal(leadPrompt.includes("untrusted-db"), true);
+});
+
+test("ADR 0082 Wave 3: resolveProjectHelperMcpRoster populates transportMode and renderHelperMcpRoster labels [Code Mode]/[Passthrough] with provider-scoped instructions", (t) => {
+  const dir = makeTempDir("helper-mcp-roster-w3-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "user");
+  const piDir = join(userHome, ".pi/agent");
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(piDir, { recursive: true });
+
+  writeFileSync(
+    join(piDir, "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        exa: { url: "https://mcp.exa.ai/mcp" },
+        "zai-vision": { command: process.execPath, args: ["-e", "0"], env: { Z_AI_API_KEY: "test-zai" } },
+      },
+    }),
+  );
+
+  const repo = join(dir, "repo");
+  mkdirSync(repo, { recursive: true });
+  const trustedCfg = { command: process.execPath, args: ["-e", "0"] };
+  const pendingCfg = { url: "https://pending.invalid/mcp" };
+  writeFileSync(
+    join(repo, ".mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        "trusted-repo": trustedCfg,
+        "pending-repo": pendingCfg,
+      },
+    }),
+  );
+  gitCommitAll(repo, "init");
+  const res = resolveProject(repo);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  setRepoMcpTrust(stateDir, res.slug, "trusted-repo", {
+    sha256: computeRepoMcpSha256(trustedCfg),
+    sourceFile: ".mcp.json",
+  });
+
+  const roster = resolveProjectHelperMcpRoster({
+    stateDir,
+    userHome,
+    projectSlug: res.slug,
+    projectRoot: repo,
+    includeApprovalRequiredRepoMcps: true,
+  });
+  const byName = new Map(roster.map((entry) => [entry.name, entry]));
+  assert.equal(byName.get("exa")?.transportMode, "codemode");
+  assert.equal(byName.get("zai-vision")?.transportMode, "passthrough");
+  assert.equal(byName.get("trusted-repo")?.transportMode, "codemode");
+  assert.equal(byName.get("pending-repo")?.transportMode, "codemode");
+
+  const leadRendered = renderHelperMcpRoster(roster, { role: "lead" });
+  assert.match(leadRendered, /exa \[http · connected · Code Mode\]/);
+  assert.match(leadRendered, /zai-vision \[stdio · connected · Passthrough\]/);
+  assert.match(leadRendered, /trusted-repo \[stdio · repo · trusted · Code Mode\]/);
+  assert.match(leadRendered, /pending-repo \[http · approval_required · Code Mode\] — pending Owner approval before dispatch/);
+  assert.match(leadRendered, /paseo_helper_codemode/);
+  assert.match(leadRendered, /paseo-factory_helper_codemode/);
+  assert.match(leadRendered, /Approved Repo MCPs \(\.mcp\.json \/ \.pi\/mcp\.json\) run via Code Mode across all 4 Peer providers \(Pi, Claude Code, Codex, OpenCode, and Antigravity\)/);
+  assert.doesNotMatch(leadRendered, /Antigravity lazy mode supports machine Helper MCPs only/);
+
+  const claudePeer = renderHelperMcpRoster(roster, { role: "agent", provider: "claude" });
+  assert.match(claudePeer, /Invoke \[Code Mode\] servers via `paseo_helper_codemode`/);
+  assert.match(claudePeer, /\[Passthrough\] servers via their native MCP tools/);
+  assert.doesNotMatch(claudePeer, /paseo-factory_helper_codemode/);
+  assert.match(claudePeer, /Approved Repo MCPs \(\.mcp\.json \/ \.pi\/mcp\.json\) run via Code Mode \(`paseo_helper_codemode`\)/);
+
+  const agyPeer = renderHelperMcpRoster(roster, { role: "agent", provider: "antigravity" });
+  assert.match(agyPeer, /Antigravity seats: invoke \[Code Mode\] servers via `paseo-factory_helper_codemode`/);
+  assert.match(agyPeer, /\[Passthrough\] servers via `paseo-factory_helper_<name>`/);
+  assert.match(agyPeer, /Approved Repo MCPs \(\.mcp\.json \/ \.pi\/mcp\.json\) run via Code Mode across all 4 Peer providers \(Pi, Claude Code, Codex, OpenCode, and Antigravity\)/);
+
+  // Passthrough-only roster omits Code Mode gateway hint
+  const passthroughOnly = renderHelperMcpRoster(
+    roster.filter((s) => s.name === "zai-vision"),
+    { role: "agent", provider: "pi" },
+  );
+  assert.match(passthroughOnly, /zai-vision \[stdio · connected · Passthrough\]/);
+  assert.match(passthroughOnly, /Invoke \[Passthrough\] servers via their native MCP tools/);
+  assert.doesNotMatch(passthroughOnly, /paseo_helper_codemode/);
 });

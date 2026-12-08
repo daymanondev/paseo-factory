@@ -19,6 +19,7 @@ function seedAgyConfig(agyPluginsDir: string, keys: string[]): void {
   mkdirSync(dir, { recursive: true });
   const mcpServers: Record<string, unknown> = {
     paseo_factory: { command: process.execPath, args: ["bridge.mjs"] },
+    helper_codemode: { command: process.execPath, args: ["helper-codemode.mjs"] },
   };
   for (const name of keys) {
     mcpServers[`helper_${name.replace(/[^A-Za-z0-9_-]/g, "_")}`] = { command: process.execPath, args: ["-e", "0"] };
@@ -43,8 +44,9 @@ test("evaluateAgyCallMcpTool enforces Project allowlist, Disposition, Repo MCP t
   seedHelperCatalog(userHome, {
     exa: { url: "https://mcp.exa.ai/mcp" },
     supabase: { command: process.execPath, args: ["-e", "0"] },
+    "zai-vision": { command: process.execPath, args: ["-e", "0"], env: { Z_AI_API_KEY: "test-zai-key" } },
   });
-  seedAgyConfig(agyPluginsDir, ["exa", "supabase"]);
+  seedAgyConfig(agyPluginsDir, ["zai-vision"]);
 
   const pyRepo = join(dir, "py-repo");
   mkdirSync(pyRepo, { recursive: true });
@@ -70,8 +72,16 @@ test("evaluateAgyCallMcpTool enforces Project allowlist, Disposition, Repo MCP t
     "allow",
   );
 
-  // Supervisor & Lead denied on Helper & Repo MCPs
+  // Supervisor & Lead denied on Code Mode gateway, Passthrough Helper, & Repo MCPs
   for (const seat of ["supervisor", "lead"] as const) {
+    assert.equal(
+      evaluateAgyCallMcpTool({ stateDir, seat, projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_codemode" }).decision,
+      "deny",
+    );
+    assert.equal(
+      evaluateAgyCallMcpTool({ stateDir, seat, projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_zai-vision" }).decision,
+      "deny",
+    );
     assert.equal(
       evaluateAgyCallMcpTool({ stateDir, seat, projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_exa" }).decision,
       "deny",
@@ -82,48 +92,93 @@ test("evaluateAgyCallMcpTool enforces Project allowlist, Disposition, Repo MCP t
     );
   }
 
-  // Python repo engineer: exa allowed, supabase denied
+  // Python repo engineer: passthrough zai-vision allowed, Code Mode gateway allowed (exa wrapped), raw wrapped & supabase denied
+  assert.equal(
+    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_zai-vision" }).decision,
+    "allow",
+  );
+  assert.equal(
+    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_codemode" }).decision,
+    "allow",
+  );
   assert.equal(
     evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_exa" }).decision,
-    "allow",
+    "deny",
   );
   assert.equal(
     evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_supabase" }).decision,
     "deny",
   );
 
-  // Supabase repo engineer vs scout disposition
+  // Non-prefixed codemode aliases denied with redirect to paseo-factory_helper_codemode
+  for (const codemodeAlias of ["helper_codemode", "paseo_helper_codemode"]) {
+    const res = evaluateAgyCallMcpTool(
+      { stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir },
+      { serverName: codemodeAlias },
+    );
+    assert.equal(res.decision, "deny");
+    assert.match(res.reason ?? "", /paseo-factory_helper_codemode/);
+  }
+
+  // Supabase repo engineer vs scout disposition: direct supabase always denied; Code Mode allowed when wrapped >= 1
   assert.equal(
-    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir, contract: { disposition: "engineer" } }, { serverName: "paseo-factory_helper_supabase" }).decision,
+    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir, contract: { disposition: "engineer" } }, { serverName: "paseo-factory_helper_codemode" }).decision,
     "allow",
   );
-  assert.equal(
-    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir, contract: { disposition: "scout" } }, { serverName: "paseo-factory_helper_supabase" }).decision,
-    "deny",
+  const supaEngDirect = evaluateAgyCallMcpTool(
+    { stateDir, seat: "agent", projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir, contract: { disposition: "engineer" } },
+    { serverName: "paseo-factory_helper_supabase" },
   );
+  assert.equal(supaEngDirect.decision, "deny");
+  assert.match(supaEngDirect.reason ?? "", /paseo-factory_helper_codemode/);
+
+  const supaScoutDirect = evaluateAgyCallMcpTool(
+    { stateDir, seat: "agent", projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir, contract: { disposition: "scout" } },
+    { serverName: "paseo-factory_helper_supabase" },
+  );
+  assert.equal(supaScoutDirect.decision, "deny");
+  assert.match(supaScoutDirect.reason ?? "", /not enabled for this Project \(scout\)/);
 
   // Legacy aliases denied
-  for (const alias of ["exa", "supabase_mcp"]) {
+  for (const alias of ["exa", "supabase_mcp", "zai_vision"]) {
     assert.equal(
       evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir }, { serverName: alias }).decision,
       "deny",
     );
   }
 
-  // Live project-settings toggle without restart
+  // Live project-settings toggle without restart (empty wrapped set -> Code Mode denied; passthrough-only -> Code Mode denied)
   setProjectHelperMcps(stateDir, "py-slug", []);
   assert.equal(
-    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_exa" }).decision,
+    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_codemode" }).decision,
+    "deny",
+  );
+  setProjectHelperMcps(stateDir, "py-slug", ["zai-vision"]);
+  assert.equal(
+    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_zai-vision" }).decision,
+    "allow",
+  );
+  assert.equal(
+    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_codemode" }).decision,
     "deny",
   );
   setProjectHelperMcps(stateDir, "py-slug", ["exa", "supabase"]);
   assert.equal(
-    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_supabase" }).decision,
+    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_codemode" }).decision,
     "allow",
   );
+  assert.equal(
+    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_supabase" }).decision,
+    "deny",
+  );
 
-  // Repo MCP trust lifecycle (untrusted -> trusted -> drifted)
+  // Repo MCP trust lifecycle (untrusted -> trusted -> read-only denied) on Antigravity via Code Mode
+  setProjectHelperMcps(stateDir, "supa-slug", []);
   const repoServerName = agyHelperMcpServerName("db-migrate");
+  assert.equal(
+    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_codemode" }).decision,
+    "deny",
+  );
   assert.equal(
     evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir }, { serverName: repoServerName }).decision,
     "deny",
@@ -134,27 +189,39 @@ test("evaluateAgyCallMcpTool enforces Project allowlist, Disposition, Repo MCP t
   );
   const [dbMigrate] = discoverRepoMcps(supaRepo);
   setRepoMcpTrust(stateDir, "supa-slug", "db-migrate", { sha256: dbMigrate!.sha256, sourceFile: ".mcp.json" });
+  // Approved repo MCP unlocks paseo-factory_helper_codemode on engineer Peer, never raw db-migrate
+  assert.equal(
+    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_codemode" }).decision,
+    "allow",
+  );
+  const rawRepoDeny = evaluateAgyCallMcpTool(
+    { stateDir, seat: "agent", projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir },
+    { serverName: "db-migrate" },
+  );
+  assert.equal(rawRepoDeny.decision, "deny");
+  assert.match(rawRepoDeny.reason ?? "", /paseo-factory_helper_codemode/);
   assert.equal(
     evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir }, { serverName: repoServerName }).decision,
-    "allow",
+    "deny",
+  );
+  // Read-only disposition (scout / reviewer) cannot access repo MCPs via Code Mode
+  assert.equal(
+    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir, contract: { disposition: "reviewer" } }, { serverName: "paseo-factory_helper_codemode" }).decision,
+    "deny",
   );
   assert.equal(
-    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir }, { serverName: "db-migrate" }).decision,
-    "allow",
-  );
-  assert.equal(
-    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir, contract: { disposition: "reviewer" } }, { serverName: repoServerName }).decision,
+    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "supa-slug", projectRoot: supaRepo, userHome, agyPluginsDir, contract: { disposition: "scout" } }, { serverName: "paseo-factory_helper_codemode" }).decision,
     "deny",
   );
 
   // Fail closed when missing Project identity or corrupt project-settings.json
   assert.equal(
-    evaluateAgyCallMcpTool({ stateDir, seat: "agent", userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_exa" }).decision,
+    evaluateAgyCallMcpTool({ stateDir, seat: "agent", userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_codemode" }).decision,
     "deny",
   );
   writeFileSync(join(stateDir, "projects", "py-slug", "project-settings.json"), "{corrupt");
   assert.equal(
-    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_exa" }).decision,
+    evaluateAgyCallMcpTool({ stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir }, { serverName: "paseo-factory_helper_codemode" }).decision,
     "deny",
   );
 });
@@ -224,10 +291,10 @@ test("resolveEffectiveAgyScope prioritizes registeredRoot over ctxRoot when payl
   const userHome = join(dir, "home");
   const agyPluginsDir = join(userHome, ".gemini", "config", "plugins");
   seedHelperCatalog(userHome, {
-    exa: { url: "https://mcp.exa.ai/mcp" },
+    "zai-vision": { command: process.execPath, args: ["-e", "0"], env: { Z_AI_API_KEY: "test-zai" } },
     "expo-mcp": { url: "https://mcp.expo.dev/mcp" },
   });
-  seedAgyConfig(agyPluginsDir, ["exa", "expo-mcp"]);
+  seedAgyConfig(agyPluginsDir, ["zai-vision"]);
   const expoSkillMd = seedSkill(userHome, ".agents/skills/expo-router");
 
   const pyRepo = join(dir, "py-repo");
@@ -243,14 +310,14 @@ test("resolveEffectiveAgyScope prioritizes registeredRoot over ctxRoot when payl
   assert.equal(
     evaluateAgyCallMcpTool(
       { stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: expoRepo, userHome, agyPluginsDir },
-      { serverName: "paseo-factory_helper_expo-mcp" },
+      { serverName: "paseo-factory_helper_codemode" },
     ).decision,
     "deny",
   );
   assert.equal(
     evaluateAgyCallMcpTool(
       { stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: expoRepo, userHome, agyPluginsDir },
-      { serverName: "paseo-factory_helper_exa" },
+      { serverName: "paseo-factory_helper_zai-vision" },
     ).decision,
     "allow",
   );
@@ -277,10 +344,10 @@ test("resolveEffectiveAgyScope prioritizes corrProjectRoot over explicitProjectR
   const userHome = join(dir, "home");
   const agyPluginsDir = join(userHome, ".gemini", "config", "plugins");
   seedHelperCatalog(userHome, {
-    exa: { url: "https://mcp.exa.ai/mcp" },
+    "zai-vision": { command: process.execPath, args: ["-e", "0"], env: { Z_AI_API_KEY: "test-zai" } },
     "expo-mcp": { url: "https://mcp.expo.dev/mcp" },
   });
-  seedAgyConfig(agyPluginsDir, ["exa", "expo-mcp"]);
+  seedAgyConfig(agyPluginsDir, ["zai-vision"]);
 
   const pyRepo = join(dir, "py-repo");
   mkdirSync(pyRepo, { recursive: true });
@@ -308,7 +375,7 @@ test("resolveEffectiveAgyScope prioritizes corrProjectRoot over explicitProjectR
         userHome,
         agyPluginsDir,
       },
-      { serverName: "paseo-factory_helper_expo-mcp" },
+      { serverName: "paseo-factory_helper_codemode" },
     ).decision,
     "deny",
   );
@@ -325,7 +392,7 @@ test("resolveEffectiveAgyScope prioritizes corrProjectRoot over explicitProjectR
         userHome,
         agyPluginsDir,
       },
-      { serverName: "paseo-factory_helper_expo-mcp" },
+      { serverName: "paseo-factory_helper_codemode" },
     ).decision,
     "deny",
   );
@@ -344,7 +411,7 @@ test("resolveEffectiveAgyScope prioritizes corrProjectRoot over explicitProjectR
         userHome,
         agyPluginsDir,
       },
-      { serverName: "paseo-factory_helper_exa" },
+      { serverName: "paseo-factory_helper_zai-vision" },
     ).decision,
     "allow",
   );
@@ -358,7 +425,7 @@ test("resolveEffectiveAgyScope prioritizes corrProjectRoot over explicitProjectR
         userHome,
         agyPluginsDir,
       },
-      { serverName: "paseo-factory_helper_expo-mcp" },
+      { serverName: "paseo-factory_helper_codemode" },
     ).decision,
     "deny",
   );
@@ -432,13 +499,32 @@ test("evaluateAgyCallMcpTool denies worktree-only repo MCPs, skipped-key entries
   }
   assert.equal(evaluateAgyCallMcpTool(ctx, { serverName: "github" }).decision, "allow");
   assert.equal(evaluateAgyCallMcpTool(ctx, { serverName: "paseo-factory_paseo_factory" }).decision, "allow");
-  assert.equal(evaluateAgyCallMcpTool(ctx, { serverName: "paseo-factory_helper_exa" }).decision, "allow");
+  assert.equal(evaluateAgyCallMcpTool(ctx, { serverName: "paseo-factory_helper_codemode" }).decision, "allow");
+  // skipped-wt in wt/.mcp.json already revokes shared-db from partitions.wrapped
+  const sharedSkipped = evaluateAgyCallMcpTool(ctx, { serverName: "shared-db" });
+  assert.equal(sharedSkipped.decision, "deny");
+  assert.match(sharedSkipped.reason ?? "", /not enabled/);
 
-  // Malformed worktree .mcp.json revokes trusted shared-db from effectiveProjectRoot while keeping exa
+  // Clean wt/.mcp.json (only trusted shared-db) restores shared-db into partitions.wrapped (redirected to Code Mode)
+  writeFileSync(
+    join(wt, ".mcp.json"),
+    JSON.stringify({ mcpServers: { "shared-db": { command: process.execPath, args: ["-e", "0"] } } }),
+  );
+  const sharedValid = evaluateAgyCallMcpTool(ctx, { serverName: "shared-db" });
+  assert.equal(sharedValid.decision, "deny");
+  assert.match(sharedValid.reason ?? "", /paseo-factory_helper_codemode/);
+  setProjectHelperMcps(stateDir, "py-slug", []);
+  assert.equal(evaluateAgyCallMcpTool(ctx, { serverName: "paseo-factory_helper_codemode" }).decision, "allow");
+
+  // Malformed worktree .mcp.json revokes trusted shared-db from effectiveProjectRoot (closing Code Mode when helperMcps is empty) while keeping exa when enabled
   writeFileSync(join(wt, ".mcp.json"), "{corrupt-json");
-  assert.equal(evaluateAgyCallMcpTool(ctx, { serverName: "shared-db" }).decision, "deny");
+  assert.equal(evaluateAgyCallMcpTool(ctx, { serverName: "paseo-factory_helper_codemode" }).decision, "deny");
+  setProjectHelperMcps(stateDir, "py-slug", ["exa"]);
+  const sharedAfterCorrupt = evaluateAgyCallMcpTool(ctx, { serverName: "shared-db" });
+  assert.equal(sharedAfterCorrupt.decision, "deny");
+  assert.match(sharedAfterCorrupt.reason ?? "", /not enabled/);
   assert.equal(evaluateAgyCallMcpTool(ctx, { serverName: agyHelperMcpServerName("shared-db") }).decision, "deny");
-  assert.equal(evaluateAgyCallMcpTool(ctx, { serverName: "paseo-factory_helper_exa" }).decision, "allow");
+  assert.equal(evaluateAgyCallMcpTool(ctx, { serverName: "paseo-factory_helper_codemode" }).decision, "allow");
 });
 
 test("evaluateAgySkillRead allows contained worktree-added skill for agent while denying global same-name, escaping symlink, and lead", (t) => {
@@ -495,8 +581,9 @@ test("Iteration 3 Row 1: rejects external /projects/<slug>/worktrees/* paths, es
   seedHelperCatalog(userHome, {
     exa: { url: "https://mcp.exa.ai/mcp" },
     supabase: { command: process.execPath, args: ["-e", "0"] },
+    "zai-vision": { command: process.execPath, args: ["-e", "0"], env: { Z_AI_API_KEY: "test-zai-key" } },
   });
-  seedAgyConfig(agyPluginsDir, ["exa", "supabase"]);
+  seedAgyConfig(agyPluginsDir, ["zai-vision"]);
 
   const pyRepo = join(dir, "py-repo");
   mkdirSync(pyRepo, { recursive: true });
@@ -576,9 +663,16 @@ test("Iteration 3 Row 1: rejects external /projects/<slug>/worktrees/* paths, es
   assert.equal(
     evaluateAgyCallMcpTool(
       { stateDir, seat: "agent", projectSlug: "legit-demo", payloadCwd: legitRepo, userHome, agyPluginsDir },
-      { serverName: "paseo-factory_helper_exa" },
+      { serverName: "paseo-factory_helper_codemode" },
     ).decision,
     "allow",
+  );
+  assert.equal(
+    evaluateAgyCallMcpTool(
+      { stateDir, seat: "agent", projectSlug: "legit-demo", payloadCwd: legitRepo, userHome, agyPluginsDir },
+      { serverName: "paseo-factory_helper_exa" },
+    ).decision,
+    "deny",
   );
   assert.equal(
     evaluateAgyCallMcpTool(
@@ -756,13 +850,17 @@ test("Iteration 3 Rows 2 & 3: symlinked stateDir, subdir relative skill reads, e
     "deny",
   );
   // Cross-project malformed worktree .mcp.json must not revoke py-slug's trusted py-db
-  assert.equal(
-    evaluateAgyCallMcpTool(
-      { stateDir: linkState, seat: "agent", projectSlug: "py-slug", payloadCwd: expoWt, workspacePath: expoWt, userHome, agyPluginsDir },
-      { serverName: agyHelperMcpServerName("py-db") },
-    ).decision,
-    "allow",
+  const pyDbBefore = evaluateAgyCallMcpTool(
+    { stateDir: linkState, seat: "agent", projectSlug: "py-slug", payloadCwd: expoWt, workspacePath: expoWt, userHome, agyPluginsDir },
+    { serverName: "paseo-factory_helper_codemode" },
   );
+  assert.equal(pyDbBefore.decision, "allow");
+  const pyDbRedirect = evaluateAgyCallMcpTool(
+    { stateDir: linkState, seat: "agent", projectSlug: "py-slug", payloadCwd: expoWt, workspacePath: expoWt, userHome, agyPluginsDir },
+    { serverName: agyHelperMcpServerName("py-db") },
+  );
+  assert.equal(pyDbRedirect.decision, "deny");
+  assert.match(pyDbRedirect.reason ?? "", /paseo-factory_helper_codemode/);
   assert.equal(
     evaluateAgySkillRead(
       { stateDir: linkState, seat: "agent", projectSlug: "py-slug", payloadCwd: expoWt, userHome },
@@ -779,10 +877,10 @@ test("Iteration 3 Row 5: non-git and git cross-project payloadCwd/ctx.projectRoo
   const userHome = join(dir, "home");
   const agyPluginsDir = join(userHome, ".gemini", "config", "plugins");
   seedHelperCatalog(userHome, {
-    exa: { url: "https://mcp.exa.ai/mcp" },
+    "zai-vision": { command: process.execPath, args: ["-e", "0"], env: { Z_AI_API_KEY: "test-zai" } },
     "expo-mcp": { url: "https://mcp.expo.dev/mcp" },
   });
-  seedAgyConfig(agyPluginsDir, ["exa", "expo-mcp"]);
+  seedAgyConfig(agyPluginsDir, ["zai-vision"]);
 
   const nonGitExpoRepo = join(dir, "non-git-expo");
   mkdirSync(nonGitExpoRepo, { recursive: true });
@@ -806,7 +904,7 @@ test("Iteration 3 Row 5: non-git and git cross-project payloadCwd/ctx.projectRoo
           userHome,
           agyPluginsDir,
         },
-        { serverName: "paseo-factory_helper_expo-mcp" },
+        { serverName: "paseo-factory_helper_codemode" },
       ).decision,
       "deny",
     );
@@ -821,7 +919,7 @@ test("Iteration 3 Row 5: non-git and git cross-project payloadCwd/ctx.projectRoo
           userHome,
           agyPluginsDir,
         },
-        { serverName: "paseo-factory_helper_exa" },
+        { serverName: "paseo-factory_helper_zai-vision" },
       ).decision,
       "allow",
     );
@@ -851,8 +949,9 @@ test("v0.34.1 Q1/Q2/Q8.1: global symlinked skill containment, Antigravity plugin
   seedHelperCatalog(userHome, {
     exa: { url: "https://mcp.exa.ai/mcp" },
     supabase: { command: process.execPath, args: ["-e", "0"] },
+    "zai-vision": { command: process.execPath, args: ["-e", "0"], env: { Z_AI_API_KEY: "test-zai-key" } },
   });
-  seedAgyConfig(agyPluginsDir, ["exa", "supabase"]);
+  seedAgyConfig(agyPluginsDir, ["zai-vision"]);
 
   // Global core skills + mobile-store-release symlinked outside userHome/.agents/skills
   seedSkill(userHome, ".agents/skills/tdd");
@@ -960,7 +1059,7 @@ test("v0.34.1 Q1/Q2/Q8.1: global symlinked skill containment, Antigravity plugin
   );
   assert.equal(pyAlias.decision, "deny");
   assert.match(pyAlias.reason ?? "", /not enabled for this Project/);
-  assert.doesNotMatch(pyAlias.reason ?? "", /paseo-factory_helper_supabase/);
+  assert.doesNotMatch(pyAlias.reason ?? "", /paseo-factory_helper_codemode/);
 
   setProjectHelperMcps(stateDir, "py-slug", ["exa", "supabase"]);
   const pyScoutAlias = evaluateAgyCallMcpTool(
@@ -969,12 +1068,12 @@ test("v0.34.1 Q1/Q2/Q8.1: global symlinked skill containment, Antigravity plugin
   );
   assert.equal(pyScoutAlias.decision, "deny");
   assert.match(pyScoutAlias.reason ?? "", /not enabled for this Project \(scout\)/);
-  assert.doesNotMatch(pyScoutAlias.reason ?? "", /paseo-factory_helper_supabase/);
+  assert.doesNotMatch(pyScoutAlias.reason ?? "", /paseo-factory_helper_codemode/);
 
   const pyEngAlias = evaluateAgyCallMcpTool(
     { stateDir, seat: "agent", projectSlug: "py-slug", projectRoot: pyRepo, userHome, agyPluginsDir, contract: { disposition: "engineer" } },
     { serverName: "supabase_mcp" },
   );
   assert.equal(pyEngAlias.decision, "deny");
-  assert.match(pyEngAlias.reason ?? "", /paseo-factory_helper_supabase/);
+  assert.match(pyEngAlias.reason ?? "", /paseo-factory_helper_codemode/);
 });

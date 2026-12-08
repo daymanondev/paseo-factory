@@ -1242,6 +1242,7 @@ export function FactoryShell({
             skillPacksExplicit={view.skillHub?.skillPacksExplicit === true}
             projectHelperMcps={view.projectHelperMcps ?? []}
             projectHelperMcpsExplicit={view.projectHelperMcpsExplicit === true}
+            osSandbox={view.osSandbox}
             hasProjectLaneOverride={view.hasProjectLaneOverride}
             machineLanes={view.machineLanes}
             mobile={mobile}

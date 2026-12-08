@@ -37,6 +37,7 @@ import { factoryEnvFor, injectRoleOnCreate, injectSessionEnv, renderAgentContrac
 import type { AgentCreateRequest } from "../plugin/server/roles.ts";
 import { discoverProjects, listProjectRegistrations, readProjectRegistration, writeProjectRegistration } from "../plugin/server/projects.ts";
 import { readProjectSettings, readReleaseRequest, readReleaseSettings, readStoreReleaseRequest, readStoreReleaseSettings, setProjectStoreReleaseSettings, setReleaseRequest, setStoreReleaseRequest, writeProjectSettings } from "../plugin/server/core/project-settings.ts";
+import { resolvePeerHelperMcpPartitions } from "../plugin/server/core/helper-mcp-sync.ts";
 import { builtinVaultRunner, clearGhAuthCache } from "../plugin/server/core/vault-transport.ts";
 import { DatabaseSync } from "node:sqlite";
 import { lanesPath, loadLanes, saveLanes } from "../src/lanes.ts";
@@ -6424,11 +6425,17 @@ test("Helper MCP surface sync probes health, toggles provisioning and never expo
   assert.equal(disabled.helperMcps.find(s => s.name === "good")?.status, "disabled");
   assert.equal(JSON.parse(readFileSync(join(stateDir, "pi-agent/agent/mcp.json"), "utf8")).mcpServers.good, undefined);
   const enabled = await handlers.helperMcpsSetEnabled({ name: "off", enabled: true }); assert.ok(enabled.ok);
-  assert.ok(JSON.parse(readFileSync(join(stateDir, "pi-agent/agent/mcp.json"), "utf8")).mcpServers.off);
+  assert.equal(enabled.helperMcps.find(s => s.name === "off")?.enabled, true);
+  const piMcpAfterEnable = JSON.parse(readFileSync(join(stateDir, "pi-agent/agent/mcp.json"), "utf8")).mcpServers;
+  assert.ok(piMcpAfterEnable.paseo_helper_codemode);
+  assert.equal(piMcpAfterEnable.off, undefined, "wrapped server stays behind paseo_helper_codemode");
+  assert.ok(resolvePeerHelperMcpPartitions({ stateDir, userHome, role: "agent", pi: true }).wrapped.off);
   const scoped = await handlers.helperMcpsSetEnabled({ name: "off", targetProviders: ["claude"], vaultSync: true }); assert.ok(scoped.ok);
   assert.deepEqual(scoped.helperMcps.find(s => s.name === "off")?.targetProviders, ["claude"]);
   assert.equal(scoped.helperMcps.find(s => s.name === "off")?.vaultSync, true);
   assert.equal(JSON.parse(readFileSync(join(stateDir, "pi-agent/agent/mcp.json"), "utf8")).mcpServers.off, undefined);
+  assert.equal(resolvePeerHelperMcpPartitions({ stateDir, userHome, role: "agent", pi: true }).wrapped.off, undefined);
+  assert.ok(resolvePeerHelperMcpPartitions({ stateDir, userHome, role: "agent", provider: "claude" }).wrapped.off);
   const snap = await handlers.snapshot({}); assert.ok(snap.ok);
   assert.deepEqual(snap.view.helperMcps?.find(s => s.name === "off")?.targetProviders, ["claude"]);
   assert.equal(snap.view.helperMcps?.find(s => s.name === "off")?.vaultSync, true);
@@ -11749,5 +11756,53 @@ test("ADR 0081: sweepProjectWorkspaces auto-settles historical unblocked ready-t
     "T-RO-RUNNING": "ws-ro-running",
     "T-RO-WATCH": "ws-ro-watch",
     "T-ENG-READY": "ws-eng-ready",
+  });
+});
+
+test("snapshot returns public view.osSandbox via deps.probeOsSandbox and omits binaryPath (ADR 0082)", async (t) => {
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "user");
+  const factory = createFactory({ stateDir });
+
+  const supportedHandlers = createSurfaceHandlers({
+    factory,
+    stateDir,
+    home: dir,
+    userHome,
+    daemon: fakeDaemon([]).daemon,
+    probeOsSandbox: () => ({
+      supported: true,
+      kind: "sandbox-exec",
+      binaryPath: "/usr/bin/sandbox-exec",
+    }),
+  });
+  const supportedSnap = await supportedHandlers.snapshot({});
+  assert.ok(supportedSnap.ok);
+  assert.deepEqual(supportedSnap.view.osSandbox, {
+    supported: true,
+    kind: "sandbox-exec",
+  });
+  assert.equal("binaryPath" in (supportedSnap.view.osSandbox ?? {}), false);
+
+  const unsupportedHandlers = createSurfaceHandlers({
+    factory,
+    stateDir,
+    home: dir,
+    userHome,
+    daemon: fakeDaemon([]).daemon,
+    probeOsSandbox: () => ({
+      supported: false,
+      kind: "none",
+      detail: "Neither bwrap nor unshare is available",
+    }),
+  });
+  const unsupportedSnap = await unsupportedHandlers.snapshot({});
+  assert.ok(unsupportedSnap.ok);
+  assert.deepEqual(unsupportedSnap.view.osSandbox, {
+    supported: false,
+    kind: "none",
+    detail: "Neither bwrap nor unshare is available",
   });
 });

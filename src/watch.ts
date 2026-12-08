@@ -690,16 +690,43 @@ function collectTimelineEntryPayloadText(item: Record<string, unknown>): { kind:
       const detail = typeof item.detail === "object" && item.detail !== null ? (item.detail as Record<string, unknown>) : undefined;
       const toolKind = (detail ? str(detail.type) : undefined) ?? str(item.name) ?? "tool";
       const chunks: string[] = [];
+      const collectRecursiveStrings = (val: unknown, depth = 0): void => {
+        if (depth > 8 || val === null || val === undefined) return;
+        if (typeof val === "string") {
+          if (val === "") return;
+          const trimmed = val.trim();
+          if (
+            (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+            (trimmed.startsWith("[") && trimmed.endsWith("]"))
+          ) {
+            try {
+              const parsed = JSON.parse(trimmed) as unknown;
+              if (parsed !== null && typeof parsed === "object") {
+                collectRecursiveStrings(parsed, depth + 1);
+                return;
+              }
+            } catch {
+              // not valid JSON; scan raw string
+            }
+          }
+          chunks.push(val);
+          return;
+        }
+        if (Array.isArray(val)) {
+          for (const el of val) collectRecursiveStrings(el, depth + 1);
+          return;
+        }
+        if (typeof val === "object") {
+          for (const v of Object.values(val as Record<string, unknown>)) {
+            collectRecursiveStrings(v, depth + 1);
+          }
+        }
+      };
       if (typeof item.error === "string" && item.error !== "") chunks.push(item.error);
       if (detail) {
-        for (const key of ["command", "output", "content", "unifiedDiff", "oldString", "newString", "query", "url", "result"]) {
-          const val = detail[key];
-          if (typeof val === "string" && val !== "") chunks.push(val);
-        }
-        if (chunks.length === 0) {
-          for (const [k, v] of Object.entries(detail)) {
-            if (k !== "type" && typeof v === "string" && v !== "") chunks.push(v);
-          }
+        for (const [k, v] of Object.entries(detail)) {
+          if (k === "type") continue;
+          collectRecursiveStrings(v);
         }
       }
       return { kind: `tool_call/${toolKind}`, text: chunks.join("\n") };
@@ -921,6 +948,16 @@ function scanRepeatedErrorCounts(entries: readonly WatchTimelineEntry[] | undefi
             : normalizeErrorText(`${cmd}${exitCode !== undefined ? ` [exit ${exitCode}]` : ""}`);
         bump("shell_failure", sig);
       } else {
+        if (detailType === "unknown" && detail) {
+          const helperExec = extractHelperExecutePayload(detail, str(item.name));
+          if (helperExec && helperExec.outputObj?.ok === false) {
+            const errText = normalizeErrorText(
+              firstNonEmptyLine(str(helperExec.outputObj.error) || str(item.error) || "failed"),
+            );
+            bump("tool_error", normalizeErrorText(`helper_execute: ${errText}`));
+            continue;
+          }
+        }
         const isFailure = item.status === "failed" || typeof item.error === "string";
         if (!isFailure) continue;
         const toolName = detailType ?? str(item.name) ?? "tool";
@@ -1007,8 +1044,107 @@ function num(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function parseMaybeJsonObject(value: unknown): Record<string, unknown> | undefined {
+  if (isPlainRecord(value)) return value;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (isPlainRecord(parsed)) return parsed;
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
+function unwrapMcpOutputObject(value: unknown): Record<string, unknown> | undefined {
+  const obj = parseMaybeJsonObject(value);
+  if (!obj) return undefined;
+  if (Array.isArray(obj.content)) {
+    const texts = obj.content
+      .filter((c): c is { type: string; text: string } => isPlainRecord(c) && c.type === "text" && typeof c.text === "string")
+      .map((c) => c.text);
+    if (texts.length > 0) {
+      const parsedInner = parseMaybeJsonObject(texts[0]);
+      if (parsedInner) return parsedInner;
+    }
+  }
+  return obj;
+}
+
+function stringifyCompact(value: unknown): string {
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value ?? null);
+  } catch {
+    return String(value);
+  }
+}
+
+interface ExtractedHelperExecutePayload {
+  code?: string;
+  timeoutMs?: number;
+  outputObj?: Record<string, unknown>;
+}
+
+function extractHelperExecutePayload(
+  detail: Record<string, unknown>,
+  itemName?: string,
+): ExtractedHelperExecutePayload | undefined {
+  const inputObj = parseMaybeJsonObject(detail.input) ?? parseMaybeJsonObject(detail.args);
+  const wrappedToolName = str(inputObj?.ToolName) ?? str(inputObj?.toolName);
+  const wrappedArgs = inputObj ? parseMaybeJsonObject(inputObj.Arguments ?? inputObj.arguments) : undefined;
+  const isWrappedHelperExec =
+    wrappedToolName !== undefined && /(?:^|[_/])helper_execute$/i.test(wrappedToolName);
+
+  const directCode = str(inputObj?.code);
+  const isDirectName = itemName !== undefined && /(?:^|[_/])helper_execute$/i.test(itemName);
+  const outputObj = unwrapMcpOutputObject(detail.output);
+  const hasOutputShape =
+    outputObj !== undefined &&
+    typeof outputObj.ok === "boolean" &&
+    (Array.isArray(outputObj._trace) ||
+      isPlainRecord(outputObj.stats) ||
+      typeof outputObj.error === "string" ||
+      "result" in outputObj);
+
+  if (
+    !isWrappedHelperExec &&
+    !isDirectName &&
+    !(directCode !== undefined && (hasOutputShape || detail.output === undefined))
+  ) {
+    return undefined;
+  }
+
+  return {
+    code: isWrappedHelperExec ? str(wrappedArgs?.code) : directCode,
+    timeoutMs: isWrappedHelperExec ? num(wrappedArgs?.timeoutMs) : num(inputObj?.timeoutMs),
+    outputObj,
+  };
+}
+
+function formatTraceSummary(trace: readonly unknown[]): string {
+  return trace
+    .map((entry) => {
+      if (!isPlainRecord(entry)) return String(entry);
+      const srv = str(entry.server) ?? "?";
+      const tool = str(entry.tool) ?? "?";
+      const status = entry.blocked === true ? "BLOCKED" : entry.ok === true ? "ok" : "err";
+      const preview = str(entry.argsPreview) ?? "";
+      return preview !== "" ? `${srv}.${tool}(${status}, ${preview})` : `${srv}.${tool}(${status})`;
+    })
+    .join("; ");
+}
+
 /** Renders one tool_call detail's payload — shell commands with their outputs dominate real timelines and are exactly the evidence the questions want. */
-function renderToolDetail(detail: unknown): string {
+function renderToolDetail(detail: unknown, itemName?: string): string {
   if (typeof detail !== "object" || detail === null) return flat(JSON.stringify(detail));
   const d = detail as Record<string, unknown>;
   switch (str(d.type)) {
@@ -1054,6 +1190,38 @@ function renderToolDetail(detail: unknown): string {
       const code = num(d.code);
       return `${url}${code === undefined ? "" : ` [${code}]`}${result === undefined ? "" : ` ${flat(result)}`}`;
     }
+    case "unknown": {
+      const helperExec = extractHelperExecutePayload(d, itemName);
+      if (helperExec) {
+        const parts: string[] = ["helper_execute"];
+        if (helperExec.outputObj && typeof helperExec.outputObj.ok === "boolean") {
+          parts.push(helperExec.outputObj.ok ? "[ok]" : "[failed]");
+        }
+        if (helperExec.code !== undefined) {
+          parts.push(`code: ${formatToolContent(helperExec.code)}`);
+        } else if (d.input !== undefined) {
+          parts.push(`in: ${formatToolContent(stringifyCompact(d.input))}`);
+        }
+        if (Array.isArray(helperExec.outputObj?._trace) && helperExec.outputObj._trace.length > 0) {
+          parts.push(`trace: ${formatToolContent(formatTraceSummary(helperExec.outputObj._trace))}`);
+        }
+        if (helperExec.outputObj?.ok === false && typeof helperExec.outputObj.error === "string") {
+          parts.push(`error: ${formatToolContent(helperExec.outputObj.error)}`);
+        } else if (helperExec.outputObj && "result" in helperExec.outputObj) {
+          parts.push(`result: ${formatToolContent(stringifyCompact(helperExec.outputObj.result))}`);
+        } else if (d.output !== undefined) {
+          parts.push(`out: ${formatToolContent(stringifyCompact(d.output))}`);
+        }
+        return parts.join(" ");
+      }
+      if (d.input !== undefined || d.output !== undefined) {
+        const parts: string[] = [];
+        if (d.input !== undefined) parts.push(`in: ${formatToolContent(stringifyCompact(d.input))}`);
+        if (d.output !== undefined) parts.push(`out: ${formatToolContent(stringifyCompact(d.output))}`);
+        return parts.join(" ");
+      }
+      return formatToolContent(JSON.stringify(d));
+    }
     default:
       return flat(JSON.stringify(d));
   }
@@ -1074,7 +1242,7 @@ function renderTimelineItem(item: Record<string, unknown>): string {
       const failure = status === "failed" || error !== undefined ? ` ! ${status ?? "failed"}: ${flat(error ?? "")}` : "";
       const named = typeof detail === "object" && detail !== null ? str((detail as Record<string, unknown>).type) : undefined;
       const tool = named ?? str(item.name) ?? "tool";
-      return `tool_call/${tool}: ${renderToolDetail(detail)}${failure}`;
+      return `tool_call/${tool}: ${renderToolDetail(detail, str(item.name))}${failure}`;
     }
     case "todo": {
       const items = Array.isArray(item.items) ? item.items : [];

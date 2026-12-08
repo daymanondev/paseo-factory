@@ -4912,7 +4912,110 @@ test("M7 Gap 6: ProjectHelperMcps allows disabling an already-enabled server who
     );
     const repoNote = container.querySelector('[data-testid="project-helper-mcps-repo-agy-note"]');
     assert.ok(repoNote);
-    assert.match(repoNote.textContent ?? "", /Repo MCPs run on Pi, Claude, Codex, and OpenCode Peers/);
+    assert.match(repoNote.textContent ?? "", /Repo MCPs run via Code Mode across all Peer providers \(Pi, Claude, Codex, OpenCode, and Antigravity\)\./);
+  } finally {
+    await act(() => root.unmount());
+    Object.assign(g, saved);
+    dom.window.close();
+  }
+});
+
+test("Wave 4 (ADR 0082): ProjectHelperMcps renders Code Mode / Passthrough badges, conditional OS sandbox warning, zero mode toggles, and zero mobile buttons", async () => {
+  const { ProjectPanel } = await loadPanel();
+  const { createElement } = await import("react");
+  const { JSDOM } = (await import(["jsdom"].join(""))) as { JSDOM: new (html: string) => { window: any } };
+  const dom = new JSDOM("<!doctype html><div id=root></div>");
+  const g = globalThis as Record<string, unknown>;
+  const saved = { window: g.window, document: g.document, IS_REACT_ACT_ENVIRONMENT: g.IS_REACT_ACT_ENVIRONMENT };
+  g.window = dom.window; g.document = dom.window.document; g.IS_REACT_ACT_ENVIRONMENT = true;
+  const { createRoot } = await import("react-dom/client");
+  const { act } = await import("react");
+  const container = dom.window.document.getElementById("root")!;
+  const root = createRoot(container);
+  const byId = (id: string) => container.querySelector(`[data-testid="${id}"]`);
+
+  const servers = [
+    { name: "supabase", transport: "http" as const, transportMode: "codemode" as const, origin: "stack" as const, enabled: true, machineEnabled: true, status: "connected" as const, trustState: "n/a" as const, readOnlySafe: false },
+    { name: "open-design", transport: "stdio" as const, transportMode: "passthrough" as const, origin: "universal" as const, enabled: true, machineEnabled: true, status: "connected" as const, trustState: "n/a" as const, readOnlySafe: true },
+    { name: "local-db", transport: "stdio" as const, transportMode: "codemode" as const, origin: "repo" as const, enabled: true, machineEnabled: false, status: "connected" as const, trustState: "trusted" as const, repoSha256: "a".repeat(64), sourceFile: ".mcp.json", readOnlySafe: false },
+  ];
+
+  try {
+    // 1. Desktop with supported OS sandbox: badges render, warning absent, no mode toggle exists
+    await act(() =>
+      root.render(
+        createElement(ProjectPanel, {
+          theme,
+          panel: makePanel(),
+          mobile: false,
+          width: 960,
+          now: Date.now(),
+          daemonError: null,
+          initialUi: { tab: "project" },
+          projectHelperMcpsExplicit: false,
+          projectHelperMcps: servers,
+          osSandbox: { supported: true, kind: "sandbox-exec" },
+          actions: noopActions(),
+        }),
+      ),
+    );
+    assert.equal(byId("project-helper-mcps-sandbox-warning"), null, "supported OS sandbox hides warning banner");
+    assert.equal(byId("project-helper-mcp-mode-supabase")?.textContent, "Code Mode");
+    assert.equal(byId("project-helper-mcp-mode-open-design")?.textContent, "Passthrough");
+    assert.equal(byId("project-helper-mcp-mode-local-db")?.textContent, "Code Mode");
+    const desktopCard = byId("project-helper-mcps-card");
+    assert.ok(desktopCard);
+    for (const btn of Array.from(desktopCard.querySelectorAll("button")) as Array<{ textContent?: string | null }>) {
+      assert.doesNotMatch(btn.textContent ?? "", /Code Mode|Passthrough/, "mode badges must never be clickable toggles");
+    }
+
+    // 2. Desktop with unsupported OS sandbox: warning banner shown with kind + detail
+    await act(() =>
+      root.render(
+        createElement(ProjectPanel, {
+          theme,
+          panel: makePanel(),
+          mobile: false,
+          width: 960,
+          now: Date.now(),
+          daemonError: null,
+          initialUi: { tab: "project" },
+          projectHelperMcpsExplicit: false,
+          projectHelperMcps: servers,
+          osSandbox: { supported: false, kind: "none", detail: "Install bubblewrap (bwrap) on Linux" },
+          actions: noopActions(),
+        }),
+      ),
+    );
+    const warning = byId("project-helper-mcps-sandbox-warning");
+    assert.ok(warning, "unsupported OS sandbox renders warning banner");
+    assert.match(warning.textContent ?? "", /OS network isolation \(none\) unavailable/);
+    assert.match(warning.textContent ?? "", /Install bubblewrap \(bwrap\) on Linux/);
+
+    // 3. Mobile with unsupported OS sandbox: badges + warning render read-only with zero <button> elements
+    await act(() =>
+      root.render(
+        createElement(ProjectPanel, {
+          theme,
+          panel: makePanel(),
+          mobile: true,
+          width: 390,
+          now: Date.now(),
+          daemonError: null,
+          initialUi: { tab: "project" },
+          projectHelperMcpsExplicit: false,
+          projectHelperMcps: servers,
+          osSandbox: { supported: false, kind: "none", detail: "sandbox-exec missing" },
+          actions: noopActions(),
+        }),
+      ),
+    );
+    const mobileCard = byId("project-helper-mcps-card");
+    assert.ok(mobileCard);
+    assert.equal(mobileCard.querySelectorAll("button").length, 0, "mobile Helper MCP card renders zero buttons");
+    assert.ok(byId("project-helper-mcps-sandbox-warning"), "mobile still renders OS sandbox warning");
+    assert.equal(byId("project-helper-mcp-mode-supabase")?.textContent, "Code Mode");
+    assert.equal(byId("project-helper-mcp-mode-open-design")?.textContent, "Passthrough");
   } finally {
     await act(() => root.unmount());
     Object.assign(g, saved);

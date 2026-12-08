@@ -3,7 +3,7 @@ import { recentSeatModels } from "./seat-model-history.ts";
 import { readPeerHandover } from "./peer-handoff.ts";
 import { parseHandoffFile } from "./handoff-text.ts";
 import { readHandoffProgress, laneRef } from "./handoff-progress.ts";
-import type { GateQueueAheadEntryView, GateQueueEntryView, GateQueueView, LastReleaseView, OverviewLatestGate, OverviewProjectEntry, OverviewStoreReleaseEntry, PanelGateQueueEntry, PanelView, ProjectHelperMcpView, ReleaseOriginView, ReleaseSettingsView, RepoSkillView, ScopedLaneRef, StoreReleaseRunnerStatus, StoreReleaseView, TaskView } from "../shared/view.ts";
+import type { GateQueueAheadEntryView, GateQueueEntryView, GateQueueView, LastReleaseView, OsSandboxStatus, OverviewLatestGate, OverviewProjectEntry, OverviewStoreReleaseEntry, PanelGateQueueEntry, PanelView, ProjectHelperMcpView, ReleaseOriginView, ReleaseSettingsView, RepoSkillView, ScopedLaneRef, StoreReleaseRunnerStatus, StoreReleaseView, TaskView } from "../shared/view.ts";
 import type { HandoffProgress, HandoffAction, HandoffRequest, HandoffReply } from "../shared/handoff.ts";
 import { HELPER_MCP_NAME_MAX_CHARS, clearReleaseRequest, clearStoreReleaseRequest, readProjectSettings, readReleaseRequest, readReleaseSettings, readStoreReleaseRequest, readStoreReleaseSettings, resetProjectHelperMcps, resetProjectSkillPacks, setProjectHelperMcps, setProjectReleaseSettings, setProjectSkillPacks, setProjectStoreReleaseSettings, setRepoMcpTrust } from "./core/project-settings.ts";
 import type { ProjectReleaseMode, ProjectSettings, ProjectStoreReleaseMode } from "./core/project-settings.ts";
@@ -93,6 +93,8 @@ import type { ProjectEventStream } from "./view.ts";
 import type { LedgerEvent } from "./core/events.ts";
 import { setAgentModelViaCli, setAgentThinkingViaCli, stopAgentViaCli } from "./daemon-cli.ts";
 import { createSelfUpdate, type RemoteTagsReply } from "./self-update.ts";
+import { probeOsNetworkSandbox, toPublicOsSandboxStatus } from "./core/os-sandbox.ts";
+import type { OsNetworkSandboxProbeResult } from "./core/os-sandbox.ts";
 import { checkDaemonPluginUpdates, cleanupDaemonWorkspacesAndProjectsViaWs, getCachedPluginUpdateStatus, installDaemonPlugin, isPaseoWorkspaceArchivedOnDisk, listDaemonPlugins, manageDaemonPlugin, prunePaseoProjectRegistry, reloadDaemonConfigViaWs, restoreDaemonWorkspaceViaWs } from "./daemon-cli.ts";
 import type { DaemonPluginAction, DaemonPluginItem, DaemonPluginSourceStatus, DaemonPluginUpdateRow, DaemonReply } from "./daemon-cli.ts";
 import { effectiveLanesForReconcile, reconcilePaseoRoleProviders } from "./core/role-providers.ts";
@@ -483,6 +485,8 @@ export interface SurfaceDeps {
   notifySupervisorSetup?: (projectSlug: string, requestId: string, text: string) => void | Promise<unknown>;
   /** Optional override for the `start-supervisor` watchdog timeout during async onboarding runs (defaults to 120s). */
   onboardingSupervisorTimeoutMs?: number;
+  /** Optional OS network sandbox probe override for deterministic snapshot tests (ADR 0082). */
+  probeOsSandbox?: () => OsSandboxStatus | OsNetworkSandboxProbeResult;
   onLog?: (message: string) => void;
 }
 
@@ -4070,6 +4074,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           helperMcps: helperMcpRoster(catalogServers),
           projectHelperMcps,
           projectHelperMcpsExplicit,
+          osSandbox: toPublicOsSandboxStatus(deps.probeOsSandbox?.() ?? probeOsNetworkSandbox()),
           repoSkills,
           gateQueueConcurrency: currentGateQueueSnapshot().concurrency,
           ...profileInfo,

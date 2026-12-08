@@ -60,11 +60,18 @@ import {
   classifyRepoMcps,
   detectProjectHelperMcps,
   discoverHelperMcps,
+  getHelperMcpTransportMode,
   setHelperMcpEnabled,
   syncHelperMcpsIfNeeded,
   type HelperMcpAuthMode,
   type HelperMcpServerEntry,
+  type HelperMcpTransportMode,
 } from "./core/helper-mcp-sync.ts";
+import {
+  probeOsNetworkSandbox,
+  toPublicOsSandboxStatus,
+  type OsNetworkSandboxStatus,
+} from "./core/os-sandbox.ts";
 import { discoverRepoMcps, type DiscoveredRepoMcp } from "./core/repo-capabilities.ts";
 import { provisionPiAgentHome } from "./core/pi-home.ts";
 import { discoverOpenDesignProjects, syncOpenDesignLink } from "./core/open-design/open-design-link.ts";
@@ -126,6 +133,7 @@ export interface FactorySetupRunnerDeps {
   now?: () => string;
   vaultHydrateTimeoutMs?: number;
   companionInstallTimeoutMs?: number;
+  probeOsSandbox?: () => OsNetworkSandboxStatus;
 }
 
 export interface FactoryInspectSnapshot {
@@ -177,10 +185,12 @@ export interface FactoryInspectSnapshot {
     scope: "project-scoped";
     machineWide: false;
     origin: FactoryInspectHelperMcpOrigin;
+    transportMode: HelperMcpTransportMode;
     approvalRequired: boolean;
     sha256?: string;
     sourceFile?: string;
   }>;
+  osSandbox: OsNetworkSandboxStatus;
   openDesign: {
     linked: boolean;
     linkedProjectName: string | null;
@@ -476,6 +486,7 @@ export async function inspectFactoryForProject(
       scope: "project-scoped" as const,
       machineWide: false as const,
       origin,
+      transportMode: getHelperMcpTransportMode(server.name),
       approvalRequired: false,
     };
   });
@@ -500,11 +511,16 @@ export async function inspectFactoryForProject(
       scope: "project-scoped" as const,
       machineWide: false as const,
       origin: "repo" as const,
+      transportMode: "codemode" as const,
       approvalRequired: repoMcp.trustState !== "trusted",
       sha256: repoMcp.sha256,
       sourceFile: repoMcp.sourceFile,
     });
   }
+
+  const osSandbox = deps.probeOsSandbox
+    ? deps.probeOsSandbox()
+    : toPublicOsSandboxStatus(probeOsNetworkSandbox());
 
   const odProbe = probeOpenDesign(deps.stateDir, project.slug, project.root);
   const odCatalog = discoverOpenDesignProjects(userHome)
@@ -564,6 +580,7 @@ export async function inspectFactoryForProject(
     },
     skillPacks,
     helperMcps,
+    osSandbox,
     openDesign: {
       linked: odProbe.link !== null,
       linkedProjectName: odProbe.link?.projectName ?? null,

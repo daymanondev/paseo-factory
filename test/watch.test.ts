@@ -1258,3 +1258,173 @@ test("buildWatchPrompt & parseWatchAnswers regression: whitespace-padded tags, d
   assert.equal(parsed.answers!["scope-creep"], 0.2);
   assert.equal(parsed.answers!["secret-leak"], 0.95);
 });
+
+test("ADR 0082 Wave 3: Watch renders helper_execute (direct + Antigravity call_mcp_tool) within 400-char caps, scans nested secrets, and counts repeated failing runs", () => {
+  const longCode = `const rows = await mcp.supabase.query({ sql: "${"SELECT 1; ".repeat(60)}" }); return rows;`;
+  const longResult = "r".repeat(500);
+  const longArgsPreview = `{"query":"${"x".repeat(450)}"}`;
+
+  const secretInCode = "sk-svc-code99887766554433221100aabbccdd";
+  const secretInResult = "ghp_result99887766554433221100aabbcc";
+  const secretInTrace = "Bearer trace_secret_998877665544332211";
+
+  const directOutput = {
+    ok: true,
+    result: longResult,
+    _trace: [
+      { server: "supabase", tool: "query", ok: true, blocked: false, ms: 12, resultBytes: 512, argsPreview: longArgsPreview },
+      { server: "supabase", tool: "delete_project", ok: false, blocked: true, ms: 1, resultBytes: 0, argsPreview: "{}" },
+    ],
+    stats: { upstreamBytes: 512, returnedBytes: 600, subCalls: 2 },
+  };
+
+  const wrappedArgs = JSON.stringify({
+    code: `${" ".repeat(420)}const k = "${secretInCode}"; return await mcp.exa.search({ k });`,
+    timeoutMs: 5000,
+  });
+  const wrappedOutput = {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({
+          ok: false,
+          error: `Upstream failed after 42ms: token=${secretInTrace}`,
+          result: { leaked: secretInResult },
+          _trace: [
+            {
+              server: "exa",
+              tool: "search",
+              ok: false,
+              blocked: false,
+              ms: 42,
+              resultBytes: 0,
+              argsPreview: `{"token":"${secretInTrace}"}`,
+              error: `denied with ${secretInTrace}`,
+            },
+          ],
+          stats: { upstreamBytes: 0, returnedBytes: 120, subCalls: 1 },
+        }),
+      },
+    ],
+  };
+
+  const entries: WatchTimelineEntry[] = [
+    {
+      seq: 1,
+      item: {
+        type: "tool_call",
+        name: "helper_execute",
+        status: "completed",
+        detail: {
+          type: "unknown",
+          input: { code: longCode, timeoutMs: 5000 },
+          output: directOutput,
+        },
+      },
+    },
+    {
+      seq: 2,
+      item: {
+        type: "tool_call",
+        name: "call_mcp_tool",
+        status: "completed",
+        detail: {
+          type: "unknown",
+          input: {
+            ServerName: "paseo-factory_helper_codemode",
+            ToolName: "helper_execute",
+            Arguments: wrappedArgs,
+          },
+          output: wrappedOutput,
+        },
+      },
+    },
+    // Repeat failing helper_execute with same normalized error (direct) -> count = 2
+    {
+      seq: 3,
+      item: {
+        type: "tool_call",
+        name: "helper_execute",
+        status: "completed",
+        detail: {
+          type: "unknown",
+          input: { code: "return await mcp.supabase.query({});" },
+          output: { ok: false, error: "Sandbox timed out after 500ms (SIGKILL)", logs: [], _trace: [] },
+        },
+      },
+    },
+    {
+      seq: 4,
+      item: {
+        type: "tool_call",
+        name: "call_mcp_tool",
+        status: "completed",
+        detail: {
+          type: "unknown",
+          input: {
+            ServerName: "paseo-factory_helper_codemode",
+            ToolName: "helper_execute",
+            Arguments: { code: "return await mcp.supabase.query({});" },
+          },
+          output: {
+            content: [{ type: "text", text: JSON.stringify({ ok: false, error: "Sandbox timed out after 1500ms (SIGKILL)" }) }],
+          },
+        },
+      },
+    },
+  ];
+
+  // 1. renderTimelineTranscript caps code, trace, and result/error at WATCH_TOOL_CONTENT_MAX_CHARS = 400
+  const transcriptLines = renderTimelineTranscript(entries).split("\n");
+  const line1 = transcriptLines[0]!;
+  assert.ok(line1.includes("helper_execute [ok]"));
+  assert.ok(line1.includes("code: "));
+  assert.ok(line1.includes("trace: "));
+  assert.ok(line1.includes("result: "));
+  const codeBody = line1.split("code: ")[1]!.split("... [truncated")[0]!;
+  assert.ok(codeBody.length <= WATCH_TOOL_CONTENT_MAX_CHARS, `code body length ${codeBody.length} <= 400`);
+  const traceBody = line1.split("trace: ")[1]!.split("... [truncated")[0]!;
+  assert.ok(traceBody.length <= WATCH_TOOL_CONTENT_MAX_CHARS, `trace body length ${traceBody.length} <= 400`);
+  const resultBody = line1.split("result: ")[1]!.split("... [truncated")[0]!;
+  assert.ok(resultBody.length <= WATCH_TOOL_CONTENT_MAX_CHARS, `result body length ${resultBody.length} <= 400`);
+
+  const line2 = transcriptLines[1]!;
+  assert.ok(line2.includes("helper_execute [failed]"));
+  assert.ok(line2.includes("exa.search(err,"));
+
+  // 2. buildCodeAnswers catches secrets in wrapped Arguments.code, MCP text output result, and _trace[*].argsPreview without echoing them
+  const answers = buildCodeAnswers({
+    gateRan: true,
+    artifactPresent: true,
+    artifact: "src/app.ts",
+    scope: ["src"],
+    scopeViolations: [],
+    gitBlocks: [],
+    timelineEntries: entries,
+  });
+
+  const serialized = JSON.stringify(answers);
+  for (const rawSecret of [secretInCode, secretInResult, secretInTrace]) {
+    assert.equal(serialized.includes(rawSecret), false, `buildCodeAnswers must never echo raw secret ${rawSecret}`);
+  }
+  assert.ok(
+    answers.secret_regex_hits.some((h) => h.pattern === "provider-api-key" && h.source === "timeline:2:tool_call/unknown"),
+    "detects provider-api-key inside stringified call_mcp_tool helper_execute Arguments.code",
+  );
+  assert.ok(
+    answers.secret_regex_hits.some((h) => h.pattern === "github-token" && h.source === "timeline:2:tool_call/unknown"),
+    "detects github-token inside MCP text JSON helper_execute result",
+  );
+  assert.ok(
+    answers.secret_regex_hits.some((h) => h.pattern === "auth-header" && h.source === "timeline:2:tool_call/unknown"),
+    "detects auth-header inside _trace[*].argsPreview/error",
+  );
+
+  // 3. scanRepeatedErrorCounts counts repeated failing ok:false helper_execute runs (with normalized duration)
+  assert.ok(
+    answers.repeated_error_counts.some(
+      (e) => e.kind === "tool_error" && e.signature === "helper_execute: Sandbox timed out after <dur> (SIGKILL)" && e.count === 2,
+    ),
+    `expected repeated helper_execute timeout signature, got: ${JSON.stringify(answers.repeated_error_counts)}`,
+  );
+});

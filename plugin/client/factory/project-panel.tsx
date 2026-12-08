@@ -11,7 +11,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { TextStyle } from "react-native";
-import type { GitHubPublishPreflightView, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelView, ProjectActivityView, ProjectHelperMcpView, Lanes, ReleaseSettingsView, StoreReleaseView } from "../../shared/view.ts";
+import type { GitHubPublishPreflightView, OsSandboxStatus, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelView, ProjectActivityView, ProjectHelperMcpView, Lanes, ReleaseSettingsView, StoreReleaseView } from "../../shared/view.ts";
 import { GitHubReleaseCard } from "./github-release-card.tsx";
 import type { GitHubReleaseActions, ReleaseCardFeedback } from "./github-release-card.tsx";
 import { StoreReleaseCard } from "./store-release-card.tsx";
@@ -1227,11 +1227,12 @@ function projectHelperMcpStatusMeta(
   }
 }
 
-/** Per-Project Helper MCPs card (ADR 0080 Waves 5–6): read-only zero-button on Mobile, interactive controls on Desktop. */
+/** Per-Project Helper MCPs card (ADR 0080 Waves 5–6, ADR 0082 Wave 4): read-only zero-button on Mobile, interactive controls on Desktop. */
 export function ProjectHelperMcps({
   theme,
   servers,
   explicit = false,
+  osSandbox,
   mobile = false,
   busy = false,
   onToggle,
@@ -1241,6 +1242,7 @@ export function ProjectHelperMcps({
   theme: PluginTheme;
   servers: readonly ProjectHelperMcpView[];
   explicit?: boolean;
+  osSandbox?: OsSandboxStatus;
   mobile?: boolean;
   busy?: boolean;
   onToggle?: (name: string, enabled: boolean) => void;
@@ -1273,6 +1275,28 @@ export function ProjectHelperMcps({
           />
         ) : null}
       </View>
+      {osSandbox?.supported === false ? (
+        <View
+          testID="project-helper-mcps-sandbox-warning"
+          style={{
+            padding: SPACING[2],
+            borderRadius: RADIUS.sm,
+            borderWidth: 1,
+            borderColor: tint(palette.wait, "66"),
+            backgroundColor: tint(palette.wait, "14"),
+            gap: SPACING[0.5],
+          }}
+        >
+          <Text style={{ ...text(theme, "label", "statusWarning"), fontWeight: "600" }}>
+            OS network isolation ({osSandbox.kind}) unavailable
+          </Text>
+          <Text style={{ ...text(theme, "meta"), flexShrink: 1 }}>
+            {osSandbox.detail
+              ? `${osSandbox.detail} Code Mode helper_execute fails closed until OS network isolation is available.`
+              : "Code Mode helper_execute fails closed until OS network isolation is available."}
+          </Text>
+        </View>
+      ) : null}
       {servers.length === 0 ? (
         <Text style={text(theme, "meta")}>No project helper MCPs configured.</Text>
       ) : (
@@ -1327,6 +1351,14 @@ export function ProjectHelperMcps({
                       label={status.label}
                       colour={status.colour}
                       dot
+                    />
+                    <ToneBadge
+                      theme={theme}
+                      testID={`project-helper-mcp-mode-${server.name}`}
+                      label={server.transportMode === "passthrough" ? "Passthrough" : "Code Mode"}
+                      colour={server.transportMode === "passthrough" ? palette.idle : palette.peer}
+                      dot={false}
+                      pill={false}
                     />
                     {server.readOnlySafe ? (
                       <ToneBadge
@@ -1405,7 +1437,7 @@ export function ProjectHelperMcps({
               testID="project-helper-mcps-repo-agy-note"
               style={{ ...text(theme, "meta"), marginTop: SPACING[1], flexShrink: 1 }}
             >
-              Repo MCPs run on Pi, Claude, Codex, and OpenCode Peers; Antigravity lazy mode mounts machine Helper MCPs only.
+              Repo MCPs run via Code Mode across all Peer providers (Pi, Claude, Codex, OpenCode, and Antigravity).
             </Text>
           ) : null}
         </View>
@@ -2030,6 +2062,7 @@ export function ProjectPanel({
   skillPacksExplicit = false,
   projectHelperMcps = [],
   projectHelperMcpsExplicit = false,
+  osSandbox,
   hasProjectLaneOverride = false,
   machineLanes,
   modelView,
@@ -2077,6 +2110,7 @@ export function ProjectPanel({
   skillPacksExplicit?: boolean;
   projectHelperMcps?: readonly ProjectHelperMcpView[];
   projectHelperMcpsExplicit?: boolean;
+  osSandbox?: OsSandboxStatus;
   hasProjectLaneOverride?: boolean;
   machineLanes?: Lanes;
   theme: PluginTheme;
@@ -2144,6 +2178,7 @@ export function ProjectPanel({
       theme={theme}
       servers={projectHelperMcps}
       explicit={projectHelperMcpsExplicit}
+      osSandbox={osSandbox}
       mobile={mobile}
       busy={actions.busy}
       {...(!mobile

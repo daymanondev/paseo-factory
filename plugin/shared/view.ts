@@ -452,6 +452,13 @@ export const ProjectHelperMcpStatusSchema = z.enum([
 ]);
 export type ProjectHelperMcpStatus = z.infer<typeof ProjectHelperMcpStatusSchema>;
 
+export const OsSandboxStatusSchema = z.object({
+  supported: z.boolean(),
+  kind: z.enum(["sandbox-exec", "bwrap", "unshare", "none"]),
+  detail: z.string().optional(),
+});
+export type OsSandboxStatus = z.infer<typeof OsSandboxStatusSchema>;
+
 export const ProjectHelperMcpViewSchema = z.object({
   name: z.string(),
   transport: z.enum(["stdio", "http"]),
@@ -465,6 +472,7 @@ export const ProjectHelperMcpViewSchema = z.object({
   repoSha256: z.string().optional(),
   sourceFile: z.string().optional(),
   readOnlySafe: z.boolean(),
+  transportMode: z.enum(["codemode", "passthrough"]).optional(),
 });
 export type ProjectHelperMcpView = z.infer<typeof ProjectHelperMcpViewSchema>;
 
@@ -1017,6 +1025,7 @@ export const FactoryViewSchema = z.object({
   helperMcps: z.array(HelperMcpViewSchema).optional(),
   projectHelperMcps: z.array(ProjectHelperMcpViewSchema).optional(),
   projectHelperMcpsExplicit: z.boolean().optional(),
+  osSandbox: OsSandboxStatusSchema.optional(),
   repoSkills: z.array(RepoSkillViewSchema).optional(),
   /** ISO timestamp of the last on-demand plugin update check for this daemon home — null when not yet checked (v0.0.25, ADR 0012 §4). */
   pluginsCheckedAt: z.string().nullable(),
