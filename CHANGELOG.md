@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-08
+
+**Code Mode lifecycle hardening, fail-closed Task disposition RBAC, Pi double-codemode removal, zero-dependency BM25 + `$ref` `.d.ts` discovery, decoupled `_trace`/partial output preservation, and ephemeral session `store`/`load` (ADR 0084).**
+
+### Added / Changed
+
+- **Sub-Call Cancellation, Sandbox Hardening & Concurrency Cap (`src/helper-codemode.ts`, `src/helper-codemode-runner.ts`, `src/os-sandbox.ts`):** Added execution-scoped `AbortController` + `pendingRpcHandlers` drain (`<= 200ms`) before `done`/timeout (`HttpUpstreamClient` `AbortSignal.any`, `StdioUpstreamClient` `notifications/cancelled`, pre-call `cancelled: true` `_trace` records); isolated script execution via `node:vm` (`codeGeneration: { strings: false, wasm: false }`) with `structuredClone` IPC crossing, `stdout`/`stderr`/`process.exit` lockdown, `192 MB` V8 heap cap (`MAX_RUNNER_OLD_SPACE_MB`) in runner args and macOS/Linux probes, and a FIFO concurrency semaphore (`DEFAULT_MAX_CONCURRENT_RUNNERS = 2`).
+- **Fail-Closed Task Disposition, Pi De-duplication & Upstream Fixes (`plugin/server/roles.ts`, `src/pi-home.ts`, `src/agy-capability-policy.ts`, `src/helper-mcp-sync.ts`, `src/helper-codemode.ts`):** Stamped `PASEO_FACTORY_DISPOSITION` on `agent` create/open/bridge env, unified cross-ledger `loadLooseTaskContract` scanning, denied active `Task`s without resolvable disposition fail-closed, added lazy context + `2s` config cache TTL, disabled `-builtin:codemode` & `-builtin:tool-search` in Pi clean-room `settings.json`, aligned `canonicalToolKey` with ADR 0083 §2, added `<ident>_<hash4>` collision disambiguation, handled `StdioUpstreamClient` `notifications/tools/list_changed`, `ping`, `roots/list` (falling back to `worktreeRoot ?? projectRoot`), and process-group teardown, and fixed multi-line SSE parsing in `HttpUpstreamClient`.
+- **BM25 Discovery, Rich `.d.ts`, Partial Output & Session Store (`src/codemode-discovery.ts`, `src/codemode-declarations.ts`, `src/helper-codemode.ts`, `src/helper-codemode-runner.ts`):** Added zero-dependency Okapi BM25 ranking, `queries[]`, round-robin selection, and in-sandbox `await api(...)` (supporting string queries and `{ query, queries, server, namespace, limit }` objects); resolved local JSON Pointer `$ref`, `allOf`, `const`, `nullable`, and `outputSchema` within a `1,200`-char / depth-`5` budget; decoupled `5 KB` `_trace` cap from `16 KB` output while preserving bounded `resultPreview` (`<= 6 KB`) + `logs` (`<= 1.5 KB`) on overflow; and added ephemeral per-gateway `store(key, value)` / `load(key)` (`64` keys, `128 KB`/`512 KB` caps, committed only on `ok: true`).
+
+### Documentation
+
+- **ADR 0084 & Glossary (`CONTEXT.md`, `docs/adr/0084-code-mode-lifecycle-hardening-bm25-discovery-and-session-store.md`):** Recorded ADR 0084 (amending ADRs 0082, 0083, and 0011) and updated `CONTEXT.md`.
+
 ## [0.39.0] - 2026-12-08
 
 **Tool-level read-only RBAC for `scout`/`architect`/`reviewer` on audited mixed Code Mode Helper MCPs (`supabase`, `notion-mcp-server`, `atlassian-mcp-server`, `StitchMCP`, `framelink-figma`), dual `helper_search`/`helper_execute` filtering, and 3-tier UI/Roster classification (ADR 0083).**
