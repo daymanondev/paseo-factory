@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-08
+
+**Always-on Pure-Node `Helper Code Mode gateway` (`paseo_helper_codemode`), host-side `Gateway RPC policy`, ephemeral OS-isolated `Code Mode runner`, 4-provider consolidation, and `Antigravity` Repo `.mcp.json` unlock (ADR 0082).**
+
+### Added / Changed
+
+- **Pure-Node `Helper Code Mode gateway` & `Code Mode runner` (`src/helper-codemode.ts`, `src/helper-codemode-runner.ts`, `src/os-sandbox.ts`, `src/mcp/json-rpc.ts`, `scripts/generate-policies.mjs`, `plugin/bin/helper-codemode*.mjs`):** Added an always-on zero-dependency stdio MCP gateway (`paseo_helper_codemode`, staged into `<stateDir>/runtime-bin/`) exposing `helper_search` (compact `.d.ts` discovery with lazy per-session `tools/list`, `refresh: true`, and single `-32601` cache retry) and `helper_execute` running in ephemeral `node --permission --disable-proto=delete` (`env: {}`) with OS network isolation (`sandbox-exec` on macOS, `bwrap`/`unshare` on Linux, failing closed otherwise). Enforced host-side `Gateway RPC policy` (Project scope, ADR `0080` `READ_ONLY_HELPER_MCPS` + write-verb fence, destructive-tool denylist, SHA-256 `repoMcpTrust` checks, host-only credentials with single `401` re-read/`auth_expired`, partial-failure isolation, `_trace` audit, and `32 KB` / `15s`–`60s` `SIGKILL` / `16 KB` caps).
+- **4-Provider Wiring & `Antigravity` Consolidation (`src/helper-mcp-sync.ts`, `src/pi-home.ts`, `src/agy-home.ts`, `src/agy-capability-policy.ts`, `plugin/server/roles.ts`, `plugin/bin/agy-pre-tool-hook.mjs`):** Routed `Peer` data/API Helper MCPs and trusted repo `.mcp.json`/`.pi/mcp.json` servers via `paseo_helper_codemode` (omitted when the resolved wrapped set is empty), kept `paseo_factory` and `NATIVE_PASSTHROUGH_MCPS` (`zai-vision`, `open-design`, `chrome-devtools-mcp`, `sequential-thinking`) Native, consolidated `Antigravity` `mcp_config.json` to `paseo_factory` + `helper_codemode` + passthrough servers, and unlocked approved Repo `.mcp.json` on `Antigravity` `engineer` `Peer`s.
+- **Rosters, Operator Readiness, `Watch`, & UI Badges (`src/roles-contract.ts`, `plugin/server/factory-setup-runner.ts`, `src/watch.ts`, `plugin/shared/view.ts`, `plugin/server/{view,surface-rpc}.ts`, `plugin/client/factory/{shell,project-panel}.tsx`):** Labeled `[Code Mode]` / `[Passthrough]` in kickoff rosters, surfaced `transportMode` & `osSandbox` readiness in `supervisor_inspect_factory`, extended `Watch` slicing & secret scanning over `helper_execute` + `_trace`, and added compact `Code Mode` / `Passthrough` `ToneBadge`s + conditional OS-sandbox warning in `Project Helper MCPs` (Desktop & read-only Mobile, zero mode toggle).
+
+### Documentation
+
+- **ADR 0082 & Glossary (`CONTEXT.md`, `docs/adr/0082-peer-helper-code-mode-gateway.md`):** Recorded ADR 0082 and added `Helper Code Mode gateway`, `Gateway RPC policy`, and `Code Mode runner`.
+
 ## [0.37.0] - 2026-12-07
 
 **Read-only Peer auto-settlement on `GREEN` `complete` Claims, post-reply worktree & empty branch teardown, idempotent `lead_merge`, and historical read-only sweep (ADR 0081).**
