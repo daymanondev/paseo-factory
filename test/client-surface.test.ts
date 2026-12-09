@@ -810,6 +810,7 @@ test("v0.0.39 (ADR 0027): index.client.tsx Command Center items and client contr
   for (const id of ids) {
     assert.match(id, idPattern, `client contribution id "${id}" must match /^[a-z][a-z0-9-]*$/ (no dots)`);
   }
+  assert.match(indexClient, /addWorkspacePanel\(\{[\s\S]*minWidth:\s*420/, "Factory workspace panel declares minWidth: 420");
 });
 
 test("PluginsPane and FactoryShell support 1-click Switch to GitHub and Switch source… for installed Core and Companion plugins", () => {
@@ -1078,7 +1079,7 @@ test("W4: the starter subscribes to stateUpdates with conditional 20-second fall
   assert.match(directory, /if \(stopped \|\| timer !== undefined\) return;\s*timer = setInterval\(\(\) => \{ void tick\(\); \}, DIRECTORY_POLL_MS\)/, "conditional 20s fallback interval");
   assert.match(directory, /clearInterval\(timer\)/, "clears fallback interval when live or stopped");
   assert.match(directory, /client\.rpc\(seatsDirectory, \{\}\)/, "the poll rides the read RPC");
-  assert.match(directory, /client\.openPanel\(PANEL_ID, \{ workspaceId: plan\.workspaceId, location: "workspace" \}\)/, "the header button opens the existing panel as a workspace-location tab");
+  assert.match(directory, /openFactoryPanel\(\{\s*workspaceId:\s*plan\.workspaceId,\s*workspaceLayout:\s*resolveWorkspaceLayout,\s*openPanel:\s*\(\)\s*=>\s*client\.openPanel\?\.\(PANEL_ID, \{ workspaceId: plan\.workspaceId, location: "workspace" \}\)/, "the header button routes panel opens through openFactoryPanel with workspaceLayout and openPanel fallback");
   assert.match(directory, /warn\("directory poll",/, "failed polls warn and keep registrations; mounted recovery test covers retention");
 });
 

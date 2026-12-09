@@ -35,8 +35,8 @@ async function load(entry: string, platformOs = "ios"): Promise<Exports> {
             contents: `
               const React = require('react');
               // Pressable children may be a render function (Tabs): call it unpressed. Role / label / selected / checked are exposed for tab and switch assertions.
-              const tag = (name) => ({ children, onPress, disabled, ...rest }) => React.createElement(name, { disabled, onClick: onPress, 'data-testid': rest.testID, 'data-role': rest.accessibilityRole, 'aria-label': rest.accessibilityLabel, 'data-selected': rest.accessibilityState && rest.accessibilityState.selected !== undefined ? String(rest.accessibilityState.selected) : undefined, 'data-checked': rest.accessibilityState && rest.accessibilityState.checked !== undefined ? String(rest.accessibilityState.checked) : undefined }, typeof children === 'function' ? children({ pressed: false }) : children);
-              exports.View = tag('div'); exports.ScrollView = tag('div'); exports.Text = tag('span'); exports.Pressable = tag('button'); exports.TextInput = ({ value, placeholder, onChangeText, ...rest }) => React.createElement('input', { value: value ?? '', placeholder, 'data-testid': rest.testID, onChange: (event) => onChangeText && onChangeText(event.target.value) });
+              const tag = (name) => ({ children, onPress, disabled, style, ...rest }) => React.createElement(name, { disabled, onClick: onPress, 'data-testid': rest.testID, 'data-role': rest.accessibilityRole, 'aria-label': rest.accessibilityLabel, 'data-style': typeof style === 'object' && style !== null ? JSON.stringify(style) : undefined, 'data-selected': rest.accessibilityState && rest.accessibilityState.selected !== undefined ? String(rest.accessibilityState.selected) : undefined, 'data-checked': rest.accessibilityState && rest.accessibilityState.checked !== undefined ? String(rest.accessibilityState.checked) : undefined }, typeof children === 'function' ? children({ pressed: false }) : children);
+              exports.View = tag('div'); exports.ScrollView = ({ children, style, ...rest }) => React.createElement('div', { 'data-scrollview': 'true', 'data-testid': rest.testID, 'data-style': typeof style === 'object' && style !== null ? JSON.stringify(style) : undefined }, children); exports.Text = tag('span'); exports.Pressable = tag('button'); exports.TextInput = ({ value, placeholder, onChangeText, ...rest }) => React.createElement('input', { value: value ?? '', placeholder, 'data-testid': rest.testID, onChange: (event) => onChangeText && onChangeText(event.target.value) });
               exports.Icon = () => null;
               exports.useRpc = contract => React.useCallback(input => globalThis.__factoryClientRpc(contract.name, input), [contract]);
               exports.useWorkspace = () => "/project";
@@ -2497,4 +2497,247 @@ test("Wave 4 mobile safety: Helper MCP Code Mode / Passthrough badges and unsupp
   } finally {
     parsedDom.window.close();
   }
+});
+
+test("ADR 0086: SeatDirectoryPopover adapts to Paseo 0.20 raw bounded canvas and directory/command openers prefer workspaceLayout with openPanel fallback", async () => {
+  const { startSeatDirectory } = await load("plugin/client/factory/directory.tsx", "web");
+  const { default: contribute } = await load("plugin/index.client.tsx", "web");
+  const { testTheme } = await import("./client-markup.ts");
+  const { createElement } = await import("react");
+
+  const buttons = new Map<string, any>();
+  const headers: any[] = [];
+  const layoutCalls: Array<{ workspaceId: string; target: unknown; options: unknown }> = [];
+  const openPanelCalls: Array<{ id: string; options: unknown }> = [];
+  let layoutError: unknown = null;
+
+  const stop = startSeatDirectory({
+    rpc: async () => ({
+      ok: true,
+      daemonError: null,
+      projects: [{ slug: "app", root: "/project", workspaceId: "ws-root", needsYouCount: 0 }],
+      seats: [
+        {
+          slug: "app",
+          workspaceId: "ws-root",
+          agentId: "lead-1",
+          role: "lead",
+          provider: "codex",
+          model: "gpt-5",
+          thinking: "high",
+          lane: { provider: "codex", model: "gpt-5", thinking: "high" },
+          quickSwitchModels: [],
+          allowedActions: ["switch-model", "hand-off-now"],
+          contextUsedTokens: null,
+          markTokens: 128000,
+          handoffState: null,
+          task: null,
+        },
+        {
+          slug: "app",
+          workspaceId: "ws-wt",
+          agentId: "peer-1",
+          role: "peer",
+          provider: "codex",
+          model: "gpt-5",
+          thinking: "high",
+          lane: { provider: "codex", model: "gpt-5", thinking: "high" },
+          quickSwitchModels: [],
+          allowedActions: ["switch-model", "hand-off-now"],
+          contextUsedTokens: null,
+          markTokens: 200000,
+          handoffState: null,
+          task: "t-1",
+        },
+      ],
+    }),
+    addHeaderButton: ({ button }: any) => {
+      headers.push(button);
+      return { update() {}, remove() {} };
+    },
+    addComposerPill: ({ agentId, button }: any) => {
+      buttons.set(agentId, button);
+      return { update() {}, remove() {} };
+    },
+    workspaceLayout: (workspaceId: string) => ({
+      open(target: unknown, options: unknown) {
+        if (layoutError !== null) throw layoutError;
+        layoutCalls.push({ workspaceId, target, options });
+        return { tabId: "tab-1", paneId: "pane-1" };
+      },
+    }),
+    openPanel: (id: string, options: unknown) => openPanelCalls.push({ id, options }),
+  });
+
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const pill = buttons.get("lead-1");
+    assert.ok(pill);
+
+    // 1. Popover raw canvas structure + non-web fallback View padding
+    await mountUnderNativeWindow(async (createRoot, container, act) => {
+      const root = createRoot(container);
+      try {
+        await act(() => root.render(createElement(pill.behavior.Content, { theme: testTheme, layout: { platform: "web" }, close() {} })));
+        const popover = container.querySelector('[data-testid="factory-pill-popover"]') as HTMLElement;
+        assert.ok(popover, "popover renders");
+        const outerStyle = JSON.parse(popover.getAttribute("data-style") ?? "{}");
+        assert.equal(outerStyle.minWidth, 260);
+        assert.equal(outerStyle.maxWidth, 340);
+        assert.equal(outerStyle.flexShrink, 1);
+        assert.equal(outerStyle.overflow, "hidden");
+        assert.equal(outerStyle.padding, undefined, "padding moves inside ScrollView content wrapper");
+
+        const scroll = popover.querySelector('[data-scrollview="true"]') as HTMLElement;
+        assert.ok(scroll, "popover wraps body in ScrollView");
+        assert.equal(JSON.parse(scroll.getAttribute("data-style") ?? "{}").flexShrink, 1);
+        const inner = scroll.firstElementChild as HTMLElement;
+        const innerStyle = JSON.parse(inner.getAttribute("data-style") ?? "{}");
+        assert.equal(typeof innerStyle.padding, "number");
+        assert.ok(innerStyle.padding > 0);
+        assert.equal(typeof innerStyle.gap, "number");
+        assert.ok(innerStyle.gap > 0);
+
+        // Non-web fallback View has padding
+        await act(() => root.render(createElement(pill.behavior.Content, { theme: testTheme, layout: { platform: "ios" }, close() {} })));
+        const fallbackView = container.firstElementChild as HTMLElement;
+        const fallbackStyle = JSON.parse(fallbackView.getAttribute("data-style") ?? "{}");
+        assert.equal(typeof fallbackStyle.padding, "number");
+        assert.ok(fallbackStyle.padding > 0);
+      } finally {
+        await act(() => root.unmount());
+      }
+    });
+
+    // 2. Header button & same-workspace pill prefer workspaceLayout(id).open(..., { placement: { type: "focused" } }),
+    //    whereas a cross-workspace Peer worktree pill routes through client.openPanel to switch workspaces
+    headers[0].behavior.onPress();
+    assert.deepEqual(layoutCalls, [
+      { workspaceId: "ws-root", target: { panelId: "paseo-factory" }, options: { placement: { type: "focused" } } },
+    ]);
+    assert.deepEqual(openPanelCalls, []);
+
+    const peerPill = buttons.get("peer-1");
+    assert.ok(peerPill);
+    await mountUnderNativeWindow(async (createRoot, container, act) => {
+      const root = createRoot(container);
+      try {
+        // Same-workspace pill ("Other model…") uses workspaceLayout without openPanel
+        await act(() => root.render(createElement(pill.behavior.Content, { theme: testTheme, layout: { platform: "web" }, close() {} })));
+        await act(() => (container.querySelector('[data-testid="factory-pill-other-model"]') as HTMLElement).click());
+        assert.equal(layoutCalls.length, 2, "same-workspace pill uses workspaceLayout");
+        assert.equal(openPanelCalls.length, 0, "same-workspace pill does not call openPanel");
+
+        // Cross-workspace Peer worktree pill ("Other model…") uses openPanel without workspaceLayout
+        await act(() => root.render(createElement(peerPill.behavior.Content, { theme: testTheme, layout: { platform: "web" }, close() {} })));
+        await act(() => (container.querySelector('[data-testid="factory-pill-other-model"]') as HTMLElement).click());
+        assert.equal(layoutCalls.length, 2, "cross-workspace Peer pill does not call workspaceLayout");
+        assert.deepEqual(openPanelCalls, [
+          { id: "paseo-factory", options: { workspaceId: "ws-root", location: "workspace" } },
+        ]);
+      } finally {
+        await act(() => root.unmount());
+      }
+    });
+    openPanelCalls.length = 0;
+    layoutCalls.length = 0;
+
+    // 3. PluginWorkspaceUnavailableError falls back to client.openPanel
+    const unavailable = new Error("unknown workspace");
+    unavailable.name = "PluginWorkspaceUnavailableError";
+    layoutError = unavailable;
+    headers[0].behavior.onPress();
+    assert.deepEqual(openPanelCalls, [
+      { id: "paseo-factory", options: { workspaceId: "ws-root", location: "workspace" } },
+    ]);
+
+    // 4. Non-PluginWorkspaceUnavailableError errors rethrow
+    layoutError = new Error("unexpected boom");
+    assert.throws(() => headers[0].behavior.onPress(), /unexpected boom/);
+  } finally {
+    stop();
+  }
+
+  // 5. Command Center factory-open-panel prefers ctx.workspaceLayout and falls back to ctx.openPanel
+  const cmdItems: any[] = [];
+  const off = contribute({
+    addWorkspacePanel: () => () => {},
+    addSettingsScreen: () => () => {},
+    addCommandCenterItem: (item: any) => {
+      cmdItems.push(item);
+      return () => {};
+    },
+    rpc: async () => ({ ok: true, daemonError: null, projects: [], seats: [] }),
+    addHeaderButton: () => ({ update() {}, remove() {} }),
+    addComposerPill: () => ({ update() {}, remove() {} }),
+  } as any);
+  try {
+    const openCmd = cmdItems.find((item) => item.id === "factory-open-panel");
+    assert.ok(openCmd);
+    const ctxLayoutCalls: any[] = [];
+    const ctxOpenPanelCalls: string[] = [];
+    openCmd.onSelect({
+      workspace: { id: "ws-cmd" },
+      workspaceLayout: {
+        open: (target: unknown, options: unknown) => {
+          ctxLayoutCalls.push({ target, options });
+          return { tabId: "t", paneId: "p" };
+        },
+      },
+      openPanel: (id: string) => ctxOpenPanelCalls.push(id),
+    });
+    assert.deepEqual(ctxLayoutCalls, [{ target: { panelId: "paseo-factory" }, options: { placement: { type: "focused" } } }]);
+    assert.equal(ctxOpenPanelCalls.length, 0);
+
+    const err = new Error("missing");
+    err.name = "PluginWorkspaceUnavailableError";
+    openCmd.onSelect({
+      workspace: { id: "ws-cmd" },
+      workspaceLayout: {
+        open: () => {
+          throw err;
+        },
+      },
+      openPanel: (id: string) => ctxOpenPanelCalls.push(id),
+    });
+    assert.deepEqual(ctxOpenPanelCalls, ["paseo-factory"]);
+  } finally {
+    off();
+  }
+
+  // 6. Whitespace-only workspaceId ("   ") falls back to openPanel without calling workspaceLayout
+  const { openFactoryPanel } = await load("plugin/client/factory/open-panel.ts", "web");
+  let wsLayoutCalled = 0;
+  let wsFallbackCalled = 0;
+  openFactoryPanel({
+    workspaceId: "   ",
+    workspaceLayout: () => {
+      wsLayoutCalled++;
+      return { open: () => ({ tabId: "t", paneId: "p" }) };
+    },
+    openPanel: () => {
+      wsFallbackCalled++;
+    },
+  });
+  assert.equal(wsLayoutCalled, 0, "workspace mode skips workspaceLayout for whitespace-only workspaceId");
+  assert.equal(wsFallbackCalled, 1, "workspace mode falls back to openPanel for whitespace-only workspaceId");
+
+  let globalLayoutCalled = 0;
+  const globalFallbackCalls: Array<{ id: string; options: unknown }> = [];
+  const globalNavCalls: unknown[] = [];
+  openFactoryPanel({
+    mode: "global",
+    workspaceId: "   ",
+    navigation: {
+      openWorkspace: (input: unknown) => globalNavCalls.push(input),
+    },
+    workspaceLayout: () => {
+      globalLayoutCalled++;
+      return { open: () => ({ tabId: "t", paneId: "p" }) };
+    },
+    openPanel: (id: string, options: unknown) => globalFallbackCalls.push({ id, options }),
+  });
+  assert.equal(globalLayoutCalled, 0, "global mode skips workspaceLayout for whitespace-only workspaceId");
+  assert.equal(globalNavCalls.length, 1);
+  assert.deepEqual(globalFallbackCalls, [{ id: "paseo-factory", options: { workspaceId: "   ", location: "workspace" } }]);
 });

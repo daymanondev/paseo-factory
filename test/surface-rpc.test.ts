@@ -22,7 +22,6 @@ import {
   BRIDGE_TIMEOUT_MS,
   checkDaemonPluginUpdates,
   cleanupDaemonWorkspacesAndProjectsViaWs,
-  cliUtils,
   getCachedPluginUpdateStatus,
   installDaemonPlugin,
   listDaemonPlugins,
@@ -30,6 +29,8 @@ import {
   PLUGIN_IO_TIMEOUT_MS,
   PLUGIN_LIST_TTL_MS,
   readPluginVersionFromDisk,
+  setAgentModelViaCli,
+  setAgentThinkingViaCli,
 } from "../plugin/server/daemon-cli.ts";
 import type { DaemonPluginItem } from "../plugin/server/daemon-cli.ts";
 import { foldCompanions, foldCorePlugin, foldTasks } from "../plugin/server/view.ts";
@@ -1537,27 +1538,6 @@ test("projects: the registration records the slug→root binding and both seat i
 
 // ---- the daemon plugin bridge (v0.0.17, ADR 0012 §2–§4) -----------------------------------
 
-test("cliUtils: splits the search path on node:path's delimiter — a ';' Windows PATH resolves the CLI, ':' splitting does not", (t) => {
-  const dir = makeTempDir();
-  disposeDir(t, dir);
-  // The layout cliUtils expects: <entry>/paseo beside <entry>/../dist/utils/{client.js,daemon-target.js}.
-  mkdirSync(join(dir, "win-entry"), { recursive: true });
-  writeFileSync(join(dir, "win-entry", "paseo"), "#!/bin/sh\nexit 0\n");
-  const utils = join(dir, "dist", "utils");
-  mkdirSync(utils, { recursive: true });
-  writeFileSync(join(utils, "client.js"), "");
-  writeFileSync(join(utils, "daemon-target.js"), "");
-
-  const windowsPath = [join(dir, "miss"), join(dir, "win-entry")].join(";");
-  const found = cliUtils(windowsPath, ";");
-  assert.ok(found !== null, "a ';'-separated PATH resolves the paseo CLI when split on ';'");
-  assert.ok(existsSync(join(found, "client.js")), "the resolved utils carry the CLI's client.js");
-  assert.equal(cliUtils(windowsPath, ":"), null, "splitting a ';' PATH on ':' sees one garbage entry — the pre-fix Windows bug");
-
-  const posixPath = [join(dir, "miss"), join(dir, "win-entry")].join(delimiter);
-  assert.ok(cliUtils(posixPath) !== null, "the platform delimiter stays the default");
-});
-
 // ---- the mock daemon — a hand-rolled RFC6455 server over the bridge's session protocol -------
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -2161,6 +2141,101 @@ test("daemon plugin bridge: with no paseo.pid the manage actions fall back to th
     ["--home", home, "plugin", "enable", "factory-burn-lab", "--json"],
     ["--home", home, "plugin", "update", "factory-burn-lab", "--yes", "--json"],
   ]);
+});
+
+test("daemon agent rpc: setAgentModelViaCli and setAgentThinkingViaCli succeed over daemonWsRequest", async (t) => {
+  const daemon = await startFakeDaemon(t, (message) => {
+    if (message.type === "set_agent_model_request") {
+      return {
+        type: "set_agent_model_response",
+        payload: { requestId: message.requestId },
+      };
+    }
+    if (message.type === "set_agent_thinking_request") {
+      return {
+        type: "set_agent_thinking_response",
+        payload: { requestId: message.requestId },
+      };
+    }
+    return null;
+  });
+
+  const modelReply = await setAgentModelViaCli("agent-42", "zcode/glm-5.3", daemon.home);
+  assert.deepEqual(modelReply, { ok: true });
+
+  const thinkingReply = await setAgentThinkingViaCli("agent-42", "high", daemon.home);
+  assert.deepEqual(thinkingReply, { ok: true });
+
+  assert.equal(daemon.frames.length, 2);
+  assert.equal(daemon.frames[0]!.type, "set_agent_model_request");
+  assert.equal(daemon.frames[0]!.message.agentId, "agent-42");
+  assert.equal(daemon.frames[0]!.message.modelId, "zcode/glm-5.3");
+  assert.equal(daemon.frames[1]!.type, "set_agent_thinking_request");
+  assert.equal(daemon.frames[1]!.message.agentId, "agent-42");
+  assert.equal(daemon.frames[1]!.message.thinkingOptionId, "high");
+});
+
+test("daemon agent rpc: setAgentModelViaCli and setAgentThinkingViaCli return { ok: false, reason } without spawning CLI when paseo.pid/local-credential are missing", async (t) => {
+  const home = makeTempDir("paseo-factory-no-daemon-");
+  disposeDir(t, home);
+  // Even with a failing fake `paseo` binary on PATH, neither call spawns a subprocess.
+  const cli = fakePaseoCli(t, "", { code: 1, stderr: "should not be invoked\n" });
+
+  const modelReply = await setAgentModelViaCli("agent-42", "zcode/glm-5.3", home);
+  assert.equal(modelReply.ok, false);
+  if (!modelReply.ok) {
+    assert.match(modelReply.reason, /no daemon socket credentials/i);
+    assert.match(modelReply.reason, /paseo\.pid or local-credential unavailable/);
+  }
+
+  const thinkingReply = await setAgentThinkingViaCli("agent-42", "high", home);
+  assert.equal(thinkingReply.ok, false);
+  if (!thinkingReply.ok) {
+    assert.match(thinkingReply.reason, /no daemon socket credentials/i);
+    assert.match(thinkingReply.reason, /paseo\.pid or local-credential unavailable/);
+  }
+
+  assert.deepEqual(cli.argvs(), [], "WebSocket-only callers must never spawn the paseo CLI");
+});
+
+test("daemon agent rpc: setAgentModelViaCli and setAgentThinkingViaCli return { ok: false, reason } cleanly when home and PASEO_HOME are unset", async (t) => {
+  const savedHome = process.env.PASEO_HOME;
+  delete process.env.PASEO_HOME;
+  t.after(() => {
+    if (savedHome === undefined) delete process.env.PASEO_HOME;
+    else process.env.PASEO_HOME = savedHome;
+  });
+
+  const modelReply = await setAgentModelViaCli("agent-42", "zcode/glm-5.3");
+  assert.equal(modelReply.ok, false);
+  if (!modelReply.ok) {
+    assert.match(modelReply.reason, /no daemon home/i);
+  }
+
+  const thinkingReply = await setAgentThinkingViaCli("agent-42", "high", "   ");
+  assert.equal(thinkingReply.ok, false);
+  if (!thinkingReply.ok) {
+    assert.match(thinkingReply.reason, /no daemon home/i);
+  }
+});
+
+test("daemon agent rpc: setAgentModelViaCli and setAgentThinkingViaCli resolve { ok: false, reason } cleanly when paseo.pid has a malformed listen address", async (t) => {
+  const home = makeTempDir("paseo-factory-bad-listen-");
+  disposeDir(t, home);
+  writeFileSync(join(home, "paseo.pid"), JSON.stringify({ listen: "not a valid host:99999" }));
+  writeFileSync(join(home, "local-credential"), "test-local-credential\n");
+
+  const modelReply = await setAgentModelViaCli("agent-42", "zcode/glm-5.3", home);
+  assert.equal(modelReply.ok, false);
+  if (!modelReply.ok) {
+    assert.match(modelReply.reason, /invalid daemon socket address/i);
+  }
+
+  const thinkingReply = await setAgentThinkingViaCli("agent-42", "high", home);
+  assert.equal(thinkingReply.ok, false);
+  if (!thinkingReply.ok) {
+    assert.match(thinkingReply.reason, /invalid daemon socket address/i);
+  }
 });
 
 // ---- the companion lifecycle handlers (v0.0.17, ADR 0012 §3) --------------------------------

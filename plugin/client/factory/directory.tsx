@@ -17,19 +17,27 @@ import { CONTROL_SM, RADIUS, SPACING, hoveredOf, text } from "../kit/theme.ts";
 import { Btn } from "../kit/pill.tsx";
 import type { SeatEditorRequests } from "./editor-request.ts";
 import { PANEL_ID } from "./entries.tsx";
+import { openFactoryPanel, workspaceLayoutOf } from "./open-panel.ts";
 
 const { Icon } = pluginUi;
 
-function resolveWorkspaceRowBadge(): typeof pluginUi.WorkspaceRowBadge | null {
-  const candidate = (pluginUi as { WorkspaceRowBadge?: unknown }).WorkspaceRowBadge;
-  if (typeof candidate === "function") return candidate as typeof pluginUi.WorkspaceRowBadge;
+function resolveHostComponent<T, F>(candidate: unknown, fallback: F): T | F {
+  if (typeof candidate === "function") return candidate as T;
   if (typeof candidate === "object" && candidate !== null && "$$typeof" in candidate) {
-    return candidate as typeof pluginUi.WorkspaceRowBadge;
+    return candidate as T;
   }
-  return null;
+  return fallback;
 }
 
-const HostWorkspaceRowBadge = resolveWorkspaceRowBadge();
+const HostScrollView = resolveHostComponent<typeof pluginUi.ScrollView, typeof View>(
+  (pluginUi as { ScrollView?: unknown }).ScrollView,
+  View,
+);
+
+const HostWorkspaceRowBadge = resolveHostComponent<typeof pluginUi.WorkspaceRowBadge, null>(
+  (pluginUi as { WorkspaceRowBadge?: unknown }).WorkspaceRowBadge,
+  null,
+);
 
 /** Sidebar workspace-row badge contribution id (lowercase hyphenated per Paseo's id contract). */
 export const WORKSPACE_ROW_BADGE_ID = "factory-workspace-badge";
@@ -107,61 +115,65 @@ function SeatDirectoryPopover({ theme, seat, close, otherModel, switchModel, han
         borderColor: theme.colors.border,
         backgroundColor: theme.colors.surface1,
         borderRadius: 8,
-        padding: SPACING[3],
-        gap: SPACING[2],
         minWidth: 260,
         maxWidth: 340,
+        flexShrink: 1,
+        overflow: "hidden",
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: SPACING[2] }}>
-        <Text style={{ ...text(theme, "section"), flex: 1, minWidth: 0, fontWeight: "600" }} numberOfLines={1}>{title}</Text>
-        <Pressable
-          testID="factory-pill-close"
-          accessibilityRole="button"
-          accessibilityLabel="Close"
-          onPress={close}
-          style={(state) => ({ padding: SPACING[1], borderRadius: RADIUS.md, backgroundColor: state.pressed || hoveredOf(state) ? theme.colors.surface2 : "transparent" })}
-        >
-          <Icon name="X" size={14} color={theme.colors.foregroundMuted} />
-        </Pressable>
-      </View>
-      {meta !== "" ? <Text style={text(theme, "meta")} numberOfLines={1}>{meta}</Text> : null}
-      {handoffLine !== null ? <Text style={text(theme, "label", handoffFailed ? "statusWarning" : "foregroundMuted")}>{handoffLine}</Text> : null}
-      {recent.length > 0 ? (
-        <View style={{ gap: SPACING[1] }}>
-          <Text style={text(theme, "badge")}>RECENT MODELS</Text>
-          {recent.map(({ lane, index }) => {
-            const verb = seat.role === "peer" || lane.provider !== seat.lane.provider ? "Hand off" : "Switch";
-            return (
-              <Pressable
-                key={`${lane.provider}/${lane.model}/${lane.thinking ?? ""}`}
-                testID={`factory-pill-model-${index}`}
-                accessibilityRole="button"
-                disabled={busy}
-                onPress={() => { if (switchModel) void act(() => switchModel(index)); }}
-                style={(state) => ({
-                  minHeight: CONTROL_SM,
-                  paddingHorizontal: SPACING[2],
-                  paddingVertical: SPACING[1],
-                  borderRadius: RADIUS.md,
-                  backgroundColor: state.pressed || hoveredOf(state) ? theme.colors.surface2 : "transparent",
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: SPACING[2],
-                  opacity: busy ? 0.45 : 1,
-                })}
-              >
-                <Text style={{ ...text(theme, "label"), flex: 1, minWidth: 0, color: theme.colors.foreground }} numberOfLines={1}>{lane.thinking ? `${lane.model} · ${lane.thinking}` : lane.model}</Text>
-                <Text style={text(theme, "meta")} numberOfLines={1}>{lane.provider}</Text>
-                <Text style={{ ...text(theme, "label"), fontWeight: "600", color: theme.colors.accent }}>{verb}</Text>
-              </Pressable>
-            );
-          })}
+      <HostScrollView style={{ flexShrink: 1 }}>
+        <View style={{ padding: SPACING[3], gap: SPACING[2] }}>
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: SPACING[2] }}>
+            <Text style={{ ...text(theme, "section"), flex: 1, minWidth: 0, fontWeight: "600" }} numberOfLines={1}>{title}</Text>
+            <Pressable
+              testID="factory-pill-close"
+              accessibilityRole="button"
+              accessibilityLabel="Close"
+              onPress={close}
+              style={(state) => ({ padding: SPACING[1], borderRadius: RADIUS.md, backgroundColor: state.pressed || hoveredOf(state) ? theme.colors.surface2 : "transparent" })}
+            >
+              <Icon name="X" size={14} color={theme.colors.foregroundMuted} />
+            </Pressable>
+          </View>
+          {meta !== "" ? <Text style={text(theme, "meta")} numberOfLines={1}>{meta}</Text> : null}
+          {handoffLine !== null ? <Text style={text(theme, "label", handoffFailed ? "statusWarning" : "foregroundMuted")}>{handoffLine}</Text> : null}
+          {recent.length > 0 ? (
+            <View style={{ gap: SPACING[1] }}>
+              <Text style={text(theme, "badge")}>RECENT MODELS</Text>
+              {recent.map(({ lane, index }) => {
+                const verb = seat.role === "peer" || lane.provider !== seat.lane.provider ? "Hand off" : "Switch";
+                return (
+                  <Pressable
+                    key={`${lane.provider}/${lane.model}/${lane.thinking ?? ""}`}
+                    testID={`factory-pill-model-${index}`}
+                    accessibilityRole="button"
+                    disabled={busy}
+                    onPress={() => { if (switchModel) void act(() => switchModel(index)); }}
+                    style={(state) => ({
+                      minHeight: CONTROL_SM,
+                      paddingHorizontal: SPACING[2],
+                      paddingVertical: SPACING[1],
+                      borderRadius: RADIUS.md,
+                      backgroundColor: state.pressed || hoveredOf(state) ? theme.colors.surface2 : "transparent",
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: SPACING[2],
+                      opacity: busy ? 0.45 : 1,
+                    })}
+                  >
+                    <Text style={{ ...text(theme, "label"), flex: 1, minWidth: 0, color: theme.colors.foreground }} numberOfLines={1}>{lane.thinking ? `${lane.model} · ${lane.thinking}` : lane.model}</Text>
+                    <Text style={text(theme, "meta")} numberOfLines={1}>{lane.provider}</Text>
+                    <Text style={{ ...text(theme, "label"), fontWeight: "600", color: theme.colors.accent }}>{verb}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
+          {handOffNow ? <Btn theme={theme} small variant="secondary" testID="factory-pill-hand-off-now" label="Hand off to a fresh session" disabled={busy} onPress={() => { void act(handOffNow); }} /> : null}
+          {otherModel ? <Btn theme={theme} small variant="ghost" testID="factory-pill-other-model" label="Other model…" disabled={busy} onPress={() => { otherModel(); close(); }} /> : null}
+          {error !== null ? <Text style={text(theme, "label", "statusDanger")}>{error}</Text> : null}
         </View>
-      ) : null}
-      {handOffNow ? <Btn theme={theme} small variant="secondary" testID="factory-pill-hand-off-now" label="Hand off to a fresh session" disabled={busy} onPress={() => { void act(handOffNow); }} /> : null}
-      {otherModel ? <Btn theme={theme} small variant="ghost" testID="factory-pill-other-model" label="Other model…" disabled={busy} onPress={() => { otherModel(); close(); }} /> : null}
-      {error !== null ? <Text style={text(theme, "label", "statusDanger")}>{error}</Text> : null}
+      </HostScrollView>
     </View>
   );
 }
@@ -176,6 +188,7 @@ export function startSeatDirectory(client: PluginClientContext, editorRequests?:
   const headers = new Map<string, { fingerprint: string; registration: DirectoryRegistration }>();
   const pills = new Map<string, { fingerprint: string; registration: DirectoryRegistration }>();
   const projectStore = createProjectDirectoryStore();
+  const resolveWorkspaceLayout = workspaceLayoutOf(client);
   const warned = new Set<string>();
   const warn = (surface: string, error: unknown): void => {
     const message = error instanceof Error ? error.message : String(error);
@@ -212,8 +225,17 @@ export function startSeatDirectory(client: PluginClientContext, editorRequests?:
   const behaviorOf = (seat: SeatDirectoryEntry, project: ProjectDirectoryEntry | undefined) => {
     const target = seat.role === "peer" ? (seat.task ? `peer:${seat.task}` : null) : seat.role;
     const openEditor = project?.workspaceId && target ? () => {
-      editorRequests?.request(project.workspaceId!, target);
-      client.openPanel(PANEL_ID, { workspaceId: project.workspaceId!, location: "workspace" });
+      const targetWorkspaceId = project.workspaceId!;
+      editorRequests?.request(targetWorkspaceId, target);
+      if (seat.workspaceId !== targetWorkspaceId) {
+        client.openPanel?.(PANEL_ID, { workspaceId: targetWorkspaceId, location: "workspace" });
+        return;
+      }
+      openFactoryPanel({
+        workspaceId: targetWorkspaceId,
+        workspaceLayout: resolveWorkspaceLayout,
+        openPanel: () => client.openPanel?.(PANEL_ID, { workspaceId: targetWorkspaceId, location: "workspace" }),
+      });
     } : undefined;
     const write = async (index?: number): Promise<void> => {
       if (!project?.root || !target) return;
@@ -229,7 +251,7 @@ export function startSeatDirectory(client: PluginClientContext, editorRequests?:
     };
     if ((Platform.OS === "ios" || Platform.OS === "android") && openEditor) return { kind: "action" as const, onPress: openEditor };
     return { kind: "popover" as const, Content: (props: PluginButtonContentProps) => {
-      if (props.layout.platform !== "web" && openEditor) return <View><Btn theme={props.theme} label="Open Factory" onPress={() => { openEditor(); props.close(); }} /></View>;
+      if (props.layout.platform !== "web" && openEditor) return <View style={{ padding: SPACING[3] }}><Btn theme={props.theme} label="Open Factory" onPress={() => { openEditor(); props.close(); }} /></View>;
       return <SeatDirectoryPopover {...props} seat={seat} {...(openEditor ? { otherModel: openEditor } : {})} {...(project?.root && target && seat.allowedActions?.includes("switch-model") ? { switchModel: (index: number) => write(index) } : {})} {...(project?.root && target && seat.allowedActions?.includes("hand-off-now") ? { handOffNow: () => write() } : {})} />;
     } };
   };
@@ -266,7 +288,11 @@ export function startSeatDirectory(client: PluginClientContext, editorRequests?:
                 behavior: {
                   kind: "action",
                   onPress: () => {
-                    client.openPanel(PANEL_ID, { workspaceId: plan.workspaceId, location: "workspace" });
+                    openFactoryPanel({
+                      workspaceId: plan.workspaceId,
+                      workspaceLayout: resolveWorkspaceLayout,
+                      openPanel: () => client.openPanel?.(PANEL_ID, { workspaceId: plan.workspaceId, location: "workspace" }),
+                    });
                   },
                 },
               },

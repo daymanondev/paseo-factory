@@ -10,6 +10,7 @@ import type {
   PluginScreenProps,
   PluginSidebarItemProps,
   PluginSurfaceProps,
+  PluginWorkspaceLayout,
   PluginWorkspacePanelProps,
 } from "@getpaseo/plugin/client";
 import { useWorkspace } from "@getpaseo/plugin/client";
@@ -107,6 +108,7 @@ export function FactoryOverviewScreen(props: FactoryOverviewScreenProps) {
 
 export type FactoryOnboardScreenProps = PluginScreenProps & {
   openPanel?: (id: string, options: PluginClientOpenPanelOptions) => void;
+  workspaceLayout?: (workspaceId: string) => PluginWorkspaceLayout;
 };
 
 /** Desktop-only global Onboarding screen for unregistered Paseo Projects and host folders. */

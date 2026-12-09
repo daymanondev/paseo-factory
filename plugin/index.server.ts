@@ -15,7 +15,7 @@ import { homedir } from "node:os";
 import { existsSync, watch, type FSWatcher } from "node:fs";
 import { SleepInhibitor } from "./server/core/sleep-inhibitor.ts";
 import { join, resolve } from "node:path";
-import type { PluginHookContext, PluginHookEvents, PluginHookRequests, PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHookContext, PluginHookEvents, PluginHookRequests, PluginHookResult, PluginServerContext } from "@getpaseo/plugin/server";
 import { pendingUpgradeFor } from "./server/core/upgrade-state.ts";
 import { ensureFactoryBinScripts, provisionAgyPlugin, resolveAgyPluginsDir } from "./server/core/agy-home.ts";
 import { PLUGIN_ID, pluginDirFor, resolvePaseoHome, stateDirFor } from "./server/paths.ts";
@@ -475,7 +475,7 @@ export default function contribute(server: PluginServerContext) {
       void choke.onPermissionAsked(event, context.paseo).catch((error) => log(`choke: permission recording deferred — ${String(error)}`));
     },
   );
-  const offAgentCreate = registerLifecycleHook<{ request: PluginHookRequests["agent.create.before"] }, PluginHookRequests["agent.create.before"]>(
+  const offAgentCreate = registerLifecycleHook<{ request: PluginHookRequests["agent.create.before"] }, Exclude<PluginHookResult<"agent.create.before">, void>>(
     (handler) => server.addHook("agent.create.before", handler),
     (handler) => server.before("agent.create", handler),
     ({ request }, context) => factory.history.runOperation(async () => {

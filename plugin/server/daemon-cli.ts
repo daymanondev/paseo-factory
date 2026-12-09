@@ -1,13 +1,12 @@
 /**
- * The daemon CLI bridge (v0.0.13, ADR 0009 §3): the few daemon acts the
- * in-process PaseoApi does not expose — setting a live agent's model, and
- * stopping a running agent — ride a child process into the paseo CLI's own
- * client (the PigMonitor-proven pattern): locate `paseo` on PATH, resolve
- * `<cli>/../dist/utils`, spawn node importing its `connectToDaemon` +
- * `selectDaemonTarget`, call the method, print JSON. `paseo agent stop` is a
- * plain CLI invocation. Both are best-effort callers: a failure is a named
- * reason in the reply, never a thrown error — the config of record stays
- * lanes.json either way.
+ * The daemon bridge (v0.0.13, ADR 0009 §3; updated ADR 0086): the few daemon
+ * acts the in-process PaseoApi does not expose — setting a live agent's model
+ * or thinking option, and stopping a running agent — speak Paseo's session
+ * WebSocket (`<home>/paseo.pid` + `<home>/local-credential`). `stopAgentViaCli`
+ * retains a plain `paseo agent stop` CLI fallback; model/thinking updates are
+ * WebSocket-only. All are best-effort callers: a failure is a named reason in
+ * the reply, never a thrown error — the config of record stays lanes.json
+ * either way.
  *
  * v0.0.17 (ADR 0012 §2–§4): the session WebSocket grew a payload-returning
  * core (`daemonWsRequestPayload`) and the plugin lifecycle trio
@@ -19,8 +18,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter as pathDelimiter, dirname, join, resolve as resolvePath } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import { isElectronNodeBinary } from "./core/pi-home.ts";
 import { healFactoryRoleProvidersInConfig } from "./core/role-providers.ts";
 
@@ -64,7 +62,14 @@ function daemonWsRequestPayload<T>(
   }
   const requestId = `factory-bridge-${randomUUID().slice(0, 8)}`;
   return new Promise((resolve) => {
-    const ws = new WebSocket(`ws://${listen}/ws`);
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(`ws://${listen}/ws`);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      resolve({ ok: false, reason: `invalid daemon socket address (ws://${listen}/ws): ${detail}` });
+      return;
+    }
     let settled = false;
     const finish = (reply: DaemonPayloadReply<T>): void => {
       if (settled) return;
@@ -133,100 +138,30 @@ function daemonWsRequest(
   return call.then((reply): DaemonReply => (reply.ok ? { ok: true } : { ok: false, reason: reply.reason }));
 }
 
-/** The bridge body: import the CLI's own daemon client, call one method, print JSON. */
-const BRIDGE = `
-const [utils, method] = process.argv.slice(1);
-const input = [];
-for await (const chunk of process.stdin) input.push(chunk);
-const args = JSON.parse(Buffer.concat(input).toString("utf8"));
-const { connectToDaemon } = await import(utils + "/client.js");
-const { selectDaemonTarget } = await import(utils + "/daemon-target.js");
-const client = await connectToDaemon({ target: selectDaemonTarget({}) });
-try {
-  const result = await client[method](...args);
-  process.stdout.write(JSON.stringify(result ?? null));
-} finally {
-  await client.close();
-}
-`;
-
-/**
- * Resolves the paseo CLI's `dist/utils` directory from PATH — null when the CLI or its utils are absent.
- * The search path splits on `node:path`'s `delimiter` (`:` on POSIX, `;` on Windows, v0.0.17) —
- * the separator is a parameter only so tests can exercise the Windows arm on any host.
- */
-export function cliUtils(searchPath: string = process.env.PATH ?? "", separator: string = pathDelimiter): string | null {
-  for (const dir of searchPath.split(separator)) {
-    if (dir === "") continue;
-    const bin = join(dir, "paseo");
-    if (!existsSync(bin)) continue;
-    const utils = join(dirname(realpathSync(bin)), "..", "dist", "utils");
-    if (existsSync(join(utils, "client.js")) && existsSync(join(utils, "daemon-target.js"))) return utils;
-  }
-  return null;
-}
-
-/** One bridge method call — JSON over stdio, one deadline, a named reason on any death. */
-function bridgeCall(method: string, args: unknown[], home?: string): Promise<DaemonReply> {
+function daemonWsAgentRequest(
+  home: string | undefined,
+  message: Record<string, unknown>,
+  responseType: string,
+): Promise<DaemonReply> {
   const targetHome = home ?? process.env.PASEO_HOME;
-  if (targetHome !== undefined && targetHome !== "") healFactoryRoleProvidersInConfig(targetHome);
-  const utils = cliUtils();
-  if (utils === null) {
-    return Promise.resolve({ ok: false, reason: "the paseo CLI was not found on the plugin's PATH — cannot reach the daemon methods the in-process API lacks" });
+  if (typeof targetHome !== "string" || targetHome.trim() === "") {
+    return Promise.resolve({ ok: false, reason: "no daemon home — pass home or set PASEO_HOME to reach the daemon WebSocket" });
   }
-  return new Promise((resolve) => {
-    const env = {
-      ...process.env,
-      ...(home === undefined ? {} : { PASEO_HOME: home }),
-      NO_COLOR: "1",
-      // Under Paseo Desktop process.execPath is the Electron helper — the
-      // Node `-e` module eval aborts without Node mode (v0.0.27, ADR 0017 §2,
-      // problem 3 — the bridge.mjs precedent).
-      ...(isElectronNodeBinary(process.execPath) ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
-    };
-    const child = spawn(process.execPath, ["--input-type=module", "-e", BRIDGE, pathToFileURL(utils).href, method], {
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    const timer = setTimeout(() => child.kill("SIGKILL"), BRIDGE_TIMEOUT_MS);
-    child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
-    child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
-    child.on("error", (error) => {
-      clearTimeout(timer);
-      resolve({ ok: false, reason: error.message });
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      if (code === 0) return resolve({ ok: true });
-      const stderr = Buffer.concat(err).toString("utf8");
-      const said = /^\w*Error: (.+)$/m.exec(stderr)?.[1] ?? stderr.trim();
-      resolve({ ok: false, reason: said !== "" ? said : `the paseo CLI bridge exited with ${code ?? "a signal"}` });
-    });
-    child.stdin.on("error", () => {});
-    child.stdin.end(JSON.stringify(args));
-  });
+  const wsCall = daemonWsRequest(targetHome, message, responseType);
+  if (wsCall === null) {
+    return Promise.resolve({ ok: false, reason: `no daemon socket credentials at ${targetHome} (paseo.pid or local-credential unavailable)` });
+  }
+  return wsCall;
 }
 
-/** Updates a live agent's model over the daemon's WebSocket RPC (or CLI fallback). */
+/** Updates a live agent's model over the daemon's WebSocket RPC. */
 export function setAgentModelViaCli(agentId: string, model: string, home?: string): Promise<DaemonReply> {
-  const targetHome = home ?? process.env.PASEO_HOME;
-  if (targetHome !== undefined) {
-    const wsCall = daemonWsRequest(targetHome, { type: "set_agent_model_request", agentId, modelId: model }, "set_agent_model_response");
-    if (wsCall !== null) return wsCall;
-  }
-  return bridgeCall("setAgentModel", [agentId, model], home);
+  return daemonWsAgentRequest(home, { type: "set_agent_model_request", agentId, modelId: model }, "set_agent_model_response");
 }
 
-/** Updates a live agent's thinking option over the daemon's WebSocket RPC (or CLI fallback). */
+/** Updates a live agent's thinking option over the daemon's WebSocket RPC. */
 export function setAgentThinkingViaCli(agentId: string, thinkingOptionId: string, home?: string): Promise<DaemonReply> {
-  const targetHome = home ?? process.env.PASEO_HOME;
-  if (targetHome !== undefined) {
-    const wsCall = daemonWsRequest(targetHome, { type: "set_agent_thinking_request", agentId, thinkingOptionId }, "set_agent_thinking_response");
-    if (wsCall !== null) return wsCall;
-  }
-  return bridgeCall("setAgentThinkingOption", [agentId, thinkingOptionId], home);
+  return daemonWsAgentRequest(home, { type: "set_agent_thinking_request", agentId, thinkingOptionId }, "set_agent_thinking_response");
 }
 
 /** Cancels a running agent over the daemon's WebSocket RPC (or `paseo agent stop` fallback). */

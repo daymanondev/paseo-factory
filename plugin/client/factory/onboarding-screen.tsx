@@ -11,7 +11,11 @@
  *
  * Function components only — no class syntax reaches the Hermes bundle.
  */
-import type { PluginClientOpenPanelOptions, PluginScreenProps } from "@getpaseo/plugin/client";
+import type {
+  PluginClientOpenPanelOptions,
+  PluginScreenProps,
+  PluginWorkspaceLayout,
+} from "@getpaseo/plugin/client";
 import { usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { Icon, Loading, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -43,14 +47,13 @@ import {
 } from "./onboarding-targets.ts";
 import type { PaseoProjectTarget, WorkspaceCandidate } from "./onboarding-targets.ts";
 import { OnboardingWizard } from "./onboarding-wizard.tsx";
+import { openFactoryPanel } from "./open-panel.ts";
 
 export { filterUnregisteredProjects, isFactoryRegisteredRoot, isReusableLocalWorkspace, normalizeFolderPath };
 export type { WorkspaceCandidate };
 
 type BrowseView = Extract<z.output<typeof onboardingBrowse.output>, { ok: true }>;
 export type OnboardingCommitSuccess = Extract<z.output<typeof onboardingCommit.output>, { ok: true }>;
-
-const FACTORY_PANEL_ID = "paseo-factory";
 
 function SelectableFolderRow({
   theme,
@@ -155,9 +158,11 @@ export function OnboardingScreen({
   navigation,
   params,
   openPanel,
+  workspaceLayout,
   onCommitted,
 }: PluginScreenProps & {
   openPanel?: (id: string, options: PluginClientOpenPanelOptions) => void;
+  workspaceLayout?: (workspaceId: string) => PluginWorkspaceLayout;
   onCommitted?: (result: { input: CommitInput; reply: OnboardingCommitSuccess }) => Promise<void> | void;
 }) {
   const mobile = layout.platform === "ios" || layout.platform === "android";
@@ -318,8 +323,14 @@ export function OnboardingScreen({
         return { ok: false as const, error: workspaceResult.error ?? "Could not open workspace" };
       }
       const focusHostOption = navigation?.supportsFocusHost === true ? { focusHost: true } : {};
-      navigation?.openWorkspace({ workspaceId: workspaceResult.workspaceId, serverId: host.id, ...focusHostOption });
-      openPanel?.(FACTORY_PANEL_ID, { workspaceId: workspaceResult.workspaceId, location: "workspace" });
+      openFactoryPanel({
+        mode: "global",
+        workspaceId: workspaceResult.workspaceId,
+        hostId: host.id,
+        navigation,
+        workspaceLayout,
+        openPanel,
+      });
       navigation?.openAgent({ agentId: result.agentId, serverId: host.id, ...focusHostOption });
       if (onCommitted !== undefined && input !== null) {
         await onCommitted({ input, reply: { ok: true, ...result } });

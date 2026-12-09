@@ -25,12 +25,14 @@ import {
   PANEL_ID,
 } from "./client/factory/entries.tsx";
 import { createSeatEditorRequests } from "./client/factory/editor-request.ts";
+import { openFactoryPanel, workspaceLayoutOf } from "./client/factory/open-panel.ts";
 import { createSettingsRequests, type SettingsOpenInput } from "./client/factory/settings-request.ts";
 import { startSeatDirectory } from "./client/factory/directory.tsx";
 
 export default function contribute(client: PluginClientContext) {
   const editorRequests = createSeatEditorRequests();
   const settingsRequests = createSettingsRequests();
+  const resolveWorkspaceLayout = workspaceLayoutOf(client);
   const openSettings = (target?: SettingsOpenInput) => {
     if (target !== undefined) settingsRequests.request(target);
     client.openSettings("paseo-factory");
@@ -42,6 +44,7 @@ export default function contribute(client: PluginClientContext) {
       title: "Factory",
       icon: "Activity",
       locations: ["explorer", "workspace"],
+      minWidth: 420,
       Component: (props) => (
         <FactoryPanel
           {...props}
@@ -73,8 +76,14 @@ export default function contribute(client: PluginClientContext) {
       icon: "Activity",
       keywords: ["factory", "panel", "workspace", "slp", "verification"],
       context: "workspace",
-      onSelect({ openPanel }) {
-        openPanel(PANEL_ID);
+      onSelect(ctx) {
+        const ctxLayout = (ctx as { workspaceLayout?: { open?: unknown } }).workspaceLayout;
+        openFactoryPanel({
+          workspaceId: ctx.workspace?.id,
+          workspaceLayout:
+            typeof ctxLayout?.open === "function" ? ctx.workspaceLayout : resolveWorkspaceLayout,
+          openPanel: () => ctx.openPanel?.(PANEL_ID),
+        });
       },
     }),
     startSeatDirectory(client, editorRequests),
@@ -97,6 +106,7 @@ export default function contribute(client: PluginClientContext) {
           Component: (props) => (
             <FactoryOverviewScreen
               {...props}
+              {...(resolveWorkspaceLayout === undefined ? {} : { workspaceLayout: resolveWorkspaceLayout })}
               openPanel={(id, options) => client.openPanel?.(id, options)}
               openScreen={(input: PluginOpenScreenInput) => {
                 if (typeof (client as { openScreen?: unknown }).openScreen === "function") {
@@ -115,6 +125,7 @@ export default function contribute(client: PluginClientContext) {
           Component: (props) => (
             <FactoryOnboardScreen
               {...props}
+              {...(resolveWorkspaceLayout === undefined ? {} : { workspaceLayout: resolveWorkspaceLayout })}
               openPanel={(id, options) => client.openPanel?.(id, options)}
             />
           ),

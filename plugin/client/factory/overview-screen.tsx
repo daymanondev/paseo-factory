@@ -18,6 +18,7 @@ import type {
   PluginClientOpenPanelOptions,
   PluginOpenScreenInput,
   PluginScreenProps,
+  PluginWorkspaceLayout,
 } from "@getpaseo/plugin/client";
 import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Icon, Loading, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
@@ -51,6 +52,7 @@ import { sidebarOverviewBadgeStore } from "../kit/directory.ts";
 import { AlertRow, Btn, Card, Pill, RoleName, ToneBadge, formatRelativeAgo } from "../kit/pill.tsx";
 import { BUSY_MS, QUIET_MS, useNow, usePoll } from "../kit/poll.ts";
 import { isSubscriptionLive, useClientSubscription } from "../kit/subscription.ts";
+import { openFactoryPanel } from "./open-panel.ts";
 import { ProductModal } from "./product-modal.tsx";
 import { StoreReleaseStepper, storeReleaseRunStatusColour } from "./store-release-progress.tsx";
 import {
@@ -65,7 +67,6 @@ import {
 } from "../kit/theme.ts";
 
 export const OVERVIEW_SCREEN_ID = "paseo-factory-overview";
-const FACTORY_PANEL_ID = "paseo-factory";
 const FACTORY_ONBOARD_SCREEN_ID = "paseo-factory-onboard";
 
 /** Formats elapsed or queued wait milliseconds cleanly for Gate queue rows. */
@@ -1238,6 +1239,7 @@ export function FactoryOverviewView({
 
 export type OverviewScreenProps = PluginScreenProps & {
   openPanel?: (id: string, options: PluginClientOpenPanelOptions) => void;
+  workspaceLayout?: (workspaceId: string) => PluginWorkspaceLayout;
   openScreen?: (input: PluginOpenScreenInput) => void;
   openSettings?: () => void;
 };
@@ -1249,6 +1251,7 @@ export function OverviewScreen({
   layout,
   navigation,
   openPanel,
+  workspaceLayout,
   openScreen,
   openSettings,
 }: OverviewScreenProps) {
@@ -1433,12 +1436,14 @@ export function OverviewScreen({
   });
 
   const openWorkspacePanel = (workspaceId: string): void => {
-    navigation?.openWorkspace({
+    openFactoryPanel({
+      mode: "global",
       workspaceId,
-      ...(host.id ? { serverId: host.id } : {}),
-      ...focusHostOption,
+      hostId: host.id,
+      navigation,
+      workspaceLayout,
+      openPanel,
     });
-    openPanel?.(FACTORY_PANEL_ID, { workspaceId, location: "workspace" });
   };
 
   const activeModalProduct =

@@ -1777,3 +1777,124 @@ test("OnboardingScreen openWorkspace and openAgent forward focusHost: true only 
   }
 });
 
+test("ADR 0086: OnboardingScreen prefers workspaceLayout.open before navigation.openWorkspace and falls back to openPanel on PluginWorkspaceUnavailableError", async () => {
+  const { OnboardingScreen } = await loadScreenModule("plugin/client/factory/onboarding-screen.tsx", { platformOs: "web" });
+  const { createElement } = await import("react");
+
+  for (const throwUnavailable of [false, true] as const) {
+    const events: Array<{ kind: string; payload: unknown }> = [];
+
+    (globalThis as any).__onboardScreenTestPaseo = () => ({
+      workspaces: {
+        list: async () => ({
+          entries: [{ id: "ws-layout-1", workspaceDirectory: "/Users/owner/layout-app", workspaceKind: "local_checkout", archivingAt: null }],
+        }),
+        create: async () => ({ id: "ws-unused" }),
+      },
+      projects: { list: async () => ({ projects: [] }), subscribe: () => () => {} },
+    });
+    (globalThis as any).__onboardScreenTestToasts = [];
+    (globalThis as any).__onboardScreenTestRpc = async (name: string, input: any) => {
+      if (name === "factory.seats.directory") return { ok: true, daemonError: null, seats: [], projects: [] };
+      if (name === "factory.snapshot") return { ok: true, view: makeSnapshotView() };
+      if (name === "factory.onboarding.browse") return { ok: true, path: "/Users/owner", parent: "/Users", home: "/Users/owner", entries: [] };
+      if (name === "factory.onboarding.inspect") {
+        return { ok: true, folder: input.folder, gitRepo: true, hasCommits: true, registered: false, existingLead: false, existingSupervisor: false, prerequisites: [], missingPrerequisites: [] };
+      }
+      if (name === "factory.onboarding.status") return { ok: true, run: null };
+      if (name === "factory.onboarding.start") {
+        return {
+          ok: true,
+          run: makeSucceededRun({
+            runId: `run-layout-${String(throwUnavailable)}`,
+            folder: "/Users/owner/layout-app",
+            agentId: "agent-sup-layout",
+            slug: "layout-app",
+            summary: "Set up layout-app",
+          }),
+        };
+      }
+      return { ok: false, error: `unexpected ${name}` };
+    };
+
+    try {
+      await mountDom(async (createRoot, container, act) => {
+        const root = createRoot(container);
+        try {
+          await act(() =>
+            root.render(
+              createElement(OnboardingScreen, {
+                theme: testTheme,
+                host: { id: "host-remote", label: "Mac Mini" },
+                layout: { compact: false, platform: "web" },
+                params: { folder: "/Users/owner/layout-app" },
+                navigation: {
+                  supportsFocusHost: true,
+                  openAgent: (x: Record<string, unknown>) => events.push({ kind: "openAgent", payload: x }),
+                  openWorkspace: (x: Record<string, unknown>) => events.push({ kind: "openWorkspace", payload: x }),
+                },
+                workspaceLayout: (workspaceId: string) => ({
+                  open(target: unknown, options: unknown) {
+                    if (throwUnavailable) {
+                      const err = new Error("not known");
+                      err.name = "PluginWorkspaceUnavailableError";
+                      throw err;
+                    }
+                    events.push({ kind: "workspaceLayout.open", payload: { workspaceId, target, options } });
+                    return { tabId: "tab-1", paneId: "pane-1" };
+                  },
+                }),
+                openPanel: (id: string, opts: Record<string, unknown>) => events.push({ kind: "openPanel", payload: { id, opts } }),
+              }),
+            ),
+          );
+          await act(() => new Promise<void>((r) => setTimeout(r, 10)));
+          await runWizardStepsToCommit(container, act);
+
+          if (!throwUnavailable) {
+            assert.deepEqual(events, [
+              {
+                kind: "workspaceLayout.open",
+                payload: {
+                  workspaceId: "ws-layout-1",
+                  target: { panelId: "paseo-factory" },
+                  options: { placement: { type: "focused" } },
+                },
+              },
+              {
+                kind: "openWorkspace",
+                payload: { workspaceId: "ws-layout-1", serverId: "host-remote", focusHost: true },
+              },
+              {
+                kind: "openAgent",
+                payload: { agentId: "agent-sup-layout", serverId: "host-remote", focusHost: true },
+              },
+            ]);
+          } else {
+            assert.deepEqual(events, [
+              {
+                kind: "openWorkspace",
+                payload: { workspaceId: "ws-layout-1", serverId: "host-remote", focusHost: true },
+              },
+              {
+                kind: "openPanel",
+                payload: { id: "paseo-factory", opts: { workspaceId: "ws-layout-1", location: "workspace" } },
+              },
+              {
+                kind: "openAgent",
+                payload: { agentId: "agent-sup-layout", serverId: "host-remote", focusHost: true },
+              },
+            ]);
+          }
+        } finally {
+          await act(() => root.unmount());
+        }
+      });
+    } finally {
+      delete (globalThis as any).__onboardScreenTestRpc;
+      delete (globalThis as any).__onboardScreenTestPaseo;
+      delete (globalThis as any).__onboardScreenTestToasts;
+    }
+  }
+});
+

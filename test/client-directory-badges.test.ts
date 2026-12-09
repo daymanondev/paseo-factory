@@ -76,6 +76,7 @@ async function loadDirectoryModule(t: TestContext, opts: LoadOptions = {}): Prom
               const tag = (name) => ({ children, onPress, disabled, ...rest }) =>
                 React.createElement(name, { disabled, onClick: onPress, "data-testid": rest.testID }, children);
               exports.View = tag("div");
+              exports.ScrollView = tag("div");
               exports.Text = tag("span");
               exports.Pressable = tag("button");
               exports.Icon = () => null;

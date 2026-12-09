@@ -1497,3 +1497,91 @@ test("OverviewScreen clicking a Product member row navigates into that member wo
   });
 });
 
+test("ADR 0086: OverviewScreen prefers workspaceLayout.open before navigation.openWorkspace and falls back to openPanel on PluginWorkspaceUnavailableError", async () => {
+  const { OverviewScreen } = await loadOverviewModule("plugin/client/factory/overview-screen.tsx", { platformOs: "web" });
+  const { createElement } = await import("react");
+
+  const g = globalThis as Record<string, any>;
+  g.__overviewTestUseSubscription = () => ({ status: "live" });
+  g.__overviewTestRpc = async (name: string) => {
+    if (name === "factory.overview") return { ok: true, ...makeOverviewFixture() };
+    return { ok: false, code: "unexpected", error: `unexpected ${name}` };
+  };
+
+  const events: Array<{ kind: string; payload: unknown }> = [];
+  let failWorkspaceLayout = false;
+
+  await mountDom(async (createRoot, container, act) => {
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          createElement(OverviewScreen, {
+            theme: testTheme,
+            host: { id: "host-1", label: "Local" },
+            layout: { compact: false, platform: "web" },
+            params: {},
+            navigation: {
+              supportsFocusHost: true,
+              openWorkspace: (input: any) => events.push({ kind: "openWorkspace", payload: input }),
+              openAgent: () => {},
+            },
+            workspaceLayout: (workspaceId: string) => ({
+              open(target: unknown, options: unknown) {
+                if (failWorkspaceLayout) {
+                  const err = new Error("not mounted");
+                  err.name = "PluginWorkspaceUnavailableError";
+                  throw err;
+                }
+                events.push({ kind: "workspaceLayout.open", payload: { workspaceId, target, options } });
+                return { tabId: "tab-1", paneId: "pane-1" };
+              },
+            }),
+            openPanel: (id: string, opts: any) => events.push({ kind: "openPanel", payload: { id, opts } }),
+          }),
+        );
+        await new Promise<void>((r) => setTimeout(r, 15));
+      });
+
+      const alphaRow = container.querySelector('[data-testid="factory-overview-project-alpha-111111"]') as HTMLButtonElement;
+      assert.ok(alphaRow);
+
+      // 1. workspaceLayout + navigation.openWorkspace present: workspaceLayout.open runs before openWorkspace; openPanel is not called
+      await act(() => alphaRow.click());
+      assert.deepEqual(events, [
+        {
+          kind: "workspaceLayout.open",
+          payload: {
+            workspaceId: "ws-alpha",
+            target: { panelId: "paseo-factory" },
+            options: { placement: { type: "focused" } },
+          },
+        },
+        {
+          kind: "openWorkspace",
+          payload: { workspaceId: "ws-alpha", serverId: "host-1", focusHost: true },
+        },
+      ]);
+
+      // 2. PluginWorkspaceUnavailableError falls back to navigation.openWorkspace + openPanel
+      events.length = 0;
+      failWorkspaceLayout = true;
+      await act(() => alphaRow.click());
+      assert.deepEqual(events, [
+        {
+          kind: "openWorkspace",
+          payload: { workspaceId: "ws-alpha", serverId: "host-1", focusHost: true },
+        },
+        {
+          kind: "openPanel",
+          payload: { id: "paseo-factory", opts: { workspaceId: "ws-alpha", location: "workspace" } },
+        },
+      ]);
+    } finally {
+      await act(() => root.unmount());
+      delete g.__overviewTestUseSubscription;
+      delete g.__overviewTestRpc;
+    }
+  });
+});
+
