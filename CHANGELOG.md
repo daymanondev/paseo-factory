@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-09
+
+**Multi-repo Products, shared Product Supervisor, read-only sibling contracts, cross-Project `waitFor` DAG with `Contract Handoff Digest`, Desktop/Mobile Product UI, `factory product` CLI, and Private Vault canonical-identity sync (ADR 0085).**
+
+### Added / Changed
+
+- **Core Product Registry, Lock Order, Contracts & `waitFor` DAG (`src/products.ts`, `src/product-ingress-lock.ts`, `src/product-contracts.ts`, `src/product-dispatch-deps.ts`, `src/lanes.ts`, `src/lane-profiles.ts`, `src/choke.ts`, `src/mcp/shared.ts`, `src/factory-setup.ts`, `plugin/server/core/*`):** Added single-Product Project membership, acyclic `dependsOn` DAG validation, `withProductIngressLock` outside sorted `withProjectIngressLock`, clean landed `HEAD`-locked `linked_list_files`/`linked_read_file` with symlink/worktree/secret exclusions, `waitFor` dependency cascades + bounded `Contract Handoff Digest`, Product `lanes.json` precedence, role-gated MCP exposure (`supervisor`/`lead` vs `agent`/`unbound`), Tier 2 `set_product_member_contract`, and `N = 1` non-regression.
+- **Server Runtime, Shared Supervisor Handoff, Spool, RPC, Bridge & CLI (`plugin/server/product-handoff.ts`, `plugin/server/product-service.ts`, `plugin/server/{supervisor-handoff,handoff-progress,peer-handoff,lead-mailbox,roles,factory-setup-runner,project-reset,state-hub,view,panel,spool,surface-rpc}.ts`, `plugin/index.server.ts`, `plugin/shared/{view,rpc}.ts`, `plugin/bin/{product-read,bridge,driver,factory}.mjs`, `scripts/generate-policies.mjs`):** Wired Extract & Absorb shared-Supervisor migration with `Substitute handover` fallback, Product-scoped mailbox/handoff progress, `linked_list_files`/`linked_read_file` bridge + policy generation, and `factory product` CLI subcommands.
+- **Desktop & Mobile Product UI (`plugin/client/factory/{overview-screen,product-modal,project-panel,shell}.tsx`):** Upgraded additive view projection (`FACTORY_VIEW_VERSION = 5`), grouped Product cards with a single `Product Supervisor` badge, Desktop-only Create/Manage modal & `Sibling Contracts` edit/set-primary actions, `ModelsTab` `sharedByProduct` badge + reset filter, `product-scoped` Setup Proposal badge, Mobile read-only parity, and Hermes bundle compliance.
+- **Private Vault Canonical-Identity Sync (`src/vault-config.ts`, `src/vault-materialization.ts`, `src/vault.ts`, `plugin/bin/vault.mjs`):** Added segregated `<paseoHome>/vault-runtime/config/products.json` push/hydrate matched by canonical `gitRemote`/`bundleId`/`packageName` (unique `repoBasename` fallback only), remapping host-local slugs, `dependsOn`, `primaryProject`, and `supervisor` lane without touching `vault.manifest.json`.
+
+### Documentation
+
+- **ADR 0085 & Glossary (`CONTEXT.md`, `docs/adr/0085-multi-repo-products-shared-supervisor-and-read-only-contracts.md`):** Recorded ADR 0085 and updated `CONTEXT.md`.
+
 ## [0.40.0] - 2026-12-08
 
 **Code Mode lifecycle hardening, fail-closed Task disposition RBAC, Pi double-codemode removal, zero-dependency BM25 + `$ref` `.d.ts` discovery, decoupled `_trace`/partial output preservation, and ephemeral session `store`/`load` (ADR 0084).**
