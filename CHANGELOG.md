@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.1] - 2026-12-09
+
+**Paseo `v0.20.2` SDK adaptation, raw bounded popover canvas compliance, capability-gated workspace layout routing, and WebSocket-only daemon model/thinking bridge (ADR 0086).**
+
+### Added / Changed
+
+- **SDK & Manifest Alignment (`package.json`, `package-lock.json`, `plugin/paseo-plugin.json`):** Bumped `devDependencies["@getpaseo/plugin"]` and `devDependencies["@getpaseo/protocol"]` from `0.17.1` to `0.20.2` and aligned `devDependencies.zod` to `4.4.3`, while keeping `"requirements": { "paseo": ">=0.13.0" }` across mixed-version hosts.
+- **CLI Bridge Retirement & Hook Typing (`plugin/server/daemon-cli.ts`, `plugin/index.server.ts`, `test/surface-rpc.test.ts`):** Retired `cliUtils()` / `bridgeCall()` (broken on `@getpaseo/cli >= 0.18.2`), made `setAgentModelViaCli` and `setAgentThinkingViaCli` WebSocket-only via `daemonWsAgentRequest` with named error reasons and malformed-listen guards, and updated `agent.create.before` hook typing for `@getpaseo/plugin@0.20.2`.
+- **Popover Raw Canvas, Panel `minWidth`, & Layout Routing (`plugin/client/factory/{directory,open-panel,overview-screen,onboarding-screen,entries}.tsx`, `plugin/index.client.tsx`, `test/client-*.test.ts`):** Wrapped `SeatDirectoryPopover` in capability-guarded `ScrollView` with plugin-owned `SPACING[3]` padding and padded the non-web fallback `<View>`; added `minWidth: 420` to the `Factory` workspace panel; added capability-gated `openFactoryPanel` using `workspaceLayout(workspaceId).open(...)` (plus `navigation.openWorkspace(...)` on global screens), keeping cross-workspace Peer worktree composer pills on `openPanel` so Paseo switches to the root workspace and falling back cleanly on legacy hosts or `PluginWorkspaceUnavailableError`.
+
+### Documentation
+
+- **ADR 0086 (`docs/adr/0086-paseo-020-sdk-adaptation-raw-popover-layout-and-cli-bridge-retirement.md`):** Recorded and accepted ADR 0086 (including companion `factory-release-lab` alignment and deferring `<HtmlFrame>` for `StudioRelay` due to `frame-src 'none'` / `connect-src 'none'`).
+
 ## [0.41.0] - 2026-12-09
 
 **Multi-repo Products, shared Product Supervisor, read-only sibling contracts, cross-Project `waitFor` DAG with `Contract Handoff Digest`, Desktop/Mobile Product UI, `factory product` CLI, and Private Vault canonical-identity sync (ADR 0085).**
