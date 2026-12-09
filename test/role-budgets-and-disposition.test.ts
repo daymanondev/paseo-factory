@@ -21,6 +21,14 @@ import {
   peerHandoffContinuationFooter,
   renderPeerDispositionGuidance,
 } from "../src/disposition-prompt.ts";
+import {
+  buildBridgePeerPrompt,
+  buildDriverPeerPrompt,
+  buildPeerContinuationPrompt,
+  enrichSpoolPeerPrompt,
+  type LinkedProjectManifestEntry,
+} from "../src/peer-prompt.ts";
+import { buildSeatKickoffPacket } from "../src/preflight.ts";
 import { ROLE_PROMPTS } from "../src/pi-home.ts";
 import { resolveProject } from "../src/project.ts";
 import type { PeerDisposition } from "../src/events.ts";
@@ -236,6 +244,101 @@ test("Supervisor and Lead contracts use the 1-line CLI fallback pointer while bo
 
   assert.doesNotMatch(renderRoleContract("agent"), /factory --help|Factory CLI/i);
   assert.doesNotMatch(ROLE_PROMPTS.agent, /factory --help|Factory CLI/i);
+});
+
+test("Product Supervisor, Lead, and Peer contracts stay within budgets and Peer Linked Projects Manifest stays topology-blind", () => {
+  const linkedProjects: LinkedProjectManifestEntry[] = [
+    {
+      slug: "pos-tax-be-111111",
+      role: "backend",
+      dependsOn: [],
+      root: "/w/pos-tax-be",
+      headSha: "abcdef1234567890",
+      contractPaths: ["openapi/", "db/migrations"],
+      isPrimary: true,
+    },
+    {
+      slug: "pos-tax-web-222222",
+      role: "web",
+      dependsOn: ["pos-tax-be-111111"],
+      root: "/w/pos-tax-web",
+      headSha: "1234567890abcdef",
+      contractPaths: ["src/contracts/"],
+    },
+  ];
+
+  const supContract = renderRoleContract("supervisor", { project: { root: "/w/pos-tax-be", slug: "pos-tax-be-111111" } });
+  const leadContract = renderRoleContract("lead", { project: { root: "/w/pos-tax-web", slug: "pos-tax-web-222222" } });
+  const peerContract = renderRoleContract("agent", { project: { root: "/w/pos-tax-web", slug: "pos-tax-web-222222" }, task: "T-10", disposition: "engineer" });
+  assert.ok(utf8Bytes(supContract) <= 6144);
+  assert.ok(utf8Bytes(leadContract) <= 12288);
+  assert.ok(utf8Bytes(peerContract) <= 4608);
+  assertTopologyBlind(peerContract, "peer-contract:product");
+
+  const driverPrompt = buildDriverPeerPrompt({
+    task: "T-10",
+    pathValue: "/usr/bin:/bin",
+    description: "Update mobile DTOs",
+    disposition: "engineer",
+    linkedProjects,
+  });
+  const bridgePrompt = buildBridgePeerPrompt({
+    task: "T-10",
+    description: "Update mobile DTOs",
+    disposition: "scout",
+    linkedProjects,
+  });
+  const spoolPrompt = enrichSpoolPeerPrompt({
+    task: "T-10",
+    prompt: "Execute task T-10",
+    contract: { description: "Update mobile DTOs", disposition: "engineer" },
+    linkedProjects,
+  });
+  const continuationPrompt = buildPeerContinuationPrompt({
+    task: "T-10",
+    contract: {
+      seq: 1,
+      ts: "2026-12-01T00:00:00Z",
+      event: "contract_set",
+      task: "T-10",
+      workspace: "/w/pos-tax-web",
+      gate: "npm test",
+      artifact: "",
+      description: "Update mobile DTOs",
+      disposition: "engineer",
+    },
+    digest: "clean",
+    handoffPath: "/state/handoff.md",
+    handoffBody: "Summary",
+    linkedProjects,
+  });
+
+  for (const [label, text] of [
+    ["driver:linkedProjects", driverPrompt],
+    ["bridge:linkedProjects", bridgePrompt],
+    ["spool:linkedProjects", spoolPrompt],
+    ["continuation:linkedProjects", continuationPrompt],
+  ] as const) {
+    assert.match(text, /## Linked Projects \(Read-Only Contracts\)/, `${label} includes manifest`);
+    assert.match(text, /linked_list_files/, `${label} mentions linked_list_files`);
+    assert.match(text, /linked_read_file/, `${label} mentions linked_read_file`);
+    assertTopologyBlind(text, label);
+  }
+
+  const supPacket = buildSeatKickoffPacket({
+    role: "supervisor",
+    projectSlug: "pos-tax-be-111111",
+    projectRoot: "/w/pos-tax-be",
+    ledgerEvents: [],
+    productTopology: {
+      slug: "pos-tax",
+      name: "POS Tax",
+      primaryProject: "pos-tax-be-111111",
+      topologyRevision: 2,
+      members: linkedProjects,
+    },
+  });
+  assert.match(supPacket, /## Product Topology \(pos-tax · rev 2\)/);
 });
 
 test("Supervisor 4-Line Ratification Card uses English labels + active conversation language rule, and law constants stay single-line", () => {

@@ -1,7 +1,22 @@
 import { appendFileSync, closeSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { FactoryError } from "./errors.ts";
+import { findProductByProject, productMailboxPath } from "./products.ts";
+import { projectStateDir } from "./project.ts";
+
+/**
+ * Resolves the authoritative Supervisor mailbox path for `projectSlug`:
+ * `<stateDir>/products/<P>/supervisor-mailbox.jsonl` when the Project belongs
+ * to Product `P`, otherwise `<projectStateDir>/mailbox.jsonl` (ADR 0085).
+ */
+export function resolveSupervisorMailboxPath(stateDir: string, projectSlug: string): string {
+  const product = findProductByProject(stateDir, projectSlug);
+  if (product !== undefined) {
+    return productMailboxPath(stateDir, product.slug);
+  }
+  return join(projectStateDir(stateDir, projectSlug), "mailbox.jsonl");
+}
 
 /**
  * The Lead mailbox — one append-only `mailbox.jsonl` per Project, the sole
@@ -43,6 +58,10 @@ export type LeadMailboxEvent =
       kind: LeadMailKind;
       task?: string;
       storeRelease?: boolean;
+      fromProject?: string;
+      dispatchId?: string;
+      topologyRevision?: number;
+      contractDigestSummary?: string;
       text: string;
     }
   | {
@@ -88,6 +107,10 @@ export interface LeadMailItem {
   kind: LeadMailKind;
   task?: string;
   storeRelease?: boolean;
+  fromProject?: string;
+  dispatchId?: string;
+  topologyRevision?: number;
+  contractDigestSummary?: string;
   text: string;
   status: "queued" | "delivered" | "acked";
   deliveryId?: string;
@@ -161,6 +184,10 @@ export function foldLeadMailboxEvents(events: readonly LeadMailboxEvent[]): Lead
           kind: evt.kind,
           ...(evt.task === undefined ? {} : { task: evt.task }),
           ...(evt.storeRelease === undefined ? {} : { storeRelease: evt.storeRelease }),
+          ...(evt.fromProject === undefined ? {} : { fromProject: evt.fromProject }),
+          ...(evt.dispatchId === undefined ? {} : { dispatchId: evt.dispatchId }),
+          ...(evt.topologyRevision === undefined ? {} : { topologyRevision: evt.topologyRevision }),
+          ...(evt.contractDigestSummary === undefined ? {} : { contractDigestSummary: evt.contractDigestSummary }),
           text: evt.text,
           ...(evt.requestId === undefined ? {} : { requestId: evt.requestId }),
           status: "queued",
@@ -237,6 +264,10 @@ export function foldLeadMailboxEvents(events: readonly LeadMailboxEvent[]): Lead
               kind: item.kind,
               ...(item.task === undefined ? {} : { task: item.task }),
               ...(item.storeRelease === undefined ? {} : { storeRelease: item.storeRelease }),
+              ...(item.fromProject === undefined ? {} : { fromProject: item.fromProject }),
+              ...(item.dispatchId === undefined ? {} : { dispatchId: item.dispatchId }),
+              ...(item.topologyRevision === undefined ? {} : { topologyRevision: item.topologyRevision }),
+              ...(item.contractDigestSummary === undefined ? {} : { contractDigestSummary: item.contractDigestSummary }),
               text: item.text,
             ...(item.requestId === undefined ? {} : { requestId: item.requestId }),
               status: "queued",
@@ -256,6 +287,10 @@ export function foldLeadMailboxEvents(events: readonly LeadMailboxEvent[]): Lead
             kind: item.kind,
             ...(item.task === undefined ? {} : { task: item.task }),
             ...(item.storeRelease === undefined ? {} : { storeRelease: item.storeRelease }),
+            ...(item.fromProject === undefined ? {} : { fromProject: item.fromProject }),
+            ...(item.dispatchId === undefined ? {} : { dispatchId: item.dispatchId }),
+            ...(item.topologyRevision === undefined ? {} : { topologyRevision: item.topologyRevision }),
+            ...(item.contractDigestSummary === undefined ? {} : { contractDigestSummary: item.contractDigestSummary }),
             text: item.text,
             ...(item.requestId === undefined ? {} : { requestId: item.requestId }),
             status: "queued",
@@ -286,7 +321,19 @@ export function readLeadMailbox(path: string): LeadMailboxState {
 /** Appends `mail_queued` — the one ingress verb; `mailId` generated, `seq` prior-max+1, `ts` ISO now. */
 export function enqueueLeadMail(
   path: string,
-  mail: { requestId?: string; to?: MailRecipient; from: LeadMailFrom; kind: LeadMailKind; task?: string; storeRelease?: boolean; text: string},
+  mail: {
+    requestId?: string;
+    to?: MailRecipient;
+    from: LeadMailFrom;
+    kind: LeadMailKind;
+    task?: string;
+    storeRelease?: boolean;
+    fromProject?: string;
+    dispatchId?: string;
+    topologyRevision?: number;
+    contractDigestSummary?: string;
+    text: string;
+  },
 ): QueuedEvent {
   if (mail.requestId) {
     const previous = readMailboxEvents(path).find(e => e.type === "mail_queued" && e.requestId === mail.requestId);
@@ -301,6 +348,10 @@ export function enqueueLeadMail(
     kind: mail.kind,
     ...(mail.task === undefined ? {} : { task: mail.task }),
     ...(mail.storeRelease === undefined ? {} : { storeRelease: mail.storeRelease }),
+    ...(mail.fromProject === undefined ? {} : { fromProject: mail.fromProject }),
+    ...(mail.dispatchId === undefined ? {} : { dispatchId: mail.dispatchId }),
+    ...(mail.topologyRevision === undefined ? {} : { topologyRevision: mail.topologyRevision }),
+    ...(mail.contractDigestSummary === undefined ? {} : { contractDigestSummary: mail.contractDigestSummary }),
     text: mail.text,
   });
 }
@@ -529,6 +580,10 @@ function shapeIsValid(evt: LeadMailboxEvent, prevSeq: number): boolean {
         KINDS.includes(asRecord.kind as string) &&
         (asRecord.task === undefined || typeof asRecord.task === "string") &&
         (asRecord.storeRelease === undefined || typeof asRecord.storeRelease === "boolean") &&
+        (asRecord.fromProject === undefined || typeof asRecord.fromProject === "string") &&
+        (asRecord.dispatchId === undefined || typeof asRecord.dispatchId === "string") &&
+        (asRecord.topologyRevision === undefined || (typeof asRecord.topologyRevision === "number" && Number.isInteger(asRecord.topologyRevision) && asRecord.topologyRevision >= 0)) &&
+        (asRecord.contractDigestSummary === undefined || typeof asRecord.contractDigestSummary === "string") &&
         typeof asRecord.text === "string"
       );
     case "mail_delivered":

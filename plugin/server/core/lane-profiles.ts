@@ -329,7 +329,9 @@ export function resetProjectLanes(stateDir: string, projectSlug: string): { lane
     delete file.activeProfileByScope[slug];
     writeLaneProfilesFile(stateDir, file);
   }
-  return { lanes: machine.lanes, removed };
+  const effective = loadLanes(stateDir, slug);
+  if (!effective.ok) throw new FactoryError("lanes-unreadable", effective.reason);
+  return { lanes: effective.lanes, removed };
 }
 
 /**

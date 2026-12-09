@@ -15,6 +15,7 @@ import { atomicJson, readOptionalJson, stateMutation } from "./json-store.ts";
 import { projectStateDir } from "./project.ts";
 import { PROJECT_RELEASE_MODES, PROJECT_STORE_RELEASE_MODES } from "./project-settings.ts";
 import type { ProjectReleaseMode, ProjectStoreReleaseMode } from "./project-settings.ts";
+import { normalizeContractPaths } from "./product-contracts.ts";
 import { MCP_NAME_MAX_CHARS, normalizeMcpName, safeId } from "./safe-id.ts";
 
 export const FACTORY_SETUP_TIER1_COMPANIONS = ["factory-skills-pack"] as const;
@@ -41,6 +42,7 @@ export const FACTORY_SETUP_CANONICAL_ORDER = [
   "set_project_helper_mcp",
   "approve_repo_mcp",
   "sync_open_design",
+  "set_product_member_contract",
 ] as const;
 
 export type FactorySetupTier = 1 | 2;
@@ -55,10 +57,18 @@ export type FactorySetupAction =
   | { kind: "set_project_helper_mcp"; name: string; enabled: boolean }
   | { kind: "approve_repo_mcp"; name: string; sha256: string }
   | { kind: "sync_open_design"; projectId: string }
+  | {
+      kind: "set_product_member_contract";
+      project: string;
+      role?: string;
+      dependsOn?: string[];
+      contractPaths?: string[];
+      contractPolicy?: "read-only";
+    }
   | { kind: "vault_hydrate" };
 
 export type FactorySetupActionKind = FactorySetupAction["kind"];
-export type FactorySetupActionScope = "machine-wide" | "project-scoped";
+export type FactorySetupActionScope = "machine-wide" | "project-scoped" | "product-scoped";
 export type SetupProposalStatus = "pending" | "applying" | "failed";
 export type SetupActionStepStatus = "pending" | "done" | "failed" | "skipped";
 export type SetupAuditActor = "supervisor" | "owner-approved" | "owner-declined" | "owner-dismissed";
@@ -123,6 +133,7 @@ const CANONICAL_ORDER_RANK: Record<FactorySetupActionKind, number> = {
   set_project_helper_mcp: 6,
   approve_repo_mcp: 7,
   sync_open_design: 8,
+  set_product_member_contract: 9,
 };
 
 const ALLOWED_KEYS_BY_KIND: Record<FactorySetupActionKind, ReadonlySet<string>> = {
@@ -134,6 +145,7 @@ const ALLOWED_KEYS_BY_KIND: Record<FactorySetupActionKind, ReadonlySet<string>> 
   set_project_helper_mcp: new Set(["kind", "name", "enabled"]),
   approve_repo_mcp: new Set(["kind", "name", "sha256"]),
   sync_open_design: new Set(["kind", "projectId"]),
+  set_product_member_contract: new Set(["kind", "project", "role", "dependsOn", "contractPaths", "contractPolicy"]),
   vault_hydrate: new Set(["kind"]),
 };
 
@@ -377,6 +389,77 @@ function validateActionAtIndex(raw: unknown, index: number): FactorySetupAction 
       }
       return { kind: "sync_open_design", projectId: raw.projectId };
     }
+    case "set_product_member_contract": {
+      if (typeof raw.project !== "string" || !safeId(raw.project)) {
+        throw new FactoryError(
+          "invalid-setup-action",
+          `${prefix}set_product_member_contract.project must be a safe Project slug`,
+        );
+      }
+      let role: string | undefined;
+      if (raw.role !== undefined && raw.role !== null) {
+        if (typeof raw.role !== "string" || ASCII_CONTROL_RE.test(raw.role) || raw.role.trim() === "" || raw.role.trim().length > 64) {
+          throw new FactoryError(
+            "invalid-setup-action",
+            `${prefix}set_product_member_contract.role must be a non-empty string (<= 64 chars)`,
+          );
+        }
+        role = raw.role.trim();
+      }
+      let dependsOn: string[] | undefined;
+      if (raw.dependsOn !== undefined && raw.dependsOn !== null) {
+        if (!Array.isArray(raw.dependsOn)) {
+          throw new FactoryError(
+            "invalid-setup-action",
+            `${prefix}set_product_member_contract.dependsOn must be an array of Project slugs`,
+          );
+        }
+        dependsOn = [];
+        for (const dep of raw.dependsOn) {
+          if (typeof dep !== "string" || !safeId(dep)) {
+            throw new FactoryError(
+              "invalid-setup-action",
+              `${prefix}set_product_member_contract.dependsOn contains invalid slug "${String(dep)}"`,
+            );
+          }
+          if (dep === raw.project) {
+            throw new FactoryError(
+              "product-dependency-cycle",
+              `${prefix}set_product_member_contract member "${raw.project}" cannot depend on itself`,
+            );
+          }
+          if (!dependsOn.includes(dep)) dependsOn.push(dep);
+        }
+      }
+      let contractPaths: string[] | undefined;
+      if (raw.contractPaths !== undefined && raw.contractPaths !== null) {
+        contractPaths = normalizeContractPaths(raw.contractPaths);
+      }
+      let contractPolicy: "read-only" | undefined;
+      if (raw.contractPolicy !== undefined && raw.contractPolicy !== null) {
+        if (raw.contractPolicy !== "read-only") {
+          throw new FactoryError(
+            "invalid-setup-action",
+            `${prefix}set_product_member_contract.contractPolicy must be "read-only"`,
+          );
+        }
+        contractPolicy = "read-only";
+      }
+      if (role === undefined && dependsOn === undefined && contractPaths === undefined) {
+        throw new FactoryError(
+          "invalid-setup-action",
+          `${prefix}set_product_member_contract requires at least one of role, dependsOn, or contractPaths`,
+        );
+      }
+      return {
+        kind: "set_product_member_contract",
+        project: raw.project,
+        ...(role !== undefined ? { role } : {}),
+        ...(dependsOn !== undefined ? { dependsOn } : {}),
+        ...(contractPaths !== undefined ? { contractPaths } : {}),
+        ...(contractPolicy !== undefined ? { contractPolicy } : {}),
+      };
+    }
     case "vault_hydrate": {
       return { kind: "vault_hydrate" };
     }
@@ -403,6 +486,8 @@ function actionTargetKey(action: FactorySetupAction): string {
       return `approve_repo_mcp:${action.name}`;
     case "sync_open_design":
       return "sync_open_design";
+    case "set_product_member_contract":
+      return `set_product_member_contract:${action.project}`;
   }
 }
 
@@ -418,6 +503,8 @@ function actionTieBreakKey(action: FactorySetupAction): string {
       return action.name;
     case "sync_open_design":
       return action.projectId;
+    case "set_product_member_contract":
+      return action.project;
     default:
       return canonicalJson(action);
   }
@@ -443,6 +530,15 @@ function normalizeSetupAction(action: FactorySetupAction): FactorySetupAction {
       return { kind: "approve_repo_mcp", name: action.name, sha256: action.sha256 };
     case "sync_open_design":
       return { kind: "sync_open_design", projectId: action.projectId };
+    case "set_product_member_contract":
+      return {
+        kind: "set_product_member_contract",
+        project: action.project,
+        ...(action.role !== undefined ? { role: action.role } : {}),
+        ...(action.dependsOn !== undefined ? { dependsOn: [...action.dependsOn] } : {}),
+        ...(action.contractPaths !== undefined ? { contractPaths: [...action.contractPaths] } : {}),
+        ...(action.contractPolicy !== undefined ? { contractPolicy: action.contractPolicy } : {}),
+      };
     case "vault_hydrate":
       return { kind: "vault_hydrate" };
   }
@@ -520,6 +616,7 @@ export function classifySetupActionTier(action: FactorySetupAction): FactorySetu
     case "set_store_release_mode":
     case "set_helper_mcp":
     case "approve_repo_mcp":
+    case "set_product_member_contract":
       return 2;
   }
 }
@@ -533,6 +630,8 @@ export function classifySetupActionScope(action: FactorySetupAction): FactorySet
     case "install_companion":
     case "set_helper_mcp":
       return "machine-wide";
+    case "set_product_member_contract":
+      return "product-scoped";
     case "vault_hydrate":
     case "set_release_mode":
     case "set_store_release_mode":
@@ -568,6 +667,13 @@ export function formatSetupActionLabel(action: FactorySetupAction): string {
       return `Approve Repo MCP "${action.name}" (${action.sha256.slice(0, 12)})`;
     case "sync_open_design":
       return `Sync Open Design (${action.projectId})`;
+    case "set_product_member_contract": {
+      const parts: string[] = [];
+      if (action.role !== undefined) parts.push(`role=${action.role}`);
+      if (action.dependsOn !== undefined) parts.push(`dependsOn=[${action.dependsOn.join(", ")}]`);
+      if (action.contractPaths !== undefined) parts.push(`${action.contractPaths.length} contract path(s)`);
+      return `Set Product member "${action.project}" contract${parts.length > 0 ? ` (${parts.join(", ")})` : ""}`;
+    }
     case "vault_hydrate":
       return "Hydrate Private Vault (project-scoped)";
   }

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { build } from "esbuild";
 import { repoRoot } from "./helpers.ts";
 import { testTheme } from "./client-markup.ts";
-import type { FactoryOverviewView, GateQueueEntryView, OverviewProjectEntry } from "../plugin/shared/view.ts";
+import type { FactoryOverviewView, GateQueueEntryView, OverviewProjectEntry, ProductSummaryView } from "../plugin/shared/view.ts";
 
 type Exports = Record<string, any>;
 
@@ -1194,5 +1194,306 @@ test("FactoryOverviewView renders conditional Store releases card and per-projec
   assert.match(activeHtml, /GitHub Actions ↗/);
   assert.match(activeHtml, /factory-overview-project-activity-alpha/);
   assert.match(activeHtml, /Staging v1\.2\.0/);
+});
+
+test("FactoryOverviewView groups Product members above standalone Projects with single Product Supervisor, Primary/role/dependsOn/contract badges, and keeps N=1 standalone rows unchanged", async () => {
+  const { FactoryOverviewView } = await loadOverviewModule("plugin/client/factory/overview-screen.tsx");
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+
+  const product: ProductSummaryView = {
+    slug: "pos-tax",
+    name: "POS Tax",
+    primaryProject: "pos-tax-be",
+    topologyRevision: 3,
+    supervisor: { statusLabel: "working", tone: "normal", vacant: false, agentId: "sup-pos-tax" },
+    supervisorWorkspaceId: "ws-be",
+    members: [
+      {
+        slug: "pos-tax-be",
+        name: "POS Tax Backend",
+        root: "/work/pos-tax-be",
+        workspaceId: "ws-be",
+        role: "backend",
+        dependsOn: [],
+        contractPaths: ["openapi.yaml", "prisma/schema.prisma"],
+        contractPolicy: "read-only",
+        isPrimary: true,
+        lead: { statusLabel: "working", tone: "normal", vacant: false, agentId: "lead-be" },
+        peerCount: 1,
+      },
+      {
+        slug: "pos-tax-web",
+        name: "POS Tax Web",
+        root: "/work/pos-tax-web",
+        workspaceId: "ws-web",
+        role: "web",
+        dependsOn: ["pos-tax-be"],
+        contractPaths: ["src/types/api.ts"],
+        contractPolicy: "read-only",
+        isPrimary: false,
+        lead: { statusLabel: "idle", tone: "normal", vacant: false, agentId: "lead-web" },
+        peerCount: 0,
+      },
+      {
+        slug: "pos-tax-mobile",
+        name: "POS Tax Mobile",
+        root: "/work/pos-tax-mobile",
+        workspaceId: "ws-mobile",
+        role: null,
+        dependsOn: ["pos-tax-be", "pos-tax-web"],
+        contractPaths: [],
+        contractPolicy: "read-only",
+        isPrimary: false,
+        lead: { statusLabel: "waiting for permission", tone: "waiting", vacant: false, agentId: "lead-mobile" },
+        peerCount: 2,
+      },
+    ],
+  };
+
+  const view = makeOverviewFixture({
+    gateQueue: { paused: false, pausedAt: null, concurrency: 1, running: [], queued: [] },
+    products: [product],
+    projects: [
+      makeProjectEntry({
+        slug: "pos-tax-be",
+        name: "POS Tax Backend",
+        root: "/work/pos-tax-be",
+        workspaceId: "ws-be",
+        needsYouCount: 1,
+        supervisor: { statusLabel: "working", tone: "normal", vacant: false, agentId: "sup-pos-tax" },
+        lead: { statusLabel: "working", tone: "normal", vacant: false, agentId: "lead-be" },
+        peers: [{ agentId: "peer-be-1", task: "T-10", disposition: "engineer", statusLabel: "working", tone: "normal" }],
+        latestGate: { state: "green", verdict: "green", task: "T-09", attempt: 1, ts: "2026-11-22T09:55:43.000Z", note: null },
+        gateQueueStatus: null,
+        gateQueuePosition: null,
+        productSlug: "pos-tax",
+        productName: "POS Tax",
+        productRole: "backend",
+        isProductPrimary: true,
+      }),
+      makeProjectEntry({
+        slug: "pos-tax-web",
+        name: "POS Tax Web",
+        root: "/work/pos-tax-web",
+        workspaceId: "ws-web",
+        needsYouCount: 0,
+        supervisor: { statusLabel: "working", tone: "normal", vacant: false, agentId: "sup-pos-tax" },
+        lead: { statusLabel: "idle", tone: "normal", vacant: false, agentId: "lead-web" },
+        peers: [],
+        latestGate: null,
+        gateQueueStatus: null,
+        gateQueuePosition: null,
+        productSlug: "pos-tax",
+        productName: "POS Tax",
+        productRole: "web",
+        isProductPrimary: false,
+      }),
+      makeProjectEntry({
+        slug: "landing-standalone",
+        name: "Landing Standalone",
+        root: "/work/landing",
+        workspaceId: "ws-landing",
+        needsYouCount: 0,
+        supervisor: { statusLabel: "idle", tone: "normal", vacant: false, agentId: "sup-landing" },
+        lead: { statusLabel: "idle", tone: "normal", vacant: false, agentId: "lead-landing" },
+        peers: [],
+        latestGate: null,
+        gateQueueStatus: null,
+        gateQueuePosition: null,
+      }),
+    ],
+  });
+
+  const html = renderToStaticMarkup(
+    createElement(FactoryOverviewView, {
+      theme: testTheme,
+      view,
+      now: Date.parse("2026-11-22T10:00:43.000Z"),
+      onOpenProject: () => {},
+    }),
+  );
+
+  const projectsHtml = html.slice(html.indexOf("factory-overview-projects-list"));
+
+  // Product card appears ABOVE standalone project row
+  const productIdx = projectsHtml.indexOf('data-testid="factory-overview-product-pos-tax"');
+  const standaloneIdx = projectsHtml.indexOf('data-testid="factory-overview-project-landing-standalone"');
+  assert.ok(productIdx !== -1, "renders Product container");
+  assert.ok(standaloneIdx !== -1, "renders standalone N=1 project row");
+  assert.ok(productIdx < standaloneIdx, "Product container renders above standalone N=1 Projects");
+
+  // Member projects are NOT duplicated as standalone rows
+  assert.equal(projectsHtml.includes('data-testid="factory-overview-project-pos-tax-be"'), false);
+  assert.equal(projectsHtml.includes('data-testid="factory-overview-project-pos-tax-web"'), false);
+  assert.equal(projectsHtml.includes('data-testid="factory-overview-project-pos-tax-mobile"'), false);
+
+  // Single shared Product Supervisor badge inside Product group (rendered exactly once)
+  const supMatches = projectsHtml.match(/data-testid="factory-overview-product-supervisor-pos-tax"/g) ?? [];
+  assert.equal(supMatches.length, 1, "renders single shared Product Supervisor badge once");
+  assert.match(projectsHtml, /Product Supervisor/);
+  assert.match(projectsHtml, /1 product/);
+  assert.match(projectsHtml, /3 repos/);
+  assert.match(projectsHtml, /rev 3/);
+
+  // Member rows with Primary, role, dependsOn, contracts, Lead & Peer badges
+  for (const memberSlug of ["pos-tax-be", "pos-tax-web", "pos-tax-mobile"]) {
+    assert.ok(projectsHtml.includes(`data-testid="factory-overview-product-member-${memberSlug}"`), `renders member ${memberSlug}`);
+  }
+  assert.ok(projectsHtml.includes('data-testid="factory-overview-product-primary-pos-tax-be"'), "Primary pill on primaryProject");
+  assert.equal(projectsHtml.includes('data-testid="factory-overview-product-primary-pos-tax-web"'), false, "no Primary pill on non-primary");
+  assert.equal(projectsHtml.includes('data-testid="factory-overview-product-primary-pos-tax-mobile"'), false, "no Primary pill on non-primary");
+
+  assert.match(projectsHtml, /data-testid="factory-overview-product-role-pos-tax-be"[^>]*>.*?backend/);
+  assert.match(projectsHtml, /data-testid="factory-overview-product-role-pos-tax-web"[^>]*>.*?web/);
+  assert.equal(projectsHtml.includes('data-testid="factory-overview-product-role-pos-tax-mobile"'), false, "omits role chip when null");
+
+  assert.equal(projectsHtml.includes('data-testid="factory-overview-product-depends-pos-tax-be"'), false, "omits dependsOn chip when empty");
+  assert.match(projectsHtml, /data-testid="factory-overview-product-depends-pos-tax-web"[^>]*>.*?Depends: pos-tax-be/);
+  assert.match(projectsHtml, /data-testid="factory-overview-product-depends-pos-tax-mobile"[^>]*>.*?Depends: pos-tax-be, pos-tax-web/);
+
+  assert.match(projectsHtml, /data-testid="factory-overview-product-contracts-pos-tax-be"[^>]*>.*?2 contracts/);
+  assert.match(projectsHtml, /data-testid="factory-overview-product-contracts-pos-tax-web"[^>]*>.*?1 contract/);
+  assert.match(projectsHtml, /data-testid="factory-overview-product-contracts-pos-tax-mobile"[^>]*>.*?0 contracts/);
+
+  // Member details from projectEntry + fallback peerCount
+  assert.match(projectsHtml, /Peer · T-10/);
+  assert.match(projectsHtml, /Needs you · 1/);
+  assert.match(projectsHtml, /Peer · 2/);
+
+  // Standalone N=1 row keeps its own Supervisor/Lead/Peer row intact
+  const standaloneHtml = projectsHtml.slice(standaloneIdx);
+  assert.match(standaloneHtml, /Landing Standalone/);
+  assert.match(standaloneHtml, /Supervisor/);
+  assert.match(standaloneHtml, /Lead/);
+  assert.match(standaloneHtml, /Peer/);
+
+  // Read-only wave A: zero Wave B write buttons/modals
+  assert.doesNotMatch(html, /factory-overview-create-product-btn|factory-overview-manage-product|factory-product-modal/);
+
+  // Empty products array keeps N=1 layout 100% unchanged
+  const plainHtml = renderToStaticMarkup(
+    createElement(FactoryOverviewView, {
+      theme: testTheme,
+      view: makeOverviewFixture({ products: [] }),
+      now: Date.parse("2026-11-22T10:00:43.000Z"),
+    }),
+  );
+  assert.doesNotMatch(plainHtml, /factory-overview-product-/);
+  assert.doesNotMatch(plainHtml, /Product Supervisor/);
+  assert.doesNotMatch(plainHtml, /0 products/);
+});
+
+test("OverviewScreen clicking a Product member row navigates into that member workspace and opens the Factory panel", async () => {
+  const { OverviewScreen } = await loadOverviewModule("plugin/client/factory/overview-screen.tsx", { platformOs: "web" });
+  const { createElement } = await import("react");
+
+  const productOverview = makeOverviewFixture({
+    gateQueue: { paused: false, pausedAt: null, concurrency: 1, running: [], queued: [] },
+    products: [
+      {
+        slug: "goal-partner",
+        name: "Goal Partner",
+        primaryProject: "goal-app",
+        topologyRevision: 2,
+        supervisor: { statusLabel: "idle", tone: "normal", vacant: false, agentId: "sup-gp" },
+        supervisorWorkspaceId: "ws-gp-app",
+        members: [
+          {
+            slug: "goal-app",
+            name: "Goal App",
+            root: "/work/goal-app",
+            workspaceId: "ws-gp-app",
+            role: "mobile",
+            dependsOn: [],
+            contractPaths: ["src/api/"],
+            contractPolicy: "read-only",
+            isPrimary: true,
+            lead: { statusLabel: "idle", tone: "normal", vacant: false, agentId: "lead-gp-app" },
+            peerCount: 0,
+          },
+          {
+            slug: "goal-admin",
+            name: "Goal Admin",
+            root: "/work/goal-admin",
+            workspaceId: "ws-gp-admin",
+            role: "web",
+            dependsOn: ["goal-app"],
+            contractPaths: [],
+            contractPolicy: "read-only",
+            isPrimary: false,
+            lead: { statusLabel: "working", tone: "normal", vacant: false, agentId: "lead-gp-admin" },
+            peerCount: 1,
+          },
+        ],
+      },
+    ],
+    projects: [
+      makeProjectEntry({
+        slug: "goal-app",
+        name: "Goal App",
+        root: "/work/goal-app",
+        workspaceId: "ws-gp-app",
+        productSlug: "goal-partner",
+        productName: "Goal Partner",
+        productRole: "mobile",
+        isProductPrimary: true,
+      }),
+    ],
+  });
+
+  const g = globalThis as Record<string, any>;
+  g.__overviewTestUseSubscription = () => ({ status: "live" });
+  g.__overviewTestRpc = async (name: string) => {
+    if (name === "factory.overview") return { ok: true, ...productOverview };
+    return { ok: false, code: "unexpected", error: `unexpected ${name}` };
+  };
+
+  const openedWorkspaces: any[] = [];
+  const openedPanels: any[] = [];
+
+  await mountDom(async (createRoot, container, act) => {
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          createElement(OverviewScreen, {
+            theme: testTheme,
+            host: { id: "host-1", label: "Local" },
+            layout: { compact: false, platform: "web" },
+            params: {},
+            navigation: {
+              supportsFocusHost: true,
+              openWorkspace: (input: any) => openedWorkspaces.push(input),
+              openAgent: () => {},
+            },
+            openPanel: (id: string, opts: any) => openedPanels.push({ id, opts }),
+          }),
+        );
+        await new Promise<void>((r) => setTimeout(r, 15));
+      });
+
+      const primaryRow = container.querySelector('[data-testid="factory-overview-product-member-goal-app"]') as HTMLButtonElement;
+      const adminRow = container.querySelector('[data-testid="factory-overview-product-member-goal-admin"]') as HTMLButtonElement;
+      assert.ok(primaryRow, "renders clickable primary member row");
+      assert.ok(adminRow, "renders clickable secondary member row");
+
+      await act(() => primaryRow.click());
+      await act(() => adminRow.click());
+
+      assert.deepEqual(openedWorkspaces, [
+        { workspaceId: "ws-gp-app", serverId: "host-1", focusHost: true },
+        { workspaceId: "ws-gp-admin", serverId: "host-1", focusHost: true },
+      ]);
+      assert.deepEqual(openedPanels, [
+        { id: "paseo-factory", opts: { workspaceId: "ws-gp-app", location: "workspace" } },
+        { id: "paseo-factory", opts: { workspaceId: "ws-gp-admin", location: "workspace" } },
+      ]);
+    } finally {
+      await act(() => root.unmount());
+      delete g.__overviewTestUseSubscription;
+      delete g.__overviewTestRpc;
+    }
+  });
 });
 

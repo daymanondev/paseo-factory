@@ -674,6 +674,10 @@ export function isProtectedFactoryStatePath(
   if (resolvedCandidate === spoolPrefix || resolvedCandidate.startsWith(`${spoolPrefix}/`)) {
     return true;
   }
+  const productsPrefix = `${resolvedState}/products`;
+  if (resolvedCandidate === productsPrefix || resolvedCandidate.startsWith(`${productsPrefix}/`)) {
+    return true;
+  }
   const projectsPrefix = `${resolvedState}/projects`;
   if (resolvedCandidate === projectsPrefix || resolvedCandidate.startsWith(`${resolvedState}/projects/`)) {
     if (resolvedCandidate.endsWith("/lead-handoff.md")) return false;
@@ -744,7 +748,9 @@ export function isPaseoFactoryToolName(toolName: string | undefined): boolean {
     trimmed.startsWith("lead_") ||
     trimmed.startsWith("agent_") ||
     trimmed === "factory_status" ||
-    trimmed === "factory_dispatch_supervisor"
+    trimmed === "factory_dispatch_supervisor" ||
+    trimmed === "linked_list_files" ||
+    trimmed === "linked_read_file"
   );
 }
 

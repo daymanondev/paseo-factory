@@ -2,6 +2,11 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { realpathSync } from "node:fs";
+import { findProductByProject, productMailboxPath } from "./core/products.ts";
+import { readProjectRegistration } from "./core/project.ts";
+import { withProductIngressLock } from "./core/product-ingress-lock.ts";
+import { enqueueLeadMail as appendLeadMail } from "./core/mailbox.ts";
+import type { ProductService } from "./product-service.ts";
 
 /**
  * The one directory a Project reset/delete may touch (v0.0.89, ADR 0045 §1.3):
@@ -126,4 +131,101 @@ export function resetProjectRepository(root: string, pluginDir?: string): void {
     }
     git(["read-tree", "--reset", "-u", "HEAD"]);
   } finally { rmSync(index, { force: true }); }
+}
+
+export async function handleProjectResetProductCoordination(
+  deps: {
+    stateDir: string;
+    productService?: ProductService;
+    onUpstreamCanceled?: (productSlug: string, projectSlug: string, reason: string) => Promise<unknown>;
+    pumpProductSupervisor?: (productSlug: string) => Promise<void>;
+  },
+  projectSlug: string,
+): Promise<{
+  inProduct: boolean;
+  productSlug?: string;
+  supervisorPreserved: boolean;
+  canceledIds: string[];
+}> {
+  const product = findProductByProject(deps.stateDir, projectSlug);
+  if (product === undefined) {
+    const reg = readProjectRegistration(deps.stateDir, projectSlug);
+    return {
+      inProduct: false,
+      ...(reg?.productSlug !== undefined ? { productSlug: reg.productSlug } : {}),
+      supervisorPreserved: false,
+      canceledIds: [],
+    };
+  }
+  const canceledRaw =
+    deps.onUpstreamCanceled !== undefined
+      ? await deps.onUpstreamCanceled(product.slug, projectSlug, "project-reset")
+      : deps.productService !== undefined
+        ? await deps.productService.onUpstreamCanceled(product.slug, projectSlug, "project-reset")
+        : [];
+  const canceledIds = Array.isArray(canceledRaw)
+    ? canceledRaw.filter((id): id is string => typeof id === "string")
+    : [];
+  await withProductIngressLock(deps.stateDir, product.slug, async () => {
+    appendLeadMail(productMailboxPath(deps.stateDir, product.slug), {
+      requestId: `member-reset:${product.slug}:${projectSlug}:${Date.now()}`,
+      to: "supervisor",
+      from: "system",
+      fromProject: projectSlug,
+      kind: "report",
+      text: `[Member Project Reset] Member Project "${projectSlug}" was reset. Its productSlug membership (${product.slug}) and shared Product Supervisor remain active.${canceledIds.length > 0 ? ` Dependent waitFor dispatches transitioned to canceled: ${canceledIds.join(", ")}.` : ""}`,
+    });
+  });
+  await deps.pumpProductSupervisor?.(product.slug);
+  return {
+    inProduct: true,
+    productSlug: product.slug,
+    supervisorPreserved: true,
+    canceledIds,
+  };
+}
+
+export async function handleProjectDeleteProductCoordination(
+  deps: {
+    stateDir: string;
+    productService: ProductService;
+  },
+  projectSlug: string,
+): Promise<
+  | { inProduct: false }
+  | { inProduct: true; productSlug: string; dissolved: boolean; promotedPrimary?: string }
+> {
+  const product = findProductByProject(deps.stateDir, projectSlug);
+  if (product === undefined) {
+    return { inProduct: false };
+  }
+  if (product.members.length <= 1) {
+    await deps.productService.deleteProduct({ product: product.slug });
+    return {
+      inProduct: true,
+      productSlug: product.slug,
+      dissolved: true,
+    };
+  }
+  let promotedPrimary: string | undefined;
+  if (product.primaryProject === projectSlug) {
+    const nextMember = product.members.find((m) => m.slug !== projectSlug);
+    if (nextMember !== undefined) {
+      promotedPrimary = nextMember.slug;
+      await deps.productService.setProductPrimary({
+        product: product.slug,
+        project: nextMember.slug,
+      });
+    }
+  }
+  await deps.productService.removeProductMember({
+    product: product.slug,
+    project: projectSlug,
+  });
+  return {
+    inProduct: true,
+    productSlug: product.slug,
+    dissolved: false,
+    ...(promotedPrimary !== undefined ? { promotedPrimary } : {}),
+  };
 }

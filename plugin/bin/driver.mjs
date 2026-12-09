@@ -46,13 +46,17 @@
  * stripping, and CLIs import no plugin server code (ADR 0004).
  */
 import { spawnSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { readLedgerEvents } from "./ledger-read.mjs";
 import { resolveProjectLedger } from "./ledger-project.mjs";
+import { findProductByProject } from "./product-read.mjs";
+import { resolveProject } from "./project.mjs";
+import { readProjectRegistration } from "./project-read.mjs";
 import { awaitReply, randomId, submit } from "./spool-client.mjs";
 import { prepareTaskWorkspace } from "./task-worktree.mjs";
+import { resolveRealGitBinary } from "./worktree-policy.mjs";
 
 // BEGIN GENERATED PEER PROMPT POLICY
 import { createRequire as peerPromptPolicyRequire } from "node:module";
@@ -94,6 +98,7 @@ __export(peer_prompt_exports, {
   ensurePeerDispositionGuidance: () => ensurePeerDispositionGuidance,
   formatActiveContractDelta: () => formatActiveContractDelta,
   formatDenialStallCitation: () => formatDenialStallCitation,
+  formatLinkedProjectsBlock: () => formatLinkedProjectsBlock,
   formatReopenIfBlock: () => formatReopenIfBlock,
   formatRequiredSkillsLine: () => formatRequiredSkillsLine,
   formatSkillDisciplineLine: () => formatSkillDisciplineLine,
@@ -232,6 +237,23 @@ function formatSkillDisciplineLine(packs) {
 function buildDriverRepokeText(task, rule) {
   return `Your permit ask for task ${task} was denied (rule ${rule}). The turn ended without a Claim. Continue by a route that needs no denied permission and make your Claim \u2014 or call \`agent_ask\` with the blocking constraint instead of guessing.`;
 }
+function formatLinkedProjectsBlock(linkedProjects) {
+  if (!Array.isArray(linkedProjects) || linkedProjects.length === 0) return "";
+  const lines = [
+    "## Linked Projects (Read-Only Contracts)",
+    "Inspect declared sibling contract paths read-only via `linked_list_files` / `linked_read_file` (never write outside this Task worktree):"
+  ];
+  for (const entry of linkedProjects) {
+    const roleLabel = entry.role ? `role=${entry.role}, ` : "";
+    const depsLabel = entry.dependsOn.length > 0 ? entry.dependsOn.join(",") : "none";
+    const headLabel = entry.headSha ? entry.headSha.slice(0, 7) : "unborn";
+    const contractsLabel = entry.contractPaths.length > 0 ? entry.contractPaths.join(", ") : "(none)";
+    lines.push(
+      `- ${entry.slug} (${roleLabel}dependsOn=[${depsLabel}], head=${headLabel}, root=${entry.root}, contracts=[${contractsLabel}])`
+    );
+  }
+  return lines.join("\n");
+}
 function asReadOnlyDisposition(value) {
   if (value === "architect" || value === "reviewer" || value === "scout") {
     return value;
@@ -261,6 +283,12 @@ ${brief}`;
     brief = `${formatRequiredSkillsLine(input.skills)}
 
 ${brief}`;
+  }
+  const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
+  if (linkedBlock !== "") {
+    brief = `${brief}
+
+${linkedBlock}`;
   }
   const reopenIf = formatReopenIfBlock(input.reopenConditions);
   if (reopenIf !== "") {
@@ -293,6 +321,10 @@ function buildBridgePeerPrompt(input) {
     readOnlyEvidence === void 0 ? `Execute task ${input.task}: ${artifactClause}run fast slice checks during TDD (never pre-run the full cumulative Gate), commit on branch factory/${input.task}, call agent_claim (automated verification runs asynchronously), and end your turn immediately once \`queued\`.` : `Execute task ${input.task}: this session is Read-Only (disposition ${readOnlyDisposition}) \u2014 ${READ_ONLY_DISPOSITION_FENCE}; never commit, never edit files. Call agent_claim with no commit and no sha, supplying \`outcome\`, \`scope\`, \`verification\`, and \`unknowns\` carrying your ${readOnlyDisposition} evidence: ${readOnlyEvidence}.`
   );
   promptParts.push(renderPeerDispositionGuidance(readOnlyDisposition ?? "engineer"));
+  const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
+  if (linkedBlock !== "") {
+    promptParts.push(linkedBlock);
+  }
   const reopenIfBlock = formatReopenIfBlock(input.reopenConditions);
   if (reopenIfBlock !== "") {
     promptParts.push(reopenIfBlock);
@@ -364,6 +396,10 @@ function enrichSpoolPeerPrompt(input) {
   if (!/(?:^|\n\n)Disposition guidance \(/.test(outsideDesc)) {
     missingMiddle.push(renderPeerDispositionGuidance(contract.disposition));
   }
+  const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
+  if (linkedBlock !== "" && !/(?:^|\n\n)## Linked Projects \(Read-Only Contracts\)/.test(outsideDesc)) {
+    missingMiddle.push(linkedBlock);
+  }
   const reopenBlock = formatReopenIfBlock(contract.reopenConditions);
   if (reopenBlock !== "" && !outsideDesc.includes(reopenBlock) && !/(?:^|\n\n)Reopen if:/.test(outsideDesc)) {
     missingMiddle.push(reopenBlock);
@@ -417,6 +453,7 @@ function buildPeerContinuationPrompt(input) {
   const disposition = contract.disposition ?? "engineer";
   const readOnlyEvidence = readOnlyDispositionEvidence(contract.disposition);
   const reopenBlock = formatReopenIfBlock(contract.reopenConditions);
+  const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
   return [
     `# Peer handoff \u2014 Task ${task}`,
     "You are the fresh successor Peer at 0% context. Continue from the existing Task worktree state; preserve completed work and uncommitted edits.",
@@ -427,6 +464,7 @@ function buildPeerContinuationPrompt(input) {
     `Allowed scope: ${contract.scope?.join(", ") ?? "the Task worktree"}`,
     `Required skills: ${contract.skills?.join(", ") ?? "role defaults"}`,
     `Gate: ${readOnlyEvidence !== void 0 && contract.gate.trim() === "" ? "(none)" : contract.gate}`,
+    ...linkedBlock === "" ? [] : [linkedBlock],
     ...reopenBlock === "" ? [] : [reopenBlock],
     "## Machine-Verified Worktree Digest",
     digest,
@@ -449,6 +487,7 @@ function buildPeerContinuationPrompt(input) {
   ensurePeerDispositionGuidance,
   formatActiveContractDelta,
   formatDenialStallCitation,
+  formatLinkedProjectsBlock,
   formatReopenIfBlock,
   formatRequiredSkillsLine,
   formatSkillDisciplineLine,
@@ -510,7 +549,41 @@ const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
  * The brief, rendered per task — delegated to `peerPromptPolicy.buildDriverPeerPrompt`
  * generated from `src/peer-prompt.ts` (ADR 0075 Q6/Q11).
  */
-export function renderBrief(task, pathValue, description, skills, branch = task, disposition, reopenConditions) {
+function readDriverLinkedSiblingManifest(stateDir, callerProjectSlug) {
+  if (!stateDir || !callerProjectSlug) return [];
+  const product = findProductByProject(stateDir, callerProjectSlug);
+  if (!product || !Array.isArray(product.members) || product.members.length < 2) return [];
+  const gitBin = resolveRealGitBinary();
+  const manifest = [];
+  for (const member of product.members) {
+    if (member.slug === callerProjectSlug) continue;
+    const reg = readProjectRegistration(stateDir, member.slug);
+    const root = reg?.root ?? "";
+    let headSha = null;
+    if (root && existsSync(root)) {
+      const res = spawnSync(gitBin, ["rev-parse", "--verify", "HEAD"], {
+        cwd: root,
+        encoding: "utf8",
+        timeout: 3000,
+      });
+      if (res.status === 0 && typeof res.stdout === "string" && res.stdout.trim() !== "") {
+        headSha = res.stdout.trim();
+      }
+    }
+    manifest.push({
+      slug: member.slug,
+      ...(member.role ? { role: member.role } : {}),
+      dependsOn: Array.isArray(member.dependsOn) ? [...member.dependsOn] : [],
+      contractPaths: Array.isArray(member.contractPaths) ? [...member.contractPaths] : [],
+      root,
+      headSha,
+      isPrimary: member.slug === product.primaryProject,
+    });
+  }
+  return manifest;
+}
+
+export function renderBrief(task, pathValue, description, skills, branch = task, disposition, reopenConditions, linkedProjects) {
   return peerPromptPolicy.buildDriverPeerPrompt({
     task,
     pathValue,
@@ -519,6 +592,7 @@ export function renderBrief(task, pathValue, description, skills, branch = task,
     branch,
     disposition,
     reopenConditions,
+    ...(Array.isArray(linkedProjects) && linkedProjects.length > 0 ? { linkedProjects } : {}),
   });
 }
 
@@ -1453,7 +1527,9 @@ export async function observeTasks(
         const contract = contractFromLedger(events, entry.task);
         const workspace = entry.workspace ?? contract?.workspace;
         cleanWorkspaceForRespawn(workspace); // the TASK WORKTREE on the worktree path — never <project-root>
-        const brief = entry.brief ?? renderBrief(entry.task, process.env.PATH ?? "", contract?.description, contract?.skills, entry.branch, contract?.disposition, contract?.reopenConditions);
+        const respawnSlug = entry.projectSlug ?? ledgerOptions?.project ?? (contract?.workspace ? (() => { const r = resolveProject(contract.workspace); return r.ok ? r.slug : undefined; })() : undefined);
+        const respawnLinked = readDriverLinkedSiblingManifest(stateDir, respawnSlug);
+        const brief = entry.brief ?? renderBrief(entry.task, process.env.PATH ?? "", contract?.description, contract?.skills, entry.branch, contract?.disposition, contract?.reopenConditions, respawnLinked);
         const { provider: providerId, model, thinking } = splitProvider(provider);
         const respawnSeq = reply.event?.seq;
         const idempotencyKey = respawnSeq !== undefined ? `${entry.task}-respawn-${respawnSeq}` : `${entry.task}-respawn`;
@@ -1919,7 +1995,9 @@ export async function runDriver({ home, stateDir, spoolRoot, tasks, provider, th
       // the branch it is already on — `factory/<task>`, never the bare task
       // id the legacy shared-checkout path used.
       const branch = prep?.branch ?? task;
-      const brief = renderBrief(task, process.env.PATH ?? "", contract.description, contract.skills, branch, contract.disposition, contract.reopenConditions);
+      const spawnSlug = reply.projectSlug ?? driverProjectSlug ?? (contract.workspace ? (() => { const r = resolveProject(contract.workspace); return r.ok ? r.slug : undefined; })() : undefined);
+      const spawnLinked = readDriverLinkedSiblingManifest(stateDir, spawnSlug);
+      const brief = renderBrief(task, process.env.PATH ?? "", contract.description, contract.skills, branch, contract.disposition, contract.reopenConditions, spawnLinked);
       const spawnSeq = reply.event?.seq;
       const idempotencyKey = spawnSeq !== undefined ? `${task}-spawn-${spawnSeq}` : task;
       // The create's lane: the spool's thinking-resolved provider when a tier

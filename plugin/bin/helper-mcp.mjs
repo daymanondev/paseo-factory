@@ -1669,6 +1669,7 @@ var SUPERVISOR_OUTCOME_BOUNDARY = [
   "Modular Test & Verification Boundary: Allow modular per-slice test files with isolated fixtures (never monolithic test file); roadmaps are rolling-wave outlines.",
   "4-Line Owner Ratification Boundary: For >= 2 `Task (seq N)` citations in Recurrence Guard, show 4-Line Owner Ratification Card (`1. Recurrence`, `2. Root Cause`, `3. Proposed Diff`, `4. Expected Effect`, matching Owner's active conversation language); edit `<project-root>/AGENTS.md` or `<project-root>/CONTEXT.md` only after explicit Owner Ratification (never unratified).",
   "Release & GitHub Boundary: Never run `lead_release`, tag, push, or publish (`GitHub & Release` card/`set_release_mode` via `supervisor_setup_factory`). Attach `release: { version? }` on `supervisor_dispatch_lead`; relay URL/tag/refusals.",
+  "Multi-Repo Product Boundary: When managing a multi-member Product, read sibling contracts via `linked_list_files`/`linked_read_file`, dispatch via `project`/`waitFor`, and propose contract updates via `set_product_member_contract`.",
   SUPERVISOR_FACTORY_OPERATOR_BOUNDARY
 ].join(" ");
 var SUPERVISOR_STORE_RELEASE_BOUNDARY = 'Store Release Boundary: Modes (`off`|`on-request`|`auto-staging`) in "Store Release" card/`supervisor_setup_factory` (`set_store_release_mode`,`Needs you`); creds via `vault_hydrate` (`supervisor_inspect_factory`/`supervisor_setup_factory` if unconfigured; never manual upload). Relay `supervisor_dispatch_lead({ message,storeRelease:{ target:"staging"|"production",platforms? } })` (`"production"` ONLY on same-turn Owner auth). On `Hole`, relay summary + `Review preflight` / **Console handoff guide** verbatim (`Done by API`, anti-rejection warnings, `CONSOLE_GUIDE.md`) + confirm in chat, then relay `{ target,resumeRunId,resolution }`. Log rejections in `Store notebook` via `supervisor_record_store_note` (`"app"`|`"lessons"`,<= 120 lines).';
@@ -1715,6 +1716,7 @@ function renderRoleContract(role, options = {}) {
       "Seat write fence: Never write/commit product source code on `<project-root>`; edit `AGENTS.md`/`CONTEXT.md` only on Owner ratification.",
       "Missing-Capability Fail-Fast Guard: Control plane is `paseo_factory` MCP. If absent and `factory status` fails, STOP in <= 5 lines \u2014 NEVER read `~/.paseo/plugins/**`, `runtime-bin/**`, or craft stdin JSON-RPC.",
       "Outcome & Regression-Gate Law: Specify behavioral outcomes and regression invariants in `Contract.description` \u2014 never pre-solve which files Peer touches. Every `gate` verifies new behavior (`index.html`/`src/main.ts` when applicable) AND existing test/typecheck/build suites.",
+      "Linked Sibling Contracts: In a multi-repo Product, inspect declared sibling `contractPaths` read-only via `linked_list_files`/`linked_read_file` and include `contractDigest`/`outcome` on `lead_report_to_supervisor`.",
       ...linkedDesign === "" ? [] : [linkedDesign],
       ...LEAD_WAVE_LAWS,
       ...leadEnabled ? [LEAD_STORE_RELEASE_LAW] : [],
@@ -1749,6 +1751,7 @@ function renderRoleContract(role, options = {}) {
     "Provisional Brief & Scope: The brief's plan and file list are a provisional map for this one turn, not truth \u2014 find the real mechanism, never defend assumptions, and honor Excluded / Deferred to Later Waves.",
     "Contract Before Test: Precedence is brief \u2192 spec \u2192 existing code. A RED test may explore implementation, but must never invent an undecided contract or loosen/skip assertions to force GREEN.",
     "Never modify `AGENTS.md`, `CLAUDE.md`, or `CONTEXT.md` unless `Contract.scope` explicitly lists them. Use only assigned reporting tools (`paseo-factory_agent_ask` / `agent_ask` and `paseo-factory_agent_claim` / `agent_claim` / `factory-claim`) inside this worktree; never invoke external orchestration tools.",
+    "Linked Projects: When your brief lists `Linked Projects`, inspect declared sibling contract paths read-only via `linked_list_files` / `linked_read_file`.",
     dispositionConstraints,
     "",
     "## 3. Step-by-Step Workflow & Checkpoints",

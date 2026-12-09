@@ -86,11 +86,26 @@ import type { LedgerEvent } from "./core/events.ts";
 import { hasUnansweredPeerAsk, projectTask } from "./core/task-state.ts";
 import { ensureProjectRegistered, listProjectRegistrations, projectStateDir, projectNotebookPath, readProjectRegistration, resolveProject, writeProjectRegistration } from "./core/project.ts";
 import type { LeadRotationState, ProjectRegistration } from "./core/project.ts";
+import {
+  findProductByProject,
+  listProductRegistrations,
+  productHandoffExtractionPath,
+  productHandoffPath,
+  productMailboxPath,
+  readProductRegistration,
+  writeProductRegistration,
+} from "./core/products.ts";
+import type { ProductRegistration } from "./core/products.ts";
+import { withProductIngressLock } from "./core/product-ingress-lock.ts";
+import { buildKickoffProductTopology, buildLinkedSiblingManifest } from "./core/product-contracts.ts";
+import { attachDispatchMailId, readDispatchDeps, type ContractHandoffDigest } from "./core/product-dispatch-deps.ts";
+import { FactoryError } from "./core/errors.ts";
 import { loadLanes, saveLanes } from "./core/lanes.ts";
 import { buildSeatKickoffPacket, summarizeActiveStoreRelease } from "./core/preflight.ts";
 import { resolveStoreReleaseCapability } from "./core/store-release-capability.ts";
 import { taskWorktreeBranch, taskWorktreePath } from "./core/workspace.ts";
-import { inferRoleFromProviderId, isPiSeat } from "./roles.ts";
+import { inferRoleFromProviderId, isPiSeat, resolveEffectiveSupervisorStoreReleaseCapability } from "./roles.ts";
+import type { ProductService } from "./product-service.ts";
 import {
   ackLeadMail as appendMailAcked,
   deliverLeadMail as appendMailDelivered,
@@ -294,6 +309,8 @@ export interface LeadMailRuntimeDeps {
    * settlement path even when the Lead never hands off through the plugin.
    */
   settleReleasedSupervisor?: (input: { slug: string; leadAgentId: string }) => Promise<void>;
+  /** Optional Multi-Repo Product service for waitFor / Digest / Contract coordination. */
+  productService?: ProductService;
   /** Optional hook notified when mailbox state or project registration is mutated. */
   onStateChange?: (event: LeadMailboxStateChange) => void;
   onLog?: (message: string) => void;
@@ -317,6 +334,7 @@ export interface LeadMailRuntime {
   notifySupervisorSetup(slug: string, requestId: string, text: string): Promise<{ mailId: string }>;
   pumpProjectLead(slug: string): Promise<void>;
   pumpProjectSupervisor(slug: string): Promise<void>;
+  pumpProductSupervisor(productSlug: string): Promise<void>;
   /**
    * The turn-boundary state machine (ticket 07 / v0.0.23): `agent.turn_ended`
    * for a registered Lead or Supervisor, with the event's outcome kind and
@@ -384,6 +402,7 @@ export interface LeadMailRuntime {
    * Peers' handoff state is left alone.
    */
   rotateProjectMailbox(slug: string): void;
+  rotateProductSupervisorMailbox(productSlug: string): void;
   /**
    * Marks one seat `agentId` as having already received its initial kickoff
    * turn (v0.0.28, ADR 0018 §2).
@@ -499,12 +518,24 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
   };
   const resolveDaemon = (): SurfaceDaemonApi => (typeof deps.daemon === "function" ? deps.daemon() : deps.daemon);
   const mailboxPath = (slug: string): string => join(projectStateDir(deps.stateDir, slug), "mailbox.jsonl");
+  const supervisorProductOf = (slug: string): ProductRegistration | undefined =>
+    findProductByProject(deps.stateDir, slug);
   const emitStateChange = (projectSlug: string, kind: LeadMailboxStateChangeKind): void => {
     deps.onStateChange?.({ projectSlug, kind });
   };
   const queueMail = (slug: string, mail: Parameters<typeof appendMailQueued>[1]) => {
     const queued = appendMailQueued(mailboxPath(slug), mail);
     emitStateChange(slug, "mail_queued");
+    return queued;
+  };
+  const queueProductMail = (
+    productSlug: string,
+    mail: Parameters<typeof appendMailQueued>[1],
+    stateChangeSlug?: string,
+  ) => {
+    const queued = appendMailQueued(productMailboxPath(deps.stateDir, productSlug), mail);
+    const notifySlug = stateChangeSlug ?? mail.fromProject ?? readProductRegistration(deps.stateDir, productSlug)?.primaryProject ?? productSlug;
+    emitStateChange(notifySlug, "mail_queued");
     return queued;
   };
   const deliverMail = (slug: string, delivery: Parameters<typeof appendMailDelivered>[1]): void => {
@@ -577,24 +608,83 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     if (!retired.ok && retired.code !== "no-lead") log(`lead-mailbox: could not retire the superseded Lead of ${slug} (${retired.code}: ${retired.error})`);
   };
 
-  const projectLane = <T>(slug: string, run: () => Promise<T>): Promise<T> =>
-    withProjectIngressLock(deps.stateDir, slug, () =>
+  const deferredProductNotices = new Map<
+    string,
+    Array<{ productSlug: string; stateChangeSlug: string; mail: Parameters<typeof appendMailQueued>[1] }>
+  >();
+
+  const productLane = <T>(productSlug: string, run: () => Promise<T>): Promise<T> =>
+    withProductIngressLock(deps.stateDir, productSlug, () =>
+      deps.factory.history.runOperation(run),
+    );
+
+  const projectLane = async <T>(slug: string, run: () => Promise<T>): Promise<T> => {
+    const result = await withProjectIngressLock(deps.stateDir, slug, () =>
       deps.factory.history.runOperation(() => laneEpochs.run({ slug, epoch: seatEpochOf(slug) }, run)),
     );
+    const pendingNotices = deferredProductNotices.get(slug);
+    if (pendingNotices !== undefined && pendingNotices.length > 0) {
+      deferredProductNotices.delete(slug);
+      for (const notice of pendingNotices) {
+        try {
+          await productLane(notice.productSlug, async () => {
+            queueProductMail(notice.productSlug, notice.mail, notice.stateChangeSlug);
+            await drainProductSupervisorMailbox(notice.productSlug);
+          });
+        } catch (err) {
+          log(`lead-mailbox: deferred Product Supervisor notice for ${notice.productSlug} failed (${messageOf(err)})`);
+        }
+      }
+    }
+    return result;
+  };
 
   const supervisorHandoff = createSupervisorHandoffRuntime({
     stateDir: deps.stateDir, daemon: resolveDaemon, timeoutMs: deps.ownerHandoffTimeoutMs ?? 90_000,
-    onLane: projectLane, renderMail: renderSupervisorMailBatch, log,
+    onLane: projectLane, onProductLane: productLane, renderMail: renderSupervisorMailBatch, log,
     markKickoffSent: id => { kickoffSentAgentIds.add(id); inFlightKickoffAgentIds.add(id); },
     evidence: slug => {
       const events = projectOwnAndTaskEventsOf(slug);
       const digestEvents = events.filter(evt => !(evt.event === "git_blocked" && (!("task" in evt) || typeof evt.task !== "string")));
       return { events, digest: renderLedgerDigest(digestEvents), tasks: renderOpenTaskEvidence(foldTasks(events)) };
     },
-    retire: async (slug, agent) => {
+    retire: async (slug, agent, productSlug) => {
+      const product = productSlug !== undefined
+        ? readProductRegistration(deps.stateDir, productSlug)
+        : supervisorProductOf(slug);
+      const entries = (await resolveDaemon().agents.list({ filter: { includeArchived: false, includeBackground: true } })).entries;
+      if (product !== undefined) {
+        const children = entries.map((e) => e.agent).filter((a) => {
+          if (a.archivedAt || a.parentAgentId !== agent.id) return false;
+          for (const member of product.members) {
+            const mReg = readProjectRegistration(deps.stateDir, member.slug);
+            if (a.id === mReg?.lead || (a.labels.seat === "lead" && a.labels.project === member.slug)) {
+              return true;
+            }
+          }
+          return false;
+        });
+        if (children.length > 0) {
+          const updated = writeProductRegistration(deps.stateDir, {
+            ...product,
+            releasedSupervisors: [
+              ...(product.releasedSupervisors ?? []).filter((r) => r.agentId !== agent.id),
+              { agentId: agent.id, waitingOnLeads: children.map((c) => c.id), releasedAt: new Date().toISOString(), reason: "supervisor-handoff" },
+            ],
+            updatedAt: new Date().toISOString(),
+          });
+          emitStateChange(updated.primaryProject, "registration_written");
+          return;
+        }
+        if (deps.usage) await deps.usage.flushAgent(agent, { slug: product.primaryProject });
+        await (deps.stopAgent ?? stopAgentViaCli)(agent.id, deps.home);
+        markPluginArchive(agent.id);
+        try { await resolveDaemon().agents.ref(agent.id).archive(); }
+        catch (error) { clearPluginArchive(agent.id); throw error; }
+        return;
+      }
       const reg = readProjectRegistration(deps.stateDir, slug);
       if (!reg) return;
-      const entries = (await resolveDaemon().agents.list({ filter: { includeArchived: false, includeBackground: true } })).entries;
       const child = entries.map(e => e.agent).find(a => !a.archivedAt && a.parentAgentId === agent.id && (a.id === reg.lead || (a.labels.seat === "lead" && a.labels.project === slug)));
       if (child) {
         writeRegistration(slug, { root: reg.root, releasedSupervisors: [...(reg.releasedSupervisors ?? []).filter(r => r.agentId !== agent.id), { agentId: agent.id, waitingOnLead: child.id, releasedAt: new Date().toISOString() }] });
@@ -623,11 +713,21 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
   const enqueueLeadMail = (
     slug: string,
     mail: { requestId?: string; to?: MailRecipient; from: LeadMailFrom; kind: LeadMailKind; task?: string; storeRelease?: boolean; text: string },
-  ): Promise<{ mailId: string }> =>
-    projectLane(slug, async () => {
+  ): Promise<{ mailId: string }> => {
+    if (mail.to === "supervisor") {
+      const product = supervisorProductOf(slug);
+      if (product !== undefined) {
+        return productLane(product.slug, async () => {
+          const queued = queueProductMail(product.slug, { ...mail, fromProject: slug }, slug);
+          return { mailId: queued.mailId };
+        });
+      }
+    }
+    return projectLane(slug, async () => {
       const queued = queueMail(slug, mail);
       return { mailId: queued.mailId };
     });
+  };
 
   const notifySupervisorSetup = async (
     slug: string,
@@ -657,6 +757,39 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     (await liveSeatCandidates(daemon, deps.stateDir, "lead", slug))[0];
   const liveSupervisorAgent = async (daemon: SurfaceDaemonApi, slug: string): Promise<SurfaceAgentSnapshot | undefined> =>
     (await liveSeatCandidates(daemon, deps.stateDir, "supervisor", slug))[0];
+  const liveProductSupervisorAgent = async (
+    daemon: SurfaceDaemonApi,
+    product: ProductRegistration,
+  ): Promise<SurfaceAgentSnapshot | undefined> => {
+    const page = await daemon.agents.list({ filter: { includeArchived: false, includeBackground: true } });
+    const agents = [...new Map(page.entries.map((entry) => [entry.agent.id, entry.agent])).values()];
+    const releasedIds = new Set((product.releasedSupervisors ?? []).map((r) => r.agentId));
+    const memberSlugs = new Set(product.members.map((m) => m.slug));
+    const memberRoots = new Set(
+      product.members
+        .map((m) => readProjectRegistration(deps.stateDir, m.slug)?.root)
+        .filter((root): root is string => typeof root === "string" && root !== ""),
+    );
+    const candidates = agents
+      .filter((agent) => {
+        if (agent.archivedAt !== null || releasedIds.has(agent.id)) return false;
+        if (agent.id === product.supervisor) return true;
+        const isSup = agent.labels?.seat === "supervisor" || inferRoleFromProviderId(agent.provider) === "supervisor";
+        if (!isSup) return false;
+        if (agent.labels?.product === product.slug) return true;
+        if (typeof agent.labels?.project === "string" && memberSlugs.has(agent.labels.project)) return true;
+        if (typeof agent.cwd === "string" && memberRoots.has(agent.cwd)) return true;
+        return false;
+      })
+      .sort(
+        (a, b) =>
+          Number(b.id === product.supervisor) - Number(a.id === product.supervisor) ||
+          Number(b.labels?.product === product.slug) - Number(a.labels?.product === product.slug) ||
+          b.updatedAt.localeCompare(a.updatedAt),
+      );
+    if (candidates[0] !== undefined) return candidates[0];
+    return (await liveSeatCandidates(daemon, deps.stateDir, "supervisor", product.primaryProject))[0];
+  };
 
   /**
    * The drain (ADR 0013 Decision 3's delivery rule): deliver the queued batch
@@ -811,6 +944,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     // here can no longer race a running Peer into a double spawn.
     if (state.queued.length === 0 && pendingHandoff === undefined) return;
     const reg = readProjectRegistration(deps.stateDir, slug);
+    const product = supervisorProductOf(slug);
     const baseMailPrompt = state.queued.length === 0 ? "" : renderMailPrompt(state.queued);
     const needsLeadStoreReminder =
       state.queued.length > 0 &&
@@ -824,10 +958,27 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     const mailPrompt = needsLeadStoreReminder
       ? `${baseMailPrompt}\n\n${LEAD_COMPACTION_SAFE_STORE_RELEASE_REMINDER}`
       : baseMailPrompt;
-    const body = pendingHandoff !== undefined ? (mailPrompt === "" ? pendingHandoff : `${pendingHandoff}\n\n${mailPrompt}`) : mailPrompt;
     const isFirstTurn = !hasSeatReceivedFirstTurn(lead);
+    const topologyDeltaHeader =
+      !isFirstTurn && product !== undefined && product.topologyRevision > (reg?.deliveredTopologyRevision ?? 0)
+        ? [
+            `[Product Topology Update rev=${product.topologyRevision}] product=${product.slug} primary=${product.primaryProject}`,
+            ...product.members.map(
+              (m) =>
+                `- ${m.slug}${m.role ? ` (${m.role})` : ""}: dependsOn=[${m.dependsOn.join(", ")}] contractPaths=[${m.contractPaths.join(", ")}]`,
+            ),
+          ].join("\n")
+        : undefined;
+    const rawBody = pendingHandoff !== undefined ? (mailPrompt === "" ? pendingHandoff : `${pendingHandoff}\n\n${mailPrompt}`) : mailPrompt;
+    const body = topologyDeltaHeader !== undefined ? (rawBody === "" ? topologyDeltaHeader : `${topologyDeltaHeader}\n\n${rawBody}`) : rawBody;
     const prompt = await prependKickoffPacketIfFirstTurn("lead", slug, lead, body, daemon);
     await daemon.agents.ref(lead.id).send(prompt);
+    if (product !== undefined && product.topologyRevision !== reg?.deliveredTopologyRevision) {
+      writeRegistration(slug, {
+        root: reg?.root ?? lead.cwd ?? "",
+        deliveredTopologyRevision: product.topologyRevision,
+      });
+    }
     if (isFirstTurn) {
       failedFirstTurnAgentIds.delete(lead.id);
       kickoffSentAgentIds.add(lead.id);
@@ -853,6 +1004,8 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     const loadedLanes = loadLanes(deps.stateDir, slug);
     const lanes = loadedLanes.ok ? await normalizeLanesWithDaemon(daemon, loadedLanes.lanes) : undefined;
     const includeDynamicStoreReleaseContract = isPiSeat(agent.provider, role, deps.stateDir, slug);
+    const product = supervisorProductOf(slug);
+    const productTopology = product !== undefined ? buildKickoffProductTopology(deps.stateDir, product.slug) : undefined;
     const kickoff = buildSeatKickoffPacket({
       role,
       projectSlug: slug,
@@ -877,6 +1030,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
       // design specification, helper MCP roster, or wave laws.
       omitSystemPromptDuplicates: true,
       ...(includeDynamicStoreReleaseContract ? { includeDynamicStoreReleaseContract: true } : {}),
+      ...(productTopology !== undefined ? { productTopology } : {}),
     });
     return `${kickoff}\n${prompt}`;
   };
@@ -956,6 +1110,73 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
       toAgentId: supervisor.id,
     });
     log(`lead-mailbox: delivered ${state.supervisorQueued.length} item(s) to the supervisor of ${slug} (${supervisor.id})`);
+  };
+
+  const drainProductSupervisorMailbox = async (productSlug: string): Promise<void> => {
+    const product = readProductRegistration(deps.stateDir, productSlug);
+    if (product === undefined) return;
+    if (supervisorHandoff.active(product.slug)) return;
+    const path = productMailboxPath(deps.stateDir, product.slug);
+    const state = readLeadMailbox(path);
+    if (state.supervisorInFlight !== null || state.supervisorQueued.length === 0) return;
+    const daemon = resolveDaemon();
+    let supervisor: SurfaceAgentSnapshot | undefined;
+    try {
+      supervisor = await liveProductSupervisorAgent(daemon, product);
+    } catch (err) {
+      log(`lead-mailbox: cannot read the daemon's supervisor for Product ${product.slug} — holding ${state.supervisorQueued.length} item(s) queued (${messageOf(err)})`);
+      return;
+    }
+    if (supervisor === undefined) {
+      log(`lead-mailbox: no live Supervisor for Product ${product.slug} — holding ${state.supervisorQueued.length} item(s) queued for the next Supervisor (never creating one)`);
+      return;
+    }
+    if (!isSeatReadyForMail(supervisor)) return;
+    const isFirstTurn = !hasSeatReceivedFirstTurn(supervisor);
+    const primaryReg = readProjectRegistration(deps.stateDir, product.primaryProject);
+    const baseBatch = renderSupervisorMailBatch(state.supervisorQueued);
+    const capability = resolveEffectiveSupervisorStoreReleaseCapability(
+      deps.stateDir,
+      product.primaryProject,
+      primaryReg?.root ?? supervisor.cwd ?? "",
+    );
+    const hasLeadReport = state.supervisorQueued.some((item) => item.from === "lead");
+    const productEvents = product.members.flatMap((m) => {
+      const mReg = readProjectRegistration(deps.stateDir, m.slug);
+      return projectOwnAndTaskEventsOf(m.slug, mReg?.root);
+    });
+    const hasHoleReport =
+      capability.supervisorTier === "full" &&
+      (state.supervisorQueued.some((item) => item.from === "lead" && isStoreReleaseHoleReportText(item.text)) ||
+        (hasLeadReport && (summarizeActiveStoreRelease(productEvents)?.includes("status=paused") ?? false)));
+    const hasStoreReleaseSignal =
+      capability.supervisorTier === "full" &&
+      !hasHoleReport &&
+      state.supervisorQueued.some(
+        (item) =>
+          item.storeRelease === true ||
+          isStoreReleaseRunnerWakeupText(item.text) ||
+          (item.from === "system" && typeof item.requestId === "string" && item.requestId.startsWith("setup-proposal:")),
+      );
+    const batch = hasHoleReport
+      ? `${baseBatch}\n\n${SUPERVISOR_COMPACTION_SAFE_HOLE_REMINDER}`
+      : hasStoreReleaseSignal
+        ? `${baseBatch}\n\n${SUPERVISOR_COMPACTION_SAFE_STORE_RELEASE_REMINDER}`
+        : baseBatch;
+    const prompt = await prependKickoffPacketIfFirstTurn("supervisor", product.primaryProject, supervisor, batch, daemon);
+    await daemon.agents.ref(supervisor.id).send(prompt);
+    if (isFirstTurn) {
+      failedFirstTurnAgentIds.delete(supervisor.id);
+      kickoffSentAgentIds.add(supervisor.id);
+      inFlightKickoffAgentIds.add(supervisor.id);
+    }
+    appendMailDelivered(path, {
+      to: "supervisor",
+      mailIds: state.supervisorQueued.map((item) => item.mailId),
+      toAgentId: supervisor.id,
+    });
+    emitStateChange(product.primaryProject, "mail_delivered");
+    log(`lead-mailbox: delivered ${state.supervisorQueued.length} item(s) to the supervisor of Product ${product.slug} (${supervisor.id})`);
   };
 
   /**
@@ -1048,8 +1269,25 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     });
   };
 
+  /** Runs the lane for a Product's Supervisor mailbox (`to: "supervisor"`). */
+  const pumpProductSupervisor = async (productSlug: string): Promise<void> => {
+    await productLane(productSlug, async () => {
+      try {
+        await supervisorHandoff.pump(productSlug);
+        await drainProductSupervisorMailbox(productSlug);
+      } catch (err) {
+        log(`lead-mailbox: supervisor pump of Product ${productSlug} failed — the mail stays queued (${messageOf(err)})`);
+      }
+    });
+  };
+
   /** Runs the lane for the Project's Supervisor mailbox (`to: "supervisor"`). */
   const pumpProjectSupervisor = async (slug: string): Promise<void> => {
+    const product = supervisorProductOf(slug);
+    if (product !== undefined) {
+      await pumpProductSupervisor(product.slug);
+      return;
+    }
     await projectLane(slug, async () => {
       try {
         await supervisorHandoff.pump(slug);
@@ -1102,7 +1340,9 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
         }
         if (await tryBeginPendingHandoff(project.slug)) {
           if (peerBlockersQueued.delete(project.slug)) {
-            await drainSupervisorMailbox(project.slug);
+            if (supervisorProductOf(project.slug) === undefined) {
+              await drainSupervisorMailbox(project.slug);
+            }
           }
           return;
         }
@@ -1118,8 +1358,78 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     for (const project of listProjectRegistrations(deps.stateDir)) await observePeers(project);
   };
   const onLeadTurnEnded = async (input: LeadTurnEndedInput): Promise<void> => {
+    const products = listProductRegistrations(deps.stateDir);
+    const productSupervisorSlugs = new Set(products.map((p) => p.supervisor).filter((id): id is string => typeof id === "string"));
     for (const project of listProjectRegistrations(deps.stateDir)) {
-      if (project.lead !== input.agentId && project.supervisor !== input.agentId) await observePeers(project, input);
+      if (project.lead !== input.agentId && project.supervisor !== input.agentId && !productSupervisorSlugs.has(input.agentId)) {
+        await observePeers(project, input);
+      }
+    }
+    // Check registered Product Supervisors first.
+    let ownedProductSupervisor: ProductRegistration | undefined;
+    for (const product of products) {
+      if (product.supervisor === input.agentId) {
+        ownedProductSupervisor = product;
+        break;
+      }
+      try {
+        const state = readLeadMailbox(productMailboxPath(deps.stateDir, product.slug));
+        if (state.supervisorInFlight?.toAgentId === input.agentId) {
+          ownedProductSupervisor = product;
+          break;
+        }
+      } catch {
+        // ignore unreadable product mailbox during lookup
+      }
+    }
+    if (ownedProductSupervisor !== undefined) {
+      const product = ownedProductSupervisor;
+      await productLane(product.slug, async () => {
+        try {
+          if (await supervisorHandoff.turnEnded(product.slug, input.agentId, lastAssistantText(input.timeline, "supervisor"), input.outcome.kind, input.turnId ?? null)) return;
+          const path = productMailboxPath(deps.stateDir, product.slug);
+          const state = readLeadMailbox(path);
+          let retryingFailedSupervisorBatch = false;
+          if (input.outcome.kind === "completed") {
+            inFlightKickoffAgentIds.delete(input.agentId);
+            failedFirstTurnAgentIds.delete(input.agentId);
+          } else if (inFlightKickoffAgentIds.delete(input.agentId)) {
+            kickoffSentAgentIds.delete(input.agentId);
+            failedFirstTurnAgentIds.add(input.agentId);
+          }
+          if (state.supervisorInFlight !== null && state.supervisorInFlight.toAgentId === input.agentId) {
+            const mailIds = state.supervisorInFlight.items.map((item) => item.mailId);
+            if (input.outcome.kind === "completed") {
+              appendMailAcked(path, {
+                to: "supervisor",
+                deliveryId: state.supervisorInFlight.deliveryId,
+                mailIds,
+                byAgentId: input.agentId,
+              });
+              emitStateChange(product.primaryProject, "mail_acked");
+              clearRetriedFailedBatch(product.slug, "supervisor", mailIds);
+            } else {
+              appendMailRequeued(path, {
+                to: "supervisor",
+                deliveryId: state.supervisorInFlight.deliveryId,
+                mailIds,
+                reason: input.outcome.kind,
+              });
+              emitStateChange(product.primaryProject, "mail_requeued");
+              if (!claimFailedBatchRetry(product.slug, "supervisor", mailIds, input.outcome.kind)) {
+                return;
+              }
+              retryingFailedSupervisorBatch = true;
+            }
+          }
+          if (input.outcome.kind !== "completed" && !retryingFailedSupervisorBatch) {
+            return;
+          }
+          await drainProductSupervisorMailbox(product.slug);
+        } catch (err) {
+          log(`lead-mailbox: turn boundary of Product ${product.slug}'s supervisor failed — the state stands, mail is held (${messageOf(err)})`);
+        }
+      });
     }
     // Which Project's Lead or Supervisor ended a turn: the registry's durable binding names it.
     let ownedLead: { slug: string; root: string } | undefined;
@@ -1137,16 +1447,18 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
           // ignore unreadable mailbox during lookup
         }
       }
-      if (registration.supervisor === input.agentId) {
-        ownedSupervisor = { slug: registration.slug, root: registration.root };
-      } else {
-        try {
-          const state = readLeadMailbox(mailboxPath(registration.slug));
-          if (state.supervisorInFlight?.toAgentId === input.agentId) {
-            ownedSupervisor = { slug: registration.slug, root: registration.root };
+      if (ownedProductSupervisor === undefined) {
+        if (registration.supervisor === input.agentId) {
+          ownedSupervisor = { slug: registration.slug, root: registration.root };
+        } else {
+          try {
+            const state = readLeadMailbox(mailboxPath(registration.slug));
+            if (state.supervisorInFlight?.toAgentId === input.agentId) {
+              ownedSupervisor = { slug: registration.slug, root: registration.root };
+            }
+          } catch {
+            // ignore unreadable mailbox during lookup
           }
-        } catch {
-          // ignore unreadable mailbox during lookup
         }
       }
     }
@@ -1520,18 +1832,30 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     // and its `requestId` keeps re-pumps from ever minting a second one.
     if (input.fuseReason !== undefined) {
       try {
-        queueMail(slug, {
+        const noticeMail = {
           requestId: `lead-handoff-degraded:${slug}:${ensured.agentId}`,
-          to: "supervisor",
-          from: "system",
-          kind: "needs_human",
+          to: "supervisor" as const,
+          from: "system" as const,
+          kind: "needs_human" as const,
           text: [
             `Degraded Lead handoff of ${slug} completed — reason: ${input.fuseReason} (${DEGRADED_HANDOFF_COMPLETION_REASONS[input.fuseReason]}).`,
             substitute ? "The successor received a Plugin-built handover assembled from current Project evidence." : "The successor received the handover recovered from this extraction window.",
             `The rotation itself completed autonomously: ${retiredLabel} archived, successor ${ensured.agentId} spawned, held mail drained.`,
           ].join(" "),
-        });
-        await drainSupervisorMailbox(slug);
+        };
+        const product = supervisorProductOf(slug);
+        if (product !== undefined) {
+          const queue = deferredProductNotices.get(slug) ?? [];
+          queue.push({
+            productSlug: product.slug,
+            stateChangeSlug: slug,
+            mail: { ...noticeMail, fromProject: slug },
+          });
+          deferredProductNotices.set(slug, queue);
+        } else {
+          queueMail(slug, noticeMail);
+          await drainSupervisorMailbox(slug);
+        }
       } catch (err) {
         log(`lead-mailbox: degraded-completion notice of ${slug}'s handoff could not be queued (${messageOf(err)}) — the completed rotation stands`);
       }
@@ -1807,6 +2131,55 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     const target = resolveTargetProject(request, "lead dispatch");
     if (!target.ok) return target;
     const { root, slug } = target;
+    const ext = request as SpoolLeadDispatchRequest & { dispatchId?: string; waitFor?: string[] };
+    const product = supervisorProductOf(slug);
+    let gatedDispatchId: string | undefined = ext.dispatchId;
+    let effectiveMessage = request.message;
+    if (
+      product !== undefined &&
+      deps.productService !== undefined &&
+      (request.from === "supervisor" || ext.dispatchId !== undefined || (ext.waitFor !== undefined && ext.waitFor.length > 0))
+    ) {
+      let gate: Awaited<ReturnType<ProductService["queueOrReadyLeadDispatch"]>>;
+      try {
+        gate = await deps.productService.queueOrReadyLeadDispatch({
+          productSlug: product.slug,
+          targetProject: slug,
+          targetRoot: root,
+          message: request.message,
+          ...(ext.dispatchId !== undefined ? { dispatchId: ext.dispatchId } : {}),
+          ...(ext.waitFor !== undefined ? { waitFor: ext.waitFor } : {}),
+          ...(request.release !== undefined ? { release: request.release } : {}),
+          ...(request.storeRelease !== undefined ? { storeRelease: request.storeRelease } : {}),
+        });
+      } catch (err) {
+        if (err instanceof FactoryError) {
+          return { id: request.id, ok: false, code: err.code, message: err.message };
+        }
+        throw err;
+      }
+      if (gate.status === "waiting") {
+        return {
+          id: request.id,
+          ok: true,
+          summary: `dispatch ${gate.node.dispatchId} held in Product "${product.slug}" waiting on upstream (${gate.blockedOn.join(", ")})`,
+          project: slug,
+        };
+      }
+      gatedDispatchId = gate.node.dispatchId;
+      if (gate.idempotent && gate.node.mailId !== undefined) {
+        return {
+          id: request.id,
+          ok: true,
+          summary: `dispatch ${gate.node.dispatchId} already dispatched to ${slug} (mail=${gate.node.mailId})`,
+          project: slug,
+          mailId: gate.node.mailId,
+        };
+      }
+      if (gate.digestHeader !== "") {
+        effectiveMessage = `${gate.digestHeader}\n\n${request.message}`;
+      }
+    }
     if (request.from !== "peer" && !options?.existingDesignSnapshot) await prepareOpenDesignDispatch({ state: deps.stateDir, slug, root, requestId: request.id, userHome: deps.home ? resolveVaultUserHome(deps.home) : undefined });
     const beforePump = readBeforeLeadPumpHook(request);
     // The auto-ensure and the queue land as ONE lane job — the single-writer
@@ -1866,17 +2239,23 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
         const kind = from === "peer" ? "peer_challenge" : "directive";
         const queued = queueMail(slug, {
           ...(from === "peer" ? { to: "lead" as const } : {}),
+          ...(gatedDispatchId !== undefined ? { requestId: `product-dispatch:${gatedDispatchId}`, dispatchId: gatedDispatchId } : {}),
           from,
           kind,
           ...(from === "peer" && blockerTask !== undefined ? { task: blockerTask } : {}),
           ...(isStoreReleaseDispatch ? { storeRelease: true } : {}),
-          text: request.message,
+          text: effectiveMessage,
         });
         return { ok: true, agentId: ensured.agentId, mailId: queued.mailId };
       },
     );
     if (!laneOutcome.ok) return { id: request.id, ok: false, code: laneOutcome.code, message: laneOutcome.error };
     const { agentId, mailId } = laneOutcome;
+    if (product !== undefined && gatedDispatchId !== undefined) {
+      await productLane(product.slug, async () => {
+        attachDispatchMailId(deps.stateDir, product.slug, gatedDispatchId, mailId);
+      });
+    }
     // The directive is queued — the lane pumps it.
     await pumpProjectLead(slug);
     const rotationState = readRotationState(slug);
@@ -1905,6 +2284,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
    *   the directive is held for the next one, and the reply says so.
    */
   const dispatchSupervisor = async (request: SpoolSupervisorDispatchRequest): Promise<SpoolReply> => {
+    const ext = request as SpoolSupervisorDispatchRequest & { dispatchId?: string; waitFor?: string[] };
     if (request.seat === "supervisor") {
       const leadReply = await dispatchLead({
         id: request.id,
@@ -1915,12 +2295,15 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
         message: request.message,
         ...(request.release === undefined ? {} : { release: request.release }),
         ...(request.storeRelease === undefined ? {} : { storeRelease: request.storeRelease }),
+        ...(ext.dispatchId === undefined ? {} : { dispatchId: ext.dispatchId }),
+        ...(ext.waitFor === undefined ? {} : { waitFor: ext.waitFor }),
         seat: "supervisor",
-      });
+      } as SpoolLeadDispatchRequest);
       if (!leadReply.ok) return leadReply;
+      if (leadReply.leadAgentId === undefined) return leadReply;
       return {
         ...leadReply,
-        summary: `directive dispatched to Lead (${leadReply.leadAgentId ?? "lead"}) — end your turn now and wait for Lead's report`,
+        summary: `directive dispatched to Lead (${leadReply.leadAgentId}) — end your turn now and wait for Lead's report`,
       };
     }
     const target = resolveTargetProject(request, "supervisor dispatch");
@@ -1938,6 +2321,43 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
       };
     }
     await prepareOpenDesignDispatch({ state: deps.stateDir, slug, root, requestId: request.id, userHome: deps.home ? resolveVaultUserHome(deps.home) : undefined });
+    const product = supervisorProductOf(slug);
+    if (product !== undefined) {
+      const laneOutcome = await productLane(product.slug, async (): Promise<{ ok: true; mailId: string }> => {
+        const queued = queueProductMail(
+          product.slug,
+          {
+            to: "supervisor",
+            from: "owner",
+            kind: "directive",
+            fromProject: slug,
+            text: request.message,
+          },
+          slug,
+        );
+        return { ok: true, mailId: queued.mailId };
+      });
+      const { mailId } = laneOutcome;
+      await pumpProductSupervisor(product.slug);
+      const routed = await liveProductSupervisorAgent(resolveDaemon(), product).catch(() => undefined);
+      const primaryRoot = readProjectRegistration(deps.stateDir, product.primaryProject)?.root ?? root;
+      return routed === undefined
+        ? {
+            id: request.id,
+            ok: true,
+            summary: `directive held for Product Supervisor — none is live for Product ${product.slug}; it delivers to the next Supervisor. To seat one: open a New Chat in Paseo Desktop and select the \`Supervisor (Factory)\` profile at the Primary root: ${primaryRoot} — stop this turn immediately without editing files`,
+            project: slug,
+            mailId,
+          }
+        : {
+            id: request.id,
+            ok: true,
+            summary: `directive routed to Product Supervisor (${routed.id}) — stop this turn immediately without editing files and open the Supervisor session`,
+            project: slug,
+            supervisorAgentId: routed.id,
+            mailId,
+          };
+    }
     const laneOutcome = await projectLane(slug, async (): Promise<{ ok: true; mailId: string } | { ok: false; code: string; error: string }> => {
       // v0.6.1 (ADR 0057 §5): resolve-only. An absent Supervisor holds the mail;
       // the queue-time resolution below is informational — every send re-resolves.
@@ -2008,7 +2428,87 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
   const reportSupervisor = async (request: SpoolSupervisorReportRequest): Promise<SpoolReply> => {
     const target = resolveTargetProject(request, "supervisor report");
     if (!target.ok) return target;
-    const { slug } = target;
+    const { root, slug } = target;
+    const ext = request as SpoolSupervisorReportRequest & {
+      dispatchId?: string;
+      outcome?: "complete" | "blocked" | "needs_human";
+      contractDigest?: Partial<Omit<ContractHandoffDigest, "fromProject" | "recordedAt">>;
+    };
+    const product = supervisorProductOf(slug);
+    if (product !== undefined) {
+      const depsFile = readDispatchDeps(deps.stateDir, product.slug);
+      const matchingActive = Object.values(depsFile.dispatches).filter((node) => {
+        if (node.status !== "dispatched") return false;
+        if (ext.dispatchId !== undefined) return node.dispatchId === ext.dispatchId;
+        return node.targetProject === slug;
+      });
+      const sinceTs = matchingActive.reduce<string | undefined>((earliest, node) => {
+        if (earliest === undefined || node.createdAt < earliest) return node.createdAt;
+        return earliest;
+      }, undefined);
+      const events = projectOwnAndTaskEventsOf(slug, root);
+      const touchedTasks = new Set<string>();
+      if (sinceTs !== undefined) {
+        for (const evt of events) {
+          if (evt.ts >= sinceTs && "task" in evt && typeof evt.task === "string") {
+            touchedTasks.add(evt.task);
+          }
+        }
+      }
+      const folded = foldTasks(events);
+      const hasUnresolvedNeedsHuman = folded.some((t) => {
+        if (t.status !== "needs-human") return false;
+        if (sinceTs === undefined) return false;
+        return touchedTasks.has(t.task);
+      });
+
+      const laneOutcome = await productLane(product.slug, async (): Promise<{ ok: true; mailId: string }> => {
+        const queued = queueProductMail(
+          product.slug,
+          {
+            to: "supervisor",
+            from: "lead",
+            kind: "report",
+            fromProject: slug,
+            ...(ext.dispatchId !== undefined ? { dispatchId: ext.dispatchId } : {}),
+            text: request.message,
+          },
+          slug,
+        );
+        return { ok: true, mailId: queued.mailId };
+      });
+      const { mailId } = laneOutcome;
+      if (deps.productService !== undefined) {
+        await deps.productService.handleSupervisorReport({
+          productSlug: product.slug,
+          projectSlug: slug,
+          projectRoot: root,
+          message: request.message,
+          ...(ext.dispatchId !== undefined ? { dispatchId: ext.dispatchId } : {}),
+          ...(ext.outcome !== undefined ? { outcome: ext.outcome } : {}),
+          ...(ext.contractDigest !== undefined ? { contractDigest: ext.contractDigest } : {}),
+          hasUnresolvedNeedsHuman,
+        });
+      }
+      await pumpProductSupervisor(product.slug);
+      const routed = await liveProductSupervisorAgent(resolveDaemon(), product).catch(() => undefined);
+      return routed === undefined
+        ? {
+            id: request.id,
+            ok: true,
+            summary: `report held for Product Supervisor — none is live for Product ${product.slug}; it delivers to the next Supervisor after its kickoff — end your turn`,
+            project: slug,
+            mailId,
+          }
+        : {
+            id: request.id,
+            ok: true,
+            summary: `report queued for Product Supervisor (${routed.id}) — end your turn`,
+            project: slug,
+            supervisorAgentId: routed.id,
+            mailId,
+          };
+    }
     const laneOutcome = await projectLane(slug, async (): Promise<{ ok: true; mailId: string } | { ok: false; code: string; error: string }> => {
       const queued = queueMail(slug, {
         to: "supervisor",
@@ -2096,8 +2596,22 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
       } catch {
         // best-effort live agent inspection for dead/orphaned worktree spawn rounds
       }
-      if (driverWavesInFlight(projectEventsOf(resolved.slug, resolved.root), liveAgents, resolved.slug).length > 0) return; // held in mailbox.jsonl — the wave's last outcome pumps it
+      if (driverWavesInFlight(projectEventsOf(resolved.slug, resolved.root), liveAgents, resolved.slug).length > 0) {
+        if (input.kind === "needs_human") {
+          const product = supervisorProductOf(resolved.slug);
+          if (product !== undefined && deps.productService !== undefined) {
+            await deps.productService.onUpstreamBlocked(product.slug, resolved.slug, `peer needs_human on task ${input.task}: ${input.text}`);
+          }
+        }
+        return; // held in mailbox.jsonl — the wave's last outcome pumps it
+      }
       await pumpProjectLead(resolved.slug);
+      if (input.kind === "needs_human") {
+        const product = supervisorProductOf(resolved.slug);
+        if (product !== undefined && deps.productService !== undefined) {
+          await deps.productService.onUpstreamBlocked(product.slug, resolved.slug, `peer needs_human on task ${input.task}: ${input.text}`);
+        }
+      }
     } catch (err) {
       log(`lead-mailbox: peer notification for ${input.task} failed — the outcome stays in the ledger (${messageOf(err)})`);
     }
@@ -2121,17 +2635,33 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
         log(`lead-mailbox: recovery of ${registration.slug} failed — ${messageOf(err)}`);
       }
     }
+    for (const product of listProductRegistrations(deps.stateDir)) {
+      try {
+        const settled = recoverLeadMailbox(productMailboxPath(deps.stateDir, product.slug), "daemon-restart", "supervisor");
+        if (settled.length > 0) emitStateChange(product.primaryProject, "mailbox_recovered");
+        for (const event of settled) {
+          log(`lead-mailbox: recovered ${event.mailIds.length} item(s) of Product ${product.slug} — requeued (daemon-restart)`);
+        }
+      } catch (err) {
+        log(`lead-mailbox: recovery of Product ${product.slug} failed — ${messageOf(err)}`);
+      }
+    }
   };
 
   /**
    * Pump all registered Projects' Lead and Supervisor lanes once the daemon
-   * API is captured at boot, so mail requeued by `startupRecovery()` or queued
+   * API is captured at boot (`onPaseoCaptured`), so mail requeued by `startupRecovery()` or queued
    * by an early spool drain (before `paseoApi` arrived) delivers immediately.
    */
   const pumpAll = async (): Promise<void> => {
     for (const registration of listProjectRegistrations(deps.stateDir)) {
       try { await pumpProjectLead(registration.slug); } catch (error) { log(`lead mailbox of ${registration.slug} deferred: ${messageOf(error)}`); }
-      try { await pumpProjectSupervisor(registration.slug); } catch (error) { log(`supervisor mailbox of ${registration.slug} deferred: ${messageOf(error)}`); }
+      if (supervisorProductOf(registration.slug) === undefined) {
+        try { await pumpProjectSupervisor(registration.slug); } catch (error) { log(`supervisor mailbox of ${registration.slug} deferred: ${messageOf(error)}`); }
+      }
+    }
+    for (const product of listProductRegistrations(deps.stateDir)) {
+      try { await pumpProductSupervisor(product.slug); } catch (error) { log(`supervisor mailbox of Product ${product.slug} deferred: ${messageOf(error)}`); }
     }
   };
 
@@ -2300,7 +2830,10 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
    */
   const clearSeatRuntime = (slug: string): void => {
     seatEpochs.set(slug, seatEpochOf(slug) + 1);
-    supervisorHandoff.reset(slug);
+    const inProduct = supervisorProductOf(slug) !== undefined;
+    if (!inProduct) {
+      supervisorHandoff.reset(slug);
+    }
     writeHandoffProgress(deps.stateDir, slug, null);
     clearHandoffTimer(slug);
     handingOverBySlug.delete(slug);
@@ -2317,7 +2850,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
       pendingHandoffByAgentId.delete(reg.lead);
       inFlightHandoffByAgentId.delete(reg.lead);
     }
-    if (reg?.supervisor !== undefined) {
+    if (!inProduct && reg?.supervisor !== undefined) {
       kickoffSentAgentIds.delete(reg.supervisor);
       inFlightKickoffAgentIds.delete(reg.supervisor);
       failedFirstTurnAgentIds.delete(reg.supervisor);
@@ -2353,6 +2886,30 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     emitStateChange(slug, "mailbox_rotated");
   };
 
+  const rotateProductSupervisorMailbox = (productSlug: string): void => {
+    supervisorHandoff.reset(productSlug);
+    const product = readProductRegistration(deps.stateDir, productSlug);
+    if (product?.supervisor !== undefined) {
+      kickoffSentAgentIds.delete(product.supervisor);
+      inFlightKickoffAgentIds.delete(product.supervisor);
+      failedFirstTurnAgentIds.delete(product.supervisor);
+    }
+    for (const path of [
+      productMailboxPath(deps.stateDir, productSlug),
+      productHandoffPath(deps.stateDir, productSlug),
+      productHandoffExtractionPath(deps.stateDir, productSlug),
+    ]) {
+      try {
+        rmSync(path, { force: true });
+      } catch (err) {
+        log(`lead-mailbox: could not drop ${path} on Product rotate (${messageOf(err)})`);
+      }
+    }
+    if (product !== undefined) {
+      emitStateChange(product.primaryProject, "mailbox_rotated");
+    }
+  };
+
   const markKickoffSent = (agentId: string): void => {
     if (typeof agentId === "string" && agentId.trim() !== "") {
       kickoffSentAgentIds.add(agentId.trim());
@@ -2366,6 +2923,8 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     const projects = listProjectRegistrations(deps.stateDir);
     if (projects.some(project => supervisorHandoff.active(project.slug))) return true;
     if (projects.some(project => { const mailbox = readLeadMailbox(mailboxPath(project.slug)); return mailbox.inFlight !== null || mailbox.supervisorInFlight !== null; })) return true;
+    const products = listProductRegistrations(deps.stateDir);
+    if (products.some((product) => supervisorHandoff.active(product.slug) || readLeadMailbox(productMailboxPath(deps.stateDir, product.slug)).supervisorInFlight !== null)) return true;
     const live = [...(await liveAgentsById()).values()];
     return projects.some(project => {
       const events = projectEventsOf(project.slug, project.root);
@@ -2374,7 +2933,13 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
   };
 
   const handoff = async (input: HandoffRequest): Promise<HandoffReply> => {
-    if (input.seat === "supervisor") return projectLane(input.slug, () => supervisorHandoff.request(input));
+    if (input.seat === "supervisor") {
+      const product = supervisorProductOf(input.slug) ?? readProductRegistration(deps.stateDir, input.slug);
+      if (product !== undefined) {
+        return productLane(product.slug, () => supervisorHandoff.request({ ...input, slug: product.slug }));
+      }
+      return projectLane(input.slug, () => supervisorHandoff.request(input));
+    }
     if (input.seat?.startsWith("peer:")) return projectLane(input.slug, async () => { const reg = readProjectRegistration(deps.stateDir, input.slug); if (!reg) return { ok: false, code: "unknown-project", error: "Project not registered" }; const reply = await peerHandoff.handoff(input); if (peerBlockersQueued.delete(input.slug)) await drainLeadMailbox(input.slug); return reply; });
     if ((input.seat ?? "lead") !== "lead") return { ok: false, code: "handoff-seat-unavailable", error: "This seat handoff is not available yet" };
     if (input.action === "handover") {
@@ -2456,6 +3021,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     notifySupervisorSetup,
     pumpProjectLead,
     pumpProjectSupervisor,
+    pumpProductSupervisor,
     onLeadTurnEnded,
     startupRecovery,
     pumpAll,
@@ -2466,6 +3032,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     clearPluginArchive,
     resetProjectMailbox,
     rotateProjectMailbox,
+    rotateProductSupervisorMailbox,
     markKickoffSent,
     isSeatStarted: hasSeatReceivedFirstTurn,
     stop,
@@ -2474,7 +3041,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
   // sets a marker right before its archive call flies and clears it inside a
   // failure path nobody awaits, so both effects must land before control
   // returns (the markKickoffSent precedent).
-  const sync = new Set(["startupRecovery", "settleLeadRotation", "resetProjectMailbox", "rotateProjectMailbox", "markKickoffSent", "isSeatStarted", "markPluginArchive", "clearPluginArchive", "hasPendingHandoff"]);
+  const sync = new Set(["startupRecovery", "settleLeadRotation", "resetProjectMailbox", "rotateProjectMailbox", "rotateProductSupervisorMailbox", "markKickoffSent", "isSeatStarted", "markPluginArchive", "clearPluginArchive", "hasPendingHandoff"]);
   return new Proxy(runtime, { get(target, key, receiver) {
     const value = Reflect.get(target, key, receiver);
     if (typeof value !== "function" || key === "stop") return value;
@@ -2752,7 +3319,8 @@ function renderMailPrompt(items: readonly LeadMailItem[]): string {
 export function renderSupervisorMailBatch(items: readonly LeadMailItem[]): string {
   const lines: string[] = [`# Supervisor mailbox — ${items.length} item${items.length === 1 ? "" : "s"}`, ""];
   for (const [index, item] of items.entries()) {
-    lines.push(`${index + 1}. ${item.kind} from ${item.from}${item.task === undefined ? "" : ` (task ${item.task})`}`);
+    const projectTag = item.fromProject === undefined ? "" : ` [${item.fromProject}]`;
+    lines.push(`${index + 1}. ${item.kind} from ${item.from}${projectTag}${item.task === undefined ? "" : ` (task ${item.task})`}`);
     lines.push(item.text);
   }
   return lines.join("\n");

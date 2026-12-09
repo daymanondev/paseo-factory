@@ -56,6 +56,42 @@ export interface VaultStoreDefaults {
 }
 
 export const STORE_DEFAULTS_FILE = "store-defaults.json";
+export const VAULT_PRODUCTS_FILE = "config/products.json";
+
+export interface VaultProductMemberIdentity {
+  gitRemote?: string;
+  bundleId?: string;
+  packageName?: string;
+  repoBasename?: string;
+  slugHint: string;
+}
+
+export interface VaultProductMemberEntry {
+  identity: VaultProductMemberIdentity;
+  role?: string;
+  dependsOnHints: string[];
+  contractPaths: string[];
+  contractPolicy: "read-only";
+}
+
+export interface VaultProductEntry {
+  slug: string;
+  name: string;
+  primarySlugHint: string;
+  members: VaultProductMemberEntry[];
+  supervisorLane?: string;
+}
+
+export interface VaultProductsFile {
+  schemaVersion: 1;
+  products: VaultProductEntry[];
+}
+
+export interface VaultProductHydrationResult {
+  hydratedProducts: string[];
+  skippedProducts: string[];
+  warnings: string[];
+}
 
 export interface VaultStatusView {
   /** Durable writer admission; transport timestamps do not imply application. */

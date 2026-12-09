@@ -11806,3 +11806,547 @@ test("snapshot returns public view.osSandbox via deps.probeOsSandbox and omits b
     detail: "Neither bwrap nor unshare is available",
   });
 });
+
+// ---- M3: Multi-Repo Products (ADR 0085) --------------------------------------------------
+
+async function makeProductSurfaceFixture(t: TestContext) {
+  const { execFileSync } = await import("node:child_process");
+  const { realpathSync, mkdirSync, rmSync } = await import("node:fs");
+  const { ensureProjectRegistered, readProjectRegistration, writeProjectRegistration } = await import("../plugin/server/core/project.ts");
+  const {
+    findProductByProject,
+    productHandoffPath,
+    productLanesPath,
+    readProductRegistration,
+  } = await import("../plugin/server/core/products.ts");
+  const { queueOrReadyProductDispatch, readDispatchDeps } = await import("../plugin/server/core/product-dispatch-deps.ts");
+  const { createProductService } = await import("../plugin/server/product-service.ts");
+
+  const dir = makeTempDir("surface-product-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const home = join(dir, "home");
+  const stateDir = join(home, "plugin-state", "paseo-factory");
+  mkdirSync(stateDir, { recursive: true });
+
+  const initRepo = (name: string, files: Record<string, string>) => {
+    const repo = join(dir, name);
+    mkdirSync(repo, { recursive: true });
+    execFileSync("git", ["init"], { cwd: repo, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repo, stdio: "ignore" });
+    for (const [rel, content] of Object.entries(files)) {
+      const full = join(repo, rel);
+      mkdirSync(join(full, ".."), { recursive: true });
+      writeFileSync(full, content);
+    }
+    execFileSync("git", ["add", "."], { cwd: repo, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: repo, stdio: "ignore" });
+    return realpathSync(repo);
+  };
+
+  const repoA = initRepo("api", { "contracts/api.ts": "export const v = 1;\n" });
+  const repoB = initRepo("mobile", { "android/app/build.gradle": "android {}\n", "shared/index.ts": "export {};\n" });
+  const repoC = initRepo("web", { "package.json": "{\"name\":\"web\"}\n" });
+
+  const regA = ensureProjectRegistered(stateDir, repoA);
+  const regB = ensureProjectRegistered(stateDir, repoB);
+  const regC = ensureProjectRegistered(stateDir, repoC);
+  assert.ok(regA.ok && regB.ok && regC.ok);
+  setProjectStoreReleaseSettings(stateDir, regB.slug, { mode: "on-request" });
+
+  const factory = createFactory({ stateDir, eyeCliProbe: () => false });
+  const registry = createFactoryRegistry({ stateDir, root: factory });
+  t.after(() => registry.stop());
+
+  const nowIsoSeed = new Date().toISOString();
+  const agents: FakeAgent[] = [
+    {
+      id: "sup-prod-1",
+      provider: "opencode/glm-5",
+      title: "Supervisor (acme)",
+      status: "idle",
+      labels: { seat: "supervisor", project: regA.slug, product: "acme" },
+      archivedAt: null,
+      cwd: repoA,
+      workspaceId: "ws-a",
+      updatedAt: nowIsoSeed,
+    } as FakeAgent & { workspaceId?: string },
+    {
+      id: "lead-a-1",
+      provider: "pi/zcode/glm-5.3",
+      title: "Lead (api)",
+      status: "idle",
+      labels: { seat: "lead", project: regA.slug },
+      archivedAt: null,
+      cwd: repoA,
+      workspaceId: "ws-a",
+      updatedAt: nowIsoSeed,
+    } as FakeAgent & { workspaceId?: string },
+    {
+      id: "lead-b-1",
+      provider: "pi/zcode/glm-5.3",
+      title: "Lead (mobile)",
+      status: "idle",
+      labels: { seat: "lead", project: regB.slug },
+      archivedAt: null,
+      cwd: repoB,
+      workspaceId: "ws-b",
+      updatedAt: nowIsoSeed,
+    } as FakeAgent & { workspaceId?: string },
+    {
+      id: "cand-1",
+      provider: "factory-supervisor",
+      title: "Owner Chat",
+      status: "idle",
+      labels: {},
+      archivedAt: null,
+      cwd: repoA,
+      workspaceId: "ws-a",
+      updatedAt: nowIsoSeed,
+    } as FakeAgent & { workspaceId?: string },
+  ];
+  const sent: Array<{ agentId: string; text: string }> = [];
+  const stopped: string[] = [];
+  const modelSyncs: Array<{ agentId: string; model: string }> = [];
+  const createdAgents: Array<{ id: string; labels?: Record<string, string>; cwd?: string; prompt?: string }> = [];
+  let createdSeq = 0;
+
+  const archivedIds = new Set<string>();
+  const fakeDaemon = {
+    agents: {
+      list: async () => ({
+        entries: agents.map((agent) => ({
+          agent: { ...agent, archivedAt: archivedIds.has(agent.id) ? new Date().toISOString() : null },
+        })),
+      }),
+      create: async (input: { title?: string; labels?: Record<string, string>; cwd?: string; prompt?: string; provider?: string }) => {
+        createdSeq += 1;
+        const id = `created-${createdSeq}`;
+        const agent = {
+          id,
+          provider: input.provider ?? "pi/zcode/glm-5.3",
+          title: input.title ?? id,
+          status: "idle",
+          labels: input.labels ?? {},
+          cwd: input.cwd ?? repoA,
+          updatedAt: new Date().toISOString(),
+        } as FakeAgent;
+        agents.push(agent);
+        createdAgents.push({ id, labels: input.labels, cwd: input.cwd, prompt: input.prompt });
+        return { id };
+      },
+      ref: (id: string) => ({
+        send: async (text: string) => {
+          sent.push({ agentId: id, text });
+        },
+        archive: async () => {
+          archivedIds.add(id);
+          return { archivedAt: new Date().toISOString() };
+        },
+        timeline: { read: async () => ({ entries: [] }) },
+      }),
+    },
+    workspaces: {
+      list: async () => ({
+        entries: [
+          { id: "ws-a", directory: repoA, title: "API" },
+          { id: "ws-b", directory: repoB, title: "Mobile" },
+          { id: "ws-c", directory: repoC, title: "Web" },
+        ],
+      }),
+      ref: (wsId: string) => ({
+        agents: {
+          create: async (input: { title?: string; labels?: Record<string, string>; cwd?: string; prompt?: string; provider?: string }) => {
+            createdSeq += 1;
+            const id = `created-${createdSeq}`;
+            const cwd = wsId === "ws-b" ? repoB : wsId === "ws-c" ? repoC : repoA;
+            const agent = {
+              id,
+              provider: input.provider ?? "pi/zcode/glm-5.3",
+              title: input.title ?? id,
+              status: "idle",
+              labels: input.labels ?? {},
+              cwd,
+              workspaceId: wsId,
+              updatedAt: new Date().toISOString(),
+            } as FakeAgent;
+            agents.push(agent);
+            createdAgents.push({ id, labels: input.labels, cwd, prompt: input.prompt });
+            return { id };
+          },
+        },
+      }),
+    },
+  };
+
+  let leadMail!: ReturnType<typeof createLeadMailRuntime>;
+  let handlers!: ReturnType<typeof createSurfaceHandlers>;
+  type ProductServiceType = ReturnType<typeof createProductService>;
+  const productService = createProductService({
+    stateDir,
+    home,
+    daemon: () => fakeDaemon as never,
+    stopAgent: async (agentId) => {
+      stopped.push(agentId);
+      archivedIds.add(agentId);
+      return { ok: true };
+    },
+    markPluginArchive: (agentId) => {
+      stopped.push(agentId);
+      archivedIds.add(agentId);
+    },
+    pumpProductSupervisor: (slug) => leadMail.pumpProductSupervisor(slug),
+    pumpProjectLead: (slug) => leadMail.pumpProjectLead(slug),
+  });
+
+  handlers = createSurfaceHandlers({
+    factory,
+    registry,
+    stateDir,
+    home,
+    daemon: fakeDaemon as never,
+    productService,
+    stopAgent: async (agentId) => {
+      stopped.push(agentId);
+      archivedIds.add(agentId);
+      return { ok: true };
+    },
+    setAgentModel: async (agentId, model) => {
+      modelSyncs.push({ agentId, model });
+      return { ok: true };
+    },
+    onLeadRetired: (input) => leadMail.settleLeadRotation(input.slug),
+    handoff: (input) => leadMail.handoff(input),
+    handoffPending: (slug) => leadMail.hasPendingHandoff(slug),
+    onSeatKickoffSent: (input) => leadMail.markKickoffSent(input.agentId),
+    isSeatStarted: (agent) => leadMail.isSeatStarted(agent),
+    rotateProjectMailbox: (slug) => leadMail.rotateProjectMailbox(slug),
+    rotateProductSupervisorMailbox: (slug) => leadMail.rotateProductSupervisorMailbox(slug),
+    pumpSupervisorMailbox: (slug) => leadMail.pumpProjectSupervisor(slug),
+    pumpProductSupervisorMailbox: (slug) => leadMail.pumpProductSupervisor(slug),
+    notifySupervisorSetup: (slug, requestId, text) => leadMail.notifySupervisorSetup(slug, requestId, text),
+  });
+
+  leadMail = createLeadMailRuntime({
+    factory,
+    registry,
+    stateDir,
+    home,
+    daemon: fakeDaemon as never,
+    ensureLead: (input) => handlers.leadEnsure(input),
+    retireLead: (input) => handlers.leadRotate(input),
+    productService: {
+      queueOrReadyLeadDispatch: (i: Parameters<ProductServiceType["queueOrReadyLeadDispatch"]>[0]) => productService.queueOrReadyLeadDispatch(i),
+      handleSupervisorReport: (i: Parameters<ProductServiceType["handleSupervisorReport"]>[0]) => productService.handleSupervisorReport(i),
+      onUpstreamBlocked: (
+        p: Parameters<ProductServiceType["onUpstreamBlocked"]>[0],
+        m: Parameters<ProductServiceType["onUpstreamBlocked"]>[1],
+        r: Parameters<ProductServiceType["onUpstreamBlocked"]>[2],
+        d?: Parameters<ProductServiceType["onUpstreamBlocked"]>[3],
+      ) => productService.onUpstreamBlocked(p, m, r, d),
+      onUpstreamCanceled: (
+        p: Parameters<ProductServiceType["onUpstreamCanceled"]>[0],
+        m: Parameters<ProductServiceType["onUpstreamCanceled"]>[1],
+        r: Parameters<ProductServiceType["onUpstreamCanceled"]>[2],
+      ) => productService.onUpstreamCanceled(p, m, r),
+    } as never,
+  });
+  t.after(() => leadMail.stop());
+
+  return {
+    dir,
+    home,
+    stateDir,
+    repoA,
+    repoB,
+    repoC,
+    regA,
+    regB,
+    regC,
+    factory,
+    registry,
+    agents,
+    archivedIds,
+    sent,
+    stopped,
+    modelSyncs,
+    createdAgents,
+    handlers,
+    productService,
+    leadMail,
+    findProductByProject,
+    productHandoffPath,
+    productLanesPath,
+    queueOrReadyProductDispatch,
+    readDispatchDeps,
+    readProductRegistration,
+    readProjectRegistration,
+    writeProjectRegistration,
+  };
+}
+
+test("M3 Product surface RPCs: lifecycle, Owner-only seat guard, overview/seatsDirectory deduplication, snapshot panel & <productDir> handoff", async (t) => {
+  const fx = await makeProductSurfaceFixture(t);
+
+  // 1. Owner-only enforcement on all mutating Product RPCs
+  const asLead = { seat: "lead" };
+  for (const denied of [
+    await fx.handlers.productCreate({ slug: "acme", name: "Acme", primaryProject: fx.regA.slug, members: [{ project: fx.regA.slug }] }, asLead),
+    await fx.handlers.productAddMember({ product: "acme", project: fx.regC.slug }, asLead),
+    await fx.handlers.productRemoveMember({ product: "acme", project: fx.regC.slug }, asLead),
+    await fx.handlers.productSetMemberContract({ product: "acme", project: fx.regA.slug, role: "api" }, asLead),
+    await fx.handlers.productSetPrimary({ product: "acme", project: fx.regB.slug }, asLead),
+    await fx.handlers.productDelete({ product: "acme" }, asLead),
+    await fx.handlers.productCancelDispatch({ product: "acme", dispatchId: "d1" }, asLead),
+  ]) {
+    assert.equal(denied.ok, false);
+    if (!denied.ok) assert.equal(denied.code, "seat-cannot-mutate-product");
+  }
+
+  // 2. Full lifecycle: create -> list -> add_member -> set_member_contract -> set_primary -> cancel_dispatch -> remove_member
+  const created = await fx.handlers.productCreate({
+    slug: "acme",
+    name: "Acme Product",
+    primaryProject: fx.regA.slug,
+    members: [
+      { project: fx.regA.slug, role: "backend", contractPaths: ["contracts/**"] },
+      { project: fx.regB.slug, role: "mobile", dependsOn: [fx.regA.slug], contractPaths: ["shared/**"] },
+    ],
+  });
+  assert.equal(created.ok, true);
+
+  const listed = await fx.handlers.productList();
+  assert.equal(listed.ok, true);
+  if (listed.ok) {
+    assert.equal(listed.products.length, 1);
+    assert.equal(listed.products[0]!.slug, "acme");
+  }
+
+  const added = await fx.handlers.productAddMember({
+    product: "acme",
+    project: fx.regC.slug,
+    role: "web",
+    dependsOn: [fx.regA.slug],
+    contractPaths: ["package.json"],
+  });
+  assert.equal(added.ok, true);
+
+  const updated = await fx.handlers.productSetMemberContract({
+    product: "acme",
+    project: fx.regA.slug,
+    role: "core-api",
+    contractPaths: ["contracts/**"],
+  });
+  assert.equal(updated.ok, true);
+
+  const setPrim = await fx.handlers.productSetPrimary({ product: "acme", project: fx.regB.slug });
+  assert.equal(setPrim.ok, true);
+  assert.equal(fx.readProductRegistration(fx.stateDir, "acme")?.primaryProject, fx.regB.slug);
+  // Restore primary to regA for remaining checks
+  await fx.handlers.productSetPrimary({ product: "acme", project: fx.regA.slug });
+
+  fx.queueOrReadyProductDispatch(fx.stateDir, "acme", {
+    dispatchId: "dsp_up_for_cancel",
+    targetProject: fx.regA.slug,
+    message: "Upstream",
+  });
+  fx.queueOrReadyProductDispatch(fx.stateDir, "acme", {
+    dispatchId: "dsp_cancel_1",
+    targetProject: fx.regB.slug,
+    waitFor: ["dsp_up_for_cancel"],
+    message: "Wait",
+  });
+  const canceled = await fx.handlers.productCancelDispatch({
+    product: "acme",
+    dispatchId: "dsp_cancel_1",
+    reason: "superseded",
+  });
+  assert.equal(canceled.ok, true);
+  assert.equal(fx.readDispatchDeps(fx.stateDir, "acme").dispatches.dsp_cancel_1?.status, "canceled");
+
+  const removed = await fx.handlers.productRemoveMember({ product: "acme", project: fx.regC.slug });
+  assert.equal(removed.ok, true);
+  assert.equal(fx.readProductRegistration(fx.stateDir, "acme")?.members.length, 2);
+
+  // 3. Overview projects & products + deduplicated seatsDirectory
+  const ov = await fx.handlers.overview({});
+  assert.equal(ov.ok, true);
+  if (ov.ok) {
+    assert.equal(ov.products.length, 1);
+    assert.equal(ov.products[0]!.slug, "acme");
+    const entryA = ov.projects.find((p) => p.slug === fx.regA.slug);
+    const entryB = ov.projects.find((p) => p.slug === fx.regB.slug);
+    assert.equal(entryA?.productSlug, "acme");
+    assert.equal(entryA?.productRole, "core-api");
+    assert.equal(entryA?.isProductPrimary, true);
+    assert.equal(entryB?.productSlug, "acme");
+    assert.equal(entryB?.productRole, "mobile");
+    assert.equal(entryB?.isProductPrimary, false);
+  }
+
+  const seatsDir = await fx.handlers.seatsDirectory({});
+  assert.equal(seatsDir.ok, true);
+  if (seatsDir.ok) {
+    const prodSups = seatsDir.seats.filter((s) => s.role === "supervisor" && s.agentId === "sup-prod-1");
+    assert.equal(prodSups.length, 1, "seatsDirectory deduplicates shared Product Supervisor to 1 row");
+    assert.equal(prodSups[0]!.slug, fx.regA.slug);
+  }
+
+  // 4. Non-Primary member snapshot exposes view.products, panel.product, sharedByProduct, Product Supervisor, and <productDir> handoff
+  writeFileSync(fx.productHandoffPath(fx.stateDir, "acme"), "## Goal\nCoordinate release\n");
+  const snapB = await fx.handlers.snapshot({ projectRoot: fx.repoB });
+  assert.equal(snapB.ok, true);
+  if (snapB.ok) {
+    assert.equal((snapB.view.products ?? []).length, 1);
+    assert.equal(snapB.view.panel.product?.slug, "acme");
+    assert.equal(snapB.view.panel.product?.isPrimary, false);
+    assert.equal(snapB.view.panel.product?.primaryProject, fx.regA.slug);
+    assert.equal(snapB.view.panel.seats?.supervisor.lane.sharedByProduct, true);
+    assert.equal(snapB.view.panel.seats?.supervisor.agentId, "sup-prod-1");
+    assert.equal(snapB.view.supervisor?.handoverAvailable, true);
+    const supInScope = snapB.view.agents.find((a) => a.id === "sup-prod-1");
+    assert.ok(supInScope, "non-Primary snapshot agents includes shared Product Supervisor");
+  }
+
+  // 5. productDelete removes product registration
+  const del = await fx.handlers.productDelete({ product: "acme" });
+  assert.equal(del.ok, true);
+  assert.equal(fx.readProductRegistration(fx.stateDir, "acme"), undefined);
+});
+
+test("M3 Product surface coordination: supervisorStart/Ensure/Adopt cross-member redirect, lanesSet, non-Primary setupProposalApprove, projectReset, projectRotate, and projectDelete", async (t) => {
+  const fx = await makeProductSurfaceFixture(t);
+  await fx.productService.createProduct({
+    slug: "acme",
+    name: "Acme Product",
+    primaryProject: fx.regA.slug,
+    members: [
+      { project: fx.regA.slug, role: "backend", contractPaths: ["contracts/**"] },
+      { project: fx.regB.slug, role: "mobile", dependsOn: [fx.regA.slug], contractPaths: ["shared/**"] },
+    ],
+  });
+
+  // 1. lanesSet on supervisor from non-Primary repoB writes product-scoped supervisor lane
+  const laneSet = await fx.handlers.lanesSet({ lane: "supervisor", value: "opencode/glm-5", projectRoot: fx.repoB });
+  assert.equal(laneSet.ok, true, laneSet.ok ? "" : laneSet.error);
+  assert.equal(JSON.parse(readFileSync(fx.productLanesPath(fx.stateDir, "acme"), "utf8")).supervisor, "opencode/glm-5");
+
+  // 2. supervisorStart / supervisorEnsure / supervisorAdopt on non-Primary repoB redirect to Primary (repoA) and product.json
+  const startedWhileLive = await fx.handlers.supervisorStart({ projectRoot: fx.repoB, directive: "Kick off suite" });
+  assert.equal(startedWhileLive.ok, false);
+  if (!startedWhileLive.ok) assert.equal(startedWhileLive.code, "supervisor-live");
+  assert.equal(fx.readProjectRegistration(fx.stateDir, fx.regB.slug)?.supervisor, undefined);
+
+  const ensured = await fx.handlers.supervisorEnsure({ projectRoot: fx.repoB });
+  assert.equal(ensured.ok, true, ensured.ok ? "" : ensured.error);
+  if (ensured.ok) assert.equal(ensured.agentId, "sup-prod-1");
+  // End the kickoff/ensure turn if any before subsequent checks
+  await fx.leadMail.onLeadTurnEnded({ agentId: "sup-prod-1", outcome: { kind: "completed" } });
+  fx.stopped.length = 0;
+
+  // 3. setupProposalApprove on non-Primary repoB applies set_product_member_contract & routes notifySupervisorSetup to shared Product Supervisor
+  const actions = [
+    { kind: "set_product_member_contract" as const, project: fx.regA.slug, contractPaths: ["contracts/**", "docs/**"] },
+    { kind: "set_store_release_mode" as const, mode: "auto-staging" as const },
+  ];
+  const nowIso = new Date().toISOString();
+  writeSetupProposal(fx.stateDir, fx.regB.slug, {
+    schemaVersion: 1,
+    id: "prop-prod-1",
+    projectSlug: fx.regB.slug,
+    status: "pending",
+    reason: "Expose docs and enable auto-staging",
+    actions,
+    actionsHash: computeSetupActionsHash(actions),
+    steps: actions.map((action, index) => ({
+      index,
+      action,
+      tier: 2 as const,
+      status: "pending" as const,
+    })),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
+  const approved = await fx.handlers.setupProposalApprove({ projectRoot: fx.repoB, proposalId: "prop-prod-1" });
+  assert.equal(approved.ok, true, approved.ok ? "" : approved.error);
+  if (approved.ok) {
+    assert.equal(approved.supervisorNeedsHandoff, false);
+  }
+  const regAAfterSetup = fx.readProductRegistration(fx.stateDir, "acme")?.members.find((m) => m.slug === fx.regA.slug);
+  assert.deepEqual(regAAfterSetup?.contractPaths, ["contracts/**", "docs/**"]);
+  // Drain intermediate [Product Updated] turn from set_product_member_contract so Setup Proposal wakeup delivers
+  await fx.leadMail.onLeadTurnEnded({ agentId: "sup-prod-1", outcome: { kind: "completed" } });
+  assert.ok(
+    fx.sent.some((m) => m.agentId === "sup-prod-1" && m.text.includes("Setup Proposal")),
+    `expected Setup Proposal wakeup in fx.sent, got: ${JSON.stringify(fx.sent)}`,
+  );
+  await fx.leadMail.onLeadTurnEnded({ agentId: "sup-prod-1", outcome: { kind: "completed" } });
+
+  // 4. projectReset on non-Primary repoB preserves productSlug & Product Supervisor while failing closed waiting dispatches
+  fx.queueOrReadyProductDispatch(fx.stateDir, "acme", {
+    dispatchId: "dsp_up_reset",
+    targetProject: fx.regA.slug,
+    message: "Waiter",
+  });
+  fx.queueOrReadyProductDispatch(fx.stateDir, "acme", {
+    dispatchId: "dsp_down_reset",
+    targetProject: fx.regB.slug,
+    waitFor: ["dsp_up_reset"],
+    message: "Downstream B",
+  });
+  const resetB = await fx.handlers.projectReset({ projectRoot: fx.repoB });
+  assert.equal(resetB.ok, true, resetB.ok ? "" : resetB.error);
+  assert.equal(fx.readProjectRegistration(fx.stateDir, fx.regB.slug)?.productSlug, "acme");
+  assert.equal(fx.stopped.includes("sup-prod-1"), false);
+  assert.equal(fx.readDispatchDeps(fx.stateDir, "acme").dispatches.dsp_down_reset?.status, "canceled");
+
+  // 5. projectRotate on non-Primary repoB rotates Lead ONLY; projectRotate on Primary repoA rotates Lead AND shared Product Supervisor
+  const rotB = await fx.handlers.projectRotate({ projectRoot: fx.repoB });
+  assert.equal(rotB.ok, true, rotB.ok ? "" : rotB.error);
+  assert.equal(fx.stopped.includes("lead-b-1"), true);
+  assert.equal(fx.stopped.includes("sup-prod-1"), false);
+  assert.equal(fx.readProductRegistration(fx.stateDir, "acme")?.supervisor, "sup-prod-1");
+
+  const rotA = await fx.handlers.projectRotate({ projectRoot: fx.repoA });
+  assert.equal(rotA.ok, true, rotA.ok ? "" : rotA.error);
+  assert.equal(fx.stopped.includes("lead-a-1"), true);
+  assert.equal(fx.stopped.includes("sup-prod-1"), true);
+  assert.equal(fx.readProductRegistration(fx.stateDir, "acme")?.supervisor, undefined);
+
+  // 5b. supervisorAdopt from non-Primary repoB binds candidate into product.json (not repoB project.json)
+  const candId = "cand-fresh-1";
+  fx.agents.push({
+    id: candId,
+    provider: "factory-supervisor",
+    title: "Owner Chat",
+    status: "idle",
+    labels: {},
+    archivedAt: null,
+    cwd: fx.repoA,
+    workspaceId: "ws-a",
+    updatedAt: new Date().toISOString(),
+  } as FakeAgent & { workspaceId?: string });
+  const adopted = await fx.handlers.supervisorAdopt({ projectRoot: fx.repoB, agentId: candId });
+  assert.equal(adopted.ok, true, adopted.ok ? "" : adopted.error);
+  assert.equal(fx.readProductRegistration(fx.stateDir, "acme")?.supervisor, candId);
+  assert.equal(fx.readProjectRegistration(fx.stateDir, fx.regB.slug)?.supervisor, undefined);
+
+  // 6. projectDelete promotes primary when >=2 remain, and dissolves when <2 remain
+  await fx.productService.addProductMember({ product: "acme", project: fx.regC.slug, role: "web" });
+  const delA = await fx.handlers.projectDelete({ projectRoot: fx.repoA });
+  assert.equal(delA.ok, true, delA.ok ? "" : delA.error);
+  const afterDelA = fx.readProductRegistration(fx.stateDir, "acme");
+  assert.ok(afterDelA);
+  assert.notEqual(afterDelA?.primaryProject, fx.regA.slug);
+
+  const delB = await fx.handlers.projectDelete({ projectRoot: fx.repoB });
+  assert.equal(delB.ok, true, delB.ok ? "" : delB.error);
+  const afterDelB = fx.readProductRegistration(fx.stateDir, "acme");
+  assert.equal(afterDelB?.members.length, 1);
+  assert.equal(afterDelB?.primaryProject, fx.regC.slug);
+
+  const delC = await fx.handlers.projectDelete({ projectRoot: fx.repoC });
+  assert.equal(delC.ok, true, delC.ok ? "" : delC.error);
+  assert.equal(fx.readProductRegistration(fx.stateDir, "acme"), undefined, "dissolves Product when last member is deleted");
+});
+

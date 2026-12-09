@@ -485,9 +485,12 @@ test("canonicalizeSetupActions sorts in dependency order with deterministic tie-
     "set_project_helper_mcp",
     "approve_repo_mcp",
     "sync_open_design",
+    "set_product_member_contract",
   ]);
 
   const inputA: FactorySetupAction[] = [
+    { kind: "set_product_member_contract", project: "beta", role: "web" },
+    { kind: "set_product_member_contract", project: "alpha", role: "api", contractPaths: ["openapi.yaml"] },
     { kind: "sync_open_design", projectId: "design-1" },
     { kind: "approve_repo_mcp", name: "z-repo", sha256: "b".repeat(64) },
     { kind: "approve_repo_mcp", name: "a-repo", sha256: "a".repeat(64) },
@@ -517,7 +520,9 @@ test("canonicalizeSetupActions sorts in dependency order with deterministic tie-
           ? `${a.kind}:${a.pack}`
           : a.kind === "set_helper_mcp" || a.kind === "set_project_helper_mcp" || a.kind === "approve_repo_mcp"
             ? `${a.kind}:${a.name}`
-            : a.kind,
+            : a.kind === "set_product_member_contract"
+              ? `${a.kind}:${a.project}`
+              : a.kind,
     ),
     [
       "vault_hydrate",
@@ -534,6 +539,8 @@ test("canonicalizeSetupActions sorts in dependency order with deterministic tie-
       "approve_repo_mcp:a-repo",
       "approve_repo_mcp:z-repo",
       "sync_open_design",
+      "set_product_member_contract:alpha",
+      "set_product_member_contract:beta",
     ],
   );
 
@@ -951,6 +958,14 @@ test("classifySetupActionScope & isSetupActionMachineWide partition all 9 action
     assert.equal(core.classifySetupActionScope(action), "project-scoped");
     assert.equal(core.isSetupActionMachineWide(action), false);
   }
+  assert.equal(
+    core.classifySetupActionScope({ kind: "set_product_member_contract", project: "alpha", role: "backend" }),
+    "product-scoped",
+  );
+  assert.equal(
+    core.isSetupActionMachineWide({ kind: "set_product_member_contract", project: "alpha", role: "backend" }),
+    false,
+  );
 
   const dir = makeTempDir("paseo-setup-recover-");
   disposeDir(t, dir);

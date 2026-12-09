@@ -5026,3 +5026,165 @@ test("Wave 4 (ADR 0082): ProjectHelperMcps renders Code Mode / Passthrough badge
     dom.window.close();
   }
 });
+
+test("M4c (ADR 0085 Wave C): standalone N=1 Projects keep Product UI absent across Header, Team, Models, and Project tabs", async () => {
+  for (const tab of ["team", "models", "project"] as const) {
+    for (const mobile of [false, true]) {
+      const html = await render(makePanel(), { mobile, initialUi: { tab } });
+      assert.equal(hasHook(html, "factory-panel-product-badge"), false, `no product badge for N=1 (${tab}, mobile=${mobile})`);
+      assert.equal(hasHook(html, "factory-models-supervisor-shared-badge"), false, `no shared badge for N=1 (${tab}, mobile=${mobile})`);
+      assert.equal(hasHook(html, "factory-panel-product-contracts-card"), false, `no contracts card for N=1 (${tab}, mobile=${mobile})`);
+      assert.doesNotMatch(html, /Product Supervisor/);
+    }
+  }
+});
+
+test("M4c (ADR 0085 Wave C): Header, Team, Models, Setup Proposal, and Project Sibling Contracts render read-only Product context on Desktop & Mobile", async () => {
+  const productContext: NonNullable<PanelView["product"]> = {
+    slug: "pos-tax",
+    name: "POS Tax",
+    primaryProject: "pos-tax-be",
+    isPrimary: false,
+    role: "mobile",
+    dependsOn: ["pos-tax-be"],
+    topologyRevision: 4,
+    members: [
+      {
+        slug: "pos-tax-be",
+        name: "POS Tax Backend",
+        role: "backend",
+        dependsOn: [],
+        isPrimary: true,
+        contractPaths: ["docs/openapi.yaml", "packages/dto/"],
+        contractPolicy: "read-only",
+      },
+      {
+        slug: "pos-tax-web",
+        name: "POS Tax Web",
+        role: "web",
+        dependsOn: ["pos-tax-be"],
+        isPrimary: false,
+        contractPaths: [],
+        contractPolicy: "read-only",
+      },
+      {
+        slug: "pos-tax-mobile",
+        name: "pos-tax-mobile",
+        role: null,
+        dependsOn: ["pos-tax-be"],
+        isPrimary: false,
+        contractPaths: ["src/types/"],
+        contractPolicy: "read-only",
+      },
+    ],
+  };
+
+  const productPanel = makePanel({
+    name: "pos-tax-mobile",
+    product: productContext,
+    seats: {
+      ...healthySeats,
+      supervisor: {
+        ...healthySeats.supervisor,
+        lane: { provider: "pi", model: "opus-4-8", scope: "project", sharedByProduct: true },
+      },
+    },
+    needsYou: [
+      {
+        key: "setup-proposal:p-prod-1",
+        kind: "setup-proposal",
+        title: "Setup Proposal awaiting approval",
+        detail: "Update Product sibling contract paths.",
+        action: { kind: "setup-proposal", label: "Approve & Apply" },
+        setupProposal: {
+          id: "p-prod-1",
+          actionsHash: "hash-prod-1",
+          status: "pending",
+          reason: "Update Product sibling contract paths.",
+          actions: [
+            { label: "Enable GitHub Helper MCP", machineWide: true, scope: "machine-wide", status: "done" },
+            { label: "Set contract paths for pos-tax-be", machineWide: false, scope: "product-scoped", status: "pending", summary: "docs/openapi.yaml" },
+            { label: "Enable Expo skill pack", machineWide: false, scope: "project-scoped", status: "pending" },
+          ],
+          warnings: [],
+        },
+      },
+    ],
+  });
+
+  // 1. Header + Team tab + Needs you on non-Primary member (Desktop & Mobile)
+  for (const mobile of [false, true]) {
+    const teamHtml = await render(productPanel, { mobile, width: mobile ? 390 : 960, initialUi: { tab: "team" } });
+    const badge = elementOf(teamHtml, "factory-panel-product-badge");
+    assert.match(badge, /Product · POS Tax/);
+    assert.match(badge, /Member/);
+    assert.match(badge, /mobile/);
+
+    const supRow = elementOf(teamHtml, "factory-panel-seat-supervisor");
+    assert.match(supRow, /Product Supervisor/);
+    assert.ok(hasHook(supRow, "factory-panel-open-supervisor"));
+
+    // Setup Proposal renders Product-scoped alongside machine-wide and project-scoped without mislabeling Product-scoped as project-scoped
+    const step0 = elementOf(teamHtml, "factory-setup-proposal-action-0");
+    assert.match(step0, /machine-wide/);
+    const step1 = elementOf(teamHtml, "factory-setup-proposal-action-1");
+    assert.match(step1, /Product-scoped/);
+    assert.doesNotMatch(step1, /project-scoped/);
+    assert.doesNotMatch(step1, /machine-wide/);
+    const step2 = elementOf(teamHtml, "factory-setup-proposal-action-2");
+    assert.match(step2, /project-scoped/);
+  }
+
+  // 2. Primary member header badge shows Primary and omits blank role
+  const primaryTeamHtml = await render(
+    makePanel({
+      name: "POS Tax Backend",
+      product: { ...productContext, isPrimary: true, role: null },
+    }),
+    { mobile: false, initialUi: { tab: "team" } },
+  );
+  const primaryBadge = elementOf(primaryTeamHtml, "factory-panel-product-badge");
+  assert.match(primaryBadge, /Product · POS Tax/);
+  assert.match(primaryBadge, /Primary/);
+  assert.doesNotMatch(primaryBadge, /Member/);
+
+  // 3. Models tab renders Shared across Product badge only on supervisor when sharedByProduct === true
+  const modelsHtml = await render(productPanel, { mobile: false, initialUi: { tab: "models" } });
+  const supModelRow = elementOf(modelsHtml, "factory-models-row-supervisor");
+  assert.ok(hasHook(supModelRow, "factory-models-supervisor-shared-badge"));
+  assert.match(elementOf(supModelRow, "factory-models-supervisor-shared-badge"), /Shared across Product/);
+  const leadModelRow = elementOf(modelsHtml, "factory-models-row-lead");
+  assert.equal(hasHook(leadModelRow, "factory-models-supervisor-shared-badge"), false);
+
+  // 4. Project tab renders read-only Sibling Contracts card on both Desktop and Mobile with zero buttons
+  for (const mobile of [false, true]) {
+    const projectHtml = await render(productPanel, { mobile, width: mobile ? 390 : 960, initialUi: { tab: "project" } });
+    const card = elementOf(projectHtml, "factory-panel-product-contracts-card");
+    assert.match(card, /Sibling Contracts/);
+    assert.match(card, /POS Tax/);
+    assert.match(card, /rev 4/);
+    assert.match(card, /Read-only/);
+    assert.doesNotMatch(card, /<button/, `Sibling Contracts card stays strictly read-only in Wave C (mobile=${mobile})`);
+    assert.equal(hasHook(card, "factory-panel-product-edit-contract-pos-tax-be"), false);
+    assert.equal(hasHook(card, "factory-panel-product-set-primary-btn"), false);
+
+    const beRow = elementOf(card, "factory-panel-product-contract-row-pos-tax-be");
+    assert.match(beRow, /POS Tax Backend/);
+    assert.match(beRow, /Primary/);
+    assert.match(beRow, /backend/);
+    const bePaths = elementOf(beRow, "factory-panel-product-contract-paths-pos-tax-be");
+    assert.match(bePaths, /docs\/openapi\.yaml/);
+    assert.match(bePaths, /packages\/dto\//);
+
+    const webRow = elementOf(card, "factory-panel-product-contract-row-pos-tax-web");
+    assert.match(webRow, /POS Tax Web/);
+    assert.match(webRow, /web/);
+    assert.match(webRow, /Depends: pos-tax-be/);
+    assert.match(elementOf(webRow, "factory-panel-product-contract-paths-pos-tax-web"), /No contract paths/);
+
+    const mobileRow = elementOf(card, "factory-panel-product-contract-row-pos-tax-mobile");
+    assert.match(mobileRow, /pos-tax-mobile/);
+    assert.match(mobileRow, /Depends: pos-tax-be/);
+    assert.match(elementOf(mobileRow, "factory-panel-product-contract-paths-pos-tax-mobile"), /src\/types\//);
+  }
+});

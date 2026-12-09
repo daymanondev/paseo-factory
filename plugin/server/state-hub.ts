@@ -10,11 +10,13 @@
 import { realpathSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { listProjectRegistrations, readProjectRegistration } from "./core/project.ts";
+import { readProductRegistration } from "./core/products.ts";
 import { parseTaskWorktreePath } from "./core/workspace.ts";
 
 export interface StateHubTarget {
   projectSlug?: string;
   projectRoot?: string;
+  productSlug?: string;
 }
 
 export interface StateUpdateEvent {
@@ -22,6 +24,7 @@ export interface StateUpdateEvent {
   reasons: string[];
   projectSlug?: string;
   projectRoot?: string;
+  productSlug?: string;
   at: string;
 }
 
@@ -68,6 +71,9 @@ interface ResolvedScope {
   projectSlug?: string;
   projectRoot?: string;
   normalizedRoot?: string;
+  productSlug?: string;
+  memberSlugs?: Set<string>;
+  memberNormalizedRoots?: Set<string>;
 }
 
 interface PendingBucket {
@@ -75,6 +81,9 @@ interface PendingBucket {
   projectSlug?: string;
   projectRoot?: string;
   normalizedRoot?: string;
+  productSlug?: string;
+  memberSlugs?: Set<string>;
+  memberNormalizedRoots?: Set<string>;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -113,9 +122,58 @@ function normalizeNonEmpty(value: unknown): string | undefined {
   return trimmed === "" ? undefined : trimmed;
 }
 
+function parseProductStatePath(baseStateDir: string, candidatePath: string): { slug: string } | null {
+  const productsPrefix = `${resolve(baseStateDir)}${sep}products${sep}`;
+  if (!candidatePath.startsWith(productsPrefix)) return null;
+  const rest = candidatePath.slice(productsPrefix.length);
+  if (rest === "") return null;
+  const slashIdx = rest.indexOf(sep);
+  const slug = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
+  if (slug === "" || slug === "." || slug === "..") return null;
+  return { slug };
+}
+
+function resolveProductScopeFields(stateDir: string, productSlug: string): ResolvedScope {
+  const product = readProductRegistration(stateDir, productSlug);
+  const memberSlugs = new Set<string>();
+  const memberNormalizedRoots = new Set<string>();
+  let primarySlug: string | undefined;
+  let primaryRoot: string | undefined;
+  let primaryNormalizedRoot: string | undefined;
+  if (product !== undefined) {
+    for (const member of product.members) {
+      memberSlugs.add(member.slug);
+      const reg = readProjectRegistration(stateDir, member.slug);
+      if (reg !== undefined) {
+        const norm = realpathSafe(reg.root);
+        memberNormalizedRoots.add(norm);
+        if (member.slug === product.primaryProject) {
+          primarySlug = reg.slug;
+          primaryRoot = reg.root;
+          primaryNormalizedRoot = norm;
+        }
+      }
+    }
+  }
+  return {
+    productSlug,
+    ...(primarySlug !== undefined ? { projectSlug: primarySlug } : {}),
+    ...(primaryRoot !== undefined ? { projectRoot: primaryRoot } : {}),
+    ...(primaryNormalizedRoot !== undefined ? { normalizedRoot: primaryNormalizedRoot } : {}),
+    ...(memberSlugs.size > 0 ? { memberSlugs } : {}),
+    ...(memberNormalizedRoots.size > 0 ? { memberNormalizedRoots } : {}),
+  };
+}
+
 function resolveScopeFromPath(stateDir: string, normalizedStateDir: string, rawPath: string): ResolvedScope {
   const abs = resolve(rawPath);
   const normalized = realpathSafe(abs);
+  const productPath =
+    parseProductStatePath(normalizedStateDir, normalized) ??
+    parseProductStatePath(resolve(stateDir), abs);
+  if (productPath !== null) {
+    return resolveProductScopeFields(stateDir, productPath.slug);
+  }
   const worktree =
     parseTaskWorktreePath(normalizedStateDir, normalized) ??
     parseTaskWorktreePath(resolve(stateDir), abs);
@@ -158,29 +216,47 @@ function resolveScopeFromPath(stateDir: string, normalizedStateDir: string, rawP
 }
 
 function resolveTargetWithoutGit(stateDir: string, normalizedStateDir: string, target?: StateHubTarget): ResolvedScope {
+  const productSlug = normalizeNonEmpty(target?.productSlug);
   const slug = normalizeNonEmpty(target?.projectSlug);
   const root = normalizeNonEmpty(target?.projectRoot);
 
+  if (productSlug !== undefined && slug === undefined && root === undefined) {
+    return resolveProductScopeFields(stateDir, productSlug);
+  }
+
   if (slug !== undefined) {
     const reg = readProjectRegistration(stateDir, slug);
-    if (reg !== undefined) {
+    const base: ResolvedScope = reg !== undefined
+      ? {
+          projectSlug: reg.slug,
+          projectRoot: reg.root,
+          normalizedRoot: realpathSafe(reg.root),
+        }
+      : {
+          projectSlug: slug,
+          ...(root !== undefined ? { projectRoot: root, normalizedRoot: realpathSafe(root) } : {}),
+        };
+    if (productSlug !== undefined) {
+      const pScope = resolveProductScopeFields(stateDir, productSlug);
       return {
-        projectSlug: reg.slug,
-        projectRoot: reg.root,
-        normalizedRoot: realpathSafe(reg.root),
+        ...pScope,
+        ...base,
+        productSlug,
       };
     }
-    return {
-      projectSlug: slug,
-      ...(root !== undefined ? { projectRoot: root, normalizedRoot: realpathSafe(root) } : {}),
-    };
+    return base;
   }
 
   if (root !== undefined) {
-    return resolveScopeFromPath(stateDir, normalizedStateDir, root);
+    const resolved = resolveScopeFromPath(stateDir, normalizedStateDir, root);
+    if (productSlug !== undefined && resolved.productSlug === undefined) {
+      const pScope = resolveProductScopeFields(stateDir, productSlug);
+      return { ...pScope, ...resolved, productSlug };
+    }
+    return resolved;
   }
 
-  return {};
+  return productSlug !== undefined ? resolveProductScopeFields(stateDir, productSlug) : {};
 }
 
 function targetFromAgentUpdate(update: unknown): StateHubTarget | undefined {
@@ -188,10 +264,12 @@ function targetFromAgentUpdate(update: unknown): StateHubTarget | undefined {
   if (agent === undefined || agent === null || typeof agent !== "object") return undefined;
   const projectRoot = normalizeNonEmpty(agent.cwd);
   const projectSlug = normalizeNonEmpty(agent.labels?.project);
-  if (projectRoot === undefined && projectSlug === undefined) return undefined;
+  const productSlug = normalizeNonEmpty(agent.labels?.product);
+  if (projectRoot === undefined && projectSlug === undefined && productSlug === undefined) return undefined;
   return {
     ...(projectRoot !== undefined ? { projectRoot } : {}),
     ...(projectSlug !== undefined ? { projectSlug } : {}),
+    ...(productSlug !== undefined ? { productSlug } : {}),
   };
 }
 
@@ -252,10 +330,25 @@ export function createStateHub(options: StateHubOptions): StateHub {
 
   const matchesSubscriber = (sub: SubscriberEntry, bucket: PendingBucket): boolean => {
     // Global events notify every subscriber; global subscribers receive every event.
-    if (bucket.projectSlug === undefined && bucket.normalizedRoot === undefined) return true;
+    if (bucket.productSlug === undefined && bucket.projectSlug === undefined && bucket.normalizedRoot === undefined) return true;
     if (sub.normalizedRoot === undefined) return true;
 
     const subScope = resolveScopeFromPath(stateDir, normalizedStateDir, sub.normalizedRoot);
+    if (bucket.productSlug !== undefined) {
+      if (subScope.productSlug === bucket.productSlug) return true;
+      if (subScope.projectSlug !== undefined && bucket.memberSlugs?.has(subScope.projectSlug)) return true;
+      if (bucket.memberNormalizedRoots !== undefined) {
+        for (const memberRoot of bucket.memberNormalizedRoots) {
+          if (isPathWithin(memberRoot, sub.normalizedRoot) || isPathWithin(sub.normalizedRoot, memberRoot)) {
+            return true;
+          }
+        }
+      }
+      if ((bucket.memberSlugs === undefined || bucket.memberSlugs.size === 0) && bucket.normalizedRoot === undefined) {
+        return true;
+      }
+      return false;
+    }
     if (subScope.projectSlug !== undefined && bucket.projectSlug !== undefined) {
       return subScope.projectSlug === bucket.projectSlug;
     }
@@ -383,6 +476,7 @@ export function createStateHub(options: StateHubOptions): StateHub {
       reasons: [...bucket.reasons],
       ...(bucket.projectSlug !== undefined ? { projectSlug: bucket.projectSlug } : {}),
       ...(bucket.projectRoot !== undefined ? { projectRoot: bucket.projectRoot } : {}),
+      ...(bucket.productSlug !== undefined ? { productSlug: bucket.productSlug } : {}),
       at: new Date().toISOString(),
     };
 
@@ -405,11 +499,13 @@ export function createStateHub(options: StateHubOptions): StateHub {
 
     const resolved = resolveTargetWithoutGit(stateDir, normalizedStateDir, target);
     const scopeKey =
-      resolved.projectSlug !== undefined
-        ? `slug:${resolved.projectSlug}`
-        : resolved.normalizedRoot !== undefined
-          ? `root:${resolved.normalizedRoot}`
-          : "global";
+      resolved.productSlug !== undefined
+        ? `product:${resolved.productSlug}`
+        : resolved.projectSlug !== undefined
+          ? `slug:${resolved.projectSlug}`
+          : resolved.normalizedRoot !== undefined
+            ? `root:${resolved.normalizedRoot}`
+            : "global";
 
     const existing = pendingByScope.get(scopeKey);
     if (existing !== undefined) {
@@ -427,6 +523,9 @@ export function createStateHub(options: StateHubOptions): StateHub {
       ...(resolved.projectSlug !== undefined ? { projectSlug: resolved.projectSlug } : {}),
       ...(resolved.projectRoot !== undefined ? { projectRoot: resolved.projectRoot } : {}),
       ...(resolved.normalizedRoot !== undefined ? { normalizedRoot: resolved.normalizedRoot } : {}),
+      ...(resolved.productSlug !== undefined ? { productSlug: resolved.productSlug } : {}),
+      ...(resolved.memberSlugs !== undefined ? { memberSlugs: resolved.memberSlugs } : {}),
+      ...(resolved.memberNormalizedRoots !== undefined ? { memberNormalizedRoots: resolved.memberNormalizedRoots } : {}),
       timer,
     });
   };

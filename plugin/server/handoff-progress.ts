@@ -2,6 +2,7 @@
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { atomicJson } from "./core/json-store.ts";
+import { findProductByProject, productHandoffProgressPath, readProductRegistration } from "./core/products.ts";
 import { projectStateDir } from "./core/project.ts";
 import { parseLane } from "./core/lanes.ts";
 import { HandoffProgressSchema } from "../shared/handoff.ts";
@@ -18,8 +19,16 @@ export function laneValue(lane: LaneRef): string {
   return `${lane.provider}/${lane.model}${lane.thinking ? `:${lane.thinking}` : ""}`;
 }
 
-const pathOf = (stateDir: string, slug: string, seat: string) =>
-  join(projectStateDir(stateDir, slug), `handoff-${seat.replace(/[^a-zA-Z0-9-]/g, "-")}.json`);
+const resolveProductForSupervisorSeat = (stateDir: string, slug: string) =>
+  findProductByProject(stateDir, slug) ?? readProductRegistration(stateDir, slug);
+
+const pathOf = (stateDir: string, slug: string, seat: string) => {
+  if (seat === "supervisor") {
+    const product = resolveProductForSupervisorSeat(stateDir, slug);
+    if (product !== undefined) return productHandoffProgressPath(stateDir, product.slug);
+  }
+  return join(projectStateDir(stateDir, slug), `handoff-${seat.replace(/[^a-zA-Z0-9-]/g, "-")}.json`);
+};
 
 /** Expiring the display record never removes the separate handover document. */
 export function readHandoffProgress(stateDir: string, slug: string, seat: string): HandoffProgress | null {
@@ -36,6 +45,7 @@ export function readHandoffProgress(stateDir: string, slug: string, seat: string
 export interface HandoffProgressChangeEvent {
   stateDir: string;
   projectSlug: string;
+  productSlug?: string;
   seat: string;
   progress: HandoffProgress | null;
 }
@@ -54,11 +64,19 @@ export function onHandoffProgressChange(listener: HandoffProgressListener): () =
 
 export function writeHandoffProgress(stateDir: string, slug: string, progress: HandoffProgress | null, seat = progress?.seat ?? "lead"): void {
   const path = pathOf(stateDir, slug, seat);
+  const product = seat === "supervisor" ? resolveProductForSupervisorSeat(stateDir, slug) : undefined;
+  const projectSlug = product !== undefined && product.slug === slug ? product.primaryProject : slug;
   if (progress === null) rmSync(path, { force: true });
   else atomicJson(path, progress);
   for (const listener of [...progressListeners]) {
     try {
-      listener({ stateDir, projectSlug: slug, seat, progress });
+      listener({
+        stateDir,
+        projectSlug,
+        ...(product !== undefined ? { productSlug: product.slug } : {}),
+        seat,
+        progress,
+      });
     } catch {
       // listener failures never abort handoff progress persistence
     }

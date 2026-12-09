@@ -63,6 +63,7 @@ export {
   migrateLegacyZcodeLane,
   normalizeLaneWithProviders,
   parseLane,
+  productLanesPath,
   projectLanesPath,
   runLaneCli,
   saveLanes,
@@ -100,6 +101,7 @@ export {
   recoverLeadMailbox,
   requeueLeadMail,
   requeueMailDelivery,
+  resolveSupervisorMailboxPath,
 } from "./mailbox.ts";
 export type {
   InFlightDelivery,
@@ -117,8 +119,8 @@ export type {
   MailRequeuedEvent,
   MailSource,
 } from "./mailbox.ts";
-export { STORE_LESSONS_MAX_LINES, STORE_MEMORY_DIR, assertStoreLessonsWithinLimit, buildVaultPath, clearGhAuthCache, countStoreLessonLines, createDefaultVaultRunner, ensureLocalGitExcludeAndWorktreeInclude, ensureRemoteVaultRepo, hydrateVaultDirect, importVaultSecrets, inspectProjectVaultSecrets, loadVaultConfig, materializeProjectVaultFiles, parseEnvelope, parseStoreDefaults, parseVaultManifest, probeGhAuth, pullVault, pushVault, readStoreAppNotebook, readStoreDefaults, readStoreLessons, readVaultAppSummaries, readVaultRuntimeEnv, readVaultStatus, readVaultStoreReadiness, reconcileVaultLedgers, resolveVaultApps, saveVaultConfig, sealVaultBuffer, storeAppNotebookPath, storeDefaultsPath, storeLessonsPath, storeMemoryDir, syncVault, unsealVaultBuffer, writeBackAndroidKeystore, writeStoreAppNotebook, writeStoreDefaults, writeStoreLessons } from "./vault.ts";
-export type { HydrateVaultDirectOptions, ImportVaultSecretsInput, ImportVaultSecretsResult, PullVaultOptions, PushVaultOptions, ResolvedVaultApp, SyncVaultOptions, SyncVaultResult, VaultAppSummary, VaultConfig, VaultEnvelope, VaultGhAuthStatus, VaultHydrationResult, VaultLedgerSource, VaultManifest, VaultManifestEntry, VaultProjectInspect, VaultPushResult, VaultRunner, VaultRunnerCall, VaultRuntimeEnv, VaultStatusView, VaultStoreDefaults, VaultStoreReadiness, VaultStoreReviewContact, VaultTransportOptions, WriteBackAndroidKeystoreInput, WriteBackAndroidKeystoreResult } from "./vault.ts";
+export { STORE_LESSONS_MAX_LINES, STORE_MEMORY_DIR, VAULT_PRODUCTS_FILE, assertStoreLessonsWithinLimit, buildVaultPath, clearGhAuthCache, collectVaultProductsIntoRuntime, countStoreLessonLines, createDefaultVaultRunner, ensureLocalGitExcludeAndWorktreeInclude, ensureRemoteVaultRepo, hydrateVaultDirect, hydrateVaultProductsFromRuntime, importVaultSecrets, inspectProjectVaultSecrets, loadVaultConfig, materializeProjectVaultFiles, parseEnvelope, parseStoreDefaults, parseVaultManifest, parseVaultProductsFile, probeGhAuth, pullVault, pushVault, readContainedRuntimeVaultProducts, readStoreAppNotebook, readStoreDefaults, readStoreLessons, readVaultAppSummaries, readVaultRuntimeEnv, readVaultStatus, readVaultStoreReadiness, reconcileVaultLedgers, resolveVaultApps, resolveVaultProductMemberIdentity, saveVaultConfig, sealVaultBuffer, storeAppNotebookPath, storeDefaultsPath, storeLessonsPath, storeMemoryDir, syncVault, unsealVaultBuffer, writeBackAndroidKeystore, writeStoreAppNotebook, writeStoreDefaults, writeStoreLessons } from "./vault.ts";
+export type { HydrateVaultDirectOptions, ImportVaultSecretsInput, ImportVaultSecretsResult, LocalProductProjectCandidate, PullVaultOptions, PushVaultOptions, ResolvedVaultApp, SyncVaultOptions, SyncVaultResult, VaultAppSummary, VaultConfig, VaultEnvelope, VaultGhAuthStatus, VaultHydrationResult, VaultLedgerSource, VaultManifest, VaultManifestEntry, VaultProductEntry, VaultProductHydrationResult, VaultProductMemberEntry, VaultProductMemberIdentity, VaultProductsFile, VaultProjectInspect, VaultPushResult, VaultRunner, VaultRunnerCall, VaultRuntimeEnv, VaultStatusView, VaultStoreDefaults, VaultStoreReadiness, VaultStoreReviewContact, VaultTransportOptions, WriteBackAndroidKeystoreInput, WriteBackAndroidKeystoreResult } from "./vault.ts";
 export {
   judgeShellCommand,
   judgeFilePath,
@@ -215,6 +217,7 @@ export {
   ensurePeerDispositionGuidance,
   formatActiveContractDelta,
   formatDenialStallCitation,
+  formatLinkedProjectsBlock,
   formatRequiredSkillsLine,
   formatSkillDisciplineLine,
   stripPeerDescriptionForCheck,
@@ -223,8 +226,96 @@ export type {
   BridgePeerPromptInput,
   DriverPeerPromptInput,
   EnrichSpoolPeerPromptInput,
+  LinkedProjectManifestEntry,
   PeerContinuationPromptInput,
 } from "./peer-prompt.ts";
+export type { KickoffProductTopology } from "./preflight.ts";
+export {
+  PRODUCT_ROTATION_STATES,
+  PRODUCT_SLUG_MAX_CHARS,
+  assertProjectsAvailableForProduct,
+  assertValidProductSlug,
+  deleteProductRegistration,
+  findProductByProject,
+  isValidProductSlug,
+  listProductRegistrations,
+  productDir,
+  productDispatchDepsPath,
+  productHandoffExtractionPath,
+  productHandoffPath,
+  productHandoffProgressPath,
+  productMailboxPath,
+  productRegistrationPath,
+  productSlugFromName,
+  productsDir,
+  readProductRegistration,
+  resolveProductMember,
+  resolveProductRegistration,
+  validateProductMemberDependencies,
+  validateProductRegistration,
+  writeProductRegistration,
+} from "./products.ts";
+export type {
+  ProductContractPolicy,
+  ProductMember,
+  ProductRegistration,
+  ProductRotationState,
+  ReleasedSupervisorRecord,
+} from "./products.ts";
+export { withProductIngressLock } from "./product-ingress-lock.ts";
+export {
+  LINKED_LIST_DEFAULT_LIMIT,
+  LINKED_LIST_MAX_LIMIT,
+  LINKED_READ_MAX_BYTES,
+  LINKED_READ_MAX_LINES,
+  buildKickoffProductTopology,
+  buildLinkedSiblingManifest,
+  isExcludedSecretPath,
+  linkedListFiles,
+  linkedReadFile,
+  normalizeContractPaths,
+  resolveHeadShaFast,
+  resolveLinkedContractCapability,
+} from "./product-contracts.ts";
+export type {
+  LinkedContractCapability,
+  LinkedListFileEntry,
+  LinkedListFilesInput,
+  LinkedListFilesResult,
+  LinkedReadFileInput,
+  LinkedReadFileResult,
+} from "./product-contracts.ts";
+export {
+  MAX_CONTRACT_HANDOFF_DIGEST_BYTES,
+  MAX_CONTRACT_HANDOFF_HEADER_BYTES,
+  MAX_TERMINAL_PRODUCT_DISPATCHES,
+  attachDispatchMailId,
+  buildContractHandoffDigest,
+  cascadeUpstreamFailure,
+  detectDispatchCycle,
+  formatContractHandoffDigest,
+  formatContractHandoffHeader,
+  isTerminalDispatchStatus,
+  pruneTerminalDispatches,
+  queueOrReadyProductDispatch,
+  readDispatchDeps,
+  settleProductDispatches,
+  truncateUtf8Bytes,
+  writeDispatchDeps,
+} from "./product-dispatch-deps.ts";
+export type {
+  CascadeUpstreamFailureResult,
+  ContractHandoffDigest,
+  ProductDispatchDepsFile,
+  ProductDispatchNode,
+  ProductDispatchStatus,
+  QueueOrReadyDispatchInput,
+  QueueOrReadyDispatchResult,
+  SettleProductDispatchesResult,
+  SettledDispatchRelease,
+  SpoolReleaseIntent,
+  SpoolStoreReleaseIntent,
+} from "./product-dispatch-deps.ts";
 
 export { legacyIdentityMappingIsValid, planLegacyIdentity, resolveLedgerReference, remapLedgerReferences, classifyEventIdentities, semanticEventContent, canonicalHistoryJson, historyHash } from "./history-identity.ts";
 export type { IdentityMappingEntry, LegacyIdentityMapping, IdentityPlan, ReferenceResolution } from "./history-identity.ts";

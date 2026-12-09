@@ -2104,6 +2104,13 @@ var sharedTools = {
       properties: {
         message: { type: "string", description: "The directive text for Lead." },
         workspace: { type: "string", description: "Optional Project root path (defaults to current project root)." },
+        project: { type: "string", description: "Optional Member Project slug within the Product (required in >= 2-member Products when workspace is omitted)." },
+        dispatchId: { type: "string", description: "Optional safe dispatch identifier for Product waitFor chaining (generated automatically when in a Product)." },
+        waitFor: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional upstream dispatchIds in the same Product that must settle cleanly before delivering this directive."
+        },
         release: {
           type: "object",
           description: "Optional Owner release intent for `on-request` / `auto` Release modes.",
@@ -2328,7 +2335,24 @@ var sharedTools = {
       type: "object",
       properties: {
         message: { type: "string", description: "Report message for Supervisor." },
-        workspace: { type: "string", description: "Optional Project root path." }
+        workspace: { type: "string", description: "Optional Project root path." },
+        dispatchId: { type: "string", description: "Optional Product dispatchId settled by this report." },
+        outcome: {
+          type: "string",
+          enum: ["complete", "blocked", "needs_human"],
+          description: "Optional outcome classification (`complete` settles waitFor dependents; `blocked` / `needs_human` fails them closed)."
+        },
+        contractDigest: {
+          type: "object",
+          description: "Optional structured Contract Handoff Digest details for downstream Product siblings.",
+          properties: {
+            summary: { type: "string", description: "Concise contract change summary." },
+            contractFiles: { type: "array", items: { type: "string" }, description: "Changed files intersecting declared contractPaths." },
+            breakingChanges: { type: "array", items: { type: "string" }, description: "Optional breaking contract notes." },
+            exports: { type: "array", items: { type: "string" }, description: "Optional exported symbols/endpoints." },
+            migrationNotes: { type: "array", items: { type: "string" }, description: "Optional downstream migration notes." }
+          }
+        }
       },
       required: ["message"]
     }
@@ -2403,17 +2427,17 @@ var sharedTools = {
   },
   supervisor_inspect_factory: {
     name: "supervisor_inspect_factory",
-    description: "Inspect secret-free, context-bounded Factory readiness for the Project (isMobile, detectedPlatforms, hasOrigin, hasStoreManifest, companions, release, storeRelease, skillPacks, helperMcps with transportMode, osSandbox, openDesign, boolean vault, ghAuth, and pending Setup Proposal summary). Context-triggered only \u2014 never call on clear Turn-1 implementation directives.",
+    description: "Inspect secret-free, context-bounded Factory readiness for the Project \u2014 or when in a multi-member Product and `workspace` is omitted, return a bounded summary across all Member Projects (isMobile, detectedPlatforms, hasOrigin, hasStoreManifest, companions, release, storeRelease, skillPacks, helperMcps with transportMode, osSandbox, openDesign, boolean vault, ghAuth, and pending Setup Proposal summary). Context-triggered only \u2014 never call on clear Turn-1 implementation directives.",
     inputSchema: {
       type: "object",
       properties: {
-        workspace: { type: "string", description: "Optional Project root path (defaults to current project root)." }
+        workspace: { type: "string", description: "Optional Project root path (defaults to current project root, or whole Product when omitted inside a Product)." }
       }
     }
   },
   supervisor_setup_factory: {
     name: "supervisor_setup_factory",
-    description: "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, set_project_helper_mcp, sync_open_design; Tier 2 external/daemon/machine-wide/repo-trust changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, set_release_mode, set_store_release_mode, set_helper_mcp, approve_repo_mcp).",
+    description: "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, set_project_helper_mcp, sync_open_design; Tier 2 external/daemon/machine-wide/repo-trust/product-contract changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, set_release_mode, set_store_release_mode, set_helper_mcp, approve_repo_mcp, set_product_member_contract).",
     inputSchema: {
       type: "object",
       properties: {
@@ -2434,6 +2458,7 @@ var sharedTools = {
                   "set_project_helper_mcp",
                   "approve_repo_mcp",
                   "sync_open_design",
+                  "set_product_member_contract",
                   "vault_hydrate"
                 ],
                 description: "Setup action kind."
@@ -2470,6 +2495,29 @@ var sharedTools = {
               projectId: {
                 type: "string",
                 description: "Open Design project ID for `sync_open_design`."
+              },
+              project: {
+                type: "string",
+                description: "Target Member Project slug for `set_product_member_contract`."
+              },
+              role: {
+                type: "string",
+                description: "Optional descriptive role for `set_product_member_contract`."
+              },
+              dependsOn: {
+                type: "array",
+                items: { type: "string" },
+                description: "Optional upstream sibling slugs for `set_product_member_contract`."
+              },
+              contractPaths: {
+                type: "array",
+                items: { type: "string" },
+                description: "Optional workspace-relative read-only contract paths for `set_product_member_contract` ([] clears exposed paths)."
+              },
+              contractPolicy: {
+                type: "string",
+                enum: ["read-only"],
+                description: "Read-only contract policy for `set_product_member_contract`."
               }
             },
             required: ["kind"]
@@ -2560,6 +2608,58 @@ var sharedTools = {
       required: ["workspace", "message"]
     }
   },
+  linked_list_files: {
+    name: "linked_list_files",
+    description: "List committed HEAD files inside a linked sibling Member Project's declared read-only contractPaths (available only in multi-repo Products; excludes secrets and uncommitted files).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: {
+          type: "string",
+          description: "Target sibling Member Project slug (or exact Project name) within the same Product."
+        },
+        pathPrefix: {
+          type: "string",
+          description: "Optional workspace-relative directory or path prefix filter."
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 1e3,
+          description: "Optional maximum files to return (default 500)."
+        }
+      },
+      required: ["project"]
+    }
+  },
+  linked_read_file: {
+    name: "linked_read_file",
+    description: "Read committed HEAD lines of a file inside a linked sibling Member Project's declared read-only contractPaths (available only in multi-repo Products; locked to landed HEAD, bounded at 800 lines / 46,080 bytes).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: {
+          type: "string",
+          description: "Target sibling Member Project slug (or exact Project name) within the same Product."
+        },
+        path: {
+          type: "string",
+          description: "Workspace-relative file path within the target member's contractPaths."
+        },
+        startLine: {
+          type: "integer",
+          minimum: 1,
+          description: "Optional 1-based starting line number (default 1)."
+        },
+        endLine: {
+          type: "integer",
+          minimum: 1,
+          description: "Optional 1-based inclusive ending line number (capped at 800 lines / 46,080 bytes per call)."
+        }
+      },
+      required: ["project", "path"]
+    }
+  },
   factory_status: {
     name: "factory_status",
     description: "Return the Project's folded Ledger task digest. By default for seats (`lead_read_ledger` / `supervisor_read_ledger`), settled (`accepted` / `closed`) Tasks collapse into one summary line and only active unaccepted Tasks expand (`LEAN_HISTORY`); pass `full: true` to return every historical row.",
@@ -2573,9 +2673,9 @@ var sharedTools = {
   }
 };
 var sharedRoles = {
-  supervisor: ["supervisor_accept_task", "supervisor_dispatch_lead", "supervisor_read_ledger", "supervisor_record_store_note", "supervisor_inspect_factory", "supervisor_setup_factory", "supervisor_end_cycle"],
-  lead: ["lead_reply_peer", "lead_needs_human", "lead_set_contract", "lead_dispatch_agent", "lead_verify", "lead_merge", "lead_release", "lead_store_release", "lead_record_store_note", "lead_report_to_supervisor", "lead_close_task", "lead_update_notebook", "lead_read_ledger"],
-  agent: ["agent_claim", "agent_ask"],
+  supervisor: ["supervisor_accept_task", "supervisor_dispatch_lead", "supervisor_read_ledger", "supervisor_record_store_note", "supervisor_inspect_factory", "supervisor_setup_factory", "supervisor_end_cycle", "linked_list_files", "linked_read_file"],
+  lead: ["lead_reply_peer", "lead_needs_human", "lead_set_contract", "lead_dispatch_agent", "lead_verify", "lead_merge", "lead_release", "lead_store_release", "lead_record_store_note", "lead_report_to_supervisor", "lead_close_task", "lead_update_notebook", "lead_read_ledger", "linked_list_files", "linked_read_file"],
+  agent: ["agent_claim", "agent_ask", "linked_list_files", "linked_read_file"],
   unbound: ["factory_dispatch_supervisor", "factory_status"]
 };
 sharedTools.supervisor_read_ledger = { ...sharedTools.factory_status, name: "supervisor_read_ledger" };
@@ -2960,6 +3060,7 @@ __export(peer_prompt_exports, {
   ensurePeerDispositionGuidance: () => ensurePeerDispositionGuidance,
   formatActiveContractDelta: () => formatActiveContractDelta,
   formatDenialStallCitation: () => formatDenialStallCitation,
+  formatLinkedProjectsBlock: () => formatLinkedProjectsBlock,
   formatReopenIfBlock: () => formatReopenIfBlock,
   formatRequiredSkillsLine: () => formatRequiredSkillsLine,
   formatSkillDisciplineLine: () => formatSkillDisciplineLine,
@@ -3098,6 +3199,23 @@ function formatSkillDisciplineLine(packs) {
 function buildDriverRepokeText(task, rule) {
   return `Your permit ask for task ${task} was denied (rule ${rule}). The turn ended without a Claim. Continue by a route that needs no denied permission and make your Claim \u2014 or call \`agent_ask\` with the blocking constraint instead of guessing.`;
 }
+function formatLinkedProjectsBlock(linkedProjects) {
+  if (!Array.isArray(linkedProjects) || linkedProjects.length === 0) return "";
+  const lines = [
+    "## Linked Projects (Read-Only Contracts)",
+    "Inspect declared sibling contract paths read-only via `linked_list_files` / `linked_read_file` (never write outside this Task worktree):"
+  ];
+  for (const entry of linkedProjects) {
+    const roleLabel = entry.role ? `role=${entry.role}, ` : "";
+    const depsLabel = entry.dependsOn.length > 0 ? entry.dependsOn.join(",") : "none";
+    const headLabel = entry.headSha ? entry.headSha.slice(0, 7) : "unborn";
+    const contractsLabel = entry.contractPaths.length > 0 ? entry.contractPaths.join(", ") : "(none)";
+    lines.push(
+      `- ${entry.slug} (${roleLabel}dependsOn=[${depsLabel}], head=${headLabel}, root=${entry.root}, contracts=[${contractsLabel}])`
+    );
+  }
+  return lines.join("\n");
+}
 function asReadOnlyDisposition(value) {
   if (value === "architect" || value === "reviewer" || value === "scout") {
     return value;
@@ -3127,6 +3245,12 @@ ${brief}`;
     brief = `${formatRequiredSkillsLine(input.skills)}
 
 ${brief}`;
+  }
+  const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
+  if (linkedBlock !== "") {
+    brief = `${brief}
+
+${linkedBlock}`;
   }
   const reopenIf = formatReopenIfBlock(input.reopenConditions);
   if (reopenIf !== "") {
@@ -3159,6 +3283,10 @@ function buildBridgePeerPrompt(input) {
     readOnlyEvidence === void 0 ? `Execute task ${input.task}: ${artifactClause}run fast slice checks during TDD (never pre-run the full cumulative Gate), commit on branch factory/${input.task}, call agent_claim (automated verification runs asynchronously), and end your turn immediately once \`queued\`.` : `Execute task ${input.task}: this session is Read-Only (disposition ${readOnlyDisposition}) \u2014 ${READ_ONLY_DISPOSITION_FENCE}; never commit, never edit files. Call agent_claim with no commit and no sha, supplying \`outcome\`, \`scope\`, \`verification\`, and \`unknowns\` carrying your ${readOnlyDisposition} evidence: ${readOnlyEvidence}.`
   );
   promptParts.push(renderPeerDispositionGuidance(readOnlyDisposition ?? "engineer"));
+  const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
+  if (linkedBlock !== "") {
+    promptParts.push(linkedBlock);
+  }
   const reopenIfBlock = formatReopenIfBlock(input.reopenConditions);
   if (reopenIfBlock !== "") {
     promptParts.push(reopenIfBlock);
@@ -3230,6 +3358,10 @@ function enrichSpoolPeerPrompt(input) {
   if (!/(?:^|\n\n)Disposition guidance \(/.test(outsideDesc)) {
     missingMiddle.push(renderPeerDispositionGuidance(contract.disposition));
   }
+  const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
+  if (linkedBlock !== "" && !/(?:^|\n\n)## Linked Projects \(Read-Only Contracts\)/.test(outsideDesc)) {
+    missingMiddle.push(linkedBlock);
+  }
   const reopenBlock = formatReopenIfBlock(contract.reopenConditions);
   if (reopenBlock !== "" && !outsideDesc.includes(reopenBlock) && !/(?:^|\n\n)Reopen if:/.test(outsideDesc)) {
     missingMiddle.push(reopenBlock);
@@ -3283,6 +3415,7 @@ function buildPeerContinuationPrompt(input) {
   const disposition = contract.disposition ?? "engineer";
   const readOnlyEvidence = readOnlyDispositionEvidence(contract.disposition);
   const reopenBlock = formatReopenIfBlock(contract.reopenConditions);
+  const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
   return [
     `# Peer handoff \u2014 Task ${task}`,
     "You are the fresh successor Peer at 0% context. Continue from the existing Task worktree state; preserve completed work and uncommitted edits.",
@@ -3293,6 +3426,7 @@ function buildPeerContinuationPrompt(input) {
     `Allowed scope: ${contract.scope?.join(", ") ?? "the Task worktree"}`,
     `Required skills: ${contract.skills?.join(", ") ?? "role defaults"}`,
     `Gate: ${readOnlyEvidence !== void 0 && contract.gate.trim() === "" ? "(none)" : contract.gate}`,
+    ...linkedBlock === "" ? [] : [linkedBlock],
     ...reopenBlock === "" ? [] : [reopenBlock],
     "## Machine-Verified Worktree Digest",
     digest,
@@ -3315,6 +3449,7 @@ function buildPeerContinuationPrompt(input) {
   ensurePeerDispositionGuidance,
   formatActiveContractDelta,
   formatDenialStallCitation,
+  formatLinkedProjectsBlock,
   formatReopenIfBlock,
   formatRequiredSkillsLine,
   formatSkillDisciplineLine,
@@ -3327,6 +3462,598 @@ function buildPeerContinuationPrompt(input) {
 return module.exports;
 })();
 // END GENERATED PEER PROMPT POLICY
+
+// BEGIN GENERATED PRODUCT POLICY
+import { createRequire as productPolicyRequire } from "node:module";
+const productPolicy = (() => {
+const require = productPolicyRequire(import.meta.url);
+const module = { exports: {} };
+// Generated by scripts/generate-policies.mjs from checked TypeScript. Do not edit.
+"use strict";
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+
+// src/products.ts
+var products_exports = {};
+__export(products_exports, {
+  PRODUCT_ROTATION_STATES: () => PRODUCT_ROTATION_STATES,
+  PRODUCT_SLUG_MAX_CHARS: () => PRODUCT_SLUG_MAX_CHARS,
+  assertProjectsAvailableForProduct: () => assertProjectsAvailableForProduct,
+  assertValidProductSlug: () => assertValidProductSlug,
+  deleteProductRegistration: () => deleteProductRegistration,
+  findProductByProject: () => findProductByProject,
+  isValidProductSlug: () => isValidProductSlug,
+  listProductRegistrations: () => listProductRegistrations,
+  productDir: () => productDir,
+  productDispatchDepsPath: () => productDispatchDepsPath,
+  productHandoffExtractionPath: () => productHandoffExtractionPath,
+  productHandoffPath: () => productHandoffPath,
+  productHandoffProgressPath: () => productHandoffProgressPath,
+  productLanesPath: () => productLanesPath,
+  productMailboxPath: () => productMailboxPath,
+  productRegistrationPath: () => productRegistrationPath,
+  productSlugFromName: () => productSlugFromName,
+  productsDir: () => productsDir,
+  readProductRegistration: () => readProductRegistration,
+  resolveProductMember: () => resolveProductMember,
+  resolveProductRegistration: () => resolveProductRegistration,
+  validateProductMemberDependencies: () => validateProductMemberDependencies,
+  validateProductRegistration: () => validateProductRegistration,
+  writeProductRegistration: () => writeProductRegistration
+});
+module.exports = __toCommonJS(products_exports);
+var import_node_fs4 = require("node:fs");
+var import_node_path3 = require("node:path");
+
+// src/errors.ts
+var FactoryError = class extends Error {
+  code;
+  constructor(code, message) {
+    super(message);
+    this.name = "FactoryError";
+    this.code = code;
+  }
+};
+
+// src/json-store.ts
+var import_node_async_hooks2 = require("node:async_hooks");
+var import_node_fs3 = require("node:fs");
+
+// src/history-stage.ts
+var import_node_fs = require("node:fs");
+var import_node_path = require("node:path");
+var import_node_crypto = require("node:crypto");
+
+// src/constants.ts
+var DEFAULT_CONTRACT_TIMEOUT_SECONDS = 900;
+var DEFAULT_GATE_TIMEOUT_MS = DEFAULT_CONTRACT_TIMEOUT_SECONDS * 1e3;
+var GATE_OUTPUT_CAP_BYTES = 2 * 1024 * 1024;
+
+// src/history-stage.ts
+function historyTargetPath(path) {
+  let ancestor = (0, import_node_path.resolve)(path);
+  const missing = [];
+  for (; ; ) {
+    try {
+      return (0, import_node_path.join)((0, import_node_fs.realpathSync)(ancestor), ...missing);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      const parent = (0, import_node_path.dirname)(ancestor);
+      if (parent === ancestor) throw error;
+      missing.unshift((0, import_node_path.basename)(ancestor));
+      ancestor = parent;
+    }
+  }
+}
+function fsyncDirectory(path) {
+  if (process.platform === "win32") return;
+  let fd;
+  try {
+    fd = (0, import_node_fs.openSync)(path, "r");
+    (0, import_node_fs.fsyncSync)(fd);
+  } catch (error) {
+    if (!["EISDIR", "EPERM", "EBADF", "EINVAL"].includes(error.code ?? "")) throw error;
+  } finally {
+    if (fd !== void 0) (0, import_node_fs.closeSync)(fd);
+  }
+}
+function makeDurableDirectory(path) {
+  const created = (0, import_node_fs.mkdirSync)(path, { recursive: true });
+  if (created === void 0) return;
+  let directory = (0, import_node_path.resolve)(path);
+  const first = (0, import_node_path.resolve)(created);
+  while (true) {
+    fsyncDirectory(directory);
+    fsyncDirectory((0, import_node_path.dirname)(directory));
+    if (directory === first) break;
+    directory = (0, import_node_path.dirname)(directory);
+  }
+}
+function writeDurableFile(path, bytes, options = {}) {
+  path = historyTargetPath(path);
+  makeDurableDirectory((0, import_node_path.dirname)(path));
+  const temp = `${path}.${process.pid}.${(0, import_node_crypto.randomUUID)()}.tmp`;
+  (0, import_node_fs.writeFileSync)(temp, bytes, { mode: options.mode ?? 384 });
+  const fd = (0, import_node_fs.openSync)(temp, "r");
+  try {
+    if (options.mode !== void 0) (0, import_node_fs.fchmodSync)(fd, options.mode);
+    (0, import_node_fs.fsyncSync)(fd);
+  } finally {
+    (0, import_node_fs.closeSync)(fd);
+  }
+  (0, import_node_fs.renameSync)(temp, path);
+  options.afterRename?.();
+  fsyncDirectory((0, import_node_path.dirname)(path));
+}
+
+// src/history-admission.ts
+var import_node_async_hooks = require("node:async_hooks");
+
+// src/project.ts
+var import_node_fs2 = require("node:fs");
+var import_node_path2 = require("node:path");
+function projectStateDir(stateDir, projectSlug) {
+  return (0, import_node_path2.join)(stateDir, "projects", projectSlug);
+}
+var LEAD_ROTATION_STATES = ["normal", "rotation_pending", "handing_over"];
+function readProjectRegistration(stateDir, slug) {
+  const path = (0, import_node_path2.join)(projectStateDir(stateDir, slug), "project.json");
+  if (!(0, import_node_fs2.existsSync)(path)) return void 0;
+  try {
+    const parsed = JSON.parse((0, import_node_fs2.readFileSync)(path, "utf8"));
+    if (typeof parsed.root !== "string" || parsed.root === "") return void 0;
+    const taskWorkspaces = {};
+    if (parsed.taskWorkspaces !== void 0 && parsed.taskWorkspaces !== null && typeof parsed.taskWorkspaces === "object" && !Array.isArray(parsed.taskWorkspaces)) {
+      for (const [task, wsId] of Object.entries(parsed.taskWorkspaces)) {
+        if (typeof wsId === "string" && wsId !== "") taskWorkspaces[task] = wsId;
+      }
+    }
+    const dispatchers = [];
+    if (Array.isArray(parsed.dispatchers)) {
+      for (const id of parsed.dispatchers) {
+        if (typeof id === "string" && id.trim() !== "" && !dispatchers.includes(id.trim())) {
+          dispatchers.push(id.trim());
+        }
+      }
+    }
+    const releasedSupervisors = [];
+    const rawReleases = [
+      ...Array.isArray(parsed.releasedSupervisors) ? parsed.releasedSupervisors : [],
+      ...parsed.releasedSupervisor !== null && typeof parsed.releasedSupervisor === "object" && !Array.isArray(parsed.releasedSupervisor) ? [parsed.releasedSupervisor] : []
+    ];
+    for (const rawRelease of rawReleases) {
+      if (rawRelease === null || typeof rawRelease !== "object" || Array.isArray(rawRelease)) continue;
+      const candidate = rawRelease;
+      if (typeof candidate.agentId === "string" && candidate.agentId !== "" && typeof candidate.waitingOnLead === "string" && candidate.waitingOnLead !== "" && typeof candidate.releasedAt === "string" && candidate.releasedAt !== "" && !releasedSupervisors.some((record) => record.agentId === candidate.agentId)) {
+        releasedSupervisors.push(candidate);
+      }
+    }
+    return {
+      slug,
+      root: parsed.root,
+      ...typeof parsed.name === "string" && parsed.name !== "" ? { name: parsed.name } : {},
+      ...typeof parsed.commonDir === "string" && parsed.commonDir !== "" ? { commonDir: parsed.commonDir } : {},
+      ...typeof parsed.supervisor === "string" && parsed.supervisor !== "" ? { supervisor: parsed.supervisor } : {},
+      ...typeof parsed.lead === "string" && parsed.lead !== "" ? { lead: parsed.lead } : {},
+      ...releasedSupervisors.length > 0 ? { releasedSupervisors } : {},
+      ...typeof parsed.rotationState === "string" && LEAD_ROTATION_STATES.includes(parsed.rotationState) ? { rotationState: parsed.rotationState } : {},
+      ...typeof parsed.handoffRequestedAt === "string" && parsed.handoffRequestedAt !== "" ? { handoffRequestedAt: parsed.handoffRequestedAt } : {},
+      ...typeof parsed.workspaceId === "string" && parsed.workspaceId !== "" ? { workspaceId: parsed.workspaceId } : {},
+      ...typeof parsed.paseoProjectId === "string" && parsed.paseoProjectId !== "" ? { paseoProjectId: parsed.paseoProjectId } : {},
+      ...Object.keys(taskWorkspaces).length > 0 ? { taskWorkspaces } : {},
+      ...dispatchers.length > 0 ? { dispatchers } : {},
+      ...typeof parsed.productSlug === "string" && parsed.productSlug !== "" ? { productSlug: parsed.productSlug } : {},
+      ...typeof parsed.deliveredTopologyRevision === "number" && Number.isInteger(parsed.deliveredTopologyRevision) && parsed.deliveredTopologyRevision >= 0 ? { deliveredTopologyRevision: parsed.deliveredTopologyRevision } : {}
+    };
+  } catch {
+    return void 0;
+  }
+}
+function listProjectRegistrations(stateDir) {
+  const projectsDir = (0, import_node_path2.join)(stateDir, "projects");
+  let slugs;
+  try {
+    slugs = (0, import_node_fs2.readdirSync)(projectsDir);
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const slug of slugs) {
+    const registration = readProjectRegistration(stateDir, slug);
+    if (registration !== void 0) out.push(registration);
+  }
+  return out.sort((a, b) => a.slug.localeCompare(b.slug));
+}
+
+// src/history-admission.ts
+var offlineMaintenance = new import_node_async_hooks.AsyncLocalStorage();
+var context = new import_node_async_hooks.AsyncLocalStorage();
+
+// src/json-store.ts
+function readOptionalJson(path, code = "state-json-invalid") {
+  try {
+    return JSON.parse((0, import_node_fs3.readFileSync)(path, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return void 0;
+    throw new FactoryError(code, `${code}: ${path}: ${String(error)}`);
+  }
+}
+function atomicJson(path, value) {
+  writeDurableFile(path, JSON.stringify(value, null, 2) + "\n");
+}
+var mutation = new import_node_async_hooks2.AsyncLocalStorage();
+
+// src/safe-id.ts
+function safeId(value) {
+  return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(value) && value !== "..";
+}
+
+// src/products.ts
+var PRODUCT_SLUG_MAX_CHARS = 64;
+var PRODUCT_ROTATION_STATES = ["rotation_requested", "rotation_in_progress"];
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function isValidProductSlug(value) {
+  return safeId(value) && value.length >= 1 && value.length <= PRODUCT_SLUG_MAX_CHARS;
+}
+function assertValidProductSlug(value) {
+  if (!isValidProductSlug(value)) {
+    throw new FactoryError(
+      "invalid-product-slug",
+      `Product slug "${String(value)}" must be 1..${PRODUCT_SLUG_MAX_CHARS} safe identifier characters`
+    );
+  }
+  return value;
+}
+function productSlugFromName(name) {
+  const normalized = name.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "").slice(0, PRODUCT_SLUG_MAX_CHARS).replace(/[^a-z0-9]+$/g, "");
+  return isValidProductSlug(normalized) ? normalized : "product";
+}
+function productsDir(stateDir) {
+  return (0, import_node_path3.join)(stateDir, "products");
+}
+function productDir(stateDir, productSlug) {
+  return (0, import_node_path3.join)(productsDir(stateDir), assertValidProductSlug(productSlug));
+}
+function productRegistrationPath(stateDir, productSlug) {
+  return (0, import_node_path3.join)(productDir(stateDir, productSlug), "product.json");
+}
+function productLanesPath(stateDir, productSlug) {
+  return (0, import_node_path3.join)(productDir(stateDir, productSlug), "lanes.json");
+}
+function productMailboxPath(stateDir, productSlug) {
+  return (0, import_node_path3.join)(productDir(stateDir, productSlug), "supervisor-mailbox.jsonl");
+}
+function productHandoffPath(stateDir, productSlug) {
+  return (0, import_node_path3.join)(productDir(stateDir, productSlug), "supervisor-handoff.md");
+}
+function productHandoffExtractionPath(stateDir, productSlug) {
+  return (0, import_node_path3.join)(productDir(stateDir, productSlug), "supervisor-handoff-extraction.json");
+}
+function productHandoffProgressPath(stateDir, productSlug) {
+  return (0, import_node_path3.join)(productDir(stateDir, productSlug), "handoff-supervisor.json");
+}
+function productDispatchDepsPath(stateDir, productSlug) {
+  return (0, import_node_path3.join)(productDir(stateDir, productSlug), "dispatch-deps.json");
+}
+function validateProductMemberDependencies(members) {
+  const memberSlugs = /* @__PURE__ */ new Set();
+  for (const member of members) {
+    if (!safeId(member.slug)) {
+      throw new FactoryError("invalid-product-member", `Invalid member Project slug "${String(member.slug)}"`);
+    }
+    if (memberSlugs.has(member.slug)) {
+      throw new FactoryError("duplicate-product-member", `Duplicate Product member "${member.slug}"`);
+    }
+    memberSlugs.add(member.slug);
+  }
+  const adj = /* @__PURE__ */ new Map();
+  for (const member of members) {
+    const deps = [];
+    for (const dep of member.dependsOn) {
+      if (dep === member.slug) {
+        throw new FactoryError(
+          "product-dependency-cycle",
+          `Product member "${member.slug}" cannot depend on itself`
+        );
+      }
+      if (!memberSlugs.has(dep)) {
+        throw new FactoryError(
+          "invalid-product-dependency",
+          `Product member "${member.slug}" depends on unknown sibling "${dep}"`
+        );
+      }
+      if (!deps.includes(dep)) deps.push(dep);
+    }
+    adj.set(member.slug, deps);
+  }
+  const color = /* @__PURE__ */ new Map();
+  for (const slug of memberSlugs) color.set(slug, 0);
+  const stack = [];
+  const visit = (slug) => {
+    color.set(slug, 1);
+    stack.push(slug);
+    for (const dep of adj.get(slug) ?? []) {
+      const state = color.get(dep) ?? 0;
+      if (state === 1) {
+        const cycleStart = stack.indexOf(dep);
+        const cyclePath = [...stack.slice(cycleStart), dep].join(" -> ");
+        throw new FactoryError(
+          "product-dependency-cycle",
+          `Product member dependency cycle detected: ${cyclePath}`
+        );
+      }
+      if (state === 0) {
+        visit(dep);
+      }
+    }
+    stack.pop();
+    color.set(slug, 2);
+  };
+  for (const slug of memberSlugs) {
+    if (color.get(slug) === 0) visit(slug);
+  }
+}
+function normalizeMember(raw) {
+  if (!safeId(raw.slug)) {
+    throw new FactoryError("invalid-product-member", `Invalid member Project slug "${String(raw.slug)}"`);
+  }
+  if (raw.contractPolicy !== void 0 && raw.contractPolicy !== "read-only") {
+    throw new FactoryError(
+      "invalid-contract-policy",
+      `Member "${raw.slug}" contractPolicy must be "read-only"`
+    );
+  }
+  const dependsOn = [];
+  if (Array.isArray(raw.dependsOn)) {
+    for (const dep of raw.dependsOn) {
+      if (typeof dep !== "string" || !safeId(dep)) {
+        throw new FactoryError(
+          "invalid-product-dependency",
+          `Member "${raw.slug}" has invalid dependsOn entry "${String(dep)}"`
+        );
+      }
+      if (!dependsOn.includes(dep)) dependsOn.push(dep);
+    }
+  }
+  const contractPaths = [];
+  if (Array.isArray(raw.contractPaths)) {
+    for (const p of raw.contractPaths) {
+      if (typeof p !== "string" || p.trim() === "") {
+        throw new FactoryError(
+          "invalid-contract-paths",
+          `Member "${raw.slug}" contractPaths must contain non-empty strings`
+        );
+      }
+      if (!contractPaths.includes(p)) contractPaths.push(p);
+    }
+  }
+  const role = typeof raw.role === "string" && raw.role.trim() !== "" ? raw.role.trim() : void 0;
+  return {
+    slug: raw.slug,
+    ...role !== void 0 ? { role } : {},
+    dependsOn,
+    contractPaths,
+    contractPolicy: "read-only"
+  };
+}
+function normalizeReleasedSupervisors(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) return void 0;
+  const out = [];
+  for (const entry of raw) {
+    if (!isPlainObject(entry)) continue;
+    const agentId = typeof entry.agentId === "string" ? entry.agentId.trim() : "";
+    const releasedAt = typeof entry.releasedAt === "string" ? entry.releasedAt.trim() : "";
+    const reason = typeof entry.reason === "string" ? entry.reason : "released";
+    const waitingRaw = Array.isArray(entry.waitingOnLeads) ? entry.waitingOnLeads : typeof entry.waitingOnLead === "string" && entry.waitingOnLead !== "" ? [entry.waitingOnLead] : [];
+    const waitingOnLeads = [...new Set(waitingRaw.filter((id) => typeof id === "string" && id !== ""))];
+    if (agentId !== "" && releasedAt !== "" && !out.some((item) => item.agentId === agentId)) {
+      out.push({ agentId, waitingOnLeads, releasedAt, reason });
+    }
+  }
+  return out.length > 0 ? out : void 0;
+}
+function validateProductRegistration(record) {
+  const slug = assertValidProductSlug(record.slug);
+  if (record.schemaVersion !== 1) {
+    throw new FactoryError("invalid-product", `Product "${slug}" schemaVersion must be 1`);
+  }
+  const name = typeof record.name === "string" ? record.name.trim() : "";
+  if (name === "") {
+    throw new FactoryError("invalid-product", `Product "${slug}" name must be non-empty`);
+  }
+  if (!Array.isArray(record.members) || record.members.length === 0) {
+    throw new FactoryError("invalid-product", `Product "${slug}" must have at least 1 member`);
+  }
+  const members = record.members.map(normalizeMember);
+  validateProductMemberDependencies(members);
+  if (typeof record.primaryProject !== "string" || !members.some((m) => m.slug === record.primaryProject)) {
+    throw new FactoryError(
+      "invalid-primary-project",
+      `Primary project "${String(record.primaryProject)}" must be one of the Product's members`
+    );
+  }
+  if (!Number.isInteger(record.topologyRevision) || record.topologyRevision < 1) {
+    throw new FactoryError("invalid-product", `Product "${slug}" topologyRevision must be an integer >= 1`);
+  }
+  const createdAt = typeof record.createdAt === "string" && record.createdAt.trim() !== "" ? record.createdAt : (/* @__PURE__ */ new Date()).toISOString();
+  const updatedAt = typeof record.updatedAt === "string" && record.updatedAt.trim() !== "" ? record.updatedAt : createdAt;
+  const releasedSupervisors = normalizeReleasedSupervisors(record.releasedSupervisors);
+  const rotationState = record.rotationState === "rotation_requested" || record.rotationState === "rotation_in_progress" ? record.rotationState : record.rotationState === null ? null : void 0;
+  return {
+    schemaVersion: 1,
+    slug,
+    name,
+    primaryProject: record.primaryProject,
+    members,
+    topologyRevision: record.topologyRevision,
+    ...typeof record.supervisor === "string" && record.supervisor.trim() !== "" ? { supervisor: record.supervisor.trim() } : {},
+    ...typeof record.workspaceId === "string" && record.workspaceId.trim() !== "" ? { workspaceId: record.workspaceId.trim() } : {},
+    ...releasedSupervisors !== void 0 ? { releasedSupervisors } : {},
+    ...rotationState !== void 0 ? { rotationState } : {},
+    ...typeof record.handoffRequestedAt === "string" && record.handoffRequestedAt.trim() !== "" ? { handoffRequestedAt: record.handoffRequestedAt.trim() } : {},
+    createdAt,
+    updatedAt
+  };
+}
+function assertProjectsAvailableForProduct(stateDir, memberSlugs, currentProductSlug) {
+  const existingProducts = listProductRegistrations(stateDir);
+  for (const slug of memberSlugs) {
+    for (const product of existingProducts) {
+      if (currentProductSlug !== void 0 && product.slug === currentProductSlug) continue;
+      if (product.members.some((m) => m.slug === slug)) {
+        throw new FactoryError(
+          "project-already-in-product",
+          `Project "${slug}" already belongs to Product "${product.slug}"`
+        );
+      }
+    }
+    const projectReg = readProjectRegistration(stateDir, slug);
+    if (projectReg?.productSlug !== void 0 && projectReg.productSlug !== "" && projectReg.productSlug !== currentProductSlug) {
+      throw new FactoryError(
+        "project-already-in-product",
+        `Project "${slug}" already belongs to Product "${projectReg.productSlug}"`
+      );
+    }
+  }
+}
+function parseProductRegistration(raw, expectedSlug) {
+  if (!isPlainObject(raw)) return void 0;
+  try {
+    const candidate = raw;
+    if (expectedSlug !== void 0 && candidate.slug !== expectedSlug) return void 0;
+    return validateProductRegistration(candidate);
+  } catch {
+    return void 0;
+  }
+}
+function readProductRegistration(stateDir, productSlug) {
+  if (!isValidProductSlug(productSlug)) return void 0;
+  const path = (0, import_node_path3.join)(productsDir(stateDir), productSlug, "product.json");
+  let raw;
+  try {
+    raw = readOptionalJson(path, "product-json-invalid");
+  } catch {
+    return void 0;
+  }
+  if (raw === void 0) return void 0;
+  return parseProductRegistration(raw, productSlug);
+}
+function listProductRegistrations(stateDir) {
+  const dir = productsDir(stateDir);
+  let slugs;
+  try {
+    slugs = (0, import_node_fs4.readdirSync)(dir);
+  } catch {
+    return [];
+  }
+  const products = [];
+  for (const slug of slugs) {
+    const reg = readProductRegistration(stateDir, slug);
+    if (reg !== void 0) products.push(reg);
+  }
+  return products.sort((a, b) => a.slug.localeCompare(b.slug));
+}
+function writeProductRegistration(stateDir, record) {
+  const normalized = validateProductRegistration(record);
+  assertProjectsAvailableForProduct(
+    stateDir,
+    normalized.members.map((m) => m.slug),
+    normalized.slug
+  );
+  atomicJson(productRegistrationPath(stateDir, normalized.slug), normalized);
+  return normalized;
+}
+function deleteProductRegistration(stateDir, productSlug) {
+  const dir = productDir(stateDir, productSlug);
+  if (!(0, import_node_fs4.existsSync)(dir)) return false;
+  (0, import_node_fs4.rmSync)(dir, { recursive: true, force: true });
+  return true;
+}
+function findProductByProject(stateDir, projectSlug) {
+  if (!safeId(projectSlug)) return void 0;
+  const projectReg = readProjectRegistration(stateDir, projectSlug);
+  if (projectReg?.productSlug !== void 0 && projectReg.productSlug !== "") {
+    const direct = readProductRegistration(stateDir, projectReg.productSlug);
+    if (direct !== void 0 && direct.members.some((m) => m.slug === projectSlug)) {
+      return direct;
+    }
+  }
+  for (const product of listProductRegistrations(stateDir)) {
+    if (product.members.some((m) => m.slug === projectSlug)) {
+      return product;
+    }
+  }
+  return void 0;
+}
+function resolveProductRegistration(stateDir, slugOrName) {
+  const query = slugOrName.trim();
+  if (query === "") return void 0;
+  const bySlug = readProductRegistration(stateDir, query);
+  if (bySlug !== void 0) return bySlug;
+  const matches = listProductRegistrations(stateDir).filter((p) => p.name === query);
+  return matches.length === 1 ? matches[0] : void 0;
+}
+function resolveProductMember(stateDir, product, projectQuery) {
+  const query = projectQuery.trim();
+  if (query === "") return void 0;
+  const bySlug = product.members.find((m) => m.slug === query);
+  if (bySlug !== void 0) return bySlug;
+  const nameMatches = [];
+  const allRegs = listProjectRegistrations(stateDir);
+  for (const member of product.members) {
+    const reg = allRegs.find((r) => r.slug === member.slug) ?? readProjectRegistration(stateDir, member.slug);
+    if (reg?.name === query) nameMatches.push(member);
+  }
+  return nameMatches.length === 1 ? nameMatches[0] : void 0;
+}
+// Annotate the CommonJS export names for ESM import in node:
+0 && (module.exports = {
+  PRODUCT_ROTATION_STATES,
+  PRODUCT_SLUG_MAX_CHARS,
+  assertProjectsAvailableForProduct,
+  assertValidProductSlug,
+  deleteProductRegistration,
+  findProductByProject,
+  isValidProductSlug,
+  listProductRegistrations,
+  productDir,
+  productDispatchDepsPath,
+  productHandoffExtractionPath,
+  productHandoffPath,
+  productHandoffProgressPath,
+  productLanesPath,
+  productMailboxPath,
+  productRegistrationPath,
+  productSlugFromName,
+  productsDir,
+  readProductRegistration,
+  resolveProductMember,
+  resolveProductRegistration,
+  validateProductMemberDependencies,
+  validateProductRegistration,
+  writeProductRegistration
+});
+
+return module.exports;
+})();
+// END GENERATED PRODUCT POLICY
 
 function toolResult(text, isError = false) {
   return {
@@ -3374,29 +4101,138 @@ function bridgeSession() {
 function getAllowedToolNames(role) {
   return bridgeSession().catalog.roles[role ?? "unbound"] ?? [];
 }
+function readProjectRootFromStateDir(stateDir, slug) {
+  if (!stateDir || !slug) return undefined;
+  try {
+    const manifestName = ["project", "json"].join(".");
+    const parsed = JSON.parse(readFileSync(join(stateDir, "projects", slug, manifestName), "utf8"));
+    if (parsed && typeof parsed.root === "string" && parsed.root.trim() !== "") return parsed.root.trim();
+  } catch {
+    // ignore missing/unreadable project manifest
+  }
+  return undefined;
+}
+function readLinkedSiblingManifest(stateDir, callerProjectSlug) {
+  if (!stateDir || !callerProjectSlug) return [];
+  const product = productPolicy.findProductByProject(stateDir, callerProjectSlug);
+  if (!product || !Array.isArray(product.members) || product.members.length < 2) return [];
+  const gitBin = bridgePrimitives.resolveRealGitBinary(stateDir);
+  const manifest = [];
+  for (const member of product.members) {
+    if (member.slug === callerProjectSlug) continue;
+    const root = readProjectRootFromStateDir(stateDir, member.slug);
+    let headSha = null;
+    if (root && existsSync(root)) {
+      try {
+        const out = execFileSync(gitBin, ["rev-parse", "--verify", "HEAD"], {
+          cwd: root,
+          encoding: "utf8",
+          timeout: 3000,
+          stdio: ["ignore", "pipe", "pipe"],
+        }).trim();
+        if (out !== "") headSha = out;
+      } catch {
+        headSha = null;
+      }
+    }
+    manifest.push({
+      slug: member.slug,
+      ...(member.role ? { role: member.role } : {}),
+      dependsOn: Array.isArray(member.dependsOn) ? [...member.dependsOn] : [],
+      contractPaths: Array.isArray(member.contractPaths) ? [...member.contractPaths] : [],
+      root: root ?? "",
+      headSha,
+      isPrimary: member.slug === product.primaryProject,
+    });
+  }
+  return manifest;
+}
 function resolveSessionStoreReleaseCapability(ctx, args) {
+  const callerProduct =
+    ctx.stateDir && ctx.projectSlug
+      ? productPolicy.findProductByProject(ctx.stateDir, ctx.projectSlug)
+      : undefined;
   const argWorkspace =
     typeof args?.workspace === "string" && args.workspace.trim() !== ""
       ? resolve(args.workspace.trim())
       : undefined;
-  let projectRoot = ctx.projectRoot ?? ctx.workspace;
-  let projectSlug = ctx.projectSlug;
-  if (argWorkspace && (!ctx.projectRoot || !ctx.projectSlug)) {
+  const argProject =
+    typeof args?.project === "string" && args.project.trim() !== ""
+      ? args.project.trim()
+      : undefined;
+
+  let baseCapability;
+  if (argWorkspace !== undefined) {
     const resolved = resolveProjectFromDir(argWorkspace, ctx.stateDir);
-    if (resolved) {
-      if (!ctx.projectRoot) projectRoot = resolved.root;
-      if (!ctx.projectSlug) projectSlug = resolved.slug;
-    } else if (!ctx.projectRoot) {
-      projectRoot = argWorkspace;
-    }
+    const targetRoot = resolved?.root ?? argWorkspace;
+    const targetSlug = resolved?.slug;
+    baseCapability = storeReleaseCapability.resolveStoreReleaseCapability({
+      projectRoot: targetRoot,
+      stateDir: ctx.stateDir,
+      projectSlug: targetSlug,
+    });
+  } else if (argProject !== undefined) {
+    const member = callerProduct
+      ? productPolicy.resolveProductMember(ctx.stateDir, callerProduct, argProject)
+      : undefined;
+    const targetSlug = member?.slug ?? argProject;
+    const targetRoot =
+      readProjectRootFromStateDir(ctx.stateDir, targetSlug) ??
+      (targetSlug === ctx.projectSlug ? (ctx.projectRoot ?? ctx.workspace) : undefined);
+    baseCapability = storeReleaseCapability.resolveStoreReleaseCapability({
+      projectRoot: targetRoot,
+      stateDir: ctx.stateDir,
+      projectSlug: targetSlug,
+    });
+  } else if (callerProduct !== undefined && ctx.role === "supervisor") {
+    const caps = callerProduct.members.map((member) => {
+      const root =
+        readProjectRootFromStateDir(ctx.stateDir, member.slug) ??
+        (member.slug === ctx.projectSlug ? (ctx.projectRoot ?? ctx.workspace) : "");
+      return storeReleaseCapability.resolveStoreReleaseCapability({
+        projectRoot: root,
+        stateDir: ctx.stateDir,
+        projectSlug: member.slug,
+      });
+    });
+    const isMobile = caps.some((c) => c.isMobile);
+    const isActive = caps.some((c) => c.isActive);
+    const activeCap = caps.find((c) => c.isActive);
+    const supervisorTier = caps.some((c) => c.supervisorTier === "full")
+      ? "full"
+      : caps.some((c) => c.supervisorTier === "off-hint")
+        ? "off-hint"
+        : "hidden";
+    baseCapability = {
+      isMobile,
+      mode: activeCap?.mode ?? "off",
+      isActive,
+      leadEnabled: isActive,
+      supervisorTier,
+    };
+  } else {
+    baseCapability = storeReleaseCapability.resolveStoreReleaseCapability({
+      projectRoot: ctx.projectRoot ?? ctx.workspace,
+      stateDir: ctx.stateDir,
+      projectSlug: ctx.projectSlug,
+    });
   }
-  return storeReleaseCapability.resolveStoreReleaseCapability({
-    projectRoot,
-    stateDir: ctx.stateDir,
-    projectSlug,
-  });
+
+  return {
+    ...baseCapability,
+    productSlug: callerProduct?.slug ?? null,
+    memberCount: callerProduct?.members.length ?? 0,
+    topologyRevision: callerProduct?.topologyRevision ?? 0,
+  };
 }
 function isToolEnabledForCapability(name, role, capability) {
+  if (name === "linked_list_files" || name === "linked_read_file") {
+    return (
+      (role === "supervisor" || role === "lead" || role === "agent") &&
+      capability.productSlug !== null &&
+      capability.memberCount >= 2
+    );
+  }
   if (role === "lead" && (name === "lead_store_release" || name === "lead_record_store_note")) {
     return capability.leadEnabled === true;
   }
@@ -3426,6 +4262,38 @@ function stripStoreReleaseFromSupervisorDispatch(tool) {
     },
   };
 }
+function stripProductContractFromSupervisorSetup(tool) {
+  const actionsSchema = tool.inputSchema?.properties?.actions;
+  const itemsSchema = actionsSchema?.items;
+  const itemProps = { ...(itemsSchema?.properties ?? {}) };
+  if (itemProps.kind && Array.isArray(itemProps.kind.enum)) {
+    itemProps.kind = {
+      ...itemProps.kind,
+      enum: itemProps.kind.enum.filter((k) => k !== "set_product_member_contract"),
+    };
+  }
+  delete itemProps.project;
+  delete itemProps.role;
+  delete itemProps.dependsOn;
+  delete itemProps.contractPaths;
+  delete itemProps.contractPolicy;
+  return {
+    ...tool,
+    inputSchema: {
+      ...tool.inputSchema,
+      properties: {
+        ...(tool.inputSchema?.properties ?? {}),
+        actions: {
+          ...actionsSchema,
+          items: {
+            ...itemsSchema,
+            properties: itemProps,
+          },
+        },
+      },
+    },
+  };
+}
 function getListedTools(ctx, catalog, capability) {
   const names = getAllowedToolNames(ctx.role).filter((name) =>
     isToolEnabledForCapability(name, ctx.role, capability),
@@ -3436,6 +4304,9 @@ function getListedTools(ctx, catalog, capability) {
       if (!tool) return undefined;
       if (n === "supervisor_dispatch_lead" && capability.supervisorTier !== "full") {
         return stripStoreReleaseFromSupervisorDispatch(tool);
+      }
+      if (n === "supervisor_setup_factory" && capability.productSlug === null) {
+        return stripProductContractFromSupervisorSetup(tool);
       }
       return tool;
     })
@@ -3448,7 +4319,7 @@ let capabilityWatchDebounceTimer;
 let bridgeClosed = false;
 
 function capabilitySignature(capability) {
-  return `${Boolean(capability.leadEnabled)}:${capability.supervisorTier}`;
+  return `${Boolean(capability.leadEnabled)}:${capability.supervisorTier}:${capability.productSlug ?? ""}:${capability.memberCount}:${capability.topologyRevision}`;
 }
 
 function emitToolsListChanged() {
@@ -3501,15 +4372,66 @@ function stopCapabilityWatchers() {
 function syncCapabilityWatchers(ctx) {
   if (bridgeClosed || (ctx.role !== "lead" && ctx.role !== "supervisor")) return;
   const targets = [];
+  const callerProduct =
+    ctx.stateDir && ctx.projectSlug
+      ? productPolicy.findProductByProject(ctx.stateDir, ctx.projectSlug)
+      : undefined;
   if (ctx.stateDir && ctx.projectSlug) {
+    const projectManifestFile = ["project", "json"].join(".");
     const projectDir = join(ctx.stateDir, "projects", ctx.projectSlug);
     const projectsDir = join(ctx.stateDir, "projects");
     if (existsSync(projectDir)) {
-      targets.push({ dir: projectDir, filter: (name) => !name || String(name).startsWith("project-settings.json") });
+      targets.push({
+        dir: projectDir,
+        filter: (name) =>
+          !name ||
+          String(name).startsWith("project-settings.json") ||
+          String(name).startsWith(projectManifestFile),
+      });
     } else if (existsSync(projectsDir)) {
       targets.push({ dir: projectsDir, filter: (name) => !name || String(name) === ctx.projectSlug });
     } else if (existsSync(ctx.stateDir)) {
       targets.push({ dir: ctx.stateDir, filter: (name) => !name || String(name) === "projects" });
+    }
+    const productsDir = join(ctx.stateDir, "products");
+    if (existsSync(productsDir)) {
+      targets.push({ dir: productsDir, filter: () => true });
+    } else if (existsSync(ctx.stateDir)) {
+      targets.push({ dir: ctx.stateDir, filter: (name) => !name || String(name) === "products" });
+    }
+    if (callerProduct !== undefined) {
+      const productDir = join(productsDir, callerProduct.slug);
+      if (existsSync(productDir)) {
+        targets.push({
+          dir: productDir,
+          filter: (name) => !name || String(name).startsWith("product.json"),
+        });
+      }
+      if (ctx.role === "supervisor") {
+        for (const member of callerProduct.members) {
+          const memberDir = join(ctx.stateDir, "projects", member.slug);
+          if (existsSync(memberDir)) {
+            targets.push({
+              dir: memberDir,
+              filter: (name) =>
+                !name ||
+                String(name).startsWith("project-settings.json") ||
+                String(name).startsWith(projectManifestFile),
+            });
+          }
+          const memberRoot = readProjectRootFromStateDir(ctx.stateDir, member.slug);
+          if (memberRoot && existsSync(memberRoot)) {
+            targets.push({ dir: memberRoot, filter: () => true });
+            const memberStoreDir = join(memberRoot, ".store-release");
+            if (existsSync(memberStoreDir)) {
+              targets.push({
+                dir: memberStoreDir,
+                filter: (name) => !name || String(name).startsWith("manifest.json"),
+              });
+            }
+          }
+        }
+      }
     }
   }
   const projectRoot = ctx.projectRoot ?? ctx.workspace;
@@ -3569,9 +4491,25 @@ async function handleToolCall(name, rawArgs) {
     );
   }
   const args = typeof rawArgs === "object" && rawArgs !== null ? rawArgs : {};
-  const capability = observeStoreReleaseCapability(ctx, args, { emitOnChange: true });
+  const sessionCapability = observeStoreReleaseCapability(
+    ctx,
+    !ctx.projectRoot && !ctx.projectSlug ? args : undefined,
+    { emitOnChange: true },
+  );
+  const hasExplicitTarget =
+    (typeof args.workspace === "string" && args.workspace.trim() !== "") ||
+    (typeof args.project === "string" && args.project.trim() !== "");
+  const capability = hasExplicitTarget
+    ? resolveSessionStoreReleaseCapability(ctx, args)
+    : sessionCapability;
   syncCapabilityWatchers(ctx);
   if (!isToolEnabledForCapability(name, ctx.role, capability)) {
+    if (name === "linked_list_files" || name === "linked_read_file") {
+      return toolResult(
+        `not-in-product: ${name} requires membership in a Multi-Repo Product with at least 2 members.`,
+        true,
+      );
+    }
     return toolResult(formatStoreReleaseDisabledError(name, capability), true);
   }
   if (name === "supervisor_dispatch_lead" && "storeRelease" in args && args.storeRelease !== undefined && capability.supervisorTier !== "full") {
@@ -3623,17 +4561,37 @@ async function handleToolCall(name, rawArgs) {
   }
   if (name === "supervisor_end_cycle") return toolResult("Cycle ended. End your turn and await the next directive or report.");
   if (name === "factory_status") {
-    const ws = typeof args.workspace === "string" && args.workspace.trim() !== "" ? resolve(args.workspace.trim()) : undefined;
+    const rawWs = typeof args.workspace === "string" && args.workspace.trim() !== "" ? resolve(args.workspace.trim()) : undefined;
+    const canonicalWs = rawWs !== undefined && existsSync(rawWs) ? realpathSync(rawWs) : rawWs;
     // Seat status reads (`lead_read_ledger` / `supervisor_read_ledger`) default
     // to lean mode so 100+ settled tasks collapse into 1 summary line unless
     // the caller explicitly passes `full: true` (`LEAN_HISTORY` discipline).
     const isSeatRead = calledToolName === "lead_read_ledger" || calledToolName === "supervisor_read_ledger";
     const lean = isSeatRead ? args.full !== true : args.full === false;
     const includeLoopHealth = calledToolName === "supervisor_read_ledger" || ctx.role === "supervisor";
+    let statusProjectSlug = ctx.projectSlug;
+    let statusWorkspaceFilter = canonicalWs;
+    if (canonicalWs !== undefined) {
+      const targetProj = resolveProjectFromDir(canonicalWs, ctx.stateDir);
+      if (targetProj !== null) {
+        if (ctx.projectSlug !== undefined && targetProj.slug !== ctx.projectSlug) {
+          const callerProduct = ctx.stateDir ? productPolicy.findProductByProject(ctx.stateDir, ctx.projectSlug) : undefined;
+          const isSameProductMember = callerProduct !== undefined && callerProduct.members.some((m) => m.slug === targetProj.slug);
+          if (!isSameProductMember) {
+            return toolResult(
+              `cross-project-refused: workspace "${rawWs}" belongs to another Project (${targetProj.slug}).`,
+              true,
+            );
+          }
+          statusProjectSlug = targetProj.slug;
+        }
+        statusWorkspaceFilter = targetProj.root;
+      }
+    }
     return toolResult(
-      formatFactoryStatus(ctx.stateDir, ws, {
-        ...(ctx.projectSlug !== undefined ? { projectSlug: ctx.projectSlug } : {}),
-        ...(ctx.projectSlug === undefined && ws !== undefined ? { workspace: ws } : {}),
+      formatFactoryStatus(ctx.stateDir, statusWorkspaceFilter, {
+        ...(statusProjectSlug !== undefined ? { projectSlug: statusProjectSlug } : {}),
+        ...(statusProjectSlug === undefined && statusWorkspaceFilter !== undefined ? { workspace: statusWorkspaceFilter } : {}),
         lean,
         includeLoopHealth,
       }),
@@ -3681,17 +4639,46 @@ async function handleToolCall(name, rawArgs) {
   if (name === "supervisor_dispatch_lead") {
     const message = typeof args.message === "string" ? args.message.trim() : "";
     if (message === "") return toolResult("supervisor_dispatch_lead requires a non-empty `message`.", true);
-    const workspace =
+    const callerProduct =
+      ctx.stateDir && ctx.projectSlug
+        ? productPolicy.findProductByProject(ctx.stateDir, ctx.projectSlug)
+        : undefined;
+    const isMultiMemberProduct = callerProduct !== undefined && callerProduct.members.length >= 2;
+    const explicitWorkspace =
       typeof args.workspace === "string" && args.workspace.trim() !== ""
         ? resolve(args.workspace.trim())
-        : ctx.projectRoot ?? ctx.workspace;
+        : undefined;
+    const explicitProject =
+      typeof args.project === "string" && args.project.trim() !== ""
+        ? args.project.trim()
+        : undefined;
+    const workspace =
+      explicitWorkspace !== undefined
+        ? explicitWorkspace
+        : explicitProject !== undefined || isMultiMemberProduct
+          ? undefined
+          : ctx.projectRoot ?? ctx.workspace;
+    let dispatchId;
+    if (args.dispatchId !== undefined) {
+      if (typeof args.dispatchId !== "string" || args.dispatchId.trim() === "") {
+        return toolResult("supervisor_dispatch_lead: `dispatchId` must be a non-empty string when provided.", true);
+      }
+      dispatchId = args.dispatchId.trim();
+    }
+    let waitFor;
+    if (args.waitFor !== undefined) {
+      if (!Array.isArray(args.waitFor) || args.waitFor.some((w) => typeof w !== "string" || w.trim() === "")) {
+        return toolResult("supervisor_dispatch_lead: `waitFor` must be an array of non-empty dispatchId strings.", true);
+      }
+      waitFor = args.waitFor.map((w) => w.trim());
+    }
     if (ctx.agentId && ctx.projectSlug) {
       // v0.6.1 (ADR 0057 §11, spec story 18): the binding write rides the
       // project identity mirror's single writer — the bridge itself never
       // reads or writes the Project registration, so a binding update can
       // never tear it.
       try {
-        ledgerProject.writeSupervisorBinding(ctx.stateDir, ctx.projectSlug, ctx.agentId);
+        ledgerProject.writeSupervisorBinding(ctx.stateDir, callerProduct?.primaryProject ?? ctx.projectSlug, ctx.agentId);
       } catch {
         // best-effort active supervisor binding update
       }
@@ -3741,19 +4728,30 @@ async function handleToolCall(name, rawArgs) {
         ...(args.storeRelease.resolution !== undefined ? { resolution: args.storeRelease.resolution } : {}),
       };
     }
+    const targetProject =
+      explicitProject !== undefined
+        ? explicitProject
+        : workspace === undefined && !isMultiMemberProduct && ctx.projectSlug
+          ? ctx.projectSlug
+          : undefined;
     const reply = await roundTripSpool(ctx, {
       id: randomId(),
       kind: "lead_dispatch",
-      ...(workspace ? { workspace } : ctx.projectSlug ? { project: ctx.projectSlug } : {}),
+      ...(workspace !== undefined ? { workspace } : {}),
+      ...(targetProject !== undefined ? { project: targetProject } : {}),
+      ...(ctx.projectSlug !== undefined ? { projectSlug: ctx.projectSlug } : {}),
       from: "supervisor",
       message,
+      ...(dispatchId !== undefined ? { dispatchId } : {}),
+      ...(waitFor !== undefined ? { waitFor } : {}),
       ...(release !== undefined ? { release } : {}),
       ...(storeRelease !== undefined ? { storeRelease } : {}),
       seat: "supervisor",
     });
     if (!reply.ok) return toolResult(`${reply.code}: ${reply.message}`, true);
+    const dispatchNote = reply.dispatchId ? ` (dispatchId=${reply.dispatchId})` : "";
     return toolResult(
-      `${reply.summary}\nDirective dispatched to Lead (${reply.leadAgentId ?? "lead"}). End your turn immediately and wait for Lead's report.`,
+      `${reply.summary}${dispatchNote}\nDirective dispatched to Lead (${reply.leadAgentId ?? "lead"}). End your turn immediately and wait for Lead's report.`,
     );
   }
 
@@ -3991,10 +4989,69 @@ async function handleToolCall(name, rawArgs) {
       return toolResult(`${name} requires a \`content\` string.`, true);
     }
     const appKey = typeof args.appKey === "string" && args.appKey.trim() !== "" ? args.appKey.trim() : undefined;
-    const workspace =
+    const explicitWorkspace =
       typeof args.workspace === "string" && args.workspace.trim() !== ""
         ? resolve(args.workspace.trim())
-        : ctx.projectRoot ?? ctx.workspace;
+        : undefined;
+    let workspace = explicitWorkspace ?? ctx.projectRoot ?? ctx.workspace;
+    let noteProjectSlug = ctx.projectSlug;
+    const callerProduct =
+      ctx.stateDir && ctx.projectSlug
+        ? productPolicy.findProductByProject(ctx.stateDir, ctx.projectSlug)
+        : undefined;
+    if (name === "supervisor_record_store_note" && explicitWorkspace !== undefined) {
+      const targetProj = resolveProjectFromDir(explicitWorkspace, ctx.stateDir);
+      if (targetProj !== null) {
+        const sameProduct =
+          targetProj.slug === ctx.projectSlug ||
+          (callerProduct !== undefined && callerProduct.members.some((m) => m.slug === targetProj.slug));
+        if (ctx.projectSlug !== undefined && !sameProduct) {
+          return toolResult(
+            `cross-project-refused: workspace "${explicitWorkspace}" belongs to another Project (${targetProj.slug}).`,
+            true,
+          );
+        }
+        noteProjectSlug = targetProj.slug;
+        workspace = targetProj.root;
+      }
+    } else if (
+      name === "supervisor_record_store_note" &&
+      target === "app" &&
+      explicitWorkspace === undefined &&
+      appKey === undefined &&
+      callerProduct !== undefined &&
+      callerProduct.members.length >= 2
+    ) {
+      const mobileMembers = [];
+      for (const member of callerProduct.members) {
+        const memberRoot =
+          readProjectRootFromStateDir(ctx.stateDir, member.slug) ??
+          (member.slug === ctx.projectSlug ? (ctx.projectRoot ?? ctx.workspace) : undefined);
+        if (!memberRoot) continue;
+        const memberCap = storeReleaseCapability.resolveStoreReleaseCapability({
+          projectRoot: memberRoot,
+          stateDir: ctx.stateDir,
+          projectSlug: member.slug,
+        });
+        if (memberCap.isMobile) {
+          mobileMembers.push({ slug: member.slug, root: memberRoot });
+        }
+      }
+      if (mobileMembers.length === 1) {
+        noteProjectSlug = mobileMembers[0].slug;
+        workspace = mobileMembers[0].root;
+      } else if (mobileMembers.length === 0) {
+        return toolResult(
+          `store-release-disabled: No mobile member exists in Product "${callerProduct.slug}" to record an app Store note.`,
+          true,
+        );
+      } else {
+        return toolResult(
+          `workspace-required: Product "${callerProduct.slug}" has ${mobileMembers.length} mobile members (${mobileMembers.map((m) => m.slug).join(", ")}); specify \`workspace\` or \`appKey\`.`,
+          true,
+        );
+      }
+    }
     const seat = name === "supervisor_record_store_note" ? "supervisor" : "lead";
     const reply = await roundTripSpool(ctx, {
       id: randomId(),
@@ -4003,7 +5060,7 @@ async function handleToolCall(name, rawArgs) {
       content: args.content,
       ...(appKey !== undefined ? { appKey } : {}),
       ...(typeof args.sync === "boolean" ? { sync: args.sync } : {}),
-      ...(ctx.projectSlug !== undefined ? { projectSlug: ctx.projectSlug } : {}),
+      ...(noteProjectSlug !== undefined ? { projectSlug: noteProjectSlug } : {}),
       ...(workspace !== undefined && workspace !== null && workspace !== "" ? { workspace } : {}),
       seat,
     });
@@ -4012,10 +5069,17 @@ async function handleToolCall(name, rawArgs) {
   }
 
   if (name === "supervisor_inspect_factory") {
+    const callerProduct =
+      ctx.stateDir && ctx.projectSlug
+        ? productPolicy.findProductByProject(ctx.stateDir, ctx.projectSlug)
+        : undefined;
+    const isMultiMemberProduct = callerProduct !== undefined && callerProduct.members.length >= 2;
     const workspace =
       typeof args.workspace === "string" && args.workspace.trim() !== ""
         ? resolve(args.workspace.trim())
-        : ctx.projectRoot ?? ctx.workspace;
+        : isMultiMemberProduct
+          ? undefined
+          : ctx.projectRoot ?? ctx.workspace;
     const reply = await roundTripSpool(ctx, {
       id: randomId(),
       kind: "factory_inspect",
@@ -4034,10 +5098,16 @@ async function handleToolCall(name, rawArgs) {
     if (typeof args.reason !== "string") {
       return toolResult("supervisor_setup_factory requires `reason` (string).", true);
     }
+    const callerProduct =
+      ctx.stateDir && ctx.projectSlug
+        ? productPolicy.findProductByProject(ctx.stateDir, ctx.projectSlug)
+        : undefined;
     const workspace =
       typeof args.workspace === "string" && args.workspace.trim() !== ""
         ? resolve(args.workspace.trim())
-        : ctx.projectRoot ?? ctx.workspace;
+        : callerProduct !== undefined
+          ? undefined
+          : ctx.projectRoot ?? ctx.workspace;
     const reply = await roundTripSpool(ctx, {
       id: randomId(),
       kind: "factory_setup",
@@ -4046,6 +5116,66 @@ async function handleToolCall(name, rawArgs) {
       ...(ctx.projectSlug !== undefined ? { projectSlug: ctx.projectSlug } : {}),
       ...(workspace !== undefined && workspace !== null && workspace !== "" ? { workspace } : {}),
       seat: "supervisor",
+    });
+    if (!reply.ok) return toolResult(`${reply.code}: ${reply.message}`, true);
+    return toolResult(JSON.stringify(reply.data ?? reply, null, 2));
+  }
+
+  if (name === "linked_list_files") {
+    const project = typeof args.project === "string" ? args.project.trim() : "";
+    if (project === "") {
+      return toolResult("linked_list_files requires a non-empty `project` slug or name.", true);
+    }
+    const pathPrefix = typeof args.pathPrefix === "string" ? args.pathPrefix : undefined;
+    let limit;
+    if (args.limit !== undefined) {
+      if (typeof args.limit !== "number" || !Number.isInteger(args.limit) || args.limit < 1) {
+        return toolResult("linked_list_files: `limit` must be a positive integer.", true);
+      }
+      limit = args.limit;
+    }
+    const reply = await roundTripSpool(ctx, {
+      id: randomId(),
+      kind: "linked_list",
+      project,
+      ...(pathPrefix !== undefined ? { pathPrefix } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+      ...(ctx.projectSlug !== undefined ? { projectSlug: ctx.projectSlug } : {}),
+      ...(ctx.role !== undefined ? { seat: ctx.role } : {}),
+    });
+    if (!reply.ok) return toolResult(`${reply.code}: ${reply.message}`, true);
+    return toolResult(JSON.stringify(reply.data ?? reply, null, 2));
+  }
+
+  if (name === "linked_read_file") {
+    const project = typeof args.project === "string" ? args.project.trim() : "";
+    const path = typeof args.path === "string" ? args.path.trim() : "";
+    if (project === "" || path === "") {
+      return toolResult("linked_read_file requires non-empty `project` and `path`.", true);
+    }
+    let startLine;
+    if (args.startLine !== undefined) {
+      if (typeof args.startLine !== "number" || !Number.isInteger(args.startLine) || args.startLine < 1) {
+        return toolResult("linked_read_file: `startLine` must be a positive integer.", true);
+      }
+      startLine = args.startLine;
+    }
+    let endLine;
+    if (args.endLine !== undefined) {
+      if (typeof args.endLine !== "number" || !Number.isInteger(args.endLine) || args.endLine < 1) {
+        return toolResult("linked_read_file: `endLine` must be a positive integer.", true);
+      }
+      endLine = args.endLine;
+    }
+    const reply = await roundTripSpool(ctx, {
+      id: randomId(),
+      kind: "linked_read",
+      project,
+      path,
+      ...(startLine !== undefined ? { startLine } : {}),
+      ...(endLine !== undefined ? { endLine } : {}),
+      ...(ctx.projectSlug !== undefined ? { projectSlug: ctx.projectSlug } : {}),
+      ...(ctx.role !== undefined ? { seat: ctx.role } : {}),
     });
     if (!reply.ok) return toolResult(`${reply.code}: ${reply.message}`, true);
     return toolResult(JSON.stringify(reply.data ?? reply, null, 2));
@@ -4185,6 +5315,7 @@ async function handleToolCall(name, rawArgs) {
         }
         worktree = prep.worktree;
       }
+      const linkedProjects = ctx.projectSlug ? readLinkedSiblingManifest(ctx.stateDir, ctx.projectSlug) : [];
       const taskPrompt =
         typeof args.prompt === "string" && args.prompt.trim() !== ""
           ? args.prompt.trim()
@@ -4196,6 +5327,7 @@ async function handleToolCall(name, rawArgs) {
               scope: contract?.scope,
               artifact: contract?.artifact,
               reopenConditions: contract?.reopenConditions,
+              ...(linkedProjects.length > 0 ? { linkedProjects } : {}),
             });
       const reply = await roundTripSpool(ctx, {
         id: randomId(),
@@ -4357,11 +5489,36 @@ async function handleToolCall(name, rawArgs) {
       typeof args.workspace === "string" && args.workspace.trim() !== ""
         ? resolve(args.workspace.trim())
         : ctx.projectRoot ?? ctx.workspace;
+    let dispatchId;
+    if (args.dispatchId !== undefined) {
+      if (typeof args.dispatchId !== "string" || args.dispatchId.trim() === "") {
+        return toolResult("lead_report_to_supervisor: `dispatchId` must be a non-empty string when provided.", true);
+      }
+      dispatchId = args.dispatchId.trim();
+    }
+    let outcome;
+    if (args.outcome !== undefined) {
+      if (args.outcome !== "complete" && args.outcome !== "blocked" && args.outcome !== "needs_human") {
+        return toolResult("lead_report_to_supervisor: `outcome` must be \"complete\", \"blocked\", or \"needs_human\".", true);
+      }
+      outcome = args.outcome;
+    }
+    let contractDigest;
+    if (args.contractDigest !== undefined) {
+      if (args.contractDigest === null || typeof args.contractDigest !== "object" || Array.isArray(args.contractDigest)) {
+        return toolResult("lead_report_to_supervisor: `contractDigest` must be an object.", true);
+      }
+      contractDigest = args.contractDigest;
+    }
     const reply = await roundTripSpool(ctx, {
       id: randomId(),
       kind: "supervisor_report",
       ...(workspace ? { workspace } : ctx.projectSlug ? { project: ctx.projectSlug } : {}),
+      ...(ctx.projectSlug !== undefined ? { projectSlug: ctx.projectSlug } : {}),
       message,
+      ...(dispatchId !== undefined ? { dispatchId } : {}),
+      ...(outcome !== undefined ? { outcome } : {}),
+      ...(contractDigest !== undefined ? { contractDigest } : {}),
       seat: "lead",
     });
     if (!reply.ok) return toolResult(`${reply.code}: ${reply.message}`, true);

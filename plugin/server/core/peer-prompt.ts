@@ -76,6 +76,39 @@ export function buildDriverRepokeText(task: string, rule: string): string {
   return `Your permit ask for task ${task} was denied (rule ${rule}). The turn ended without a Claim. Continue by a route that needs no denied permission and make your Claim — or call \`agent_ask\` with the blocking constraint instead of guessing.`;
 }
 
+export interface LinkedProjectManifestEntry {
+  slug: string;
+  role?: string;
+  dependsOn: string[];
+  root: string;
+  headSha: string | null;
+  contractPaths: string[];
+  isPrimary?: boolean;
+}
+
+/**
+ * Formats an SLP-blind read-only Linked Projects Manifest for Peer prompts.
+ * Omits all SLP topology terms (`Owner`, `Supervisor`, `Driver`, `Factory CLI`,
+ * `GateQueue`, `agent_escalate_blocker`). Returns `""` when empty (`N = 1`).
+ */
+export function formatLinkedProjectsBlock(linkedProjects?: readonly LinkedProjectManifestEntry[]): string {
+  if (!Array.isArray(linkedProjects) || linkedProjects.length === 0) return "";
+  const lines = [
+    "## Linked Projects (Read-Only Contracts)",
+    "Inspect declared sibling contract paths read-only via `linked_list_files` / `linked_read_file` (never write outside this Task worktree):",
+  ];
+  for (const entry of linkedProjects) {
+    const roleLabel = entry.role ? `role=${entry.role}, ` : "";
+    const depsLabel = entry.dependsOn.length > 0 ? entry.dependsOn.join(",") : "none";
+    const headLabel = entry.headSha ? entry.headSha.slice(0, 7) : "unborn";
+    const contractsLabel = entry.contractPaths.length > 0 ? entry.contractPaths.join(", ") : "(none)";
+    lines.push(
+      `- ${entry.slug} (${roleLabel}dependsOn=[${depsLabel}], head=${headLabel}, root=${entry.root}, contracts=[${contractsLabel}])`,
+    );
+  }
+  return lines.join("\n");
+}
+
 export interface DriverPeerPromptInput {
   task: string;
   pathValue: string;
@@ -84,6 +117,7 @@ export interface DriverPeerPromptInput {
   branch?: string;
   disposition?: PeerDisposition | string;
   reopenConditions?: readonly string[];
+  linkedProjects?: readonly LinkedProjectManifestEntry[];
 }
 
 function asReadOnlyDisposition(value: string | undefined): "architect" | "reviewer" | "scout" | undefined {
@@ -116,6 +150,10 @@ export function buildDriverPeerPrompt(input: DriverPeerPromptInput): string {
   if (Array.isArray(input.skills) && input.skills.length > 0) {
     brief = `${formatRequiredSkillsLine(input.skills)}\n\n${brief}`;
   }
+  const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
+  if (linkedBlock !== "") {
+    brief = `${brief}\n\n${linkedBlock}`;
+  }
   const reopenIf = formatReopenIfBlock(input.reopenConditions);
   if (reopenIf !== "") {
     brief = `${brief}\n\n${reopenIf}`;
@@ -131,6 +169,7 @@ export interface BridgePeerPromptInput {
   scope?: readonly string[];
   artifact?: string;
   reopenConditions?: readonly string[];
+  linkedProjects?: readonly LinkedProjectManifestEntry[];
 }
 
 /** Canonical MCP bridge fallback Peer prompt builder (`plugin/bin/bridge.mjs`). */
@@ -161,6 +200,10 @@ export function buildBridgePeerPrompt(input: BridgePeerPromptInput): string {
       : `Execute task ${input.task}: this session is Read-Only (disposition ${readOnlyDisposition}) — ${READ_ONLY_DISPOSITION_FENCE}; never commit, never edit files. Call agent_claim with no commit and no sha, supplying \`outcome\`, \`scope\`, \`verification\`, and \`unknowns\` carrying your ${readOnlyDisposition} evidence: ${readOnlyEvidence}.`,
   );
   promptParts.push(renderPeerDispositionGuidance(readOnlyDisposition ?? "engineer"));
+  const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
+  if (linkedBlock !== "") {
+    promptParts.push(linkedBlock);
+  }
   const reopenIfBlock = formatReopenIfBlock(input.reopenConditions);
   if (reopenIfBlock !== "") {
     promptParts.push(reopenIfBlock);
@@ -217,6 +260,7 @@ export interface EnrichSpoolPeerPromptInput {
   prompt: string;
   contract?: Pick<ContractSnapshotInput, "description" | "skills" | "disposition" | "scope" | "reopenConditions">;
   skillPacks?: readonly string[];
+  linkedProjects?: readonly LinkedProjectManifestEntry[];
 }
 
 /**
@@ -260,6 +304,10 @@ export function enrichSpoolPeerPrompt(input: EnrichSpoolPeerPromptInput): string
   const missingMiddle: string[] = [];
   if (!/(?:^|\n\n)Disposition guidance \(/.test(outsideDesc)) {
     missingMiddle.push(renderPeerDispositionGuidance(contract.disposition));
+  }
+  const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
+  if (linkedBlock !== "" && !/(?:^|\n\n)## Linked Projects \(Read-Only Contracts\)/.test(outsideDesc)) {
+    missingMiddle.push(linkedBlock);
   }
   const reopenBlock = formatReopenIfBlock(contract.reopenConditions);
   if (reopenBlock !== "" && !outsideDesc.includes(reopenBlock) && !/(?:^|\n\n)Reopen if:/.test(outsideDesc)) {
@@ -325,6 +373,7 @@ export interface PeerContinuationPromptInput {
   digest: string;
   handoffPath: string;
   handoffBody: string;
+  linkedProjects?: readonly LinkedProjectManifestEntry[];
 }
 
 /** Canonical Peer-2 automatic handoff continuation prompt builder (`plugin/server/peer-handoff.ts`). */
@@ -333,6 +382,7 @@ export function buildPeerContinuationPrompt(input: PeerContinuationPromptInput):
   const disposition = contract.disposition ?? "engineer";
   const readOnlyEvidence = readOnlyDispositionEvidence(contract.disposition);
   const reopenBlock = formatReopenIfBlock(contract.reopenConditions);
+  const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
   return [
     `# Peer handoff — Task ${task}`,
     "You are the fresh successor Peer at 0% context. Continue from the existing Task worktree state; preserve completed work and uncommitted edits.",
@@ -343,6 +393,7 @@ export function buildPeerContinuationPrompt(input: PeerContinuationPromptInput):
     `Allowed scope: ${contract.scope?.join(", ") ?? "the Task worktree"}`,
     `Required skills: ${contract.skills?.join(", ") ?? "role defaults"}`,
     `Gate: ${readOnlyEvidence !== undefined && contract.gate.trim() === "" ? "(none)" : contract.gate}`,
+    ...(linkedBlock === "" ? [] : [linkedBlock]),
     ...(reopenBlock === "" ? [] : [reopenBlock]),
     "## Machine-Verified Worktree Digest",
     digest,

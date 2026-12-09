@@ -1317,6 +1317,13 @@ var sharedTools = {
       properties: {
         message: { type: "string", description: "The directive text for Lead." },
         workspace: { type: "string", description: "Optional Project root path (defaults to current project root)." },
+        project: { type: "string", description: "Optional Member Project slug within the Product (required in >= 2-member Products when workspace is omitted)." },
+        dispatchId: { type: "string", description: "Optional safe dispatch identifier for Product waitFor chaining (generated automatically when in a Product)." },
+        waitFor: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional upstream dispatchIds in the same Product that must settle cleanly before delivering this directive."
+        },
         release: {
           type: "object",
           description: "Optional Owner release intent for `on-request` / `auto` Release modes.",
@@ -1541,7 +1548,24 @@ var sharedTools = {
       type: "object",
       properties: {
         message: { type: "string", description: "Report message for Supervisor." },
-        workspace: { type: "string", description: "Optional Project root path." }
+        workspace: { type: "string", description: "Optional Project root path." },
+        dispatchId: { type: "string", description: "Optional Product dispatchId settled by this report." },
+        outcome: {
+          type: "string",
+          enum: ["complete", "blocked", "needs_human"],
+          description: "Optional outcome classification (`complete` settles waitFor dependents; `blocked` / `needs_human` fails them closed)."
+        },
+        contractDigest: {
+          type: "object",
+          description: "Optional structured Contract Handoff Digest details for downstream Product siblings.",
+          properties: {
+            summary: { type: "string", description: "Concise contract change summary." },
+            contractFiles: { type: "array", items: { type: "string" }, description: "Changed files intersecting declared contractPaths." },
+            breakingChanges: { type: "array", items: { type: "string" }, description: "Optional breaking contract notes." },
+            exports: { type: "array", items: { type: "string" }, description: "Optional exported symbols/endpoints." },
+            migrationNotes: { type: "array", items: { type: "string" }, description: "Optional downstream migration notes." }
+          }
+        }
       },
       required: ["message"]
     }
@@ -1616,17 +1640,17 @@ var sharedTools = {
   },
   supervisor_inspect_factory: {
     name: "supervisor_inspect_factory",
-    description: "Inspect secret-free, context-bounded Factory readiness for the Project (isMobile, detectedPlatforms, hasOrigin, hasStoreManifest, companions, release, storeRelease, skillPacks, helperMcps with transportMode, osSandbox, openDesign, boolean vault, ghAuth, and pending Setup Proposal summary). Context-triggered only \u2014 never call on clear Turn-1 implementation directives.",
+    description: "Inspect secret-free, context-bounded Factory readiness for the Project \u2014 or when in a multi-member Product and `workspace` is omitted, return a bounded summary across all Member Projects (isMobile, detectedPlatforms, hasOrigin, hasStoreManifest, companions, release, storeRelease, skillPacks, helperMcps with transportMode, osSandbox, openDesign, boolean vault, ghAuth, and pending Setup Proposal summary). Context-triggered only \u2014 never call on clear Turn-1 implementation directives.",
     inputSchema: {
       type: "object",
       properties: {
-        workspace: { type: "string", description: "Optional Project root path (defaults to current project root)." }
+        workspace: { type: "string", description: "Optional Project root path (defaults to current project root, or whole Product when omitted inside a Product)." }
       }
     }
   },
   supervisor_setup_factory: {
     name: "supervisor_setup_factory",
-    description: "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, set_project_helper_mcp, sync_open_design; Tier 2 external/daemon/machine-wide/repo-trust changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, set_release_mode, set_store_release_mode, set_helper_mcp, approve_repo_mcp).",
+    description: "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, set_project_helper_mcp, sync_open_design; Tier 2 external/daemon/machine-wide/repo-trust/product-contract changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, set_release_mode, set_store_release_mode, set_helper_mcp, approve_repo_mcp, set_product_member_contract).",
     inputSchema: {
       type: "object",
       properties: {
@@ -1647,6 +1671,7 @@ var sharedTools = {
                   "set_project_helper_mcp",
                   "approve_repo_mcp",
                   "sync_open_design",
+                  "set_product_member_contract",
                   "vault_hydrate"
                 ],
                 description: "Setup action kind."
@@ -1683,6 +1708,29 @@ var sharedTools = {
               projectId: {
                 type: "string",
                 description: "Open Design project ID for `sync_open_design`."
+              },
+              project: {
+                type: "string",
+                description: "Target Member Project slug for `set_product_member_contract`."
+              },
+              role: {
+                type: "string",
+                description: "Optional descriptive role for `set_product_member_contract`."
+              },
+              dependsOn: {
+                type: "array",
+                items: { type: "string" },
+                description: "Optional upstream sibling slugs for `set_product_member_contract`."
+              },
+              contractPaths: {
+                type: "array",
+                items: { type: "string" },
+                description: "Optional workspace-relative read-only contract paths for `set_product_member_contract` ([] clears exposed paths)."
+              },
+              contractPolicy: {
+                type: "string",
+                enum: ["read-only"],
+                description: "Read-only contract policy for `set_product_member_contract`."
               }
             },
             required: ["kind"]
@@ -1773,6 +1821,58 @@ var sharedTools = {
       required: ["workspace", "message"]
     }
   },
+  linked_list_files: {
+    name: "linked_list_files",
+    description: "List committed HEAD files inside a linked sibling Member Project's declared read-only contractPaths (available only in multi-repo Products; excludes secrets and uncommitted files).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: {
+          type: "string",
+          description: "Target sibling Member Project slug (or exact Project name) within the same Product."
+        },
+        pathPrefix: {
+          type: "string",
+          description: "Optional workspace-relative directory or path prefix filter."
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 1e3,
+          description: "Optional maximum files to return (default 500)."
+        }
+      },
+      required: ["project"]
+    }
+  },
+  linked_read_file: {
+    name: "linked_read_file",
+    description: "Read committed HEAD lines of a file inside a linked sibling Member Project's declared read-only contractPaths (available only in multi-repo Products; locked to landed HEAD, bounded at 800 lines / 46,080 bytes).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: {
+          type: "string",
+          description: "Target sibling Member Project slug (or exact Project name) within the same Product."
+        },
+        path: {
+          type: "string",
+          description: "Workspace-relative file path within the target member's contractPaths."
+        },
+        startLine: {
+          type: "integer",
+          minimum: 1,
+          description: "Optional 1-based starting line number (default 1)."
+        },
+        endLine: {
+          type: "integer",
+          minimum: 1,
+          description: "Optional 1-based inclusive ending line number (capped at 800 lines / 46,080 bytes per call)."
+        }
+      },
+      required: ["project", "path"]
+    }
+  },
   factory_status: {
     name: "factory_status",
     description: "Return the Project's folded Ledger task digest. By default for seats (`lead_read_ledger` / `supervisor_read_ledger`), settled (`accepted` / `closed`) Tasks collapse into one summary line and only active unaccepted Tasks expand (`LEAN_HISTORY`); pass `full: true` to return every historical row.",
@@ -1786,9 +1886,9 @@ var sharedTools = {
   }
 };
 var sharedRoles = {
-  supervisor: ["supervisor_accept_task", "supervisor_dispatch_lead", "supervisor_read_ledger", "supervisor_record_store_note", "supervisor_inspect_factory", "supervisor_setup_factory", "supervisor_end_cycle"],
-  lead: ["lead_reply_peer", "lead_needs_human", "lead_set_contract", "lead_dispatch_agent", "lead_verify", "lead_merge", "lead_release", "lead_store_release", "lead_record_store_note", "lead_report_to_supervisor", "lead_close_task", "lead_update_notebook", "lead_read_ledger"],
-  agent: ["agent_claim", "agent_ask"],
+  supervisor: ["supervisor_accept_task", "supervisor_dispatch_lead", "supervisor_read_ledger", "supervisor_record_store_note", "supervisor_inspect_factory", "supervisor_setup_factory", "supervisor_end_cycle", "linked_list_files", "linked_read_file"],
+  lead: ["lead_reply_peer", "lead_needs_human", "lead_set_contract", "lead_dispatch_agent", "lead_verify", "lead_merge", "lead_release", "lead_store_release", "lead_record_store_note", "lead_report_to_supervisor", "lead_close_task", "lead_update_notebook", "lead_read_ledger", "linked_list_files", "linked_read_file"],
+  agent: ["agent_claim", "agent_ask", "linked_list_files", "linked_read_file"],
   unbound: ["factory_dispatch_supervisor", "factory_status"]
 };
 var LEGACY_ROLE_TOOL_ALIASES = {
@@ -2211,7 +2311,9 @@ function readProjectRegistration(stateDir, slug) {
       ...typeof parsed.workspaceId === "string" && parsed.workspaceId !== "" ? { workspaceId: parsed.workspaceId } : {},
       ...typeof parsed.paseoProjectId === "string" && parsed.paseoProjectId !== "" ? { paseoProjectId: parsed.paseoProjectId } : {},
       ...Object.keys(taskWorkspaces).length > 0 ? { taskWorkspaces } : {},
-      ...dispatchers.length > 0 ? { dispatchers } : {}
+      ...dispatchers.length > 0 ? { dispatchers } : {},
+      ...typeof parsed.productSlug === "string" && parsed.productSlug !== "" ? { productSlug: parsed.productSlug } : {},
+      ...typeof parsed.deliveredTopologyRevision === "number" && Number.isInteger(parsed.deliveredTopologyRevision) && parsed.deliveredTopologyRevision >= 0 ? { deliveredTopologyRevision: parsed.deliveredTopologyRevision } : {}
     };
   } catch {
     return void 0;
@@ -3919,6 +4021,7 @@ var SUPERVISOR_OUTCOME_BOUNDARY = [
   "Modular Test & Verification Boundary: Allow modular per-slice test files with isolated fixtures (never monolithic test file); roadmaps are rolling-wave outlines.",
   "4-Line Owner Ratification Boundary: For >= 2 `Task (seq N)` citations in Recurrence Guard, show 4-Line Owner Ratification Card (`1. Recurrence`, `2. Root Cause`, `3. Proposed Diff`, `4. Expected Effect`, matching Owner's active conversation language); edit `<project-root>/AGENTS.md` or `<project-root>/CONTEXT.md` only after explicit Owner Ratification (never unratified).",
   "Release & GitHub Boundary: Never run `lead_release`, tag, push, or publish (`GitHub & Release` card/`set_release_mode` via `supervisor_setup_factory`). Attach `release: { version? }` on `supervisor_dispatch_lead`; relay URL/tag/refusals.",
+  "Multi-Repo Product Boundary: When managing a multi-member Product, read sibling contracts via `linked_list_files`/`linked_read_file`, dispatch via `project`/`waitFor`, and propose contract updates via `set_product_member_contract`.",
   SUPERVISOR_FACTORY_OPERATOR_BOUNDARY
 ].join(" ");
 var SUPERVISOR_STORE_RELEASE_BOUNDARY = 'Store Release Boundary: Modes (`off`|`on-request`|`auto-staging`) in "Store Release" card/`supervisor_setup_factory` (`set_store_release_mode`,`Needs you`); creds via `vault_hydrate` (`supervisor_inspect_factory`/`supervisor_setup_factory` if unconfigured; never manual upload). Relay `supervisor_dispatch_lead({ message,storeRelease:{ target:"staging"|"production",platforms? } })` (`"production"` ONLY on same-turn Owner auth). On `Hole`, relay summary + `Review preflight` / **Console handoff guide** verbatim (`Done by API`, anti-rejection warnings, `CONSOLE_GUIDE.md`) + confirm in chat, then relay `{ target,resumeRunId,resolution }`. Log rejections in `Store notebook` via `supervisor_record_store_note` (`"app"`|`"lessons"`,<= 120 lines).';
@@ -3965,6 +4068,7 @@ function renderRoleContract(role, options = {}) {
       "Seat write fence: Never write/commit product source code on `<project-root>`; edit `AGENTS.md`/`CONTEXT.md` only on Owner ratification.",
       "Missing-Capability Fail-Fast Guard: Control plane is `paseo_factory` MCP. If absent and `factory status` fails, STOP in <= 5 lines \u2014 NEVER read `~/.paseo/plugins/**`, `runtime-bin/**`, or craft stdin JSON-RPC.",
       "Outcome & Regression-Gate Law: Specify behavioral outcomes and regression invariants in `Contract.description` \u2014 never pre-solve which files Peer touches. Every `gate` verifies new behavior (`index.html`/`src/main.ts` when applicable) AND existing test/typecheck/build suites.",
+      "Linked Sibling Contracts: In a multi-repo Product, inspect declared sibling `contractPaths` read-only via `linked_list_files`/`linked_read_file` and include `contractDigest`/`outcome` on `lead_report_to_supervisor`.",
       ...linkedDesign === "" ? [] : [linkedDesign],
       ...LEAD_WAVE_LAWS,
       ...leadEnabled ? [LEAD_STORE_RELEASE_LAW] : [],
@@ -3999,6 +4103,7 @@ function renderRoleContract(role, options = {}) {
     "Provisional Brief & Scope: The brief's plan and file list are a provisional map for this one turn, not truth \u2014 find the real mechanism, never defend assumptions, and honor Excluded / Deferred to Later Waves.",
     "Contract Before Test: Precedence is brief \u2192 spec \u2192 existing code. A RED test may explore implementation, but must never invent an undecided contract or loosen/skip assertions to force GREEN.",
     "Never modify `AGENTS.md`, `CLAUDE.md`, or `CONTEXT.md` unless `Contract.scope` explicitly lists them. Use only assigned reporting tools (`paseo-factory_agent_ask` / `agent_ask` and `paseo-factory_agent_claim` / `agent_claim` / `factory-claim`) inside this worktree; never invoke external orchestration tools.",
+    "Linked Projects: When your brief lists `Linked Projects`, inspect declared sibling contract paths read-only via `linked_list_files` / `linked_read_file`.",
     dispositionConstraints,
     "",
     "## 3. Step-by-Step Workflow & Checkpoints",

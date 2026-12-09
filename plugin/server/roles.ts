@@ -26,6 +26,10 @@ import { readProjectSettings } from "./core/project-settings.ts";
 import { discoverRepoSkills } from "./core/repo-capabilities.ts";
 import { resolveStoreReleaseCapability } from "./core/store-release-capability.ts";
 import type { StoreReleaseCapability } from "./core/store-release-capability.ts";
+import { buildKickoffProductTopology, buildLinkedSiblingManifest } from "./core/product-contracts.ts";
+import { formatLinkedProjectsBlock } from "./core/peer-prompt.ts";
+import type { KickoffProductTopology } from "./core/preflight.ts";
+import { findProductByProject, listProductRegistrations, writeProductRegistration } from "./core/products.ts";
 import { provisionPiAgentHome } from "./core/pi-home.ts";
 import {
   FOOTER_MARK,
@@ -59,6 +63,79 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 // ---- the role contracts (the system-prompt channel) ----------------------------------------
 
+/**
+ * Resolves effective Supervisor Store Release capability: when `projectSlug`
+ * belongs to a Multi-Repo Product, aggregates capability across all Product
+ * members so a mobile Member unlocks `supervisorTier: "full"` for the shared
+ * Product Supervisor (ADR 0085).
+ */
+export function resolveEffectiveSupervisorStoreReleaseCapability(
+  stateDir: string | undefined,
+  projectSlug: string,
+  projectRoot: string,
+): StoreReleaseCapability {
+  if (stateDir !== undefined && stateDir.trim() !== "" && projectSlug.trim() !== "") {
+    const product = findProductByProject(stateDir, projectSlug);
+    if (product !== undefined) {
+      const caps = product.members.map((member) => {
+        const reg = readProjectRegistration(stateDir, member.slug);
+        const root = reg?.root ?? (member.slug === projectSlug ? projectRoot : "");
+        return resolveStoreReleaseCapability({
+          projectRoot: root,
+          stateDir,
+          projectSlug: member.slug,
+        });
+      });
+      const isMobile = caps.some((c) => c.isMobile);
+      const isActive = caps.some((c) => c.isActive);
+      const activeCap = caps.find((c) => c.isActive);
+      const supervisorTier = caps.some((c) => c.supervisorTier === "full")
+        ? "full"
+        : caps.some((c) => c.supervisorTier === "off-hint")
+          ? "off-hint"
+          : "hidden";
+      return {
+        isMobile,
+        mode: activeCap?.mode ?? "off",
+        isActive,
+        leadEnabled: isActive,
+        supervisorTier,
+      };
+    }
+  }
+  return resolveStoreReleaseCapability({
+    projectRoot,
+    stateDir,
+    projectSlug,
+  });
+}
+
+function formatLiveProductTopologyBlock(role: "supervisor" | "lead", projectSlug: string, topo: KickoffProductTopology): string {
+  const formatMember = (m: KickoffProductTopology["members"][number], prefix: string): string => {
+    const roleLabel = m.role ? `role=${m.role}, ` : "";
+    const depsLabel = m.dependsOn.length > 0 ? m.dependsOn.join(",") : "none";
+    const headLabel = m.headSha ? m.headSha.slice(0, 7) : "unborn";
+    const contractsLabel = m.contractPaths.length > 0 ? m.contractPaths.join(", ") : "(none)";
+    const primaryTag = m.isPrimary ? " [primary]" : "";
+    return `- ${prefix} ${m.slug}${primaryTag}: ${roleLabel}dependsOn=[${depsLabel}], root=${m.root}, head=${headLabel}, contracts=[${contractsLabel}]`;
+  };
+  if (role === "supervisor") {
+    return [
+      `## Product Topology (${topo.slug} · rev ${topo.topologyRevision})`,
+      `- Product: ${topo.name} (${topo.slug}), primaryProject=${topo.primaryProject}`,
+      ...topo.members.map((m) => formatMember(m, "Member")),
+    ].join("\n");
+  }
+  const siblings = topo.members.filter((m) => m.slug !== projectSlug);
+  return [
+    `## Linked Projects (Read-Only Contracts — ${topo.slug} · rev ${topo.topologyRevision})`,
+    `- Product: ${topo.name} (${topo.slug}), primaryProject=${topo.primaryProject}`,
+    ...(siblings.length > 0
+      ? siblings.map((m) => formatMember(m, "Sibling"))
+      : ["- (No sibling members configured yet)"]),
+  ].join("\n");
+}
+
 /** The role law each seat runs under — appended to `config.systemPrompt`, never written to disk. */
 export function renderSeatContract(
   seat: SeatName,
@@ -67,11 +144,13 @@ export function renderSeatContract(
 ): string {
   const storeRelease =
     options?.storeRelease ??
-    resolveStoreReleaseCapability({
-      projectRoot: project.root,
-      stateDir: options?.stateDir,
-      projectSlug: project.slug,
-    });
+    (seat === "supervisor"
+      ? resolveEffectiveSupervisorStoreReleaseCapability(options?.stateDir, project.slug, project.root)
+      : resolveStoreReleaseCapability({
+          projectRoot: project.root,
+          stateDir: options?.stateDir,
+          projectSlug: project.slug,
+        }));
   return renderRoleContract(seat, { factoryCmd: "factory", project, storeRelease });
 }
 
@@ -207,6 +286,12 @@ export function factoryEnvFor(
     PASEO_FACTORY_STATE_DIR: input.stateDir,
     PI_CODING_AGENT_DIR: roleHome,
   };
+  if (role === "supervisor" && input.project.slug.trim() !== "") {
+    const product = findProductByProject(input.stateDir, input.project.slug);
+    if (product !== undefined) {
+      env.PASEO_FACTORY_PRODUCT = product.slug;
+    }
+  }
   if (input.project.root !== "") env.PASEO_FACTORY_PROJECT_ROOT = input.project.root;
   if (input.task !== undefined) env.PASEO_FACTORY_TASK = input.task;
   if (role === "agent" && effectiveDisposition !== undefined) {
@@ -420,6 +505,10 @@ function buildPaseoFactoryBridgeServer(input: {
   disposition?: PeerDisposition;
 }) {
   const correlationId = typeof input.correlationId === "string" && input.correlationId.trim() !== "" ? input.correlationId.trim() : undefined;
+  const supervisorProduct =
+    input.role === "supervisor" && input.projectSlug.trim() !== ""
+      ? findProductByProject(input.stateDir, input.projectSlug)
+      : undefined;
   return {
     type: "stdio" as const,
     command: process.execPath,
@@ -445,6 +534,7 @@ function buildPaseoFactoryBridgeServer(input: {
       PASEO_FACTORY_SEAT: input.role,
       PASEO_FACTORY_STATE_DIR: input.stateDir,
       PASEO_FACTORY_PROJECT: input.projectSlug,
+      ...(supervisorProduct !== undefined ? { PASEO_FACTORY_PRODUCT: supervisorProduct.slug } : {}),
       ...(input.role === "agent" && input.disposition !== undefined
         ? { PASEO_FACTORY_DISPOSITION: input.disposition }
         : {}),
@@ -992,13 +1082,15 @@ export function injectRoleOnCreate<R extends AgentCreateRequest>(
     );
     const isLiveContract = options?.liveRoleContract === true && effectiveFamily !== "pi";
     const storeRelease =
-      target.role === "supervisor" || target.role === "lead"
-        ? resolveStoreReleaseCapability({
-            projectRoot: target.promptProject.root,
-            stateDir,
-            projectSlug: target.promptProject.slug,
-          })
-        : undefined;
+      target.role === "supervisor"
+        ? resolveEffectiveSupervisorStoreReleaseCapability(stateDir, target.promptProject.slug, target.promptProject.root)
+        : target.role === "lead"
+          ? resolveStoreReleaseCapability({
+              projectRoot: target.promptProject.root,
+              stateDir,
+              projectSlug: target.promptProject.slug,
+            })
+          : undefined;
     const agentDisposition =
       !isLiveContract && target.role === "agent"
         ? (peerSkillContext(
@@ -1021,6 +1113,34 @@ export function injectRoleOnCreate<R extends AgentCreateRequest>(
               : { includeApprovalRequiredRepoMcps: true }),
           })
         : [];
+    let staticProductSuffix = "";
+    if (!isLiveContract) {
+      if (target.role === "agent") {
+        const linkedProjects = buildLinkedSiblingManifest(stateDir, target.promptProject.slug);
+        staticProductSuffix = formatLinkedProjectsBlock(linkedProjects);
+      } else {
+        const product = findProductByProject(stateDir, target.promptProject.slug);
+        if (product !== undefined) {
+          const topo = buildKickoffProductTopology(stateDir, product.slug);
+          if (topo !== undefined) {
+            staticProductSuffix = formatLiveProductTopologyBlock(target.role, target.promptProject.slug, topo);
+          }
+        }
+      }
+    }
+    const baseRolePrompt = !isLiveContract
+      ? buildRoleKickoffPrompt(target.role, {
+          ...(target.factoryCmd !== undefined ? { factoryCmd: target.factoryCmd } : {}),
+          ...(target.task !== undefined ? { task: target.task } : {}),
+          project: target.promptProject,
+          helperMcps: kickoffHelperMcps,
+          provider: effectiveFamily,
+          ...(storeRelease !== undefined ? { storeRelease } : {}),
+          ...(agentDisposition !== undefined ? { disposition: agentDisposition } : {}),
+        })
+      : "";
+    const fullRolePrompt =
+      staticProductSuffix !== "" ? `${baseRolePrompt}\n\n${staticProductSuffix}` : baseRolePrompt;
     const fencedConfig = applyProviderExecutionFence(
       {
         ...request.config,
@@ -1028,18 +1148,7 @@ export function injectRoleOnCreate<R extends AgentCreateRequest>(
         ...(isLiveContract
           ? {}
           : {
-              systemPrompt: appendContract(
-                request.config.systemPrompt,
-                buildRoleKickoffPrompt(target.role, {
-                  ...(target.factoryCmd !== undefined ? { factoryCmd: target.factoryCmd } : {}),
-                  ...(target.task !== undefined ? { task: target.task } : {}),
-                  project: target.promptProject,
-                  helperMcps: kickoffHelperMcps,
-                  provider: effectiveFamily,
-                  ...(storeRelease !== undefined ? { storeRelease } : {}),
-                  ...(agentDisposition !== undefined ? { disposition: agentDisposition } : {}),
-                }),
-              ),
+              systemPrompt: appendContract(request.config.systemPrompt, fullRolePrompt),
             }),
       },
       {
@@ -1158,6 +1267,19 @@ function bindSeatAgentId(
   seat: "supervisor" | "lead",
   agentId: string,
 ): boolean {
+  if (seat === "supervisor") {
+    const product = findProductByProject(stateDir, slug);
+    if (product !== undefined) {
+      if (product.supervisor === agentId) return true;
+      if (product.supervisor !== undefined) return false;
+      writeProductRegistration(stateDir, {
+        ...product,
+        supervisor: agentId,
+        updatedAt: new Date().toISOString(),
+      });
+      return true;
+    }
+  }
   const registration = readProjectRegistration(stateDir, slug);
   const bound = seat === "supervisor" ? registration?.supervisor : registration?.lead;
   if (bound === agentId) return true;
@@ -1180,8 +1302,19 @@ function persistSeatWorkspaceId(
   slug: string,
   root: string,
   workspaceId: string | null | undefined,
+  seat?: "supervisor" | "lead",
 ): void {
   if (typeof workspaceId !== "string" || workspaceId === "") return;
+  if (seat === "supervisor") {
+    const product = findProductByProject(stateDir, slug);
+    if (product !== undefined && (product.workspaceId === undefined || product.primaryProject === slug)) {
+      writeProductRegistration(stateDir, {
+        ...product,
+        workspaceId,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  }
   writeProjectRegistration(stateDir, slug, { root, workspaceId });
 }
 
@@ -1294,13 +1427,15 @@ function renderLiveRoleContract(
 ): string {
   const effectiveRoot = readProjectRegistration(input.stateDir, input.project.slug)?.root ?? input.project.root;
   const storeRelease =
-    role === "supervisor" || role === "lead"
-      ? resolveStoreReleaseCapability({
-          projectRoot: input.project.root,
-          stateDir: input.stateDir,
-          projectSlug: input.project.slug,
-        })
-      : undefined;
+    role === "supervisor"
+      ? resolveEffectiveSupervisorStoreReleaseCapability(input.stateDir, input.project.slug, input.project.root)
+      : role === "lead"
+        ? resolveStoreReleaseCapability({
+            projectRoot: input.project.root,
+            stateDir: input.stateDir,
+            projectSlug: input.project.slug,
+          })
+        : undefined;
   const peerContext =
     role === "agent"
       ? peerSkillContext(input.stateDir, input.project.slug, input.task, input.userHome, input.project.root)
@@ -1327,8 +1462,20 @@ function renderLiveRoleContract(
     ...(storeRelease !== undefined ? { storeRelease } : {}),
     ...(disposition !== undefined ? { disposition } : {}),
   });
-  if (peerContext === undefined) return basePrompt;
-  return `${basePrompt}\n\n${renderPeerSkillScope(peerContext.skills)}`;
+  if (peerContext !== undefined) {
+    const linkedProjects = buildLinkedSiblingManifest(input.stateDir, input.project.slug);
+    const linkedBlock = formatLinkedProjectsBlock(linkedProjects);
+    const parts = [basePrompt, ...(linkedBlock !== "" ? [linkedBlock] : []), renderPeerSkillScope(peerContext.skills)];
+    return parts.join("\n\n");
+  }
+  const product = findProductByProject(input.stateDir, input.project.slug);
+  if (product !== undefined && (role === "supervisor" || role === "lead")) {
+    const topo = buildKickoffProductTopology(input.stateDir, product.slug);
+    if (topo !== undefined) {
+      return `${basePrompt}\n\n${formatLiveProductTopologyBlock(role, input.project.slug, topo)}`;
+    }
+  }
+  return basePrompt;
 }
 
 /**
@@ -1495,7 +1642,7 @@ export function injectSessionEnv<
           // false when another live session already owns it, and a seat it
           // does not own must not re-point the Project's main Workspace.
           if (bindSeatAgentId(stateDir, project.slug, project.root, associated.role, request.agentId)) {
-            persistSeatWorkspaceId(stateDir, project.slug, project.root, request.workspaceId);
+            persistSeatWorkspaceId(stateDir, project.slug, project.root, request.workspaceId, associated.role);
           }
         }
       }
@@ -1554,6 +1701,23 @@ export function injectSessionEnv<
     });
   }
 
+  for (const product of listProductRegistrations(stateDir)) {
+    if (request.agentId !== product.supervisor) continue;
+    const primaryReg = readProjectRegistration(stateDir, product.primaryProject);
+    if (primaryReg === undefined) continue;
+    const record = resolveOrAssociate({
+      role: "supervisor",
+      projectSlug: primaryReg.slug,
+      projectRoot: primaryReg.root,
+    });
+    return finalizeSessionOpen({
+      role: "supervisor",
+      envProject: primaryReg,
+      promptProject: primaryReg,
+      ...(record?.correlationId !== undefined ? { correlationId: record.correlationId } : {}),
+    });
+  }
+
   for (const registration of listProjectRegistrations(stateDir)) {
     const isDispatcher =
       Array.isArray(registration.dispatchers) &&
@@ -1566,15 +1730,24 @@ export function injectSessionEnv<
           ? "lead"
           : undefined;
     if (seat === undefined) continue;
+    const targetReg =
+      seat === "supervisor"
+        ? (() => {
+            const product = findProductByProject(stateDir, registration.slug);
+            return product !== undefined
+              ? (readProjectRegistration(stateDir, product.primaryProject) ?? registration)
+              : registration;
+          })()
+        : registration;
     const record = resolveOrAssociate({
       role: seat,
-      projectSlug: registration.slug,
-      projectRoot: registration.root,
+      projectSlug: targetReg.slug,
+      projectRoot: targetReg.root,
     });
     return finalizeSessionOpen({
       role: seat,
-      envProject: registration,
-      promptProject: registration,
+      envProject: targetReg,
+      promptProject: targetReg,
       ...(record?.correlationId !== undefined ? { correlationId: record.correlationId } : {}),
     });
   }
@@ -1596,6 +1769,16 @@ export function injectSessionEnv<
   if (identitySeat === "supervisor" || identitySeat === "lead") {
     const project = resolveOrBootstrapProject(request.cwd, { stateDir, userHome });
     if (project.ok) {
+      let targetIdentity: ProjectIdentity = project;
+      if (identitySeat === "supervisor") {
+        const product = findProductByProject(stateDir, project.slug);
+        if (product !== undefined) {
+          const primaryReg = readProjectRegistration(stateDir, product.primaryProject);
+          if (primaryReg !== undefined) {
+            targetIdentity = { slug: primaryReg.slug, root: primaryReg.root };
+          }
+        }
+      }
       // The history-open fence (v0.0.91): reading an old conversation with a
       // recognized seat identity re-carries the seat env but never registers
       // the Project, binds the seat, persists a workspaceId, or issues a new
@@ -1604,19 +1787,19 @@ export function injectSessionEnv<
         ensureProjectRegistered(stateDir, project);
         // Same law as the correlation arm above: only a session that actually
         // holds the seat persists its workspaceId (Implementation Decision 1).
-        if (bindSeatAgentId(stateDir, project.slug, project.root, identitySeat, request.agentId)) {
-          persistSeatWorkspaceId(stateDir, project.slug, project.root, request.workspaceId);
+        if (bindSeatAgentId(stateDir, targetIdentity.slug, targetIdentity.root, identitySeat, request.agentId)) {
+          persistSeatWorkspaceId(stateDir, targetIdentity.slug, targetIdentity.root, request.workspaceId, identitySeat);
         }
       }
       const record = isHistoryOpen ? undefined : resolveOrAssociate({
         role: identitySeat,
-        projectSlug: project.slug,
-        projectRoot: project.root,
+        projectSlug: targetIdentity.slug,
+        projectRoot: targetIdentity.root,
       });
       return finalizeSessionOpen({
         role: identitySeat,
-        envProject: project,
-        promptProject: project,
+        envProject: targetIdentity,
+        promptProject: targetIdentity,
         ...(record?.correlationId !== undefined ? { correlationId: record.correlationId } : {}),
       });
     }

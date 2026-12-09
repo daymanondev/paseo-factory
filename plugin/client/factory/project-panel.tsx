@@ -7,19 +7,19 @@
  */
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, Modal, TextInput } from "@getpaseo/plugin/client/ui";
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Platform, Pressable, Text, View } from "react-native";
 import type { TextStyle } from "react-native";
-import type { GitHubPublishPreflightView, OsSandboxStatus, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelView, ProjectActivityView, ProjectHelperMcpView, Lanes, ReleaseSettingsView, StoreReleaseView } from "../../shared/view.ts";
+import type { GitHubPublishPreflightView, OsSandboxStatus, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelView, ProductPanelContext, ProductSummaryView, ProjectActivityView, ProjectHelperMcpView, Lanes, ReleaseSettingsView, StoreReleaseView } from "../../shared/view.ts";
 import { GitHubReleaseCard } from "./github-release-card.tsx";
 import type { GitHubReleaseActions, ReleaseCardFeedback } from "./github-release-card.tsx";
 import { StoreReleaseCard } from "./store-release-card.tsx";
 import type { StoreReleaseActions, StoreReleaseCardFeedback } from "./store-release-card.tsx";
 import { StoreReleaseStepper, formatElapsedDuration, storeReleaseRunStatusColour } from "./store-release-progress.tsx";
-import { AlertRow, Btn, Card, RoleName, SegmentedControl, ToneBadge } from "../kit/pill.tsx";
+import { AlertRow, Btn, Card, Pill, RoleName, SegmentedControl, ToneBadge } from "../kit/pill.tsx";
 import { Tabs } from "../kit/tabs.tsx";
-import { DOT, RADIUS, SPACING, dispositionColour, factoryPalette, hoveredOf, statusBadgeColour, text, thinkingColour, tint } from "../kit/theme.ts";
+import { CONTROL_H, DOT, MONO_FONT, RADIUS, SPACING, dispositionColour, factoryPalette, hoveredOf, statusBadgeColour, text, thinkingColour, tint } from "../kit/theme.ts";
 import type { Colour } from "../kit/theme.ts";
 import type { SeatEditorRequest } from "./editor-request.ts";
 import type { SettingsOpenInput } from "./settings-request.ts";
@@ -30,6 +30,29 @@ import type { MenuSkillPack } from "./project-menu.tsx";
 import { LANE_CARDS, LaneModalBody, splitLaneParts } from "./lane-editor.tsx";
 import type { LaneMoreAction, LanePickerView } from "./lane-editor.tsx";
 import type { ScopedLaneRef } from "../../shared/view.ts";
+
+export interface ProductContractUpdateInput {
+  product: string;
+  project: string;
+  role?: string;
+  dependsOn?: string[];
+  contractPaths?: string[];
+  contractPolicy?: "read-only";
+}
+
+export interface ProductPrimaryUpdateInput {
+  product: string;
+  project: string;
+}
+
+export type ProductPanelMutationReply =
+  | {
+      ok: true;
+      product: ProductSummaryView;
+      summary: string;
+      supervisorNeedsHandoff?: boolean;
+    }
+  | { ok: false; code: string; error: string };
 
 /** The panel's action surface — the Shell owns the RPC and navigation calls. */
 export interface ProjectPanelActions {
@@ -67,6 +90,8 @@ export interface ProjectPanelActions {
   approveSetupProposal?: (proposalId: string, actionsHash: string) => void;
   declineSetupProposal?: (proposalId: string) => void;
   dismissSetupProposal?: (proposalId: string) => void;
+  onSetProductMemberContract?(input: ProductContractUpdateInput): Promise<ProductPanelMutationReply>;
+  onSetProductPrimary?(input: ProductPrimaryUpdateInput): Promise<ProductPanelMutationReply>;
   busy: boolean;
 }
 
@@ -207,12 +232,14 @@ function SetupProposalCard({ theme, item, mobile, wide, actions }: { theme: Plug
         <View style={{ gap: SPACING[1] }}>
           {sp.actions.map((step, index) => {
             const isMachineWide = step.machineWide === true || step.scope === "machine-wide";
-            const isProjectScoped = !isMachineWide && (step.scope === "project-scoped" || step.machineWide === false);
+            const isProductScoped = !isMachineWide && step.scope === "product-scoped";
+            const isProjectScoped = !isMachineWide && !isProductScoped && (step.scope === "project-scoped" || step.machineWide === false);
             return (
               <View key={`${index}-${step.label}`} testID={`factory-setup-proposal-action-${index}`} style={{ gap: SPACING[0.5] }}>
                 <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
                   <Text style={{ ...text(theme, "label"), color: theme.colors.foreground, flexShrink: 1 }}>{`• ${step.label}`}</Text>
                   {isMachineWide ? <ToneBadge theme={theme} label="machine-wide" colour={palette.wait} dot={false} pill={false} /> : null}
+                  {isProductScoped ? <ToneBadge theme={theme} label="Product-scoped" colour={palette.supervisor} dot={false} pill={false} /> : null}
                   {isProjectScoped ? <ToneBadge theme={theme} label="project-scoped" colour={palette.idle} dot={false} pill={false} /> : null}
                   <ToneBadge theme={theme} label={step.status} colour={setupStepStatusColour(palette, step.status)} dot={step.status === "done" || step.status === "failed"} pill={false} />
                 </View>
@@ -693,6 +720,7 @@ function GroupHeading({ theme, label }: { theme: PluginTheme; label: string }) {
 function Seats({
   theme,
   seats,
+  isProduct = false,
   gateQueue = [],
   cancellingGateQueueIds = [],
   gateQueueCancelError = null,
@@ -702,6 +730,7 @@ function Seats({
 }: {
   theme: PluginTheme;
   seats: NonNullable<PanelView["seats"]>;
+  isProduct?: boolean;
   gateQueue?: readonly PanelGateQueueEntry[];
   cancellingGateQueueIds?: readonly string[];
   gateQueueCancelError?: GateQueueCancelError | null;
@@ -736,7 +765,7 @@ function Seats({
 
   return (
     <View testID="factory-panel-seats">
-      <SeatRow theme={theme} name="Supervisor" row={seats.supervisor} mobile={mobile} wide={wide} divider={false} actions={actions} />
+      <SeatRow theme={theme} name={isProduct ? "Product Supervisor" : "Supervisor"} row={seats.supervisor} mobile={mobile} wide={wide} divider={false} actions={actions} />
       <SeatRow theme={theme} name="Lead" row={seats.lead} mobile={mobile} wide={wide} actions={actions} />
       {showFallbackError ? (
         <Text testID="factory-team-gate-queue-error" style={{ ...text(theme, "label"), color: palette.bad, paddingTop: SPACING[2] }}>
@@ -1466,8 +1495,416 @@ export function ProjectHelperMcps({
   );
 }
 
+function parseProductCommaList(raw: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const part of raw.split(/[\n,]+/)) {
+    const trimmed = part.trim();
+    if (trimmed === "" || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function resolveCurrentProductMemberSlug(
+  product: ProductPanelContext,
+  projectSlug: string | undefined,
+  panelName: string | null,
+): string | null {
+  if (projectSlug !== undefined && product.members.some((m) => m.slug === projectSlug)) {
+    return projectSlug;
+  }
+  if (product.isPrimary) return product.primaryProject;
+  if (panelName !== null) {
+    const exact = product.members.filter(
+      (m) => !m.isPrimary && (m.slug === panelName || m.name === panelName),
+    );
+    if (exact.length === 1) return exact[0]!.slug;
+    const lowered = panelName.trim().toLowerCase();
+    const ci = product.members.filter(
+      (m) => !m.isPrimary && (m.slug.toLowerCase() === lowered || m.name.toLowerCase() === lowered),
+    );
+    if (ci.length === 1) return ci[0]!.slug;
+  }
+  const nonPrimary = product.members.filter((m) => !m.isPrimary);
+  if (nonPrimary.length === 1) return nonPrimary[0]!.slug;
+  return null;
+}
+
+/** Product sibling contract card on the Project tab (ADR 0085 Waves C & D: Desktop editable, Mobile read-only). */
+function SiblingContractsCard({
+  theme,
+  product,
+  mobile = false,
+  busy = false,
+  projectSlug,
+  panelName = null,
+  onSetMemberContract,
+  onSetPrimary,
+}: {
+  theme: PluginTheme;
+  product: ProductPanelContext;
+  mobile?: boolean;
+  busy?: boolean;
+  projectSlug?: string;
+  panelName?: string | null;
+  onSetMemberContract?: (input: ProductContractUpdateInput) => Promise<ProductPanelMutationReply>;
+  onSetPrimary?: (input: ProductPrimaryUpdateInput) => Promise<ProductPanelMutationReply>;
+}) {
+  const isMobile = mobile || Platform.OS === "ios" || Platform.OS === "android";
+  const palette = factoryPalette(theme);
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
+  const [editingSlug, setEditingSlug] = useState<string | null>(null);
+  const [draftRole, setDraftRole] = useState("");
+  const [draftDependsOn, setDraftDependsOn] = useState("");
+  const [draftContractPaths, setDraftContractPaths] = useState("");
+  const [savingSlug, setSavingSlug] = useState<string | null>(null);
+  const [settingPrimarySlug, setSettingPrimarySlug] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<{ code: string; error: string } | null>(null);
+  const [handoffNotice, setHandoffNotice] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, [mountedRef]);
+
+  useEffect(() => {
+    setEditingSlug(null);
+    setErrorBanner(null);
+    setHandoffNotice(false);
+  }, [product.slug]);
+
+  const anyBusy = busy || savingSlug !== null || settingPrimarySlug !== null;
+  const currentMemberSlug = resolveCurrentProductMemberSlug(product, projectSlug, panelName);
+
+  const inputWrapStyle = {
+    minHeight: CONTROL_H,
+    justifyContent: "center" as const,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: RADIUS.md,
+    backgroundColor: theme.colors.surface0,
+  };
+  const inputStyle = {
+    paddingHorizontal: SPACING[2.5],
+    paddingVertical: 5,
+    color: theme.colors.foreground,
+    fontSize: 12,
+  };
+  const monoInputStyle = {
+    ...inputStyle,
+    fontFamily: MONO_FONT,
+  };
+
+  const beginEdit = (member: ProductPanelContext["members"][number]): void => {
+    if (isMobile || anyBusy) return;
+    setErrorBanner(null);
+    setEditingSlug(member.slug);
+    setDraftRole(member.role ?? "");
+    setDraftDependsOn(member.dependsOn.join(", "));
+    setDraftContractPaths(member.contractPaths.join(", "));
+  };
+
+  const submitContract = async (memberSlug: string): Promise<void> => {
+    if (isMobile || inFlightRef.current || anyBusy || onSetMemberContract === undefined) return;
+    inFlightRef.current = true;
+    setSavingSlug(memberSlug);
+    setErrorBanner(null);
+    try {
+      const reply = await onSetMemberContract({
+        product: product.slug,
+        project: memberSlug,
+        role: draftRole.trim(),
+        dependsOn: parseProductCommaList(draftDependsOn),
+        contractPaths: parseProductCommaList(draftContractPaths),
+        contractPolicy: "read-only",
+      });
+      if (!mountedRef.current) return;
+      if (!reply.ok) {
+        setErrorBanner({ code: reply.code, error: reply.error });
+        return;
+      }
+      setEditingSlug(null);
+      if (reply.supervisorNeedsHandoff === true) {
+        setHandoffNotice(true);
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setErrorBanner({ code: "request-failed", error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      inFlightRef.current = false;
+      if (mountedRef.current) setSavingSlug(null);
+    }
+  };
+
+  const submitSetPrimary = async (memberSlug: string): Promise<void> => {
+    if (isMobile || inFlightRef.current || anyBusy || onSetPrimary === undefined) return;
+    inFlightRef.current = true;
+    setSettingPrimarySlug(memberSlug);
+    setErrorBanner(null);
+    try {
+      const reply = await onSetPrimary({
+        product: product.slug,
+        project: memberSlug,
+      });
+      if (!mountedRef.current) return;
+      if (!reply.ok) {
+        setErrorBanner({ code: reply.code, error: reply.error });
+        return;
+      }
+      if (reply.supervisorNeedsHandoff === true) {
+        setHandoffNotice(true);
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setErrorBanner({ code: "request-failed", error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      inFlightRef.current = false;
+      if (mountedRef.current) setSettingPrimarySlug(null);
+    }
+  };
+
+  return (
+    <Card theme={theme} testID="factory-panel-product-contracts-card" gap={SPACING[2]}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: SPACING[2] }}>
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
+          <Icon name="Layers" size={14} color={palette.supervisor} />
+          <SectionTitle theme={theme} label="Sibling Contracts" />
+          <ToneBadge theme={theme} label={product.name} colour={palette.supervisor} dot={false} />
+          <Pill theme={theme} label={`rev ${product.topologyRevision}`} mono />
+        </View>
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
+          <ToneBadge theme={theme} label="Read-only" colour={palette.peer} dot={false} pill={false} />
+          {!isMobile && !product.isPrimary && currentMemberSlug !== null ? (
+            <Btn
+              theme={theme}
+              small
+              variant="secondary"
+              testID="factory-panel-product-set-primary-btn"
+              label={settingPrimarySlug === currentMemberSlug ? "Setting primary..." : "Set as Primary"}
+              disabled={anyBusy || onSetPrimary === undefined}
+              onPress={() => {
+                void submitSetPrimary(currentMemberSlug);
+              }}
+            />
+          ) : null}
+        </View>
+      </View>
+
+      {!isMobile && errorBanner !== null ? (
+        <AlertRow
+          theme={theme}
+          testID="factory-panel-product-error"
+          colour={palette.bad}
+          title={errorBanner.code ? `Update failed (${errorBanner.code})` : "Update failed"}
+          wide={false}
+        >
+          <Text style={{ ...text(theme, "label"), color: palette.bad }}>{errorBanner.error}</Text>
+        </AlertRow>
+      ) : null}
+
+      {!isMobile && handoffNotice ? (
+        <AlertRow
+          theme={theme}
+          testID="factory-panel-product-handoff-notice"
+          colour={palette.wait}
+          title="Product Supervisor handoff recommended"
+          wide={false}
+          actions={
+            <Btn
+              theme={theme}
+              small
+              variant="ghost"
+              testID="factory-panel-product-handoff-dismiss"
+              label="Dismiss"
+              onPress={() => setHandoffNotice(false)}
+            />
+          }
+        >
+          <Text style={text(theme, "meta")}>
+            The Product Supervisor provider uses a static tool schema. Hand off the Product Supervisor on the Team tab to activate updated contract tools.
+          </Text>
+        </AlertRow>
+      ) : null}
+
+      {product.members.length === 0 ? (
+        <Text style={text(theme, "meta")}>No sibling members configured.</Text>
+      ) : (
+        <View>
+          {product.members.map((member, index) => {
+            const isEditing = !isMobile && editingSlug === member.slug;
+            const siblingSlugs = product.members.filter((m) => m.slug !== member.slug).map((m) => m.slug);
+            return (
+              <View
+                key={member.slug}
+                testID={`factory-panel-product-contract-row-${member.slug}`}
+                style={{
+                  gap: SPACING[1.5],
+                  paddingVertical: SPACING[2],
+                  borderTopWidth: index > 0 ? 1 : 0,
+                  borderTopColor: theme.colors.border,
+                }}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: SPACING[1.5] }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5], flex: 1, minWidth: 160 }}>
+                    <Text style={text(theme, "rowTitle")}>{member.name}</Text>
+                    {member.slug !== member.name ? (
+                      <Text style={text(theme, "meta")}>{member.slug}</Text>
+                    ) : null}
+                    {member.isPrimary ? (
+                      <ToneBadge theme={theme} label="Primary" colour={palette.supervisor} dot={false} />
+                    ) : null}
+                    {member.role !== null && member.role.trim().length > 0 ? (
+                      <ToneBadge theme={theme} label={member.role.trim()} colour={palette.lead} dot={false} pill={false} />
+                    ) : null}
+                    {member.dependsOn.length > 0 ? (
+                      <ToneBadge theme={theme} label={`Depends: ${member.dependsOn.join(", ")}`} colour={palette.move} dot={false} pill={false} />
+                    ) : null}
+                  </View>
+                  {!isMobile ? (
+                    <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1] }}>
+                      {!member.isPrimary && (product.isPrimary || member.slug !== currentMemberSlug) ? (
+                        <Btn
+                          theme={theme}
+                          small
+                          variant="ghost"
+                          testID={`factory-panel-product-set-primary-${member.slug}`}
+                          label={settingPrimarySlug === member.slug ? "Setting..." : "Set primary"}
+                          disabled={anyBusy || onSetPrimary === undefined}
+                          onPress={() => {
+                            void submitSetPrimary(member.slug);
+                          }}
+                        />
+                      ) : null}
+                      <Btn
+                        theme={theme}
+                        small
+                        variant="secondary"
+                        testID={`factory-panel-product-edit-contract-${member.slug}`}
+                        label={isEditing ? "Editing" : "Edit"}
+                        disabled={anyBusy || isEditing || onSetMemberContract === undefined}
+                        onPress={() => beginEdit(member)}
+                      />
+                    </View>
+                  ) : null}
+                </View>
+
+                <View testID={`factory-panel-product-contract-paths-${member.slug}`}>
+                  {member.contractPaths.length === 0 ? (
+                    <Text style={text(theme, "meta")}>No contract paths</Text>
+                  ) : (
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: SPACING[1] }}>
+                      {member.contractPaths.map((contractPath) => (
+                        <Pill key={contractPath} theme={theme} label={contractPath} mono />
+                      ))}
+                    </View>
+                  )}
+                </View>
+
+                {isEditing ? (
+                  <View
+                    testID={`factory-panel-product-editor-${member.slug}`}
+                    style={{
+                      gap: SPACING[1.5],
+                      padding: SPACING[2],
+                      borderRadius: RADIUS.md,
+                      borderWidth: 1,
+                      borderColor: tint(palette.supervisor, "66"),
+                      backgroundColor: theme.colors.surface0,
+                    }}
+                  >
+                    <View style={{ gap: SPACING[1] }}>
+                      <Text style={text(theme, "label")}>Role (optional)</Text>
+                      <View style={inputWrapStyle}>
+                        <TextInput
+                          testID={`factory-panel-product-edit-role-${member.slug}`}
+                          accessibilityLabel={`${member.name} role`}
+                          value={draftRole}
+                          editable={!anyBusy}
+                          onChangeText={setDraftRole}
+                          placeholder="e.g. backend, web, mobile"
+                          placeholderTextColor={theme.colors.foregroundMuted}
+                          style={inputStyle}
+                        />
+                      </View>
+                    </View>
+                    <View style={{ gap: SPACING[1] }}>
+                      <Text style={text(theme, "label")}>
+                        {siblingSlugs.length > 0
+                          ? `Depends on (optional · siblings: ${siblingSlugs.join(", ")})`
+                          : "Depends on (optional)"}
+                      </Text>
+                      <View style={inputWrapStyle}>
+                        <TextInput
+                          testID={`factory-panel-product-edit-depends-${member.slug}`}
+                          accessibilityLabel={`${member.name} dependencies`}
+                          value={draftDependsOn}
+                          editable={!anyBusy}
+                          onChangeText={setDraftDependsOn}
+                          placeholder="Comma-separated member slugs"
+                          placeholderTextColor={theme.colors.foregroundMuted}
+                          style={monoInputStyle}
+                        />
+                      </View>
+                    </View>
+                    <View style={{ gap: SPACING[1] }}>
+                      <Text style={text(theme, "label")}>Contract paths (read-only, comma-separated)</Text>
+                      <View style={inputWrapStyle}>
+                        <TextInput
+                          testID={`factory-panel-product-edit-paths-${member.slug}`}
+                          accessibilityLabel={`${member.name} contract paths`}
+                          value={draftContractPaths}
+                          editable={!anyBusy}
+                          onChangeText={setDraftContractPaths}
+                          placeholder="e.g. openapi.yaml, packages/dto/"
+                          placeholderTextColor={theme.colors.foregroundMuted}
+                          style={monoInputStyle}
+                        />
+                      </View>
+                    </View>
+                    <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
+                      <Btn
+                        theme={theme}
+                        small
+                        variant="primary"
+                        accentColour={palette.supervisor}
+                        testID={`factory-panel-product-save-contract-${member.slug}`}
+                        label={savingSlug === member.slug ? "Saving..." : "Save"}
+                        disabled={anyBusy}
+                        onPress={() => {
+                          void submitContract(member.slug);
+                        }}
+                      />
+                      <Btn
+                        theme={theme}
+                        small
+                        variant="ghost"
+                        testID={`factory-panel-product-cancel-contract-${member.slug}`}
+                        label="Cancel"
+                        disabled={anyBusy}
+                        onPress={() => {
+                          setErrorBanner(null);
+                          setEditingSlug(null);
+                        }}
+                      />
+                    </View>
+                  </View>
+                ) : null}
+              </View>
+            );
+          })}
+        </View>
+      )}
+    </Card>
+  );
+}
+
 /** One Models-tab row: role name, the seat's chip (opens the modal), and where the value comes from. */
-function ModelRow({ theme, testID, role, name, scope, divider, children }: { theme: PluginTheme; testID?: string; role: "supervisor" | "lead" | "peer"; name: string; scope: ScopedLaneRef["scope"]; divider: boolean; children: ReactNode }) {
+function ModelRow({ theme, testID, role, name, scope, sharedByProduct = false, divider, children }: { theme: PluginTheme; testID?: string; role: "supervisor" | "lead" | "peer"; name: string; scope: ScopedLaneRef["scope"]; sharedByProduct?: boolean; divider: boolean; children: ReactNode }) {
   return (
     <View testID={testID} style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[3], paddingVertical: SPACING[2.5], borderTopWidth: divider ? 1 : 0, borderTopColor: theme.colors.border }}>
       <View style={{ width: COL.name, flexShrink: 0 }}>
@@ -1475,6 +1912,15 @@ function ModelRow({ theme, testID, role, name, scope, divider, children }: { the
       </View>
       {children}
       <Text style={text(theme, "meta")}>{scope === "project" ? "Project override" : "Machine default"}</Text>
+      {sharedByProduct ? (
+        <ToneBadge
+          theme={theme}
+          testID="factory-models-supervisor-shared-badge"
+          label="Shared across Product"
+          colour={factoryPalette(theme).supervisor}
+          dot={false}
+        />
+      ) : null}
     </View>
   );
 }
@@ -1984,7 +2430,7 @@ function ModelsTab({ theme, panel, mobile, actions, modelView, machineLanes, has
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [confirmingReset, setConfirmingReset] = useState(false);
-  const resetChanges = (["supervisor", "lead"] as const).filter(seat => panel.seats !== null && seatIsLive(panel.seats[seat]) && modelView !== undefined && machineLanes !== undefined && modelView.lanes[seat] !== machineLanes[seat]);
+  const resetChanges = (["supervisor", "lead"] as const).filter(seat => panel.seats !== null && !(seat === "supervisor" && panel.seats.supervisor.lane.sharedByProduct === true) && seatIsLive(panel.seats[seat]) && modelView !== undefined && machineLanes !== undefined && modelView.lanes[seat] !== machineLanes[seat]);
   const reset = () => resetChanges.length > 0 ? setConfirmingReset(true) : actions.resetProjectLanes?.();
   const save = async () => {
     const ok = await actions.saveProfile?.({ name: name.trim(), ...(description.trim() ? { description: description.trim() } : {}) });
@@ -1999,7 +2445,7 @@ function ModelsTab({ theme, panel, mobile, actions, modelView, machineLanes, has
         <SectionTitle theme={theme} label="Seat models" />
         <View>
           {standing.map(([role, name, row], index) => (
-            <ModelRow key={role} theme={theme} testID={`factory-models-row-${role}`} role={role} name={name} scope={row.lane.scope} divider={index > 0}>
+            <ModelRow key={role} theme={theme} testID={`factory-models-row-${role}`} role={role} name={name} scope={row.lane.scope} sharedByProduct={role === "supervisor" && row.lane.sharedByProduct === true} divider={index > 0}>
               {/* seat `models-<role>` keeps this chip's hook unique beside the Team tab's; the edit target is still the seat. */}
               <SeatModelChip theme={theme} seat={`models-${role}`} target={role} lane={row.lane} pendingLane={row.pendingLane} live={seatIsLive(row)} viewHandover={row.allowedActions.includes("view-handover")} editable={seatChipEditable(row)} />
             </ModelRow>
@@ -2066,6 +2512,7 @@ function ModelsTab({ theme, panel, mobile, actions, modelView, machineLanes, has
 export function ProjectPanel({
   theme,
   panel,
+  projectSlug,
   mobile,
   now,
   daemonError,
@@ -2135,6 +2582,7 @@ export function ProjectPanel({
   machineLanes?: Lanes;
   theme: PluginTheme;
   panel: PanelView;
+  projectSlug?: string;
   /** True on Paseo mobile (iOS/Android) — hides desktop-only affordances. */
   mobile: boolean;
   now: number;
@@ -2183,6 +2631,7 @@ export function ProjectPanel({
       <Seats
         theme={theme}
         seats={panel.seats}
+        isProduct={panel.product != null}
         {...(panel.gateQueue === undefined ? {} : { gateQueue: panel.gateQueue })}
         cancellingGateQueueIds={cancellingGateQueueIds}
         gateQueueCancelError={gateQueueCancelError}
@@ -2221,6 +2670,35 @@ export function ProjectPanel({
           <Text accessibilityRole="header" style={text(theme, "detailTitle")}>
             {panel.name ?? "Factory"}
           </Text>
+          {showProject && panel.product != null ? (
+            <View
+              testID="factory-panel-product-badge"
+              style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1] }}
+            >
+              <ToneBadge
+                theme={theme}
+                label={`Product · ${panel.product.name}`}
+                colour={factoryPalette(theme).supervisor}
+                dot={false}
+              />
+              <ToneBadge
+                theme={theme}
+                label={panel.product.isPrimary ? "Primary" : "Member"}
+                colour={panel.product.isPrimary ? factoryPalette(theme).supervisor : factoryPalette(theme).idle}
+                dot={false}
+                pill={false}
+              />
+              {panel.product.role !== null && panel.product.role.trim().length > 0 ? (
+                <ToneBadge
+                  theme={theme}
+                  label={panel.product.role.trim()}
+                  colour={factoryPalette(theme).lead}
+                  dot={false}
+                  pill={false}
+                />
+              ) : null}
+            </View>
+          ) : null}
           <Text style={text(theme, "meta")}>{panel.summary}</Text>
           {daemonError !== null ? <Text style={text(theme, "label", "statusWarning")}>{daemonError}</Text> : null}
         </View>
@@ -2274,6 +2752,7 @@ export function ProjectPanel({
                   </>
                 )}
                 {boundary("Project Helper MCPs", helperMcpsCard)}
+                {panel.product == null ? null : boundary("Sibling Contracts", <SiblingContractsCard theme={theme} product={panel.product} mobile={mobile} busy={actions.busy} projectSlug={projectSlug} panelName={panel.name} {...(!mobile && actions.onSetProductMemberContract !== undefined ? { onSetMemberContract: actions.onSetProductMemberContract } : {})} {...(!mobile && actions.onSetProductPrimary !== undefined ? { onSetPrimary: actions.onSetProductPrimary } : {})} />)}
                 {release === null ? null : boundary("GitHub & Release", <GitHubReleaseCard theme={theme} release={release} publishPreflight={publishPreflight} mobile={mobile} wide={wide} now={now} busy={releaseBusy} feedback={releaseFeedback} copiedLogin={releaseCopiedLogin} {...(releaseActions === undefined ? {} : { actions: releaseActions })} />)}
                 {storeRelease === null ? null : boundary("Store Release", <StoreReleaseCard theme={theme} storeRelease={storeRelease} mobile={mobile} wide={wide} now={now} busy={storeReleaseBusy} feedback={storeReleaseFeedback} {...(storeReleaseActions === undefined ? {} : { actions: storeReleaseActions })} {...(onOpenReleaseLab === undefined ? {} : { onOpenReleaseLab })} {...(onOpenUrl === undefined ? {} : { onOpenUrl })} {...(onOpenSettings === undefined ? {} : { onOpenSettings: () => onOpenSettings({ section: "vault", ...(storeRelease.vault.appKey !== undefined ? { appKey: storeRelease.vault.appKey } : {}), projectRoot: storeRelease.projectRoot, openImport: true }) })} />)}
               </>

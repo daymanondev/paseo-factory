@@ -22,8 +22,20 @@ import type {
 import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Icon, Loading, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
-import { gateQueueCancel, gateQueuePause, gateQueueResume, overview, stateUpdates } from "../../shared/rpc.ts";
+import { Platform, Pressable, Text, View } from "react-native";
+import {
+  gateQueueCancel,
+  gateQueuePause,
+  gateQueueResume,
+  overview,
+  productAddMember,
+  productCreate,
+  productDelete,
+  productRemoveMember,
+  productSetMemberContract,
+  productSetPrimary,
+  stateUpdates,
+} from "../../shared/rpc.ts";
 import { useGateQueueCancel } from "./gate-queue-cancel.ts";
 import type {
   FactoryOverviewView,
@@ -32,11 +44,14 @@ import type {
   OverviewLatestGate,
   OverviewProjectEntry,
   OverviewStoreReleaseEntry,
+  ProductMemberSummary,
+  ProductSummaryView,
 } from "../../shared/view.ts";
 import { sidebarOverviewBadgeStore } from "../kit/directory.ts";
-import { Btn, Card, Pill, RoleName, ToneBadge, formatRelativeAgo } from "../kit/pill.tsx";
+import { AlertRow, Btn, Card, Pill, RoleName, ToneBadge, formatRelativeAgo } from "../kit/pill.tsx";
 import { BUSY_MS, QUIET_MS, useNow, usePoll } from "../kit/poll.ts";
 import { isSubscriptionLive, useClientSubscription } from "../kit/subscription.ts";
+import { ProductModal } from "./product-modal.tsx";
 import { StoreReleaseStepper, storeReleaseRunStatusColour } from "./store-release-progress.tsx";
 import {
   RADIUS,
@@ -381,6 +396,334 @@ function OverviewProjectRow({
   );
 }
 
+function synthesizeMemberProjectEntry(
+  member: ProductMemberSummary,
+  product: ProductSummaryView,
+): OverviewProjectEntry {
+  return {
+    slug: member.slug,
+    name: member.name,
+    root: member.root,
+    workspaceId: member.workspaceId,
+    needsYouCount: 0,
+    handoffActive: false,
+    supervisor: product.supervisor,
+    lead: member.lead ?? { statusLabel: "vacant", tone: "normal", vacant: true, agentId: null },
+    peers: [],
+    latestGate: null,
+    gateQueueStatus: null,
+    gateQueuePosition: null,
+    productSlug: product.slug,
+    productName: product.name,
+    productRole: member.role,
+    isProductPrimary: member.isPrimary,
+  };
+}
+
+function OverviewProductMemberRow({
+  theme,
+  product,
+  member,
+  projectEntry,
+  now,
+  onOpenProject,
+}: {
+  theme: PluginTheme;
+  product: ProductSummaryView;
+  member: ProductMemberSummary;
+  projectEntry: OverviewProjectEntry | undefined;
+  now: number;
+  onOpenProject?: (project: OverviewProjectEntry) => void;
+}) {
+  const palette = factoryPalette(theme);
+  const workspaceId = projectEntry?.workspaceId ?? member.workspaceId;
+  const canOpen = workspaceId !== null && onOpenProject !== undefined;
+  const lead = member.lead ?? projectEntry?.lead ?? {
+    statusLabel: "vacant",
+    tone: "normal" as const,
+    vacant: true,
+    agentId: null,
+  };
+  const peers = projectEntry?.peers ?? [];
+  const peerCount = peers.length > 0 ? peers.length : (member.peerCount ?? 0);
+  const latest =
+    projectEntry?.latestGate == null
+      ? null
+      : latestGatePillProps(theme, projectEntry.latestGate, projectEntry.gateQueuePosition, now);
+  const contractCount = member.contractPaths.length;
+  const displayRoot = member.root || projectEntry?.root || "";
+  const openTarget = projectEntry ?? synthesizeMemberProjectEntry(member, product);
+
+  const content = (
+    <View style={{ gap: SPACING[1.5] }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: SPACING[2] }}>
+        <View style={{ flex: 1, minWidth: 180, gap: 2 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
+            <Text style={text(theme, "rowTitle")} numberOfLines={1}>
+              {member.name}
+            </Text>
+            {member.slug !== member.name ? (
+              <Text style={text(theme, "meta")} numberOfLines={1}>
+                {member.slug}
+              </Text>
+            ) : null}
+            {member.isPrimary ? (
+              <ToneBadge
+                theme={theme}
+                testID={`factory-overview-product-primary-${member.slug}`}
+                label="Primary"
+                colour={palette.supervisor}
+                dot={false}
+              />
+            ) : null}
+            {member.role !== null && member.role.trim().length > 0 ? (
+              <ToneBadge
+                theme={theme}
+                testID={`factory-overview-product-role-${member.slug}`}
+                label={member.role.trim()}
+                colour={palette.lead}
+                dot={false}
+                pill={false}
+              />
+            ) : null}
+            {member.dependsOn.length > 0 ? (
+              <ToneBadge
+                theme={theme}
+                testID={`factory-overview-product-depends-${member.slug}`}
+                label={`Depends: ${member.dependsOn.join(", ")}`}
+                colour={palette.move}
+                dot={false}
+                pill={false}
+              />
+            ) : null}
+            <ToneBadge
+              theme={theme}
+              testID={`factory-overview-product-contracts-${member.slug}`}
+              label={contractCount === 1 ? "1 contract" : `${contractCount} contracts`}
+              colour={contractCount > 0 ? palette.ok : palette.idle}
+              dot={false}
+            />
+          </View>
+          {displayRoot.length > 0 ? (
+            <Text style={{ ...text(theme, "code"), color: theme.colors.foregroundMuted }} numberOfLines={1}>
+              {displayRoot}
+            </Text>
+          ) : null}
+        </View>
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
+          {projectEntry !== undefined && projectEntry.needsYouCount > 0 ? (
+            <ToneBadge
+              theme={theme}
+              testID={`factory-overview-project-needs-you-${member.slug}`}
+              label={`Needs you · ${projectEntry.needsYouCount}`}
+              colour={palette.wait}
+              dot
+            />
+          ) : null}
+          {projectEntry?.handoffActive ? (
+            <ToneBadge theme={theme} label="Handing off" colour={palette.move} dot />
+          ) : null}
+          {projectEntry?.activity?.kind === "store-release" && projectEntry.activity.storeReleaseHole == null ? (
+            <ToneBadge
+              theme={theme}
+              testID={`factory-overview-project-releasing-${member.slug}`}
+              label={projectEntry.activity.badgeLabel ?? "Releasing"}
+              colour={palette.lead}
+              dot
+            />
+          ) : null}
+          {latest !== null ? (
+            <ToneBadge theme={theme} label={latest.label} colour={latest.colour} dot={latest.dot} />
+          ) : null}
+          {canOpen ? <Icon name="ChevronRight" size={14} color={theme.colors.foregroundMuted} /> : null}
+        </View>
+      </View>
+
+      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[2] }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: SPACING[1] }}>
+          <RoleName theme={theme} role="lead" label="Lead" />
+          <ToneBadge
+            theme={theme}
+            label={lead.statusLabel}
+            colour={statusBadgeColour(theme, lead.statusLabel)}
+          />
+        </View>
+        {peers.length > 0 ? (
+          peers.map((peer) => (
+            <View key={peer.agentId} style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1] }}>
+              <RoleName theme={theme} role="peer" label={`Peer · ${peer.task}`} />
+              <ToneBadge
+                theme={theme}
+                label={peer.statusLabel}
+                colour={statusBadgeColour(theme, peer.statusLabel)}
+              />
+              <ToneBadge
+                theme={theme}
+                label={peer.disposition}
+                colour={dispositionColour(theme, peer.disposition)}
+                dot={false}
+                pill={false}
+              />
+            </View>
+          ))
+        ) : peerCount > 0 ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: SPACING[1] }}>
+            <RoleName theme={theme} role="peer" label={`Peer · ${peerCount}`} />
+            <ToneBadge theme={theme} label="active" colour={palette.ok} />
+          </View>
+        ) : (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: SPACING[1] }}>
+            <RoleName theme={theme} role="peer" label="Peer" />
+            <ToneBadge theme={theme} label="none" colour={palette.idle} />
+          </View>
+        )}
+      </View>
+
+      {projectEntry?.activity != null ? (
+        <Text
+          testID={`factory-overview-project-activity-${member.slug}`}
+          style={{
+            ...text(theme, "meta", projectEntry.activity.tone === "error" ? "statusDanger" : projectEntry.activity.tone === "waiting" ? "statusWarning" : undefined),
+          }}
+          numberOfLines={1}
+        >
+          {`${projectEntry.activity.kind === "idle" ? "Last: " : ""}${projectEntry.activity.headline}${projectEntry.activity.sinceAt !== null ? ` · ${formatRelativeAgo(projectEntry.activity.sinceAt, now)}` : ""}`}
+        </Text>
+      ) : null}
+
+      {projectEntry?.ledgerError ? (
+        <Text style={{ ...text(theme, "label"), color: palette.bad }}>
+          {projectEntry.ledgerError}
+        </Text>
+      ) : null}
+    </View>
+  );
+
+  const baseStyle = {
+    paddingHorizontal: SPACING[2.5],
+    paddingVertical: SPACING[2],
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+  };
+
+  if (canOpen) {
+    return (
+      <Pressable
+        testID={`factory-overview-product-member-${member.slug}`}
+        accessibilityRole="button"
+        accessibilityLabel={`Open ${member.name} workspace`}
+        onPress={() => onOpenProject(openTarget)}
+        style={(state) => ({
+          ...baseStyle,
+          borderColor: hoveredOf(state) ? theme.colors.accent : theme.colors.border,
+          backgroundColor: state.pressed || hoveredOf(state) ? theme.colors.surface2 : theme.colors.surface0,
+        })}
+      >
+        {content}
+      </Pressable>
+    );
+  }
+
+  return (
+    <View
+      testID={`factory-overview-product-member-${member.slug}`}
+      style={{
+        ...baseStyle,
+        borderColor: theme.colors.border,
+        backgroundColor: theme.colors.surface0,
+      }}
+    >
+      {content}
+    </View>
+  );
+}
+
+function OverviewProductGroup({
+  theme,
+  product,
+  projectBySlug,
+  now,
+  onOpenProject,
+  onManage,
+}: {
+  theme: PluginTheme;
+  product: ProductSummaryView;
+  projectBySlug: ReadonlyMap<string, OverviewProjectEntry>;
+  now: number;
+  onOpenProject?: (project: OverviewProjectEntry) => void;
+  onManage?: () => void;
+}) {
+  const palette = factoryPalette(theme);
+
+  return (
+    <View
+      testID={`factory-overview-product-${product.slug}`}
+      style={{
+        padding: SPACING[2.5],
+        borderRadius: RADIUS.md,
+        borderWidth: 1,
+        borderColor: tint(palette.supervisor, "55"),
+        backgroundColor: tint(palette.supervisor, "08"),
+        gap: SPACING[2],
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: SPACING[2] }}>
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5], flex: 1, minWidth: 180 }}>
+          <Icon name="Layers" size={15} color={palette.supervisor} />
+          <Text style={text(theme, "rowTitle")} numberOfLines={1}>
+            {product.name}
+          </Text>
+          {product.slug !== product.name ? (
+            <Text style={text(theme, "meta")} numberOfLines={1}>
+              {product.slug}
+            </Text>
+          ) : null}
+          <Pill theme={theme} label={`${product.members.length} ${product.members.length === 1 ? "repo" : "repos"}`} />
+          <Pill theme={theme} label={`rev ${product.topologyRevision}`} mono />
+        </View>
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
+          <View
+            testID={`factory-overview-product-supervisor-${product.slug}`}
+            style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1] }}
+          >
+            <RoleName theme={theme} role="supervisor" label="Product Supervisor" />
+            <ToneBadge
+              theme={theme}
+              label={product.supervisor.statusLabel}
+              colour={statusBadgeColour(theme, product.supervisor.statusLabel)}
+            />
+          </View>
+          {onManage !== undefined ? (
+            <Btn
+              theme={theme}
+              small
+              variant="secondary"
+              icon="SlidersHorizontal"
+              testID={`factory-overview-manage-product-${product.slug}`}
+              label="Manage"
+              onPress={onManage}
+            />
+          ) : null}
+        </View>
+      </View>
+
+      <View style={{ gap: SPACING[1.5] }}>
+        {product.members.map((member) => (
+          <OverviewProductMemberRow
+            key={member.slug}
+            theme={theme}
+            product={product}
+            member={member}
+            projectEntry={projectBySlug.get(member.slug)}
+            now={now}
+            {...(onOpenProject === undefined ? {} : { onOpenProject })}
+          />
+        ))}
+      </View>
+    </View>
+  );
+}
+
 /**
  * Pure single-view presentation of `Factory overview` (no RPC hooks).
  * Renders the top `Gate queue` section and bottom `Projects` roster cleanly.
@@ -406,6 +749,10 @@ export function FactoryOverviewView({
   onCancelQueueItem,
   cancellingQueueIds = [],
   queueActionError = null,
+  onCreateProduct,
+  onManageProduct,
+  productHandoffNotice = null,
+  onDismissProductHandoffNotice,
 }: {
   theme: PluginTheme;
   view: FactoryOverviewView | null;
@@ -427,7 +774,12 @@ export function FactoryOverviewView({
   onCancelQueueItem?: (id: string) => void;
   cancellingQueueIds?: readonly string[];
   queueActionError?: string | null;
+  onCreateProduct?: () => void;
+  onManageProduct?: (product: ProductSummaryView) => void;
+  productHandoffNotice?: string | null;
+  onDismissProductHandoffNotice?: () => void;
 }) {
+  const isMobile = mobile || Platform.OS === "ios" || Platform.OS === "android";
   const palette = factoryPalette(theme);
   const toast = useToast();
   const [inspectedLog, setInspectedLog] = useState<GateQueueEntryView | null>(null);
@@ -468,6 +820,24 @@ export function FactoryOverviewView({
   const gateQueue = view?.gateQueue;
   const activeStoreReleases: readonly OverviewStoreReleaseEntry[] = view?.activeStoreReleases ?? [];
   const projects = view?.projects ?? [];
+  const products: readonly ProductSummaryView[] = view?.products ?? [];
+  const projectBySlug = useMemo(
+    () => new Map(projects.map((project) => [project.slug, project])),
+    [projects],
+  );
+  const productMemberSlugs = useMemo(() => {
+    const slugs = new Set<string>();
+    for (const product of products) {
+      for (const member of product.members) {
+        slugs.add(member.slug);
+      }
+    }
+    return slugs;
+  }, [products]);
+  const standaloneProjects = useMemo(
+    () => (products.length === 0 ? projects : projects.filter((project) => !productMemberSlugs.has(project.slug))),
+    [products.length, projects, productMemberSlugs],
+  );
   const runningCount = gateQueue?.running.length ?? 0;
   const queuedCount = gateQueue?.queued.length ?? 0;
 
@@ -486,7 +856,7 @@ export function FactoryOverviewView({
           </Text>
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
-          {!mobile && onOpenSettings !== undefined ? (
+          {!isMobile && onOpenSettings !== undefined ? (
             <Btn theme={theme} small variant="secondary" icon="Settings" testID="factory-overview-settings-button" label="Settings" onPress={onOpenSettings} />
           ) : null}
           {onRefresh !== undefined ? (
@@ -705,25 +1075,75 @@ export function FactoryOverviewView({
                 <View style={{ flexDirection: "row", alignItems: "center", gap: SPACING[1.5] }}>
                   <Text style={text(theme, "section")}>Projects</Text>
                   <Pill theme={theme} label={String(projects.length)} mono />
+                  {products.length > 0 ? (
+                    <Pill theme={theme} label={`${products.length} ${products.length === 1 ? "product" : "products"}`} />
+                  ) : null}
                 </View>
-                <Btn
-                  theme={theme}
-                  small
-                  variant="primary"
-                  icon="FolderPlus"
-                  testID="factory-overview-onboard-button"
-                  label="+ Onboard Project"
-                  onPress={() => onOnboardProject?.()}
-                />
+                <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
+                  {!isMobile && onCreateProduct !== undefined ? (
+                    <Btn
+                      theme={theme}
+                      small
+                      variant="secondary"
+                      icon="Layers"
+                      testID="factory-overview-create-product-btn"
+                      label="+ Create Product"
+                      onPress={onCreateProduct}
+                    />
+                  ) : null}
+                  <Btn
+                    theme={theme}
+                    small
+                    variant="primary"
+                    icon="FolderPlus"
+                    testID="factory-overview-onboard-button"
+                    label="+ Onboard Project"
+                    onPress={() => onOnboardProject?.()}
+                  />
+                </View>
               </View>
 
-              {projects.length === 0 ? (
+              {!isMobile && productHandoffNotice ? (
+                <AlertRow
+                  theme={theme}
+                  testID="factory-overview-product-handoff-notice"
+                  colour={palette.wait}
+                  title="Product Supervisor handoff recommended"
+                  wide
+                  actions={
+                    onDismissProductHandoffNotice !== undefined ? (
+                      <Btn
+                        theme={theme}
+                        small
+                        variant="ghost"
+                        label="Dismiss"
+                        onPress={onDismissProductHandoffNotice}
+                      />
+                    ) : undefined
+                  }
+                >
+                  <Text style={text(theme, "meta")}>{productHandoffNotice}</Text>
+                </AlertRow>
+              ) : null}
+
+              {projects.length === 0 && products.length === 0 ? (
                 <Text style={text(theme, "meta")}>
                   No Projects registered yet — click + Onboard Project to set up a repository.
                 </Text>
               ) : (
                 <View style={{ gap: SPACING[1.5] }}>
-                  {projects.map((project) => (
+                  {products.map((product) => (
+                    <OverviewProductGroup
+                      key={product.slug}
+                      theme={theme}
+                      product={product}
+                      projectBySlug={projectBySlug}
+                      now={now}
+                      {...(onOpenProject === undefined ? {} : { onOpenProject })}
+                      {...(!isMobile && onManageProduct !== undefined ? { onManage: () => onManageProduct(product) } : {})}
+                    />
+                  ))}
+                  {standaloneProjects.map((project) => (
                     <OverviewProjectRow
                       key={project.slug}
                       theme={theme}
@@ -832,11 +1252,18 @@ export function OverviewScreen({
   openScreen,
   openSettings,
 }: OverviewScreenProps) {
-  const mobile = layout.platform === "ios" || layout.platform === "android";
+  const mobile = layout.platform === "ios" || layout.platform === "android" || Platform.OS === "ios" || Platform.OS === "android";
+  const toast = useToast();
   const overviewCall = useRpc(overview);
   const pauseQueueCall = useRpc(gateQueuePause);
   const resumeQueueCall = useRpc(gateQueueResume);
   const cancelQueueCall = useRpc(gateQueueCancel);
+  const productCreateCall = useRpc(productCreate);
+  const productAddMemberCall = useRpc(productAddMember);
+  const productRemoveMemberCall = useRpc(productRemoveMember);
+  const productSetMemberContractCall = useRpc(productSetMemberContract);
+  const productSetPrimaryCall = useRpc(productSetPrimary);
+  const productDeleteCall = useRpc(productDelete);
   const refreshRef = useRef<() => void>(() => {});
   const lastViewRef = useRef<FactoryOverviewView | null>(null);
   const pollValueRef = useRef<FactoryOverviewView | null>(null);
@@ -848,6 +1275,12 @@ export function OverviewScreen({
     gateQueue: GateQueueView;
     basePollValue: FactoryOverviewView | null;
   } | null>(null);
+  const [productModalState, setProductModalState] = useState<
+    | { mode: "create" }
+    | { mode: "manage"; productSlug: string; fallbackProduct: ProductSummaryView }
+    | null
+  >(null);
+  const [productHandoffNotice, setProductHandoffNotice] = useState<string | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1008,6 +1441,12 @@ export function OverviewScreen({
     openPanel?.(FACTORY_PANEL_ID, { workspaceId, location: "workspace" });
   };
 
+  const activeModalProduct =
+    productModalState?.mode === "manage"
+      ? (view?.products ?? []).find((p) => p.slug === productModalState.productSlug) ??
+        productModalState.fallbackProduct
+      : null;
+
   return (
     <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
       <FactoryOverviewView
@@ -1029,6 +1468,20 @@ export function OverviewScreen({
         }}
         cancellingQueueIds={cancellingIds}
         queueActionError={queueActionError}
+        onCreateProduct={() => {
+          setProductModalState({ mode: "create" });
+        }}
+        onManageProduct={(product) => {
+          setProductModalState({
+            mode: "manage",
+            productSlug: product.slug,
+            fallbackProduct: product,
+          });
+        }}
+        productHandoffNotice={productHandoffNotice}
+        onDismissProductHandoffNotice={() => {
+          setProductHandoffNotice(null);
+        }}
         onOnboardProject={() => openScreen?.({ screenId: FACTORY_ONBOARD_SCREEN_ID })}
         onOpenProject={(project) => {
           if (project.workspaceId !== null) openWorkspacePanel(project.workspaceId);
@@ -1042,6 +1495,40 @@ export function OverviewScreen({
         }}
         onOpenWorkspace={openWorkspacePanel}
         onOpenUrl={(url) => { void openExternalUrl(url); }}
+      />
+      <ProductModal
+        theme={theme}
+        open={productModalState !== null}
+        mode={productModalState?.mode ?? "create"}
+        product={activeModalProduct}
+        projects={view?.projects ?? []}
+        onClose={() => {
+          setProductModalState(null);
+        }}
+        onMutated={(info) => {
+          toast.show(info.summary, { variant: "success" });
+          if (info.supervisorNeedsHandoff === true) {
+            setProductHandoffNotice(
+              "Product Supervisor provider uses a static tool schema — hand off the Product Supervisor in its Project panel to activate updated tools.",
+            );
+          }
+          if (info.dissolved === true) {
+            setProductModalState(null);
+          } else if (info.product !== undefined && productModalState?.mode === "manage") {
+            setProductModalState({
+              mode: "manage",
+              productSlug: info.product.slug,
+              fallbackProduct: info.product,
+            });
+          }
+          poll.refresh();
+        }}
+        onCreateProduct={(input) => productCreateCall(input)}
+        onAddMember={(input) => productAddMemberCall(input)}
+        onRemoveMember={(input) => productRemoveMemberCall(input)}
+        onSetMemberContract={(input) => productSetMemberContractCall(input)}
+        onSetPrimary={(input) => productSetPrimaryCall(input)}
+        onDeleteProduct={(input) => productDeleteCall(input)}
       />
     </ScrollView>
   );

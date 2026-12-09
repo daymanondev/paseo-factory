@@ -15,6 +15,7 @@ import { stopAgentViaCli, type DaemonReply } from "./daemon-cli.ts";
 import { boundTaskPeers, peerIsRunning } from "./task-peers.ts";
 import { associateTaskPeer, createTaskPeer, resolvePeerDispatchLane, resolveSpawnWorkspaceAndParent } from "./spool.ts";
 import { buildPeerContinuationPrompt } from "./core/peer-prompt.ts";
+import { buildLinkedSiblingManifest } from "./core/product-contracts.ts";
 import { laneRef, readHandoffProgress, writeHandoffProgress } from "./handoff-progress.ts";
 import type { HandoffRequest, HandoffReply, HandoffProgress } from "../shared/handoff.ts";
 import { buildSubstituteHandover, extractCleanTimelineText, readHandoverGit, renderOpenTaskEvidence } from "./substitute-handover.ts";
@@ -313,12 +314,14 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
       const meta = await resolveSpawnWorkspaceAndParent(factoryOf(slug, task), daemon, task, state.worktree, deps.home);
       const labels = { seat: "agent", project: slug, task, epoch: String(contract.seq), peerHandoff: handoffKey };
       // The unified disposition-aware continuation prompt (ADR 0054 §3, ADR 0069, ADR 0075 Q6/Q11).
+      const linkedProjects = buildLinkedSiblingManifest(deps.stateDir, slug);
       const prompt = buildPeerContinuationPrompt({
         task,
         contract,
         digest,
         handoffPath: path,
         handoffBody: readFileSync(path, "utf8"),
+        ...(linkedProjects.length > 0 ? { linkedProjects } : {}),
       });
       if (!eligible(slug, contract)) return;
       // Never reallocate/reset the worktree: this is continuation, including dirty files.

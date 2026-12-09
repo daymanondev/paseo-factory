@@ -28,6 +28,17 @@ import { resolveStoreReleaseCapability } from "./store-release-capability.ts";
 import { derivePaseoHomeFromStateDir, detectMobilePlatforms } from "./store-release-probe.ts";
 import { readVaultStoreReadiness, storeMemoryDir } from "./vault-materialization.ts";
 import type { LedgerEvent } from "./events.ts";
+import type { LinkedProjectManifestEntry } from "./peer-prompt.ts";
+
+export type { LinkedProjectManifestEntry } from "./peer-prompt.ts";
+
+export interface KickoffProductTopology {
+  slug: string;
+  name: string;
+  primaryProject: string;
+  topologyRevision: number;
+  members: LinkedProjectManifestEntry[];
+}
 
 /**
  * The plugin-owned Project notebook writer surface (v0.5.0, ADR 0052
@@ -86,6 +97,8 @@ export interface SeatKickoffPacketInput {
    * `APPEND_SYSTEM.md` stays Project-agnostic without Store Release rules.
    */
   includeDynamicStoreReleaseContract?: boolean;
+  /** Optional Multi-Repo Product topology for Product Supervisor & Member Lead kickoffs (ADR 0085). */
+  productTopology?: KickoffProductTopology;
 }
 
 function runGitFast(cwd: string, args: readonly string[]): string {
@@ -332,14 +345,16 @@ export function buildSeatKickoffPacket(input: SeatKickoffPacketInput): string {
     projectSlug: input.projectSlug,
   });
 
+  const hasLinkedContracts = input.productTopology !== undefined && input.productTopology.members.length >= 2;
+  const linkedToolsSuffix = hasLinkedContracts ? ", `linked_list_files`, `linked_read_file`" : "";
   const roleTools =
     input.role === "supervisor"
       ? capability.supervisorTier === "full"
-        ? "`supervisor_dispatch_lead`, `supervisor_inspect_factory`, `supervisor_setup_factory`, `supervisor_read_ledger`, `supervisor_record_store_note`, `supervisor_end_cycle`"
-        : "`supervisor_dispatch_lead`, `supervisor_inspect_factory`, `supervisor_setup_factory`, `supervisor_read_ledger`, `supervisor_end_cycle`"
+        ? `\`supervisor_dispatch_lead\`, \`supervisor_inspect_factory\`, \`supervisor_setup_factory\`, \`supervisor_read_ledger\`, \`supervisor_record_store_note\`, \`supervisor_end_cycle\`${linkedToolsSuffix}`
+        : `\`supervisor_dispatch_lead\`, \`supervisor_inspect_factory\`, \`supervisor_setup_factory\`, \`supervisor_read_ledger\`, \`supervisor_end_cycle\`${linkedToolsSuffix}`
       : capability.leadEnabled
-        ? "`lead_set_contract`, `lead_dispatch_agent`, `lead_read_ledger`, `lead_verify`, `lead_merge`, `lead_release`, `lead_store_release`, `lead_record_store_note`, `lead_report_to_supervisor`"
-        : "`lead_set_contract`, `lead_dispatch_agent`, `lead_read_ledger`, `lead_verify`, `lead_merge`, `lead_release`, `lead_report_to_supervisor`";
+        ? `\`lead_set_contract\`, \`lead_dispatch_agent\`, \`lead_read_ledger\`, \`lead_verify\`, \`lead_merge\`, \`lead_release\`, \`lead_store_release\`, \`lead_record_store_note\`, \`lead_report_to_supervisor\`${linkedToolsSuffix}`
+        : `\`lead_set_contract\`, \`lead_dispatch_agent\`, \`lead_read_ledger\`, \`lead_verify\`, \`lead_merge\`, \`lead_release\`, \`lead_report_to_supervisor\`${linkedToolsSuffix}`;
 
   const fireAndEndTurn =
     input.role === "supervisor"
@@ -488,11 +503,43 @@ export function buildSeatKickoffPacket(input: SeatKickoffPacketInput): string {
     }`,
   ];
 
+  const productTopologyLines: string[] = [];
+  if (input.productTopology !== undefined) {
+    const topo = input.productTopology;
+    const formatMemberLine = (m: LinkedProjectManifestEntry, prefix: string): string => {
+      const roleLabel = m.role ? `role=${m.role}, ` : "";
+      const depsLabel = m.dependsOn.length > 0 ? m.dependsOn.join(",") : "none";
+      const headLabel = m.headSha ? m.headSha.slice(0, 7) : "unborn";
+      const contractsLabel = m.contractPaths.length > 0 ? m.contractPaths.join(", ") : "(none)";
+      const primaryTag = m.isPrimary ? " [primary]" : "";
+      return `- ${prefix} ${m.slug}${primaryTag}: ${roleLabel}dependsOn=[${depsLabel}], root=${m.root}, head=${headLabel}, contracts=[${contractsLabel}]`;
+    };
+    if (isSupervisor) {
+      productTopologyLines.push(
+        `## Product Topology (${topo.slug} · rev ${topo.topologyRevision})`,
+        `- Product: ${topo.name} (${topo.slug}), primaryProject=${topo.primaryProject}`,
+        "- Coordination: `supervisor_dispatch_lead` targets a member (`project` or `workspace`) and accepts `dispatchId` + `waitFor`; `supervisor_setup_factory` supports `set_product_member_contract`; inspect contracts read-only via `linked_list_files` / `linked_read_file`.",
+        ...topo.members.map((m) => formatMemberLine(m, "Member")),
+      );
+    } else {
+      const siblings = topo.members.filter((m) => m.slug !== input.projectSlug);
+      productTopologyLines.push(
+        `## Linked Projects (Read-Only Contracts — ${topo.slug} · rev ${topo.topologyRevision})`,
+        `- Product: ${topo.name} (${topo.slug}), primaryProject=${topo.primaryProject}`,
+        "- Cross-repo access: use `linked_list_files` / `linked_read_file` for read-only sibling contract reads, and `lead_report_to_supervisor` (`dispatchId` / `outcome` / `contractDigest`) for contract handoffs.",
+        ...(siblings.length > 0
+          ? siblings.map((m) => formatMemberLine(m, "Sibling"))
+          : ["- (No sibling members configured yet)"]),
+      );
+    }
+  }
+
   return [
     `--- [paseo-factory seat kickoff packet · role=${input.role} · project=${input.projectSlug}] ---`,
     ...section1Lines,
     ...section2Lines,
     ...section3Lines,
+    ...productTopologyLines,
     ...section4Lines,
     ...section5Lines,
     `--- [end seat kickoff packet] ---`,

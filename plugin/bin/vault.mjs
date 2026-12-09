@@ -1264,11 +1264,96 @@ function readProjectRegistration(stateDir, slug) {
       ...typeof parsed.workspaceId === "string" && parsed.workspaceId !== "" ? { workspaceId: parsed.workspaceId } : {},
       ...typeof parsed.paseoProjectId === "string" && parsed.paseoProjectId !== "" ? { paseoProjectId: parsed.paseoProjectId } : {},
       ...Object.keys(taskWorkspaces).length > 0 ? { taskWorkspaces } : {},
-      ...dispatchers.length > 0 ? { dispatchers } : {}
+      ...dispatchers.length > 0 ? { dispatchers } : {},
+      ...typeof parsed.productSlug === "string" && parsed.productSlug !== "" ? { productSlug: parsed.productSlug } : {},
+      ...typeof parsed.deliveredTopologyRevision === "number" && Number.isInteger(parsed.deliveredTopologyRevision) && parsed.deliveredTopologyRevision >= 0 ? { deliveredTopologyRevision: parsed.deliveredTopologyRevision } : {}
     };
   } catch {
     return void 0;
   }
+}
+function registrationPath(stateDir, slug) {
+  return join4(projectStateDir(stateDir, slug), "project.json");
+}
+function writeProjectRegistration(stateDir, slug, patch) {
+  const prior = readProjectRegistration(stateDir, slug);
+  const name = patch.name === null ? void 0 : patch.name ?? prior?.name;
+  const commonDir = patch.commonDir === null ? void 0 : patch.commonDir ?? prior?.commonDir;
+  const supervisor = patch.supervisor === null ? void 0 : patch.supervisor ?? prior?.supervisor;
+  const lead = patch.lead === null ? void 0 : patch.lead ?? prior?.lead;
+  const releasedSupervisors = patch.releasedSupervisors === null ? void 0 : patch.releasedSupervisors ?? prior?.releasedSupervisors;
+  const rotationState = patch.rotationState === null ? void 0 : patch.rotationState ?? prior?.rotationState;
+  const handoffRequestedAt = patch.handoffRequestedAt === null ? void 0 : patch.handoffRequestedAt ?? prior?.handoffRequestedAt;
+  const workspaceId = patch.workspaceId === null ? void 0 : patch.workspaceId ?? prior?.workspaceId;
+  const paseoProjectId = patch.paseoProjectId === null ? void 0 : patch.paseoProjectId ?? prior?.paseoProjectId;
+  const productSlug = patch.productSlug === null ? void 0 : patch.productSlug ?? prior?.productSlug;
+  const deliveredTopologyRevision = patch.deliveredTopologyRevision === null ? void 0 : patch.deliveredTopologyRevision ?? prior?.deliveredTopologyRevision;
+  let taskWorkspaces;
+  if (patch.taskWorkspaces === null) {
+    taskWorkspaces = void 0;
+  } else if (patch.taskWorkspaces !== void 0) {
+    const merged = { ...prior?.taskWorkspaces ?? {} };
+    for (const [task, wsId] of Object.entries(patch.taskWorkspaces)) {
+      if (wsId === null) {
+        delete merged[task];
+      } else if (typeof wsId === "string" && wsId !== "") {
+        merged[task] = wsId;
+      }
+    }
+    taskWorkspaces = Object.keys(merged).length > 0 ? merged : void 0;
+  } else {
+    taskWorkspaces = prior?.taskWorkspaces;
+  }
+  let dispatchers;
+  if (patch.dispatchers === null) {
+    dispatchers = void 0;
+  } else if (patch.dispatchers !== void 0) {
+    const merged = [];
+    for (const id of [...prior?.dispatchers ?? [], ...patch.dispatchers]) {
+      if (typeof id === "string" && id.trim() !== "" && !merged.includes(id.trim())) {
+        merged.push(id.trim());
+      }
+    }
+    dispatchers = merged.length > 0 ? merged : void 0;
+  } else {
+    dispatchers = prior?.dispatchers;
+  }
+  const record2 = { root: patch.root };
+  if (name !== void 0) record2.name = name;
+  if (commonDir !== void 0) record2.commonDir = commonDir;
+  if (supervisor !== void 0) record2.supervisor = supervisor;
+  if (lead !== void 0) record2.lead = lead;
+  if (releasedSupervisors !== void 0 && releasedSupervisors.length > 0) record2.releasedSupervisors = releasedSupervisors;
+  if (rotationState !== void 0) record2.rotationState = rotationState;
+  if (handoffRequestedAt !== void 0) record2.handoffRequestedAt = handoffRequestedAt;
+  if (workspaceId !== void 0) record2.workspaceId = workspaceId;
+  if (paseoProjectId !== void 0) record2.paseoProjectId = paseoProjectId;
+  if (taskWorkspaces !== void 0 && Object.keys(taskWorkspaces).length > 0) record2.taskWorkspaces = taskWorkspaces;
+  if (dispatchers !== void 0 && dispatchers.length > 0) record2.dispatchers = dispatchers;
+  if (productSlug !== void 0 && productSlug !== "") record2.productSlug = productSlug;
+  if (deliveredTopologyRevision !== void 0) record2.deliveredTopologyRevision = deliveredTopologyRevision;
+  mkdirSync2(projectStateDir(stateDir, slug), { recursive: true });
+  writeFileSync2(registrationPath(stateDir, slug), `${JSON.stringify(record2, null, 2)}
+`);
+}
+function ensureProjectRegistered(stateDir, cwdOrProject) {
+  const resolved = typeof cwdOrProject === "string" ? resolveProject(cwdOrProject) : {
+    ok: true,
+    root: cwdOrProject.root,
+    gitCommonDir: cwdOrProject.gitCommonDir ?? join4(cwdOrProject.root, ".git"),
+    slug: cwdOrProject.slug
+  };
+  if (!resolved.ok) return resolved;
+  const existing = readProjectRegistration(stateDir, resolved.slug);
+  const name = (typeof cwdOrProject === "object" && typeof cwdOrProject.name === "string" && cwdOrProject.name !== "" ? cwdOrProject.name : basename4(resolved.root)) || resolved.slug;
+  if (existing === void 0 || existing.root !== resolved.root || existing.name !== name || existing.commonDir !== resolved.gitCommonDir) {
+    writeProjectRegistration(stateDir, resolved.slug, {
+      root: resolved.root,
+      name,
+      commonDir: resolved.gitCommonDir
+    });
+  }
+  return resolved;
 }
 function listProjectRegistrations(stateDir) {
   const projectsDir = join4(stateDir, "projects");
@@ -3524,7 +3609,7 @@ var EXPO_SKILLS = [...EXPO_STABLE_SKILLS, ...EXPO_EXPERIMENTAL_SKILLS];
 var EXPO_SKILL_SOURCES = EXPO_SKILLS.map((name) => ({ name, source: "expo/skills", sourceUrl: "https://github.com/expo/skills.git", skillPath: `plugins/${name === "expo-migrate-module" ? "expo-experiments" : "expo"}/skills/${name}` }));
 
 // src/lanes.ts
-import { dirname as dirname12, join as join15 } from "node:path";
+import { dirname as dirname12, join as join16 } from "node:path";
 
 // src/linked-design.ts
 function linkedDesignSpecification(root, recorded, role) {
@@ -3607,6 +3692,7 @@ var SUPERVISOR_OUTCOME_BOUNDARY = [
   "Modular Test & Verification Boundary: Allow modular per-slice test files with isolated fixtures (never monolithic test file); roadmaps are rolling-wave outlines.",
   "4-Line Owner Ratification Boundary: For >= 2 `Task (seq N)` citations in Recurrence Guard, show 4-Line Owner Ratification Card (`1. Recurrence`, `2. Root Cause`, `3. Proposed Diff`, `4. Expected Effect`, matching Owner's active conversation language); edit `<project-root>/AGENTS.md` or `<project-root>/CONTEXT.md` only after explicit Owner Ratification (never unratified).",
   "Release & GitHub Boundary: Never run `lead_release`, tag, push, or publish (`GitHub & Release` card/`set_release_mode` via `supervisor_setup_factory`). Attach `release: { version? }` on `supervisor_dispatch_lead`; relay URL/tag/refusals.",
+  "Multi-Repo Product Boundary: When managing a multi-member Product, read sibling contracts via `linked_list_files`/`linked_read_file`, dispatch via `project`/`waitFor`, and propose contract updates via `set_product_member_contract`.",
   SUPERVISOR_FACTORY_OPERATOR_BOUNDARY
 ].join(" ");
 var SUPERVISOR_STORE_RELEASE_BOUNDARY = 'Store Release Boundary: Modes (`off`|`on-request`|`auto-staging`) in "Store Release" card/`supervisor_setup_factory` (`set_store_release_mode`,`Needs you`); creds via `vault_hydrate` (`supervisor_inspect_factory`/`supervisor_setup_factory` if unconfigured; never manual upload). Relay `supervisor_dispatch_lead({ message,storeRelease:{ target:"staging"|"production",platforms? } })` (`"production"` ONLY on same-turn Owner auth). On `Hole`, relay summary + `Review preflight` / **Console handoff guide** verbatim (`Done by API`, anti-rejection warnings, `CONSOLE_GUIDE.md`) + confirm in chat, then relay `{ target,resumeRunId,resolution }`. Log rejections in `Store notebook` via `supervisor_record_store_note` (`"app"`|`"lessons"`,<= 120 lines).';
@@ -3653,6 +3739,7 @@ function renderRoleContract(role, options = {}) {
       "Seat write fence: Never write/commit product source code on `<project-root>`; edit `AGENTS.md`/`CONTEXT.md` only on Owner ratification.",
       "Missing-Capability Fail-Fast Guard: Control plane is `paseo_factory` MCP. If absent and `factory status` fails, STOP in <= 5 lines \u2014 NEVER read `~/.paseo/plugins/**`, `runtime-bin/**`, or craft stdin JSON-RPC.",
       "Outcome & Regression-Gate Law: Specify behavioral outcomes and regression invariants in `Contract.description` \u2014 never pre-solve which files Peer touches. Every `gate` verifies new behavior (`index.html`/`src/main.ts` when applicable) AND existing test/typecheck/build suites.",
+      "Linked Sibling Contracts: In a multi-repo Product, inspect declared sibling `contractPaths` read-only via `linked_list_files`/`linked_read_file` and include `contractDigest`/`outcome` on `lead_report_to_supervisor`.",
       ...linkedDesign === "" ? [] : [linkedDesign],
       ...LEAD_WAVE_LAWS,
       ...leadEnabled ? [LEAD_STORE_RELEASE_LAW] : [],
@@ -3687,6 +3774,7 @@ function renderRoleContract(role, options = {}) {
     "Provisional Brief & Scope: The brief's plan and file list are a provisional map for this one turn, not truth \u2014 find the real mechanism, never defend assumptions, and honor Excluded / Deferred to Later Waves.",
     "Contract Before Test: Precedence is brief \u2192 spec \u2192 existing code. A RED test may explore implementation, but must never invent an undecided contract or loosen/skip assertions to force GREEN.",
     "Never modify `AGENTS.md`, `CLAUDE.md`, or `CONTEXT.md` unless `Contract.scope` explicitly lists them. Use only assigned reporting tools (`paseo-factory_agent_ask` / `agent_ask` and `paseo-factory_agent_claim` / `agent_claim` / `factory-claim`) inside this worktree; never invoke external orchestration tools.",
+    "Linked Projects: When your brief lists `Linked Projects`, inspect declared sibling contract paths read-only via `linked_list_files` / `linked_read_file`.",
     dispositionConstraints,
     "",
     "## 3. Step-by-Step Workflow & Checkpoints",
@@ -3723,15 +3811,291 @@ var ROLE_PROMPTS = {
   agent: renderRoleAppendSystem("agent")
 };
 
-// src/lane-profiles.ts
-import { existsSync as existsSync8, readFileSync as readFileSync13, rmSync as rmSync7 } from "node:fs";
+// src/products.ts
+import { existsSync as existsSync8, readdirSync as readdirSync8, rmSync as rmSync7 } from "node:fs";
 import { join as join14 } from "node:path";
+var PRODUCT_SLUG_MAX_CHARS = 64;
+function isPlainObject2(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function isValidProductSlug(value) {
+  return safeId(value) && value.length >= 1 && value.length <= PRODUCT_SLUG_MAX_CHARS;
+}
+function assertValidProductSlug(value) {
+  if (!isValidProductSlug(value)) {
+    throw new FactoryError(
+      "invalid-product-slug",
+      `Product slug "${String(value)}" must be 1..${PRODUCT_SLUG_MAX_CHARS} safe identifier characters`
+    );
+  }
+  return value;
+}
+function productsDir(stateDir) {
+  return join14(stateDir, "products");
+}
+function productDir(stateDir, productSlug) {
+  return join14(productsDir(stateDir), assertValidProductSlug(productSlug));
+}
+function productRegistrationPath(stateDir, productSlug) {
+  return join14(productDir(stateDir, productSlug), "product.json");
+}
+function productLanesPath(stateDir, productSlug) {
+  return join14(productDir(stateDir, productSlug), "lanes.json");
+}
+function validateProductMemberDependencies(members) {
+  const memberSlugs = /* @__PURE__ */ new Set();
+  for (const member of members) {
+    if (!safeId(member.slug)) {
+      throw new FactoryError("invalid-product-member", `Invalid member Project slug "${String(member.slug)}"`);
+    }
+    if (memberSlugs.has(member.slug)) {
+      throw new FactoryError("duplicate-product-member", `Duplicate Product member "${member.slug}"`);
+    }
+    memberSlugs.add(member.slug);
+  }
+  const adj = /* @__PURE__ */ new Map();
+  for (const member of members) {
+    const deps = [];
+    for (const dep of member.dependsOn) {
+      if (dep === member.slug) {
+        throw new FactoryError(
+          "product-dependency-cycle",
+          `Product member "${member.slug}" cannot depend on itself`
+        );
+      }
+      if (!memberSlugs.has(dep)) {
+        throw new FactoryError(
+          "invalid-product-dependency",
+          `Product member "${member.slug}" depends on unknown sibling "${dep}"`
+        );
+      }
+      if (!deps.includes(dep)) deps.push(dep);
+    }
+    adj.set(member.slug, deps);
+  }
+  const color = /* @__PURE__ */ new Map();
+  for (const slug of memberSlugs) color.set(slug, 0);
+  const stack = [];
+  const visit = (slug) => {
+    color.set(slug, 1);
+    stack.push(slug);
+    for (const dep of adj.get(slug) ?? []) {
+      const state = color.get(dep) ?? 0;
+      if (state === 1) {
+        const cycleStart = stack.indexOf(dep);
+        const cyclePath = [...stack.slice(cycleStart), dep].join(" -> ");
+        throw new FactoryError(
+          "product-dependency-cycle",
+          `Product member dependency cycle detected: ${cyclePath}`
+        );
+      }
+      if (state === 0) {
+        visit(dep);
+      }
+    }
+    stack.pop();
+    color.set(slug, 2);
+  };
+  for (const slug of memberSlugs) {
+    if (color.get(slug) === 0) visit(slug);
+  }
+}
+function normalizeMember(raw) {
+  if (!safeId(raw.slug)) {
+    throw new FactoryError("invalid-product-member", `Invalid member Project slug "${String(raw.slug)}"`);
+  }
+  if (raw.contractPolicy !== void 0 && raw.contractPolicy !== "read-only") {
+    throw new FactoryError(
+      "invalid-contract-policy",
+      `Member "${raw.slug}" contractPolicy must be "read-only"`
+    );
+  }
+  const dependsOn = [];
+  if (Array.isArray(raw.dependsOn)) {
+    for (const dep of raw.dependsOn) {
+      if (typeof dep !== "string" || !safeId(dep)) {
+        throw new FactoryError(
+          "invalid-product-dependency",
+          `Member "${raw.slug}" has invalid dependsOn entry "${String(dep)}"`
+        );
+      }
+      if (!dependsOn.includes(dep)) dependsOn.push(dep);
+    }
+  }
+  const contractPaths = [];
+  if (Array.isArray(raw.contractPaths)) {
+    for (const p of raw.contractPaths) {
+      if (typeof p !== "string" || p.trim() === "") {
+        throw new FactoryError(
+          "invalid-contract-paths",
+          `Member "${raw.slug}" contractPaths must contain non-empty strings`
+        );
+      }
+      if (!contractPaths.includes(p)) contractPaths.push(p);
+    }
+  }
+  const role = typeof raw.role === "string" && raw.role.trim() !== "" ? raw.role.trim() : void 0;
+  return {
+    slug: raw.slug,
+    ...role !== void 0 ? { role } : {},
+    dependsOn,
+    contractPaths,
+    contractPolicy: "read-only"
+  };
+}
+function normalizeReleasedSupervisors(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) return void 0;
+  const out = [];
+  for (const entry of raw) {
+    if (!isPlainObject2(entry)) continue;
+    const agentId = typeof entry.agentId === "string" ? entry.agentId.trim() : "";
+    const releasedAt = typeof entry.releasedAt === "string" ? entry.releasedAt.trim() : "";
+    const reason = typeof entry.reason === "string" ? entry.reason : "released";
+    const waitingRaw = Array.isArray(entry.waitingOnLeads) ? entry.waitingOnLeads : typeof entry.waitingOnLead === "string" && entry.waitingOnLead !== "" ? [entry.waitingOnLead] : [];
+    const waitingOnLeads = [...new Set(waitingRaw.filter((id) => typeof id === "string" && id !== ""))];
+    if (agentId !== "" && releasedAt !== "" && !out.some((item) => item.agentId === agentId)) {
+      out.push({ agentId, waitingOnLeads, releasedAt, reason });
+    }
+  }
+  return out.length > 0 ? out : void 0;
+}
+function validateProductRegistration(record2) {
+  const slug = assertValidProductSlug(record2.slug);
+  if (record2.schemaVersion !== 1) {
+    throw new FactoryError("invalid-product", `Product "${slug}" schemaVersion must be 1`);
+  }
+  const name = typeof record2.name === "string" ? record2.name.trim() : "";
+  if (name === "") {
+    throw new FactoryError("invalid-product", `Product "${slug}" name must be non-empty`);
+  }
+  if (!Array.isArray(record2.members) || record2.members.length === 0) {
+    throw new FactoryError("invalid-product", `Product "${slug}" must have at least 1 member`);
+  }
+  const members = record2.members.map(normalizeMember);
+  validateProductMemberDependencies(members);
+  if (typeof record2.primaryProject !== "string" || !members.some((m) => m.slug === record2.primaryProject)) {
+    throw new FactoryError(
+      "invalid-primary-project",
+      `Primary project "${String(record2.primaryProject)}" must be one of the Product's members`
+    );
+  }
+  if (!Number.isInteger(record2.topologyRevision) || record2.topologyRevision < 1) {
+    throw new FactoryError("invalid-product", `Product "${slug}" topologyRevision must be an integer >= 1`);
+  }
+  const createdAt = typeof record2.createdAt === "string" && record2.createdAt.trim() !== "" ? record2.createdAt : (/* @__PURE__ */ new Date()).toISOString();
+  const updatedAt = typeof record2.updatedAt === "string" && record2.updatedAt.trim() !== "" ? record2.updatedAt : createdAt;
+  const releasedSupervisors = normalizeReleasedSupervisors(record2.releasedSupervisors);
+  const rotationState = record2.rotationState === "rotation_requested" || record2.rotationState === "rotation_in_progress" ? record2.rotationState : record2.rotationState === null ? null : void 0;
+  return {
+    schemaVersion: 1,
+    slug,
+    name,
+    primaryProject: record2.primaryProject,
+    members,
+    topologyRevision: record2.topologyRevision,
+    ...typeof record2.supervisor === "string" && record2.supervisor.trim() !== "" ? { supervisor: record2.supervisor.trim() } : {},
+    ...typeof record2.workspaceId === "string" && record2.workspaceId.trim() !== "" ? { workspaceId: record2.workspaceId.trim() } : {},
+    ...releasedSupervisors !== void 0 ? { releasedSupervisors } : {},
+    ...rotationState !== void 0 ? { rotationState } : {},
+    ...typeof record2.handoffRequestedAt === "string" && record2.handoffRequestedAt.trim() !== "" ? { handoffRequestedAt: record2.handoffRequestedAt.trim() } : {},
+    createdAt,
+    updatedAt
+  };
+}
+function assertProjectsAvailableForProduct(stateDir, memberSlugs, currentProductSlug) {
+  const existingProducts = listProductRegistrations(stateDir);
+  for (const slug of memberSlugs) {
+    for (const product of existingProducts) {
+      if (currentProductSlug !== void 0 && product.slug === currentProductSlug) continue;
+      if (product.members.some((m) => m.slug === slug)) {
+        throw new FactoryError(
+          "project-already-in-product",
+          `Project "${slug}" already belongs to Product "${product.slug}"`
+        );
+      }
+    }
+    const projectReg = readProjectRegistration(stateDir, slug);
+    if (projectReg?.productSlug !== void 0 && projectReg.productSlug !== "" && projectReg.productSlug !== currentProductSlug) {
+      throw new FactoryError(
+        "project-already-in-product",
+        `Project "${slug}" already belongs to Product "${projectReg.productSlug}"`
+      );
+    }
+  }
+}
+function parseProductRegistration(raw, expectedSlug) {
+  if (!isPlainObject2(raw)) return void 0;
+  try {
+    const candidate = raw;
+    if (expectedSlug !== void 0 && candidate.slug !== expectedSlug) return void 0;
+    return validateProductRegistration(candidate);
+  } catch {
+    return void 0;
+  }
+}
+function readProductRegistration(stateDir, productSlug) {
+  if (!isValidProductSlug(productSlug)) return void 0;
+  const path = join14(productsDir(stateDir), productSlug, "product.json");
+  let raw;
+  try {
+    raw = readOptionalJson(path, "product-json-invalid");
+  } catch {
+    return void 0;
+  }
+  if (raw === void 0) return void 0;
+  return parseProductRegistration(raw, productSlug);
+}
+function listProductRegistrations(stateDir) {
+  const dir = productsDir(stateDir);
+  let slugs;
+  try {
+    slugs = readdirSync8(dir);
+  } catch {
+    return [];
+  }
+  const products = [];
+  for (const slug of slugs) {
+    const reg = readProductRegistration(stateDir, slug);
+    if (reg !== void 0) products.push(reg);
+  }
+  return products.sort((a, b) => a.slug.localeCompare(b.slug));
+}
+function writeProductRegistration(stateDir, record2) {
+  const normalized2 = validateProductRegistration(record2);
+  assertProjectsAvailableForProduct(
+    stateDir,
+    normalized2.members.map((m) => m.slug),
+    normalized2.slug
+  );
+  atomicJson(productRegistrationPath(stateDir, normalized2.slug), normalized2);
+  return normalized2;
+}
+function findProductByProject(stateDir, projectSlug) {
+  if (!safeId(projectSlug)) return void 0;
+  const projectReg = readProjectRegistration(stateDir, projectSlug);
+  if (projectReg?.productSlug !== void 0 && projectReg.productSlug !== "") {
+    const direct = readProductRegistration(stateDir, projectReg.productSlug);
+    if (direct !== void 0 && direct.members.some((m) => m.slug === projectSlug)) {
+      return direct;
+    }
+  }
+  for (const product of listProductRegistrations(stateDir)) {
+    if (product.members.some((m) => m.slug === projectSlug)) {
+      return product;
+    }
+  }
+  return void 0;
+}
+
+// src/lane-profiles.ts
+import { existsSync as existsSync9, readFileSync as readFileSync13, rmSync as rmSync8 } from "node:fs";
+import { join as join15 } from "node:path";
 function laneProfilesPath(stateDir) {
-  return join14(stateDir, "profiles.json");
+  return join15(stateDir, "profiles.json");
 }
 function readLaneProfilesFile(stateDir) {
   const path = laneProfilesPath(stateDir);
-  if (!existsSync8(path)) return { profiles: {} };
+  if (!existsSync9(path)) return { profiles: {} };
   let parsed;
   try {
     parsed = JSON.parse(readFileSync13(path, "utf8"));
@@ -3809,7 +4173,7 @@ function mergeLaneProfilesFiles(local, remote, options) {
 var LANE_NAMES = ["supervisor", "lead", "worker", "watch", "freshEyes"];
 var EYE_JSON_LANE = "eye.json";
 function projectLanesPath(stateDir, projectSlug) {
-  return join15(projectStateDir(stateDir, projectSlug), "lanes.json");
+  return join16(projectStateDir(stateDir, projectSlug), "lanes.json");
 }
 function parseLane(value) {
   if (value === EYE_JSON_LANE || /\s/.test(value)) return void 0;
@@ -3825,6 +4189,17 @@ function parseLane(value) {
   const thinking = rest.slice(colon + 1);
   if (model.trim() === "" || thinking.trim() === "") return void 0;
   return { provider, model, thinking };
+}
+function laneError(name, value) {
+  if (name === "freshEyes" && value === EYE_JSON_LANE) return void 0;
+  const slash = value.indexOf("/");
+  if (slash === -1) {
+    return `lane ${name}="${value}" is not provider/model \u2014 name the model explicitly (never auto), or "eye.json" for freshEyes`;
+  }
+  if (parseLane(value) === void 0) {
+    return `lane ${name}="${value}" must be provider/model with both halves non-empty and no whitespace`;
+  }
+  return void 0;
 }
 function migrateLegacyZcodeLane(value) {
   const parsed = parseLane(value);
@@ -3855,10 +4230,114 @@ var TOOLLESS_OPENCODE_CONFIG = JSON.stringify({
   }
 });
 
+// src/product-contracts.ts
+import { existsSync as existsSync10, lstatSync as lstatSync4, realpathSync as realpathSync7 } from "node:fs";
+import { isAbsolute as isAbsolute6, join as join17, resolve as resolve8, sep as sep2 } from "node:path";
+var ASCII_CONTROL_RE2 = /[\u0000-\u001f\u007f]/;
+var SECRET_EXTENSIONS = [".pem", ".key", ".p8", ".p12", ".pfx", ".jks", ".keystore"];
+var SECRET_EXACT_BASENAMES = /* @__PURE__ */ new Set([
+  "keystore.properties",
+  "credentials.json",
+  ".netrc",
+  ".npmrc",
+  ".pypirc",
+  ".dockercfg",
+  "secrets.json",
+  "secrets.yaml",
+  "secrets.yml",
+  "vault-config.json"
+]);
+var SECRET_KEY_PREFIXES = ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "release.keystore"];
+var SECRET_SEGMENTS = /* @__PURE__ */ new Set([".git", ".secrets", "vault-runtime", "plugin-state"]);
+function isExcludedSecretPath(candidatePath, stateDir) {
+  const normalized2 = candidatePath.trim().replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+  if (normalized2 === "") return false;
+  const segments = normalized2.split("/").filter((s) => s !== "");
+  for (const seg of segments) {
+    const lowerSeg = seg.toLowerCase();
+    if (SECRET_SEGMENTS.has(lowerSeg)) return true;
+    if (lowerSeg.startsWith(".env")) {
+      return true;
+    }
+  }
+  const base = segments.at(-1) ?? "";
+  const lowerBase = base.toLowerCase();
+  if (SECRET_EXACT_BASENAMES.has(lowerBase)) return true;
+  if (SECRET_EXTENSIONS.some((ext) => lowerBase.endsWith(ext))) return true;
+  if (SECRET_KEY_PREFIXES.some((prefix) => lowerBase.startsWith(prefix))) return true;
+  if (lowerBase.endsWith(".json") && (lowerBase.includes("service-account") || lowerBase.includes("service_account"))) {
+    return true;
+  }
+  if (stateDir !== void 0 && stateDir.trim() !== "") {
+    try {
+      const realState = realpathSafe2(resolve8(stateDir));
+      const resolvedCandidate = resolve8(candidatePath);
+      if (isPathInsideRoot(resolvedCandidate, realState)) return true;
+    } catch {
+    }
+  }
+  return false;
+}
+function validateLexicalRelativePath(rawPath, errorCode, label) {
+  if (typeof rawPath !== "string") {
+    throw new FactoryError(errorCode, `${label} must be a string`);
+  }
+  if (ASCII_CONTROL_RE2.test(rawPath)) {
+    throw new FactoryError(errorCode, `${label} cannot contain control characters`);
+  }
+  const trimmed = rawPath.trim();
+  if (trimmed === "") {
+    throw new FactoryError(errorCode, `${label} cannot be empty`);
+  }
+  if (trimmed.includes("\\")) {
+    throw new FactoryError(errorCode, `${label} "${trimmed}" cannot contain backslashes`);
+  }
+  if (trimmed.startsWith("/") || isAbsolute6(trimmed)) {
+    throw new FactoryError(errorCode, `${label} "${trimmed}" must be workspace-relative`);
+  }
+  const normalized2 = normalizeScopePath(trimmed);
+  if (normalized2 === "") {
+    throw new FactoryError(errorCode, `${label} "${trimmed}" cannot be empty or root "."`);
+  }
+  const segments = normalized2.split("/");
+  if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) {
+    throw new FactoryError(errorCode, `${label} "${trimmed}" contains invalid path traversal segment`);
+  }
+  return normalized2;
+}
+function normalizeContractPaths(rawPaths) {
+  if (!Array.isArray(rawPaths)) {
+    throw new FactoryError("invalid-contract-paths", "contractPaths must be an array of relative paths");
+  }
+  const out = [];
+  for (const entry of rawPaths) {
+    const normalized2 = validateLexicalRelativePath(entry, "invalid-contract-paths", "contractPath");
+    if (isExcludedSecretPath(normalized2)) {
+      throw new FactoryError(
+        "invalid-contract-paths",
+        `contractPath "${normalized2}" matches an excluded secret or runtime pattern`
+      );
+    }
+    if (!out.includes(normalized2)) out.push(normalized2);
+  }
+  return out;
+}
+function realpathSafe2(target) {
+  try {
+    return realpathSync7(target);
+  } catch {
+    return resolve8(target);
+  }
+}
+function isPathInsideRoot(candidate, realRoot) {
+  const cleanRoot = realRoot.endsWith(sep2) ? realRoot.slice(0, -1) : realRoot;
+  return candidate === cleanRoot || candidate.startsWith(`${cleanRoot}${sep2}`);
+}
+
 // src/vault-transport.ts
 import { execFile } from "node:child_process";
-import { existsSync as existsSync9, rmSync as rmSync8, readFileSync as readFileSync14, writeFileSync as writeFileSync7 } from "node:fs";
-import { isAbsolute as isAbsolute6, join as join16 } from "node:path";
+import { existsSync as existsSync11, rmSync as rmSync9, readFileSync as readFileSync14, writeFileSync as writeFileSync7 } from "node:fs";
+import { isAbsolute as isAbsolute7, join as join18 } from "node:path";
 var VAULT_FALLBACK_PATH_DIRS = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
 function buildVaultPath(basePath = process.env.PATH ?? "") {
   const segments = basePath.split(":").filter((segment) => segment !== "");
@@ -3868,7 +4347,7 @@ function buildVaultPath(basePath = process.env.PATH ?? "") {
   return segments.join(":");
 }
 function createDefaultVaultRunner() {
-  return (call) => new Promise((resolve8, reject) => {
+  return (call) => new Promise((resolve9, reject) => {
     const childEnv = { ...process.env, ...call.env, GIT_TERMINAL_PROMPT: "0" };
     childEnv.PATH = buildVaultPath(childEnv.PATH);
     execFile(
@@ -3886,7 +4365,7 @@ function createDefaultVaultRunner() {
           reject(new FactoryError("vault-runner-failed", `${call.command} ${call.args.join(" ")}: ${detail}`));
           return;
         }
-        resolve8(stdout);
+        resolve9(stdout);
       }
     );
   });
@@ -4003,7 +4482,7 @@ function isGhUnauthenticatedError(err) {
 }
 async function ensureRemoteVaultRepo(repo, runner) {
   const trimmed = repo.trim();
-  if (isAbsolute6(trimmed) || trimmed.startsWith("./") || trimmed.startsWith("../") || trimmed.startsWith("file://") || trimmed.includes("://") || /^[^/]+@[^:]+:/.test(trimmed)) {
+  if (isAbsolute7(trimmed) || trimmed.startsWith("./") || trimmed.startsWith("../") || trimmed.startsWith("file://") || trimmed.includes("://") || /^[^/]+@[^:]+:/.test(trimmed)) {
     return { created: false, repo };
   }
   const stripped = trimmed.replace(/^git:/, "").replace(/\.git$/, "");
@@ -4080,18 +4559,18 @@ async function probeCompanionGitAccess(source, options) {
 }
 var VAULT_RUNNER_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
 async function ensureVaultCheckout(runner, config, vaultDir) {
-  if (existsSync9(join16(vaultDir, ".git"))) return;
-  if (existsSync9(vaultDir)) rmSync8(vaultDir, { recursive: true, force: true });
+  if (existsSync11(join18(vaultDir, ".git"))) return;
+  if (existsSync11(vaultDir)) rmSync9(vaultDir, { recursive: true, force: true });
   const remoteUrl = vaultRemoteUrl(config.repo);
   try {
     await runner({ command: "git", args: ["clone", "--branch", config.branch, remoteUrl, vaultDir] });
   } catch (err) {
     if (!isMissingRemoteBranchCloneError(err)) throw err;
-    if (existsSync9(vaultDir)) rmSync8(vaultDir, { recursive: true, force: true });
+    if (existsSync11(vaultDir)) rmSync9(vaultDir, { recursive: true, force: true });
     await runner({ command: "git", args: ["clone", remoteUrl, vaultDir] });
     await runner({ command: "git", args: ["checkout", "-B", config.branch], cwd: vaultDir });
-    const gitConfigPath = join16(vaultDir, ".git", "config");
-    if (existsSync9(gitConfigPath)) {
+    const gitConfigPath = join18(vaultDir, ".git", "config");
+    if (existsSync11(gitConfigPath)) {
       const gitConfig = readFileSync14(gitConfigPath, "utf8");
       if (!gitConfig.includes(`[branch "${config.branch}"]`)) {
         writeFileSync7(
@@ -4198,18 +4677,18 @@ function stripTrailingNul(text) {
 }
 
 // src/vault-secrets.ts
-import { existsSync as existsSync10, readFileSync as readFileSync15, realpathSync as realpathSync7 } from "node:fs";
+import { existsSync as existsSync12, readFileSync as readFileSync15, realpathSync as realpathSync8 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
-import { dirname as dirname13, isAbsolute as isAbsolute7, join as join17, relative as relative3, sep as sep2 } from "node:path";
+import { dirname as dirname13, isAbsolute as isAbsolute8, join as join19, relative as relative3, sep as sep3 } from "node:path";
 function expandImportPath(rawPath) {
   const trimmed = rawPath.trim();
   if (trimmed === "~") return homedir4();
-  if (trimmed.startsWith("~/")) return join17(homedir4(), trimmed.slice(2));
+  if (trimmed.startsWith("~/")) return join19(homedir4(), trimmed.slice(2));
   return trimmed;
 }
 function readImportFile(rawPath, label) {
   const path = expandImportPath(rawPath);
-  if (!existsSync10(path)) {
+  if (!existsSync12(path)) {
     throw new FactoryError("vault-import-file-not-found", `${label} file not found at "${path}"`);
   }
   return readFileSync15(path);
@@ -4232,11 +4711,11 @@ async function importVaultSecrets(paseoHome, input = {}) {
     input.storeDefaultsPath
   ];
   const hasExplicit = explicitFields.some((val) => val !== void 0 && val.trim() !== "") || input.storeDefaults !== void 0;
-  const ascKeyPath = hasExplicit ? input.ascKeyPath?.trim() || void 0 : process.env.ASC_KEY_PATH?.trim() && existsSync10(expandImportPath(process.env.ASC_KEY_PATH)) ? process.env.ASC_KEY_PATH.trim() : void 0;
+  const ascKeyPath = hasExplicit ? input.ascKeyPath?.trim() || void 0 : process.env.ASC_KEY_PATH?.trim() && existsSync12(expandImportPath(process.env.ASC_KEY_PATH)) ? process.env.ASC_KEY_PATH.trim() : void 0;
   const ascKeyId = hasExplicit ? input.ascKeyId?.trim() || void 0 : process.env.ASC_KEY_ID?.trim() || void 0;
   const ascIssuer = hasExplicit ? input.ascIssuer?.trim() || void 0 : process.env.ASC_ISSUER?.trim() || void 0;
   const teamId = hasExplicit ? input.teamId?.trim() || void 0 : process.env.APPLE_TEAM_ID?.trim() || void 0;
-  const gplayKeyPath = hasExplicit ? input.gplayKeyPath?.trim() || void 0 : process.env.GPLAY_KEY_PATH?.trim() && existsSync10(expandImportPath(process.env.GPLAY_KEY_PATH)) ? process.env.GPLAY_KEY_PATH.trim() : void 0;
+  const gplayKeyPath = hasExplicit ? input.gplayKeyPath?.trim() || void 0 : process.env.GPLAY_KEY_PATH?.trim() && existsSync12(expandImportPath(process.env.GPLAY_KEY_PATH)) ? process.env.GPLAY_KEY_PATH.trim() : void 0;
   const eyeConfigPath = input.eyeConfigPath?.trim() || void 0;
   let explicitAppKey;
   if (input.appKey !== void 0) {
@@ -4308,9 +4787,9 @@ async function importVaultSecrets(paseoHome, input = {}) {
       let effectiveKeyAlias = keyAlias;
       if (keystorePath !== void 0 && (effectiveStorePass === void 0 || effectiveKeyAlias === void 0)) {
         const expandedKeystore = expandImportPath(keystorePath);
-        const siblingProps = join17(dirname13(expandedKeystore), "keystore.properties");
-        const parentProps = join17(dirname13(expandedKeystore), "..", "keystore.properties");
-        const detectedPropsPath = existsSync10(siblingProps) ? siblingProps : existsSync10(parentProps) ? parentProps : void 0;
+        const siblingProps = join19(dirname13(expandedKeystore), "keystore.properties");
+        const parentProps = join19(dirname13(expandedKeystore), "..", "keystore.properties");
+        const detectedPropsPath = existsSync12(siblingProps) ? siblingProps : existsSync12(parentProps) ? parentProps : void 0;
         if (detectedPropsPath !== void 0) {
           const parsedProps = parseKeystoreProperties(detectedPropsPath);
           if (effectiveStorePass === void 0 && parsedProps.storePassword !== void 0) {
@@ -4400,11 +4879,11 @@ function sealVaultFile(paseoHome, sourcePath, vaultPath, passphrase) {
 }
 function repoRelativeIfInside(projectRoot, candidatePath) {
   try {
-    const rootReal = realpathSync7(projectRoot);
-    const targetReal = realpathSync7(candidatePath);
+    const rootReal = realpathSync8(projectRoot);
+    const targetReal = realpathSync8(candidatePath);
     const rel = relative3(rootReal, targetReal);
-    if (rel === "" || rel.startsWith("..") || isAbsolute7(rel)) return null;
-    return rel.split(sep2).join("/");
+    if (rel === "" || rel.startsWith("..") || isAbsolute8(rel)) return null;
+    return rel.split(sep3).join("/");
   } catch {
     return null;
   }
@@ -4417,11 +4896,11 @@ async function writeBackAndroidKeystore(paseoHome, input) {
   const expandedKeystore = expandImportPath(input.keystorePath);
   const keystoreBytes = readImportFile(expandedKeystore, "Android release keystore");
   const explicitProps = input.keystorePropertiesPath?.trim() ? expandImportPath(input.keystorePropertiesPath) : void 0;
-  if (explicitProps !== void 0 && !existsSync10(explicitProps)) {
+  if (explicitProps !== void 0 && !existsSync12(explicitProps)) {
     throw new FactoryError("vault-import-file-not-found", `Keystore properties file not found at "${explicitProps}"`);
   }
-  const siblingProps = join17(dirname13(expandedKeystore), "keystore.properties");
-  const propsPath = explicitProps ?? (existsSync10(siblingProps) ? siblingProps : void 0);
+  const siblingProps = join19(dirname13(expandedKeystore), "keystore.properties");
+  const propsPath = explicitProps ?? (existsSync12(siblingProps) ? siblingProps : void 0);
   const propsSigning = propsPath !== void 0 ? parseKeystoreProperties(propsPath) : {};
   const storePassword = input.storePass?.trim() || propsSigning.storePassword;
   const keyPassword = input.keyPass?.trim() || propsSigning.keyPassword || storePassword;
@@ -4435,7 +4914,7 @@ async function writeBackAndroidKeystore(paseoHome, input) {
   const config = loadVaultConfig(paseoHome);
   const passphrase = resolveVaultPassphrase(config?.passphrase);
   const vaultConfigured = (config?.repo?.trim() ?? "") !== "";
-  if (input.syncAfterWriteBack !== false && vaultConfigured && existsSync10(join17(paseoHome, "vault", ".git"))) {
+  if (input.syncAfterWriteBack !== false && vaultConfigured && existsSync12(join19(paseoHome, "vault", ".git"))) {
     await pullVault(paseoHome, { runner: input.runner, mergeLedgers: false });
   }
   const manifest = readPreferredVaultManifest(paseoHome);
@@ -4444,7 +4923,7 @@ async function writeBackAndroidKeystore(paseoHome, input) {
     canonicalAppKey = matchManifestAppKey(manifest, facts) ?? "";
   }
   if (canonicalAppKey === "") {
-    const storeManifestPath = join17(facts.root, ".store-release", "manifest.json");
+    const storeManifestPath = join19(facts.root, ".store-release", "manifest.json");
     const storeManifest = assertContainedProjectFile(facts.root, storeManifestPath, ".store-release/manifest.json") ? readJsonFile(storeManifestPath) : null;
     canonicalAppKey = jsonStringField(storeManifest, "appKey") ?? facts.basename;
   }
@@ -4490,7 +4969,7 @@ async function writeBackAndroidKeystore(paseoHome, input) {
     }
     return written.sort();
   });
-  const materializedFiles = APP_FILE_TARGETS.map((target) => target.projectRel).filter((rel) => existsSync10(join17(facts.root, rel)));
+  const materializedFiles = APP_FILE_TARGETS.map((target) => target.projectRel).filter((rel) => existsSync12(join19(facts.root, rel)));
   let pushed = false;
   let sealedFiles = [];
   if (input.syncAfterWriteBack !== false && vaultConfigured) {
@@ -4515,8 +4994,8 @@ async function writeBackAndroidKeystore(paseoHome, input) {
 // src/vault-materialization.ts
 import { randomUUID as randomUUID5 } from "node:crypto";
 import { execFileSync as execFileSync3 } from "node:child_process";
-import { readFileSync as readFileSync16, mkdirSync as mkdirSync10, chmodSync as chmodSync4, writeFileSync as writeFileSync8, readdirSync as readdirSync8, existsSync as existsSync11, copyFileSync as copyFileSync3, lstatSync as lstatSync4, realpathSync as realpathSync8, statSync as statSync6, renameSync as renameSync3, rmSync as rmSync9 } from "node:fs";
-import { join as join18, basename as basename8, isAbsolute as isAbsolute8, resolve as resolvePath, dirname as dirname14 } from "node:path";
+import { readFileSync as readFileSync16, mkdirSync as mkdirSync10, chmodSync as chmodSync4, writeFileSync as writeFileSync8, readdirSync as readdirSync9, existsSync as existsSync13, copyFileSync as copyFileSync3, lstatSync as lstatSync5, realpathSync as realpathSync9, statSync as statSync6, renameSync as renameSync3, rmSync as rmSync10 } from "node:fs";
+import { join as join20, basename as basename8, isAbsolute as isAbsolute9, resolve as resolvePath, dirname as dirname14 } from "node:path";
 function writeAtomicRuntimeFile(target, data, mode) {
   const temp = `${target}.${process.pid}.${randomUUID5()}.tmp`;
   try {
@@ -4525,7 +5004,7 @@ function writeAtomicRuntimeFile(target, data, mode) {
     renameSync3(temp, target);
   } catch (err) {
     try {
-      rmSync9(temp, { force: true });
+      rmSync10(temp, { force: true });
     } catch {
     }
     throw err;
@@ -4534,8 +5013,8 @@ function writeAtomicRuntimeFile(target, data, mode) {
 function writeRuntimeFile(paseoHome, vaultPath, data) {
   assertSafeVaultPath(vaultPath);
   if (isProjectDesignVaultPath(vaultPath)) throw new FactoryError("vault-project-design-excluded", "Project designs belong in the Project repository");
-  const runtimeRoot = join18(paseoHome, "vault-runtime");
-  const runtimeRootStat = lstatSync4(runtimeRoot, { throwIfNoEntry: false });
+  const runtimeRoot = join20(paseoHome, "vault-runtime");
+  const runtimeRootStat = lstatSync5(runtimeRoot, { throwIfNoEntry: false });
   if (runtimeRootStat !== void 0) {
     if (runtimeRootStat.isSymbolicLink() || !runtimeRootStat.isDirectory()) {
       throw new FactoryError("vault-invalid-path", `refusing unsafe vault-runtime root for "${vaultPath}"`);
@@ -4543,17 +5022,17 @@ function writeRuntimeFile(paseoHome, vaultPath, data) {
   } else {
     mkdirSync10(runtimeRoot, { recursive: true });
   }
-  const runtimeRootReal = realpathSync8(runtimeRoot);
+  const runtimeRootReal = realpathSync9(runtimeRoot);
   const segments = vaultPath.split("/");
   const isPrivateDir = segments[0] === "secrets" || segments[0] === "store-memory";
   let acc = runtimeRoot;
   let insidePrivate = false;
   for (const segment of segments.slice(0, -1)) {
-    acc = join18(acc, segment);
+    acc = join20(acc, segment);
     insidePrivate = insidePrivate || isPrivateDir;
-    const segStat = lstatSync4(acc, { throwIfNoEntry: false });
+    const segStat = lstatSync5(acc, { throwIfNoEntry: false });
     if (segStat !== void 0) {
-      if (segStat.isSymbolicLink() || !segStat.isDirectory() || !isPathStrictlyInside(runtimeRootReal, realpathSync8(acc))) {
+      if (segStat.isSymbolicLink() || !segStat.isDirectory() || !isPathStrictlyInside(runtimeRootReal, realpathSync9(acc))) {
         throw new FactoryError("vault-invalid-path", `refusing unsafe vault directory for "${vaultPath}"`);
       }
     } else {
@@ -4561,8 +5040,8 @@ function writeRuntimeFile(paseoHome, vaultPath, data) {
     }
     if (insidePrivate) chmodSync4(acc, 448);
   }
-  const target = join18(runtimeRoot, vaultPath);
-  const targetStat = lstatSync4(target, { throwIfNoEntry: false });
+  const target = join20(runtimeRoot, vaultPath);
+  const targetStat = lstatSync5(target, { throwIfNoEntry: false });
   if (targetStat !== void 0 && (targetStat.isSymbolicLink() || !targetStat.isFile())) {
     throw new FactoryError("vault-invalid-path", `refusing unsafe target at "${vaultPath}"`);
   }
@@ -4583,11 +5062,11 @@ function assertSafeVaultAppKey(appKey) {
 function walkFiles(root, skip) {
   const found = [];
   const visit = (dir, rel) => {
-    for (const entry of readdirSync8(dir, { withFileTypes: true })) {
+    for (const entry of readdirSync9(dir, { withFileTypes: true })) {
       const childRel = rel === "" ? entry.name : `${rel}/${entry.name}`;
       if (entry.isDirectory()) {
         if (entry.name === ".git") continue;
-        visit(join18(dir, entry.name), childRel);
+        visit(join20(dir, entry.name), childRel);
       } else if (entry.isFile()) {
         if (skip(childRel)) continue;
         found.push(childRel);
@@ -4631,7 +5110,7 @@ function parseVaultManifest(raw) {
 function readVaultManifestAt(root) {
   const rootReal = assertContainedDirectoryRoot(root, root);
   if (rootReal === null) return {};
-  const manifestReal = assertContainedNonSymlinkEntry(rootReal, join18(rootReal, "vault.manifest.json"), "file", "vault.manifest.json");
+  const manifestReal = assertContainedNonSymlinkEntry(rootReal, join20(rootReal, "vault.manifest.json"), "file", "vault.manifest.json");
   if (manifestReal === null) return {};
   try {
     return parseVaultManifest(readFileSync16(manifestReal, "utf8"));
@@ -4652,7 +5131,7 @@ function readPreferredVaultManifest(paseoHome) {
   if (runtimeManifestReal !== null) {
     return parseVaultManifest(readFileSync16(runtimeManifestReal, "utf8"));
   }
-  return readVaultManifestAt(join18(paseoHome, "vault"));
+  return readVaultManifestAt(join20(paseoHome, "vault"));
 }
 function collectCandidateProjectRoots(paseoHome) {
   const stateDir = vaultStateDir(paseoHome);
@@ -4668,7 +5147,7 @@ function inspectProjectRootFacts(root) {
   if (root.trim() === "") return null;
   const resolved = resolveProject(root);
   if (!resolved.ok) return null;
-  const storeManifestPath = join18(resolved.root, ".store-release", "manifest.json");
+  const storeManifestPath = join20(resolved.root, ".store-release", "manifest.json");
   const storeManifest = assertContainedProjectFile(resolved.root, storeManifestPath, ".store-release/manifest.json") ? readJsonFile(storeManifestPath) : null;
   return {
     root: resolved.root,
@@ -4737,7 +5216,7 @@ function normalizeGitRemote(url) {
   return u.toLowerCase();
 }
 function readReleaseLabProjectRoots(paseoHome) {
-  const parsed = readJsonFile(join18(paseoHome, "release-lab", "projects.json"));
+  const parsed = readJsonFile(join20(paseoHome, "release-lab", "projects.json"));
   const roots = [];
   for (const entry of arrayField(parsed, "projects")) {
     const root = jsonStringField(entry, "root");
@@ -4787,7 +5266,7 @@ function ensureLocalGitExcludeAndWorktreeInclude(projectRoot, relPaths) {
   if (commonDirRaw === null || commonDirRaw === "") {
     throw new FactoryError("vault-project-not-git", `${projectRoot} does not resolve to a git checkout \u2014 vault hygiene has nothing to register against`);
   }
-  const gitCommonDir = isAbsolute8(commonDirRaw) ? commonDirRaw : resolvePath(projectRoot, commonDirRaw);
+  const gitCommonDir = isAbsolute9(commonDirRaw) ? commonDirRaw : resolvePath(projectRoot, commonDirRaw);
   const excludePath = assertContainedStateWritableTarget(gitCommonDir, "info/exclude", ".git/info/exclude");
   const worktreeIncludePath = assertContainedProjectWritableTarget(projectRoot, ".worktreeinclude", ".worktreeinclude");
   appendUniqueLines(excludePath, [...relPaths, ".worktreeinclude"]);
@@ -4824,7 +5303,7 @@ function materializeVaultAppFiles(paseoHome, canonicalAppKey, projectRoot) {
   for (const target of APP_FILE_TARGETS) {
     const sourceReal = assertContainedNonSymlinkEntry(
       appSecretsReal,
-      join18(appSecretsReal, target.vaultFile),
+      join20(appSecretsReal, target.vaultFile),
       "file",
       `secrets/apps/${canonicalAppKey}/${target.vaultFile}`
     );
@@ -4892,13 +5371,13 @@ function resolveVaultUserHome(paseoHome, explicitUserHome) {
 }
 function collectVaultSkillsIntoRuntime(paseoHome, explicitUserHome) {
   const userHome = resolveVaultUserHome(paseoHome, explicitUserHome);
-  const agentsSkillsDir = join18(userHome, ".agents", "skills");
-  if (!existsSync11(agentsSkillsDir)) return [];
+  const agentsSkillsDir = join20(userHome, ".agents", "skills");
+  if (!existsSync13(agentsSkillsDir)) return [];
   const collectedSkills = [];
   const visitSkillTree = (skillDir, skillName, relDir) => {
     let entries;
     try {
-      entries = readdirSync8(skillDir, { withFileTypes: true });
+      entries = readdirSync9(skillDir, { withFileTypes: true });
     } catch {
       return;
     }
@@ -4906,7 +5385,7 @@ function collectVaultSkillsIntoRuntime(paseoHome, explicitUserHome) {
       if (entry.name === ".git" || entry.name === "node_modules" || entry.name === ".DS_Store" || entry.name === "__pycache__" || entry.name === ".venv") {
         continue;
       }
-      const fullPath = join18(skillDir, entry.name);
+      const fullPath = join20(skillDir, entry.name);
       const childRel = relDir === "" ? entry.name : `${relDir}/${entry.name}`;
       let st;
       try {
@@ -4923,16 +5402,16 @@ function collectVaultSkillsIntoRuntime(paseoHome, explicitUserHome) {
   };
   let skillEntries = [];
   try {
-    skillEntries = readdirSync8(agentsSkillsDir).sort();
+    skillEntries = readdirSync9(agentsSkillsDir).sort();
   } catch {
     return [];
   }
   for (const name of skillEntries) {
     if (name.startsWith(".") || /^impeccable/i.test(name)) continue;
-    const skillDir = join18(agentsSkillsDir, name);
+    const skillDir = join20(agentsSkillsDir, name);
     try {
       if (!statSync6(skillDir).isDirectory()) continue;
-      if (!existsSync11(join18(skillDir, "SKILL.md"))) continue;
+      if (!existsSync13(join20(skillDir, "SKILL.md"))) continue;
     } catch {
       continue;
     }
@@ -4940,8 +5419,8 @@ function collectVaultSkillsIntoRuntime(paseoHome, explicitUserHome) {
     collectedSkills.push(name);
   }
   if (collectedSkills.length > 0) {
-    const lockPath = join18(userHome, ".agents", ".skill-lock.json");
-    if (existsSync11(lockPath)) {
+    const lockPath = join20(userHome, ".agents", ".skill-lock.json");
+    if (existsSync13(lockPath)) {
       writeRuntimeFile(paseoHome, "config/skill-lock.json", readFileSync16(lockPath));
     }
     const companionManifest = {
@@ -4964,17 +5443,17 @@ function materializeVaultSkillsFromRuntime(paseoHome, overwriteConfigs = false, 
   const runtimeSkillsReal = assertContainedRuntimeEntry(paseoHome, "config/skills", "dir");
   const lockCopy = runtimeLockReal !== null ? (() => {
     const destLockPath = assertContainedStateWritableTarget(userHome, ".agents/.skill-lock.json", ".agents/.skill-lock.json");
-    return overwriteConfigs || !existsSync11(destLockPath) ? { src: runtimeLockReal, dest: destLockPath } : null;
+    return overwriteConfigs || !existsSync13(destLockPath) ? { src: runtimeLockReal, dest: destLockPath } : null;
   })() : null;
   const materializedSkills = [];
   const skillCopies = [];
   if (runtimeSkillsReal !== null) {
     const collectContainedSkillFiles = (parentReal, skillName, relDir) => {
-      for (const entry of readdirSync8(parentReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      for (const entry of readdirSync9(parentReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
         const childRel = relDir === "" ? entry.name : `${relDir}/${entry.name}`;
         const label = `config/skills/${skillName}/${childRel}`;
-        const fullPath = join18(parentReal, entry.name);
-        const st = lstatSync4(fullPath, { throwIfNoEntry: false });
+        const fullPath = join20(parentReal, entry.name);
+        const st = lstatSync5(fullPath, { throwIfNoEntry: false });
         if (st === void 0) continue;
         if (st.isSymbolicLink()) {
           throw new FactoryError("vault-invalid-path", `refusing symlink at "${label}"`);
@@ -4987,7 +5466,7 @@ function materializeVaultSkillsFromRuntime(paseoHome, overwriteConfigs = false, 
           const fileReal = assertContainedNonSymlinkEntry(parentReal, fullPath, "file", label);
           if (fileReal === null) continue;
           const destPath = assertContainedStateWritableTarget(userHome, `.agents/skills/${skillName}/${childRel}`, `.agents/skills/${skillName}/${childRel}`);
-          if (overwriteConfigs || !existsSync11(destPath)) {
+          if (overwriteConfigs || !existsSync13(destPath)) {
             skillCopies.push({ src: fileReal, dest: destPath });
           }
         } else {
@@ -4995,12 +5474,12 @@ function materializeVaultSkillsFromRuntime(paseoHome, overwriteConfigs = false, 
         }
       }
     };
-    const skillNames = readdirSync8(runtimeSkillsReal).sort();
+    const skillNames = readdirSync9(runtimeSkillsReal).sort();
     for (const skillName of skillNames) {
       if (skillName.startsWith(".") || /^impeccable/i.test(skillName)) continue;
       const srcSkillReal = assertContainedNonSymlinkEntry(
         runtimeSkillsReal,
-        join18(runtimeSkillsReal, skillName),
+        join20(runtimeSkillsReal, skillName),
         "dir",
         `config/skills/${skillName}`
       );
@@ -5026,18 +5505,18 @@ function collectLocalStateIntoRuntime(paseoHome, options) {
   assertContainedRuntimeRoot(paseoHome);
   const manifest = readPreferredVaultManifest(paseoHome);
   const stateDir = vaultStateDir(paseoHome);
-  collectHelperMcpVault({ stateDir, userHome: resolveVaultUserHome(paseoHome, options?.userHome) }, join18(paseoHome, "vault-runtime"));
+  collectHelperMcpVault({ stateDir, userHome: resolveVaultUserHome(paseoHome, options?.userHome) }, join20(paseoHome, "vault-runtime"));
   collectVaultSkillsIntoRuntime(paseoHome, options?.userHome);
   const configSources = [
-    { src: join18(stateDir, "lanes.json"), vaultRel: "config/lanes.json" }
+    { src: join20(stateDir, "lanes.json"), vaultRel: "config/lanes.json" }
   ];
   for (const { src, vaultRel } of configSources) {
-    if (existsSync11(src)) {
+    if (existsSync13(src)) {
       writeRuntimeFile(paseoHome, vaultRel, readFileSync16(src));
     }
   }
-  const localProfilesPath = join18(stateDir, "profiles.json");
-  if (existsSync11(localProfilesPath)) {
+  const localProfilesPath = join20(stateDir, "profiles.json");
+  if (existsSync13(localProfilesPath)) {
     const local = readLaneProfilesFile(stateDir);
     const runtimeProfilesReal = assertContainedRuntimeEntry(paseoHome, "config/profiles.json", "file");
     const existing = (runtimeProfilesReal !== null ? readLaneProfilesCacheOrNull(runtimeProfilesReal) : null) ?? { profiles: {} };
@@ -5045,7 +5524,7 @@ function collectLocalStateIntoRuntime(paseoHome, options) {
     writeRuntimeFile(paseoHome, "config/profiles.json", Buffer.from(`${JSON.stringify(merged, null, 2)}
 `, "utf8"));
   }
-  if (existsSync11(join18(stateDir, "skill-packs.json"))) {
+  if (existsSync13(join20(stateDir, "skill-packs.json"))) {
     const local = readSkillPackStore(stateDir);
     const runtimeSkillPacksReal = assertContainedRuntimeEntry(paseoHome, "config/skill-packs.json", "file");
     let existing = { packs: {} };
@@ -5059,23 +5538,23 @@ function collectLocalStateIntoRuntime(paseoHome, options) {
     writeRuntimeFile(paseoHome, "config/skill-packs.json", Buffer.from(JSON.stringify(merged, null, 2) + "\n"));
   }
   const hasContainedSharedSecret = (name) => assertContainedRuntimeEntry(paseoHome, `secrets/${name}`, "file") !== null || assertContainedRuntimeEntry(paseoHome, `secrets/shared/${name}`, "file") !== null;
-  const localEye = join18(stateDir, "eye.json");
-  if (existsSync11(localEye) && !hasContainedSharedSecret(SHARED_SECRET_FILES.eyeConfig)) {
+  const localEye = join20(stateDir, "eye.json");
+  if (existsSync13(localEye) && !hasContainedSharedSecret(SHARED_SECRET_FILES.eyeConfig)) {
     writeRuntimeFile(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.eyeConfig}`, readFileSync16(localEye));
   }
-  const localStoreDefaults = join18(stateDir, STORE_DEFAULTS_FILE);
+  const localStoreDefaults = join20(stateDir, STORE_DEFAULTS_FILE);
   const runtimeDefaultsReal = assertContainedRuntimeEntry(paseoHome, STORE_DEFAULTS_FILE, "file");
-  if (existsSync11(localStoreDefaults) && runtimeDefaultsReal === null) {
+  if (existsSync13(localStoreDefaults) && runtimeDefaultsReal === null) {
     const parsedDefaults = parseStoreDefaults(readFileSync16(localStoreDefaults, "utf8"), localStoreDefaults);
     writeRuntimeFile(paseoHome, STORE_DEFAULTS_FILE, Buffer.from(`${JSON.stringify(parsedDefaults, null, 2)}
 `, "utf8"));
   } else if (runtimeDefaultsReal !== null) {
     chmodSync4(runtimeDefaultsReal, 384);
   }
-  const localStoreMemoryDir = join18(stateDir, STORE_MEMORY_DIR);
-  const localLessonsPath = join18(localStoreMemoryDir, "lessons.md");
+  const localStoreMemoryDir = join20(stateDir, STORE_MEMORY_DIR);
+  const localLessonsPath = join20(localStoreMemoryDir, "lessons.md");
   const runtimeLessonsReal = assertContainedRuntimeEntry(paseoHome, `${STORE_MEMORY_DIR}/lessons.md`, "file");
-  if (existsSync11(localLessonsPath) && runtimeLessonsReal === null) {
+  if (existsSync13(localLessonsPath) && runtimeLessonsReal === null) {
     const lessonsText = readFileSync16(localLessonsPath, "utf8");
     assertStoreLessonsWithinLimit(lessonsText, localLessonsPath);
     writeRuntimeFile(paseoHome, `${STORE_MEMORY_DIR}/lessons.md`, Buffer.from(lessonsText, "utf8"));
@@ -5084,23 +5563,23 @@ function collectLocalStateIntoRuntime(paseoHome, options) {
     chmodSync4(runtimeLessonsReal, 256);
   }
   assertContainedRuntimeEntry(paseoHome, `${STORE_MEMORY_DIR}/apps`, "dir");
-  const localAppsMemoryDir = join18(localStoreMemoryDir, "apps");
-  if (existsSync11(localAppsMemoryDir)) {
+  const localAppsMemoryDir = join20(localStoreMemoryDir, "apps");
+  if (existsSync13(localAppsMemoryDir)) {
     for (const file of walkFiles(localAppsMemoryDir, () => false)) {
       const vaultRel = `${STORE_MEMORY_DIR}/apps/${file}`;
       if (assertContainedRuntimeEntry(paseoHome, vaultRel, "file") === null) {
-        writeRuntimeFile(paseoHome, vaultRel, readFileSync16(join18(localAppsMemoryDir, file)));
+        writeRuntimeFile(paseoHome, vaultRel, readFileSync16(join20(localAppsMemoryDir, file)));
       }
     }
   }
   const runtimeAppsMemoryReal = assertContainedRuntimeEntry(paseoHome, `${STORE_MEMORY_DIR}/apps`, "dir");
   if (runtimeAppsMemoryReal !== null) {
     const chmodContainedAppMemoryTree = (dirReal, relPrefix) => {
-      for (const entry of readdirSync8(dirReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      for (const entry of readdirSync9(dirReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
         const rel = relPrefix === "" ? entry.name : `${relPrefix}/${entry.name}`;
         const label = `${STORE_MEMORY_DIR}/apps/${rel}`;
-        const full = join18(dirReal, entry.name);
-        const st = lstatSync4(full, { throwIfNoEntry: false });
+        const full = join20(dirReal, entry.name);
+        const st = lstatSync5(full, { throwIfNoEntry: false });
         if (st === void 0) continue;
         if (st.isSymbolicLink()) {
           throw new FactoryError("vault-invalid-path", `refusing symlink at "${label}"`);
@@ -5123,30 +5602,30 @@ function collectLocalStateIntoRuntime(paseoHome, options) {
   const envAscPath = process.env.ASC_KEY_PATH?.trim();
   if (envAscPath && !hasContainedSharedSecret(SHARED_SECRET_FILES.ascKey)) {
     const expanded = expandImportPath(envAscPath);
-    if (existsSync11(expanded)) {
+    if (existsSync13(expanded)) {
       writeRuntimeFile(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.ascKey}`, unsealVaultBuffer(readFileSync16(expanded), passphrase));
     }
   }
   const envGplayPath = process.env.GPLAY_KEY_PATH?.trim();
   if (envGplayPath && !hasContainedSharedSecret(SHARED_SECRET_FILES.gplayServiceAccount)) {
     const expanded = expandImportPath(envGplayPath);
-    if (existsSync11(expanded)) {
+    if (existsSync13(expanded)) {
       writeRuntimeFile(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.gplayServiceAccount}`, unsealVaultBuffer(readFileSync16(expanded), passphrase));
     }
   }
   let manifestUpdated = false;
   const seenRoots = /* @__PURE__ */ new Set();
-  const stateProjectsDir = join18(stateDir, "projects");
-  const stateProjectsReal = existsSync11(stateDir) ? assertContainedNonSymlinkEntry(realpathSync8(stateDir), stateProjectsDir, "dir", "projects") : null;
+  const stateProjectsDir = join20(stateDir, "projects");
+  const stateProjectsReal = existsSync13(stateDir) ? assertContainedNonSymlinkEntry(realpathSync9(stateDir), stateProjectsDir, "dir", "projects") : null;
   for (const candidateRoot of collectCandidateProjectRoots(paseoHome)) {
     const facts = inspectProjectRootFacts(candidateRoot);
     if (facts === null || seenRoots.has(facts.root)) continue;
     seenRoots.add(facts.root);
-    const storeManifestPath = join18(facts.root, ".store-release", "manifest.json");
+    const storeManifestPath = join20(facts.root, ".store-release", "manifest.json");
     const hasStoreManifest = assertContainedProjectFile(facts.root, storeManifestPath, ".store-release/manifest.json");
     const projectLanes = projectLanesPath(stateDir, facts.slug);
     const localSettingsPath = safeId(facts.slug) ? projectSettingsPath(stateDir, facts.slug) : null;
-    const projectStateReal = stateProjectsReal !== null && safeId(facts.slug) ? assertContainedNonSymlinkEntry(stateProjectsReal, join18(stateProjectsDir, facts.slug), "dir", `projects/${facts.slug}`) : null;
+    const projectStateReal = stateProjectsReal !== null && safeId(facts.slug) ? assertContainedNonSymlinkEntry(stateProjectsReal, join20(stateProjectsDir, facts.slug), "dir", `projects/${facts.slug}`) : null;
     const hasProjectLanes = projectStateReal !== null && assertContainedNonSymlinkEntry(projectStateReal, projectLanes, "file", `projects/${facts.slug}/lanes.json`) !== null;
     const hasLocalSettingsFile = projectStateReal !== null && localSettingsPath !== null && assertContainedNonSymlinkEntry(projectStateReal, localSettingsPath, "file", `projects/${facts.slug}/project-settings.json`) !== null;
     const localSettings = hasLocalSettingsFile ? readProjectSettings(stateDir, facts.slug) : void 0;
@@ -5165,7 +5644,7 @@ function collectLocalStateIntoRuntime(paseoHome, options) {
         "file"
       );
       if (staleRuntime !== null) {
-        rmSync9(staleRuntime, { force: true });
+        rmSync10(staleRuntime, { force: true });
       }
     }
     if (!hasStoreManifest && !hasProjectLanes && !hasSyncableProjectSettings) continue;
@@ -5204,6 +5683,7 @@ function collectLocalStateIntoRuntime(paseoHome, options) {
     writeRuntimeFile(paseoHome, "vault.manifest.json", Buffer.from(`${JSON.stringify(manifest, null, 2)}
 `, "utf8"));
   }
+  collectVaultProductsIntoRuntime(paseoHome);
 }
 function pruneResetProjectSettingsInVaultCheckout(paseoHome, vaultDir) {
   const vaultReal = assertContainedDirectoryRoot(vaultDir, "vault");
@@ -5213,8 +5693,8 @@ function pruneResetProjectSettingsInVaultCheckout(paseoHome, vaultDir) {
     ...readVaultManifestAt(vaultReal),
     ...readPreferredVaultManifest(paseoHome)
   };
-  const stateProjectsDir = join18(stateDir, "projects");
-  const stateProjectsReal = existsSync11(stateDir) ? assertContainedNonSymlinkEntry(realpathSync8(stateDir), stateProjectsDir, "dir", "projects") : null;
+  const stateProjectsDir = join20(stateDir, "projects");
+  const stateProjectsReal = existsSync13(stateDir) ? assertContainedNonSymlinkEntry(realpathSync9(stateDir), stateProjectsDir, "dir", "projects") : null;
   const seenRoots = /* @__PURE__ */ new Set();
   const removed = [];
   for (const candidateRoot of collectCandidateProjectRoots(paseoHome)) {
@@ -5222,14 +5702,14 @@ function pruneResetProjectSettingsInVaultCheckout(paseoHome, vaultDir) {
     if (facts === null || seenRoots.has(facts.root)) continue;
     seenRoots.add(facts.root);
     const localSettingsPath = safeId(facts.slug) ? projectSettingsPath(stateDir, facts.slug) : null;
-    const projectStateReal = stateProjectsReal !== null && safeId(facts.slug) ? assertContainedNonSymlinkEntry(stateProjectsReal, join18(stateProjectsDir, facts.slug), "dir", `projects/${facts.slug}`) : null;
+    const projectStateReal = stateProjectsReal !== null && safeId(facts.slug) ? assertContainedNonSymlinkEntry(stateProjectsReal, join20(stateProjectsDir, facts.slug), "dir", `projects/${facts.slug}`) : null;
     const hasLocalSettingsFile = projectStateReal !== null && localSettingsPath !== null && assertContainedNonSymlinkEntry(projectStateReal, localSettingsPath, "file", `projects/${facts.slug}/project-settings.json`) !== null;
     const localSettings = hasLocalSettingsFile ? readProjectSettings(stateDir, facts.slug) : void 0;
     const hasSyncableProjectSettings = localSettings !== void 0 && (localSettings.skillPacks !== void 0 || localSettings.helperMcps !== void 0);
     if (hasSyncableProjectSettings) continue;
     let canonicalAppKey = matchManifestAppKey(manifest, facts);
     if (canonicalAppKey === null) {
-      const storeManifestPath = join18(facts.root, ".store-release", "manifest.json");
+      const storeManifestPath = join20(facts.root, ".store-release", "manifest.json");
       if (assertContainedProjectFile(facts.root, storeManifestPath, ".store-release/manifest.json")) {
         canonicalAppKey = jsonStringField(readJsonFile(storeManifestPath), "appKey");
       }
@@ -5239,14 +5719,14 @@ function pruneResetProjectSettingsInVaultCheckout(paseoHome, vaultDir) {
     const rel = `config/apps/${canonicalAppKey}/project-settings.json`;
     const staleCheckoutFile = assertContainedSubpathEntry(vaultReal, "vault", rel, "file");
     if (staleCheckoutFile !== null) {
-      rmSync9(staleCheckoutFile, { force: true });
+      rmSync10(staleCheckoutFile, { force: true });
       removed.push(rel);
     }
   }
   return removed.sort();
 }
 function readLaneProfilesCacheOrNull(path) {
-  if (!existsSync11(path)) return { profiles: {} };
+  if (!existsSync13(path)) return { profiles: {} };
   try {
     const parsed = JSON.parse(readFileSync16(path, "utf8"));
     if (parsed.profiles === void 0 || parsed.profiles === null || typeof parsed.profiles !== "object" || Array.isArray(parsed.profiles)) {
@@ -5267,9 +5747,10 @@ function readLaneProfilesCacheOrNull(path) {
 function materializeConfigsFromRuntime(paseoHome, overwriteConfigs = false, options) {
   const runtimeRootReal = assertContainedRuntimeRoot(paseoHome);
   const manifest = readContainedRuntimeVaultManifest(paseoHome);
+  assertContainedRuntimeEntry(paseoHome, VAULT_PRODUCTS_FILE, "file");
   const runtimeConfigReal = assertContainedRuntimeEntry(paseoHome, "config", "dir");
   const stateDir = vaultStateDir(paseoHome);
-  hydrateHelperMcpVault({ stateDir, userHome: resolveVaultUserHome(paseoHome, options?.userHome) }, join18(paseoHome, "vault-runtime"), overwriteConfigs);
+  hydrateHelperMcpVault({ stateDir, userHome: resolveVaultUserHome(paseoHome, options?.userHome) }, join20(paseoHome, "vault-runtime"), overwriteConfigs);
   materializeVaultSkillsFromRuntime(paseoHome, overwriteConfigs, options?.userHome);
   const targets = [
     { rel: "config/lanes.json", destRel: "lanes.json", label: "config/lanes.json" }
@@ -5279,7 +5760,7 @@ function materializeConfigsFromRuntime(paseoHome, overwriteConfigs = false, opti
     const srcReal = assertContainedRuntimeEntry(paseoHome, rel, "file");
     if (srcReal === null) continue;
     const dest = assertContainedStateWritableTarget(stateDir, destRel, destRel);
-    if (!overwriteConfigs && existsSync11(dest)) continue;
+    if (!overwriteConfigs && existsSync13(dest)) continue;
     mkdirSync10(dirname14(dest), { recursive: true });
     copyFileSync3(srcReal, dest);
   }
@@ -5313,14 +5794,14 @@ function materializeConfigsFromRuntime(paseoHome, overwriteConfigs = false, opti
       if (app.projectSlug === null) continue;
       const appDirReal = assertContainedNonSymlinkEntry(
         runtimeAppsReal,
-        join18(runtimeAppsReal, app.canonicalAppKey),
+        join20(runtimeAppsReal, app.canonicalAppKey),
         "dir",
         `config/apps/${app.canonicalAppKey}`
       );
       if (appDirReal === null) continue;
       const lanesSrcReal = assertContainedNonSymlinkEntry(
         appDirReal,
-        join18(appDirReal, "lanes.json"),
+        join20(appDirReal, "lanes.json"),
         "file",
         `config/apps/${app.canonicalAppKey}/lanes.json`
       );
@@ -5330,14 +5811,14 @@ function materializeConfigsFromRuntime(paseoHome, overwriteConfigs = false, opti
           `projects/${app.projectSlug}/lanes.json`,
           `projects/${app.projectSlug}/lanes.json`
         );
-        if (overwriteConfigs || !existsSync11(lanesDest)) {
+        if (overwriteConfigs || !existsSync13(lanesDest)) {
           mkdirSync10(dirname14(lanesDest), { recursive: true });
           copyFileSync3(lanesSrcReal, lanesDest);
         }
       }
       const settingsSrcReal = assertContainedNonSymlinkEntry(
         appDirReal,
-        join18(appDirReal, "project-settings.json"),
+        join20(appDirReal, "project-settings.json"),
         "file",
         `config/apps/${app.canonicalAppKey}/project-settings.json`
       );
@@ -5359,6 +5840,7 @@ function materializeConfigsFromRuntime(paseoHome, overwriteConfigs = false, opti
       }
     }
   }
+  return hydrateVaultProductsFromRuntime(paseoHome, overwriteConfigs);
 }
 function applyVaultHydration(paseoHome, overwriteConfigs = false, options) {
   let materializedProjectFiles = [];
@@ -5372,7 +5854,8 @@ function applyVaultHydration(paseoHome, overwriteConfigs = false, options) {
       if (written.length > 0) ensureLocalGitExcludeAndWorktreeInclude(app.projectRoot, written);
     }
   }
-  materializeConfigsFromRuntime(paseoHome, overwriteConfigs, options);
+  const productHydration = materializeConfigsFromRuntime(paseoHome, overwriteConfigs, options);
+  options?.onProductHydration?.(productHydration);
   writeVaultRuntimeEnv(paseoHome);
   return materializedProjectFiles;
 }
@@ -5383,11 +5866,11 @@ function writeVaultRuntimeEnv(paseoHome) {
 }
 function buildVaultRuntimeEnv(paseoHome) {
   if (assertContainedRuntimeRoot(paseoHome) === null) return {};
-  const shared = join18(paseoHome, "vault-runtime", "secrets", "shared");
+  const shared = join20(paseoHome, "vault-runtime", "secrets", "shared");
   const env = {};
   const ascKeyRel = `secrets/shared/${SHARED_SECRET_FILES.ascKey}`;
   if (assertContainedRuntimeEntry(paseoHome, ascKeyRel, "file") !== null) {
-    env.ASC_KEY_PATH = join18(shared, SHARED_SECRET_FILES.ascKey);
+    env.ASC_KEY_PATH = join20(shared, SHARED_SECRET_FILES.ascKey);
   }
   const ascCredsReal = assertContainedRuntimeEntry(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.ascCredentials}`, "file");
   const ascCredentials = ascCredsReal !== null ? readJsonFile(ascCredsReal) : null;
@@ -5399,7 +5882,7 @@ function buildVaultRuntimeEnv(paseoHome) {
   if (teamId !== null) env.APPLE_TEAM_ID = teamId;
   const gplayRel = `secrets/shared/${SHARED_SECRET_FILES.gplayServiceAccount}`;
   if (assertContainedRuntimeEntry(paseoHome, gplayRel, "file") !== null) {
-    env.GPLAY_KEY_PATH = join18(shared, SHARED_SECRET_FILES.gplayServiceAccount);
+    env.GPLAY_KEY_PATH = join20(shared, SHARED_SECRET_FILES.gplayServiceAccount);
   }
   for (const canonicalAppKey of hydratedAppKeys(paseoHome)) {
     const signingReal = assertContainedRuntimeEntry(paseoHome, `secrets/apps/${canonicalAppKey}/signing.json`, "file");
@@ -5461,7 +5944,7 @@ function firstExistingFile(candidates) {
   for (const candidate of candidates) {
     if (candidate === void 0 || candidate === null || candidate === "") continue;
     try {
-      if (existsSync11(candidate) && statSync6(candidate).isFile()) return candidate;
+      if (existsSync13(candidate) && statSync6(candidate).isFile()) return candidate;
     } catch {
     }
   }
@@ -5471,7 +5954,7 @@ function inspectProjectVaultSecrets(paseoHome, projectRoot, projectSlug) {
   const facts = inspectProjectRootFacts(projectRoot);
   const effectiveRoot = facts?.root ?? resolvePath(projectRoot);
   const effectiveSlug = facts?.slug ?? projectSlug ?? basename8(effectiveRoot);
-  const storeManifestPath = join18(effectiveRoot, ".store-release", "manifest.json");
+  const storeManifestPath = join20(effectiveRoot, ".store-release", "manifest.json");
   const storeManifest = assertContainedProjectFile(effectiveRoot, storeManifestPath, ".store-release/manifest.json") ? readJsonFile(storeManifestPath) : null;
   const manifest = safeReadVaultManifest(paseoHome);
   let appKey = facts !== null ? matchManifestAppKey(manifest, facts) : null;
@@ -5480,17 +5963,17 @@ function inspectProjectVaultSecrets(paseoHome, projectRoot, projectSlug) {
   }
   assertSafeVaultAppKey(appKey);
   const manifestKeystoreRaw = jsonStringField(storeManifest, "keystorePath");
-  const manifestKeystore = manifestKeystoreRaw === null ? null : isAbsolute8(manifestKeystoreRaw) ? manifestKeystoreRaw : resolvePath(effectiveRoot, manifestKeystoreRaw);
+  const manifestKeystore = manifestKeystoreRaw === null ? null : isAbsolute9(manifestKeystoreRaw) ? manifestKeystoreRaw : resolvePath(effectiveRoot, manifestKeystoreRaw);
   const keystorePath = firstExistingFile([
     manifestKeystore,
-    join18(effectiveRoot, "android", "app", "release.keystore"),
-    join18(effectiveRoot, "android", "release.keystore"),
-    join18(effectiveRoot, "release.keystore")
+    join20(effectiveRoot, "android", "app", "release.keystore"),
+    join20(effectiveRoot, "android", "release.keystore"),
+    join20(effectiveRoot, "release.keystore")
   ]);
   const keystorePropertiesPath = firstExistingFile([
-    keystorePath !== null ? join18(dirname14(keystorePath), "keystore.properties") : null,
-    join18(effectiveRoot, "android", "keystore.properties"),
-    join18(effectiveRoot, "keystore.properties")
+    keystorePath !== null ? join20(dirname14(keystorePath), "keystore.properties") : null,
+    join20(effectiveRoot, "android", "keystore.properties"),
+    join20(effectiveRoot, "keystore.properties")
   ]);
   let hasKeystorePassword = false;
   if (keystorePropertiesPath !== null) {
@@ -5502,14 +5985,14 @@ function inspectProjectVaultSecrets(paseoHome, projectRoot, projectSlug) {
     }
   }
   const googleServicesJsonPath = firstExistingFile([
-    join18(effectiveRoot, "android", "app", "google-services.json"),
-    join18(effectiveRoot, "google-services.json")
+    join20(effectiveRoot, "android", "app", "google-services.json"),
+    join20(effectiveRoot, "google-services.json")
   ]);
   const googleServiceInfoPlistPath = firstExistingFile([
-    join18(effectiveRoot, "ios", "GoogleService-Info.plist"),
-    join18(effectiveRoot, "GoogleService-Info.plist")
+    join20(effectiveRoot, "ios", "GoogleService-Info.plist"),
+    join20(effectiveRoot, "GoogleService-Info.plist")
   ]);
-  const envLocalPath = firstExistingFile([join18(effectiveRoot, ".env.local")]);
+  const envLocalPath = firstExistingFile([join20(effectiveRoot, ".env.local")]);
   const inVault = readVaultAppSummaries(paseoHome).find((entry) => entry.appKey === appKey) ?? {
     appKey,
     keystore: false,
@@ -5566,9 +6049,9 @@ function hydratedAppKeys(paseoHome) {
   const appsReal = assertContainedRuntimeEntry(paseoHome, "secrets/apps", "dir");
   if (appsReal === null) return [];
   const keys = [];
-  for (const entry of readdirSync8(appsReal, { withFileTypes: true })) {
-    const full = join18(appsReal, entry.name);
-    const st = lstatSync4(full, { throwIfNoEntry: false });
+  for (const entry of readdirSync9(appsReal, { withFileTypes: true })) {
+    const full = join20(appsReal, entry.name);
+    const st = lstatSync5(full, { throwIfNoEntry: false });
     if (st === void 0) continue;
     if (st.isSymbolicLink()) {
       throw new FactoryError("vault-invalid-path", `refusing symlink at "secrets/apps/${entry.name}"`);
@@ -5581,7 +6064,7 @@ function hydratedAppKeys(paseoHome) {
   return keys.sort();
 }
 function storeDefaultsPath(paseoHome) {
-  return join18(paseoHome, "vault-runtime", STORE_DEFAULTS_FILE);
+  return join20(paseoHome, "vault-runtime", STORE_DEFAULTS_FILE);
 }
 function parseStoreDefaults(raw, pathLabel = STORE_DEFAULTS_FILE) {
   let parsed;
@@ -5614,10 +6097,10 @@ function writeStoreDefaults(paseoHome, defaults) {
 var STORE_MEMORY_DIR = "store-memory";
 var STORE_LESSONS_MAX_LINES = 120;
 function storeMemoryDir(paseoHome) {
-  return join18(paseoHome, "vault-runtime", STORE_MEMORY_DIR);
+  return join20(paseoHome, "vault-runtime", STORE_MEMORY_DIR);
 }
 function storeLessonsPath(paseoHome) {
-  return join18(storeMemoryDir(paseoHome), "lessons.md");
+  return join20(storeMemoryDir(paseoHome), "lessons.md");
 }
 function storeAppNotebookPath(paseoHome, canonicalAppKey) {
   const key = canonicalAppKey.trim();
@@ -5626,7 +6109,7 @@ function storeAppNotebookPath(paseoHome, canonicalAppKey) {
   }
   const vaultRel = `${STORE_MEMORY_DIR}/apps/${key}.md`;
   assertSafeVaultPath(vaultRel);
-  return join18(paseoHome, "vault-runtime", vaultRel);
+  return join20(paseoHome, "vault-runtime", vaultRel);
 }
 function countStoreLessonLines(content) {
   if (content === "") return 0;
@@ -5670,23 +6153,566 @@ function writeStoreAppNotebook(paseoHome, canonicalAppKey, content) {
     return target;
   });
 }
+function isPlainRecord3(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function nonEmptyTrimmed(value) {
+  if (typeof value !== "string") return void 0;
+  const trimmed = value.trim();
+  return trimmed === "" ? void 0 : trimmed;
+}
+function parseVaultProductMemberIdentity(raw, productLabel, index) {
+  if (!isPlainRecord3(raw)) {
+    throw new FactoryError("corrupted-vault-products", `${productLabel} member[${index}].identity must be an object`);
+  }
+  const slugHint = nonEmptyTrimmed(Object.hasOwn(raw, "slugHint") ? raw.slugHint : void 0);
+  if (slugHint === void 0 || UNSAFE_VAULT_APP_KEYS.has(slugHint) || !safeId(slugHint)) {
+    throw new FactoryError("corrupted-vault-products", `${productLabel} member[${index}].identity.slugHint must be a valid safe identifier`);
+  }
+  const out = { slugHint };
+  for (const field of ["gitRemote", "bundleId", "packageName", "repoBasename"]) {
+    if (!Object.hasOwn(raw, field) || raw[field] === void 0) continue;
+    if (typeof raw[field] !== "string") {
+      throw new FactoryError("corrupted-vault-products", `${productLabel} member[${index}].identity.${field} must be a string`);
+    }
+    const trimmed = raw[field].trim();
+    if (trimmed !== "") out[field] = trimmed;
+  }
+  return out;
+}
+function parseVaultProductEntry(raw, index) {
+  if (!isPlainRecord3(raw)) {
+    throw new FactoryError("corrupted-vault-products", `products[${index}] must be an object`);
+  }
+  const slug = nonEmptyTrimmed(Object.hasOwn(raw, "slug") ? raw.slug : void 0);
+  if (slug === void 0 || UNSAFE_VAULT_APP_KEYS.has(slug) || !isValidProductSlug(slug)) {
+    throw new FactoryError("corrupted-vault-products", `products[${index}].slug "${String(raw.slug)}" is invalid`);
+  }
+  const productLabel = `product "${slug}"`;
+  const name = nonEmptyTrimmed(Object.hasOwn(raw, "name") ? raw.name : void 0);
+  if (name === void 0) {
+    throw new FactoryError("corrupted-vault-products", `${productLabel} name must be a non-empty string`);
+  }
+  const primarySlugHint = nonEmptyTrimmed(Object.hasOwn(raw, "primarySlugHint") ? raw.primarySlugHint : void 0);
+  if (primarySlugHint === void 0 || UNSAFE_VAULT_APP_KEYS.has(primarySlugHint) || !safeId(primarySlugHint)) {
+    throw new FactoryError("corrupted-vault-products", `${productLabel} primarySlugHint must be a valid safe identifier`);
+  }
+  const rawMembers = Object.hasOwn(raw, "members") ? raw.members : void 0;
+  if (!Array.isArray(rawMembers) || rawMembers.length === 0) {
+    throw new FactoryError("corrupted-vault-products", `${productLabel} members must be a non-empty array`);
+  }
+  const members = [];
+  const seenHints = /* @__PURE__ */ new Set();
+  for (let i = 0; i < rawMembers.length; i += 1) {
+    const rawMember = rawMembers[i];
+    if (!isPlainRecord3(rawMember)) {
+      throw new FactoryError("corrupted-vault-products", `${productLabel} member[${i}] must be an object`);
+    }
+    const identity = parseVaultProductMemberIdentity(
+      Object.hasOwn(rawMember, "identity") ? rawMember.identity : void 0,
+      productLabel,
+      i
+    );
+    if (seenHints.has(identity.slugHint)) {
+      throw new FactoryError("corrupted-vault-products", `${productLabel} has duplicate member slugHint "${identity.slugHint}"`);
+    }
+    seenHints.add(identity.slugHint);
+    let role;
+    if (Object.hasOwn(rawMember, "role") && rawMember.role !== void 0) {
+      if (typeof rawMember.role !== "string") {
+        throw new FactoryError("corrupted-vault-products", `${productLabel} member[${i}].role must be a string`);
+      }
+      const trimmedRole = rawMember.role.trim();
+      if (trimmedRole !== "") role = trimmedRole;
+    }
+    const dependsOnHints = [];
+    const rawDeps = Object.hasOwn(rawMember, "dependsOnHints") ? rawMember.dependsOnHints : [];
+    if (!Array.isArray(rawDeps)) {
+      throw new FactoryError("corrupted-vault-products", `${productLabel} member[${i}].dependsOnHints must be an array`);
+    }
+    for (const dep of rawDeps) {
+      if (typeof dep !== "string" || !safeId(dep.trim()) || UNSAFE_VAULT_APP_KEYS.has(dep.trim())) {
+        throw new FactoryError("corrupted-vault-products", `${productLabel} member[${i}].dependsOnHints contains invalid hint`);
+      }
+      const cleanDep = dep.trim();
+      if (!dependsOnHints.includes(cleanDep)) dependsOnHints.push(cleanDep);
+    }
+    const rawPaths = Object.hasOwn(rawMember, "contractPaths") ? rawMember.contractPaths : [];
+    const contractPaths = normalizeContractPaths(rawPaths);
+    const rawPolicy = Object.hasOwn(rawMember, "contractPolicy") ? rawMember.contractPolicy : "read-only";
+    if (rawPolicy !== "read-only") {
+      throw new FactoryError("corrupted-vault-products", `${productLabel} member[${i}].contractPolicy must be "read-only"`);
+    }
+    members.push({
+      identity,
+      ...role !== void 0 ? { role } : {},
+      dependsOnHints,
+      contractPaths,
+      contractPolicy: "read-only"
+    });
+  }
+  if (!seenHints.has(primarySlugHint)) {
+    throw new FactoryError("corrupted-vault-products", `${productLabel} primarySlugHint "${primarySlugHint}" is missing from members`);
+  }
+  let supervisorLane;
+  if (Object.hasOwn(raw, "supervisorLane") && raw.supervisorLane !== void 0) {
+    if (typeof raw.supervisorLane !== "string") {
+      throw new FactoryError("corrupted-vault-products", `${productLabel} supervisorLane must be a string`);
+    }
+    const migrated = migrateLegacyZcodeLane(raw.supervisorLane.trim());
+    const laneErr = laneError("supervisor", migrated);
+    if (laneErr !== void 0) {
+      throw new FactoryError("corrupted-vault-products", `${productLabel} invalid supervisorLane: ${laneErr}`);
+    }
+    supervisorLane = migrated;
+  }
+  return {
+    slug,
+    name,
+    primarySlugHint,
+    members,
+    ...supervisorLane !== void 0 ? { supervisorLane } : {}
+  };
+}
+function parseVaultProductsFile(raw) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new FactoryError("corrupted-vault-products", `${VAULT_PRODUCTS_FILE} is not valid JSON`);
+  }
+  if (!isPlainRecord3(parsed) || parsed.schemaVersion !== 1 || !Array.isArray(parsed.products)) {
+    throw new FactoryError("corrupted-vault-products", `${VAULT_PRODUCTS_FILE} must have schemaVersion: 1 and a products array`);
+  }
+  const products = [];
+  const seenSlugs = /* @__PURE__ */ new Set();
+  for (let i = 0; i < parsed.products.length; i += 1) {
+    const entry = parseVaultProductEntry(parsed.products[i], i);
+    if (seenSlugs.has(entry.slug)) {
+      throw new FactoryError("corrupted-vault-products", `${VAULT_PRODUCTS_FILE} contains duplicate product slug "${entry.slug}"`);
+    }
+    seenSlugs.add(entry.slug);
+    products.push(entry);
+  }
+  return { schemaVersion: 1, products };
+}
+function readContainedRuntimeVaultProducts(paseoHome) {
+  const productsReal = assertContainedRuntimeEntry(paseoHome, VAULT_PRODUCTS_FILE, "file");
+  if (productsReal === null) return null;
+  return parseVaultProductsFile(readFileSync16(productsReal, "utf8"));
+}
+function collectLocalProductCandidates(paseoHome) {
+  const stateDir = vaultStateDir(paseoHome);
+  const candidates = [];
+  const seenRoots = /* @__PURE__ */ new Set();
+  for (const reg of listProjectRegistrations(stateDir)) {
+    const facts = inspectProjectRootFacts(reg.root);
+    if (facts === null) continue;
+    seenRoots.add(facts.root);
+    candidates.push({ slug: reg.slug, root: facts.root, facts, registered: true });
+  }
+  for (const root of collectCandidateProjectRoots(paseoHome)) {
+    const facts = inspectProjectRootFacts(root);
+    if (facts === null || seenRoots.has(facts.root)) continue;
+    seenRoots.add(facts.root);
+    candidates.push({ slug: facts.slug, root: facts.root, facts, registered: false });
+  }
+  return candidates.sort((a, b) => {
+    if (a.registered !== b.registered) return a.registered ? -1 : 1;
+    return a.slug.localeCompare(b.slug);
+  });
+}
+function pickBestIdentityMatch(identity, matches) {
+  if (matches.length === 0) return null;
+  if (matches.length === 1) return matches[0];
+  const gitRemote = nonEmptyTrimmed(identity.gitRemote);
+  const bundleId = nonEmptyTrimmed(identity.bundleId);
+  const packageName = nonEmptyTrimmed(identity.packageName);
+  const repoBasename = nonEmptyTrimmed(identity.repoBasename);
+  const score = (c) => {
+    let s = 0;
+    if (gitRemote !== void 0 && c.facts.originUrl !== null && c.facts.originUrl !== "" && gitRemotesMatch(gitRemote, c.facts.originUrl)) {
+      s += 8;
+    }
+    if (bundleId !== void 0 && c.facts.bundleId === bundleId) s += 4;
+    if (packageName !== void 0 && c.facts.packageName === packageName) s += 4;
+    if (repoBasename !== void 0 && c.facts.basename === repoBasename) s += 2;
+    if (c.slug === identity.slugHint) s += 1;
+    if (c.registered) s += 1;
+    return s;
+  };
+  return [...matches].sort((a, b) => {
+    const diff = score(b) - score(a);
+    if (diff !== 0) return diff;
+    if (a.registered !== b.registered) return a.registered ? -1 : 1;
+    return a.slug.localeCompare(b.slug);
+  })[0];
+}
+function resolveVaultProductMemberIdentity(identity, candidates) {
+  const gitRemote = nonEmptyTrimmed(identity.gitRemote);
+  const bundleId = nonEmptyTrimmed(identity.bundleId);
+  const packageName = nonEmptyTrimmed(identity.packageName);
+  const repoBasename = nonEmptyTrimmed(identity.repoBasename);
+  const hasStrongIdentity = gitRemote !== void 0 || bundleId !== void 0 || packageName !== void 0;
+  if (hasStrongIdentity) {
+    if (gitRemote !== void 0) {
+      const remoteMatches = candidates.filter(
+        (c) => c.facts.originUrl !== null && c.facts.originUrl !== "" && gitRemotesMatch(gitRemote, c.facts.originUrl)
+      );
+      if (remoteMatches.length > 0) return pickBestIdentityMatch(identity, remoteMatches);
+    }
+    if (bundleId !== void 0) {
+      const bundleMatches = candidates.filter((c) => c.facts.bundleId === bundleId);
+      if (bundleMatches.length > 0) return pickBestIdentityMatch(identity, bundleMatches);
+    }
+    if (packageName !== void 0) {
+      const pkgMatches = candidates.filter((c) => c.facts.packageName === packageName);
+      if (pkgMatches.length > 0) return pickBestIdentityMatch(identity, pkgMatches);
+    }
+    return null;
+  }
+  if (repoBasename !== void 0) {
+    const basenameMatches = candidates.filter((c) => c.facts.basename === repoBasename);
+    return basenameMatches.length === 1 ? basenameMatches[0] : null;
+  }
+  return null;
+}
+function readProductSupervisorLaneOrUndefined(lanesPath2) {
+  const parsed = readJsonFile(lanesPath2);
+  const rawSup = jsonStringField(parsed, "supervisor");
+  if (rawSup === null) return void 0;
+  const migrated = migrateLegacyZcodeLane(rawSup.trim());
+  return laneError("supervisor", migrated) === void 0 ? migrated : void 0;
+}
+function collectVaultProductsIntoRuntime(paseoHome) {
+  const stateDir = vaultStateDir(paseoHome);
+  const stateProductsDir = productsDir(stateDir);
+  const stateProductsReal = existsSync13(stateDir) ? assertContainedNonSymlinkEntry(realpathSync9(stateDir), stateProductsDir, "dir", "products") : null;
+  const runtimeProductsReal = assertContainedRuntimeEntry(paseoHome, VAULT_PRODUCTS_FILE, "file");
+  let existingRuntimeProducts = [];
+  if (runtimeProductsReal !== null) {
+    try {
+      existingRuntimeProducts = parseVaultProductsFile(readFileSync16(runtimeProductsReal, "utf8")).products;
+    } catch {
+      existingRuntimeProducts = [];
+    }
+  }
+  if (stateProductsReal !== null) {
+    for (const dirEntry of readdirSync9(stateProductsReal, { withFileTypes: true })) {
+      const prodDirReal = assertContainedNonSymlinkEntry(
+        stateProductsReal,
+        join20(stateProductsDir, dirEntry.name),
+        "dir",
+        `products/${dirEntry.name}`
+      );
+      if (prodDirReal === null) continue;
+      assertContainedNonSymlinkEntry(
+        prodDirReal,
+        join20(prodDirReal, "product.json"),
+        "file",
+        `products/${dirEntry.name}/product.json`
+      );
+      assertContainedNonSymlinkEntry(
+        prodDirReal,
+        join20(prodDirReal, "lanes.json"),
+        "file",
+        `products/${dirEntry.name}/lanes.json`
+      );
+    }
+  }
+  const exportedBySlug = /* @__PURE__ */ new Map();
+  for (const product of listProductRegistrations(stateDir)) {
+    const members = [];
+    let allResolved = true;
+    for (const member of product.members) {
+      const reg = readProjectRegistration(stateDir, member.slug);
+      if (reg === void 0) {
+        allResolved = false;
+        break;
+      }
+      const facts = inspectProjectRootFacts(reg.root);
+      if (facts === null) {
+        allResolved = false;
+        break;
+      }
+      const identity = {
+        ...facts.originUrl !== null && facts.originUrl !== "" ? { gitRemote: facts.originUrl } : {},
+        ...facts.bundleId !== null && facts.bundleId !== "" ? { bundleId: facts.bundleId } : {},
+        ...facts.packageName !== null && facts.packageName !== "" ? { packageName: facts.packageName } : {},
+        repoBasename: facts.basename,
+        slugHint: member.slug
+      };
+      members.push({
+        identity,
+        ...member.role !== void 0 ? { role: member.role } : {},
+        dependsOnHints: [...member.dependsOn],
+        contractPaths: [...member.contractPaths],
+        contractPolicy: "read-only"
+      });
+    }
+    if (!allResolved) continue;
+    const supervisorLane = readProductSupervisorLaneOrUndefined(productLanesPath(stateDir, product.slug));
+    exportedBySlug.set(product.slug, {
+      slug: product.slug,
+      name: product.name,
+      primarySlugHint: product.primaryProject,
+      members,
+      ...supervisorLane !== void 0 ? { supervisorLane } : {}
+    });
+  }
+  const localRegisteredCandidates = [];
+  for (const reg of listProjectRegistrations(stateDir)) {
+    const facts = inspectProjectRootFacts(reg.root);
+    if (facts !== null) localRegisteredCandidates.push({ slug: reg.slug, root: facts.root, facts, registered: true });
+  }
+  for (const existing of existingRuntimeProducts) {
+    if (exportedBySlug.has(existing.slug)) continue;
+    const primaryMember = existing.members.find((m) => m.identity.slugHint === existing.primarySlugHint);
+    const localPrimary = primaryMember !== void 0 ? resolveVaultProductMemberIdentity(primaryMember.identity, localRegisteredCandidates) : null;
+    if (localPrimary === null) {
+      exportedBySlug.set(existing.slug, existing);
+    }
+  }
+  const merged = [...exportedBySlug.values()].sort((a, b) => a.slug.localeCompare(b.slug));
+  if (merged.length > 0 || runtimeProductsReal !== null) {
+    const payload = { schemaVersion: 1, products: merged };
+    writeRuntimeFile(paseoHome, VAULT_PRODUCTS_FILE, Buffer.from(`${JSON.stringify(payload, null, 2)}
+`, "utf8"));
+  }
+  return merged;
+}
+function productTopologyEquals(existing, primaryProject, members) {
+  if (existing.primaryProject !== primaryProject || existing.members.length !== members.length) return false;
+  for (let i = 0; i < members.length; i += 1) {
+    const a = existing.members[i];
+    const b = members[i];
+    if (a.slug !== b.slug || a.role !== b.role || a.contractPolicy !== b.contractPolicy || a.dependsOn.length !== b.dependsOn.length || a.contractPaths.length !== b.contractPaths.length || a.dependsOn.some((dep, idx) => dep !== b.dependsOn[idx]) || a.contractPaths.some((p, idx) => p !== b.contractPaths[idx])) {
+      return false;
+    }
+  }
+  return true;
+}
+function writeProductSupervisorLane(stateDir, productSlug, supervisorLane) {
+  const lanesRel = `products/${productSlug}/lanes.json`;
+  const target = assertContainedStateWritableTarget(stateDir, lanesRel, lanesRel);
+  const existing = readJsonFile(target) ?? {};
+  const next = { ...existing, supervisor: supervisorLane };
+  atomicJson(target, next);
+}
+function hydrateVaultProductsFromRuntime(paseoHome, overwriteConfigs = false) {
+  if (assertContainedRuntimeRoot(paseoHome) === null) {
+    return { hydratedProducts: [], skippedProducts: [], warnings: [] };
+  }
+  if (assertContainedRuntimeEntry(paseoHome, "config", "dir") === null) {
+    return { hydratedProducts: [], skippedProducts: [], warnings: [] };
+  }
+  const runtimeProductsReal = assertContainedRuntimeEntry(paseoHome, VAULT_PRODUCTS_FILE, "file");
+  if (runtimeProductsReal === null) {
+    return { hydratedProducts: [], skippedProducts: [], warnings: [] };
+  }
+  let rawParsed;
+  try {
+    rawParsed = JSON.parse(readFileSync16(runtimeProductsReal, "utf8"));
+  } catch {
+    return {
+      hydratedProducts: [],
+      skippedProducts: [],
+      warnings: [`Skipped ${VAULT_PRODUCTS_FILE}: file is not valid JSON`]
+    };
+  }
+  if (!isPlainRecord3(rawParsed) || rawParsed.schemaVersion !== 1 || !Array.isArray(rawParsed.products)) {
+    return {
+      hydratedProducts: [],
+      skippedProducts: [],
+      warnings: [`Skipped ${VAULT_PRODUCTS_FILE}: expected schemaVersion 1 with a products array`]
+    };
+  }
+  const stateDir = vaultStateDir(paseoHome);
+  const candidates = collectLocalProductCandidates(paseoHome);
+  const hydratedProducts = [];
+  const skippedProducts = [];
+  const warnings = [];
+  const seenSlugs = /* @__PURE__ */ new Set();
+  for (let i = 0; i < rawParsed.products.length; i += 1) {
+    const rawEntry = rawParsed.products[i];
+    let entry;
+    try {
+      entry = parseVaultProductEntry(rawEntry, i);
+    } catch (err) {
+      const hintSlug = isPlainRecord3(rawEntry) && typeof rawEntry.slug === "string" ? rawEntry.slug : `index-${i}`;
+      skippedProducts.push(hintSlug);
+      warnings.push(`Skipped vault product "${hintSlug}": ${err instanceof Error ? err.message : String(err)}`);
+      continue;
+    }
+    if (seenSlugs.has(entry.slug)) {
+      warnings.push(`Skipped duplicate vault product "${entry.slug}"`);
+      continue;
+    }
+    seenSlugs.add(entry.slug);
+    assertContainedStateWritableTarget(stateDir, `products/${entry.slug}/product.json`, `products/${entry.slug}/product.json`);
+    assertContainedStateWritableTarget(stateDir, `products/${entry.slug}/lanes.json`, `products/${entry.slug}/lanes.json`);
+    const existingProduct = readProductRegistration(stateDir, entry.slug);
+    if (existingProduct !== void 0 && !overwriteConfigs) {
+      if (entry.supervisorLane !== void 0 && !existsSync13(productLanesPath(stateDir, entry.slug))) {
+        writeProductSupervisorLane(stateDir, entry.slug, entry.supervisorLane);
+      }
+      continue;
+    }
+    const matchedByHint = /* @__PURE__ */ new Map();
+    const usedLocalSlugs = /* @__PURE__ */ new Set();
+    const unresolvedHints = [];
+    let primaryConflictWarning = null;
+    const primaryEntry = entry.members.find((m) => m.identity.slugHint === entry.primarySlugHint);
+    const orderedEntries = [primaryEntry, ...entry.members.filter((m) => m.identity.slugHint !== entry.primarySlugHint)];
+    for (const memberEntry of orderedEntries) {
+      const available = candidates.filter((c) => !usedLocalSlugs.has(c.slug));
+      const match = resolveVaultProductMemberIdentity(memberEntry.identity, available);
+      if (match === null) {
+        unresolvedHints.push(memberEntry.identity.slugHint);
+        continue;
+      }
+      const owningProduct = findProductByProject(stateDir, match.slug);
+      const regProductSlug = readProjectRegistration(stateDir, match.slug)?.productSlug;
+      const conflictSlug = owningProduct?.slug ?? (regProductSlug !== void 0 && regProductSlug !== "" ? regProductSlug : void 0);
+      if (conflictSlug !== void 0 && conflictSlug !== entry.slug) {
+        if (memberEntry.identity.slugHint === entry.primarySlugHint) {
+          primaryConflictWarning = `Product "${entry.slug}" skipped: primary project "${match.slug}" already belongs to Product "${conflictSlug}"`;
+          break;
+        }
+        warnings.push(`Product "${entry.slug}": skipped member "${match.slug}" (already belongs to Product "${conflictSlug}")`);
+        continue;
+      }
+      usedLocalSlugs.add(match.slug);
+      matchedByHint.set(memberEntry.identity.slugHint, { memberEntry, candidate: match });
+    }
+    if (primaryConflictWarning !== null) {
+      skippedProducts.push(entry.slug);
+      warnings.push(primaryConflictWarning);
+      continue;
+    }
+    const primaryMatch = matchedByHint.get(entry.primarySlugHint);
+    if (primaryMatch === void 0) {
+      skippedProducts.push(entry.slug);
+      warnings.push(`Product "${entry.slug}" skipped: primary project "${entry.primarySlugHint}" is not cloned/registered locally`);
+      continue;
+    }
+    if (unresolvedHints.length > 0) {
+      warnings.push(`Product "${entry.slug}": skipped unresolved member(s): ${unresolvedHints.join(", ")}`);
+    }
+    const remappedMembers = [];
+    for (const memberEntry of entry.members) {
+      const matched = matchedByHint.get(memberEntry.identity.slugHint);
+      if (matched === void 0) continue;
+      const localSlug = matched.candidate.slug;
+      const dependsOn = [];
+      for (const depHint of memberEntry.dependsOnHints) {
+        const depMatch = matchedByHint.get(depHint);
+        if (depMatch === void 0) continue;
+        const depSlug = depMatch.candidate.slug;
+        if (depSlug !== localSlug && !dependsOn.includes(depSlug)) {
+          dependsOn.push(depSlug);
+        }
+      }
+      remappedMembers.push({
+        slug: localSlug,
+        ...memberEntry.role !== void 0 ? { role: memberEntry.role } : {},
+        dependsOn,
+        contractPaths: [...memberEntry.contractPaths],
+        contractPolicy: "read-only"
+      });
+    }
+    try {
+      validateProductMemberDependencies(remappedMembers);
+    } catch (err) {
+      skippedProducts.push(entry.slug);
+      warnings.push(`Product "${entry.slug}" skipped: ${err instanceof Error ? err.message : String(err)}`);
+      continue;
+    }
+    for (const matched of matchedByHint.values()) {
+      assertContainedStateWritableTarget(
+        stateDir,
+        `projects/${matched.candidate.slug}/project.json`,
+        `projects/${matched.candidate.slug}/project.json`
+      );
+    }
+    if (existingProduct !== void 0) {
+      for (const oldMember of existingProduct.members) {
+        if (usedLocalSlugs.has(oldMember.slug)) continue;
+        assertContainedStateWritableTarget(
+          stateDir,
+          `projects/${oldMember.slug}/project.json`,
+          `projects/${oldMember.slug}/project.json`
+        );
+      }
+    }
+    const now = nowIso();
+    const topologyChanged = existingProduct === void 0 || existingProduct.name !== entry.name || !productTopologyEquals(existingProduct, primaryMatch.candidate.slug, remappedMembers);
+    const nextProduct = {
+      schemaVersion: 1,
+      slug: entry.slug,
+      name: entry.name,
+      primaryProject: primaryMatch.candidate.slug,
+      members: remappedMembers,
+      topologyRevision: existingProduct === void 0 ? 1 : topologyChanged ? existingProduct.topologyRevision + 1 : existingProduct.topologyRevision,
+      ...existingProduct?.supervisor !== void 0 ? { supervisor: existingProduct.supervisor } : {},
+      ...existingProduct?.workspaceId !== void 0 ? { workspaceId: existingProduct.workspaceId } : {},
+      ...existingProduct?.releasedSupervisors !== void 0 ? { releasedSupervisors: existingProduct.releasedSupervisors } : {},
+      ...existingProduct?.rotationState !== void 0 ? { rotationState: existingProduct.rotationState } : {},
+      ...existingProduct?.handoffRequestedAt !== void 0 ? { handoffRequestedAt: existingProduct.handoffRequestedAt } : {},
+      createdAt: existingProduct?.createdAt ?? now,
+      updatedAt: now
+    };
+    if (existingProduct !== void 0) {
+      for (const oldMember of existingProduct.members) {
+        if (usedLocalSlugs.has(oldMember.slug)) continue;
+        const oldReg = readProjectRegistration(stateDir, oldMember.slug);
+        if (oldReg !== void 0 && oldReg.productSlug === entry.slug) {
+          writeProjectRegistration(stateDir, oldMember.slug, {
+            root: oldReg.root,
+            productSlug: null,
+            deliveredTopologyRevision: null
+          });
+        }
+      }
+    }
+    writeProductRegistration(stateDir, nextProduct);
+    for (const matched of matchedByHint.values()) {
+      const candidate = matched.candidate;
+      if (!candidate.registered) {
+        ensureProjectRegistered(stateDir, candidate.root);
+      }
+      writeProjectRegistration(stateDir, candidate.slug, {
+        root: candidate.root,
+        productSlug: entry.slug
+      });
+    }
+    if (entry.supervisorLane !== void 0) {
+      const prodLanesFile = productLanesPath(stateDir, entry.slug);
+      if (overwriteConfigs || !existsSync13(prodLanesFile)) {
+        writeProductSupervisorLane(stateDir, entry.slug, entry.supervisorLane);
+      }
+    }
+    hydratedProducts.push(entry.slug);
+  }
+  return { hydratedProducts, skippedProducts, warnings };
+}
 
 // src/vault-history.ts
-import { mkdirSync as mkdirSync11, writeFileSync as writeFileSync9, existsSync as existsSync12, readFileSync as readFileSync17, readdirSync as readdirSync9 } from "node:fs";
-import { dirname as dirname15, join as join19 } from "node:path";
+import { mkdirSync as mkdirSync11, writeFileSync as writeFileSync9, existsSync as existsSync14, readFileSync as readFileSync17, readdirSync as readdirSync10 } from "node:fs";
+import { dirname as dirname15, join as join21 } from "node:path";
 function reconcileVaultLedgers(existingLines, sources, options = {}) {
   return reconcileHistory(existingLines, sources, options);
 }
 function listDirNames(dir) {
   try {
-    return readdirSync9(dir).sort();
+    return readdirSync10(dir).sort();
   } catch {
     return [];
   }
 }
 function readVaultHistoryStatus(paseoHome) {
   const state = vaultStateDir(paseoHome);
-  return [join19(state, "ledger.jsonl"), ...listProjectRegistrations(state).map((project) => join19(state, "projects", project.slug, "ledger.jsonl"))].flatMap(readLedgerImports);
+  return [join21(state, "ledger.jsonl"), ...listProjectRegistrations(state).map((project) => join21(state, "projects", project.slug, "ledger.jsonl"))].flatMap(readLedgerImports);
 }
 function refreshVaultImports(imports) {
   return imports.map((item) => readLedgerImports(item.target).find((current) => current.id === item.id) ?? item);
@@ -5717,7 +6743,7 @@ function stageFetchedVaultHistory(paseoHome, files) {
   });
   const hold = { status: "pending", diagnostics: ["downloaded history retained; associated Vault files await owner materialization before admission"] };
   const stage = (target, sources) => sources.length === 0 ? [] : [stageLedgerImport(target, sources, { materialization: hold })];
-  const imports = stage(join19(stateDir, "ledger.jsonl"), snapshots("global-ledger.jsonl"));
+  const imports = stage(join21(stateDir, "ledger.jsonl"), snapshots("global-ledger.jsonl"));
   for (const app of resolveVaultApps(paseoHome, manifest)) {
     if (app.projectSlug === null) continue;
     imports.push(...stage(projectHistoryTarget(stateDir, app.projectSlug), snapshots(`projects/${app.canonicalAppKey}/ledger.jsonl`)));
@@ -5726,10 +6752,11 @@ function stageFetchedVaultHistory(paseoHome, files) {
 }
 
 // src/vault-config.ts
-import { readFileSync as readFileSync18, mkdirSync as mkdirSync12, writeFileSync as writeFileSync10, chmodSync as chmodSync5, existsSync as existsSync13 } from "node:fs";
+import { readFileSync as readFileSync18, mkdirSync as mkdirSync12, writeFileSync as writeFileSync10, chmodSync as chmodSync5, existsSync as existsSync15 } from "node:fs";
 import { hostname } from "node:os";
-import { dirname as dirname16, join as join20 } from "node:path";
+import { dirname as dirname16, join as join22 } from "node:path";
 var STORE_DEFAULTS_FILE = "store-defaults.json";
+var VAULT_PRODUCTS_FILE = "config/products.json";
 var STATE_PLUGIN_DIR = "paseo-factory";
 var SHARED_SECRET_FILES = {
   ascKey: "asc-api-key.p8",
@@ -5784,7 +6811,7 @@ function readVaultStatus(paseoHome, passphrase, ghAuth) {
     branch: config?.branch ?? "main",
     nodeId: config?.nodeId ?? normalizeNodeId(hostname()),
     hasPassphrase: resolveVaultPassphrase(config?.passphrase, passphrase) !== void 0,
-    cloneExists: existsSync13(join20(paseoHome, "vault", ".git")),
+    cloneExists: existsSync15(join22(paseoHome, "vault", ".git")),
     lastHydratedAt: config?.lastHydratedAt ?? null,
     lastHydrateMode: config?.lastHydrateMode ?? null,
     lastPushedAt: config?.lastPushedAt ?? null,
@@ -5804,7 +6831,7 @@ function readVaultStatus(paseoHome, passphrase, ghAuth) {
   };
 }
 function vaultConfigPath(paseoHome) {
-  return join20(paseoHome, "plugin-state", STATE_PLUGIN_DIR, "vault-config.json");
+  return join22(paseoHome, "plugin-state", STATE_PLUGIN_DIR, "vault-config.json");
 }
 function normalizeNodeId(raw) {
   const normalized2 = raw.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -5858,12 +6885,12 @@ function nowIso() {
   return (/* @__PURE__ */ new Date()).toISOString();
 }
 function vaultStateDir(paseoHome) {
-  return join20(paseoHome, "plugin-state", STATE_PLUGIN_DIR);
+  return join22(paseoHome, "plugin-state", STATE_PLUGIN_DIR);
 }
 
 // src/vault.ts
-import { existsSync as existsSync14, mkdirSync as mkdirSync13, readFileSync as readFileSync19 } from "node:fs";
-import { join as join21, dirname as dirname17 } from "node:path";
+import { existsSync as existsSync16, mkdirSync as mkdirSync13, readFileSync as readFileSync19 } from "node:fs";
+import { join as join23, dirname as dirname17 } from "node:path";
 import { gunzipSync } from "node:zlib";
 async function hydrateVaultDirect(paseoHome, options = {}) {
   if (options.runtimeOnly === true && (options.mergeLedgers === true || options.overwriteConfigs === true)) {
@@ -5922,8 +6949,8 @@ async function pullVault(paseoHome, options = {}) {
 }
 async function pullConfiguredVault(paseoHome, config, options, configure = false) {
   const runner = options.runner ?? builtinVaultRunner;
-  const vaultDir = join21(paseoHome, "vault");
-  if (existsSync14(join21(vaultDir, ".git"))) {
+  const vaultDir = join23(paseoHome, "vault");
+  if (existsSync16(join23(vaultDir, ".git"))) {
     try {
       await runner({ command: "git", args: ["pull", "--rebase", "--autostash"], cwd: vaultDir });
     } catch (err) {
@@ -5942,7 +6969,7 @@ async function pullConfiguredVault(paseoHome, config, options, configure = false
   if (vaultReal !== null) {
     for (const path of walkFiles(vaultReal, isProjectDesignVaultPath)) {
       assertSafeVaultPath(path);
-      files.set(path, unsealVaultBuffer(readFileSync19(join21(vaultReal, path)), resolveVaultPassphrase(config.passphrase)));
+      files.set(path, unsealVaultBuffer(readFileSync19(join23(vaultReal, path)), resolveVaultPassphrase(config.passphrase)));
     }
   }
   return materializeFetchedVault(paseoHome, files, options, () => {
@@ -5953,7 +6980,7 @@ async function pullConfiguredVault(paseoHome, config, options, configure = false
 async function pushVault(paseoHome, options = {}) {
   const config = requiredVaultConfig(paseoHome);
   const runner = options.runner ?? builtinVaultRunner;
-  const vaultDir = join21(paseoHome, "vault");
+  const vaultDir = join23(paseoHome, "vault");
   await ensureVaultCheckout(runner, config, vaultDir);
   const pushedFiles = await LedgerAdmission.withStateMaintenance(vaultStateDir(paseoHome), () => {
     collectLocalStateIntoRuntime(paseoHome);
@@ -5961,15 +6988,15 @@ async function pushVault(paseoHome, options = {}) {
     const staged = runtimeRootReal !== null ? walkFiles(runtimeRootReal, (rel) => rel === "env.json" || isProjectDesignVaultPath(rel)) : [];
     const passphrase = resolveVaultPassphrase(config.passphrase);
     for (const rel of staged) {
-      stageRuntimeFileIntoCheckout(join21(runtimeRootReal, rel), join21(vaultDir, rel), passphrase, rel, options.sealPaths?.has(rel) === true);
+      stageRuntimeFileIntoCheckout(join23(runtimeRootReal, rel), join23(vaultDir, rel), passphrase, rel, options.sealPaths?.has(rel) === true);
     }
     pruneResetProjectSettingsInVaultCheckout(paseoHome, vaultDir);
     const pushedFiles2 = new Set(staged);
     if (options.includeLedger) {
       const stateDir = vaultStateDir(paseoHome);
-      const globalLedger = join21(stateDir, "ledger.jsonl");
-      if (existsSync14(globalLedger)) {
-        const target = join21(vaultDir, "state", "nodes", config.nodeId, "global-ledger.jsonl");
+      const globalLedger = join23(stateDir, "ledger.jsonl");
+      if (existsSync16(globalLedger)) {
+        const target = join23(vaultDir, "state", "nodes", config.nodeId, "global-ledger.jsonl");
         mkdirSync13(dirname17(target), { recursive: true });
         snapshotVaultLedger(globalLedger, target);
         pushedFiles2.add(`state/nodes/${config.nodeId}/global-ledger.jsonl`);
@@ -5978,11 +7005,11 @@ async function pushVault(paseoHome, options = {}) {
       for (const app of resolveVaultApps(paseoHome, readVaultManifestAt(vaultDir))) {
         if (app.projectSlug !== null) slugToKey.set(app.projectSlug, app.canonicalAppKey);
       }
-      for (const slug of listDirNames(join21(stateDir, "projects"))) {
-        const projectLedger = join21(stateDir, "projects", slug, "ledger.jsonl");
-        if (!existsSync14(projectLedger)) continue;
+      for (const slug of listDirNames(join23(stateDir, "projects"))) {
+        const projectLedger = join23(stateDir, "projects", slug, "ledger.jsonl");
+        if (!existsSync16(projectLedger)) continue;
         const key = slugToKey.get(slug) ?? slug;
-        const target = join21(vaultDir, "state", "nodes", config.nodeId, "projects", key, "ledger.jsonl");
+        const target = join23(vaultDir, "state", "nodes", config.nodeId, "projects", key, "ledger.jsonl");
         mkdirSync13(dirname17(target), { recursive: true });
         snapshotVaultLedger(projectLedger, target);
         pushedFiles2.add(`state/nodes/${config.nodeId}/projects/${key}/ledger.jsonl`);
@@ -6042,7 +7069,8 @@ async function syncVault(paseoHome, options = {}) {
   });
   const createdNote = ensured.created ? `created private repo ${repo}; ` : "";
   const pushNote = pullResult.materialization?.status === "refused" ? "push deferred until materialization" : pushResult.pushed ? `pushed ${pushResult.pushedFiles.length} file(s)` : `up to date (${pushResult.pushedFiles.length} file(s) tracked)`;
-  const summary = `Vault ${pullResult.materialization?.status === "refused" ? "fetched from" : "synced with"} ${repo} (${branch}): ${createdNote}hydrated ${pullResult.hydratedFiles.length} file(s), ${pushNote}; history ${(pullResult.historyImports ?? []).map((item) => item.status).join(", ") || "not requested"}; materialization ${pullResult.materialization?.status ?? "applied"}.`;
+  const productWarningNote = pullResult.productWarnings !== void 0 && pullResult.productWarnings.length > 0 ? `; product warnings: ${pullResult.productWarnings.join("; ")}` : "";
+  const summary = `Vault ${pullResult.materialization?.status === "refused" ? "fetched from" : "synced with"} ${repo} (${branch}): ${createdNote}hydrated ${pullResult.hydratedFiles.length} file(s), ${pushNote}; history ${(pullResult.historyImports ?? []).map((item) => item.status).join(", ") || "not requested"}; materialization ${pullResult.materialization?.status ?? "applied"}${productWarningNote}.`;
   return {
     createdRepo: ensured.created,
     historyImports: pullResult.historyImports,
@@ -6050,6 +7078,8 @@ async function syncVault(paseoHome, options = {}) {
     repo,
     branch,
     hydratedFiles: pullResult.hydratedFiles,
+    ...pullResult.hydratedProducts !== void 0 && pullResult.hydratedProducts.length > 0 ? { hydratedProducts: pullResult.hydratedProducts } : {},
+    ...pullResult.productWarnings !== void 0 && pullResult.productWarnings.length > 0 ? { productWarnings: pullResult.productWarnings } : {},
     pushedFiles: pushResult.pushedFiles,
     pushed: pushResult.pushed,
     summary
@@ -6070,18 +7100,26 @@ async function materializeFetchedVault(paseoHome, files, options, stamp) {
   const historyImports = options.mergeLedgers === true ? stageFetchedVaultHistory(paseoHome, files) : [];
   try {
     let materializedProjectFiles = [];
+    let productHydration;
     await LedgerAdmission.withStateMaintenance(vaultStateDir(paseoHome), () => {
       for (const [path, bytes] of files) writeRuntimeFile(paseoHome, path, bytes);
       materializedProjectFiles = applyVaultHydration(paseoHome, options.overwriteConfigs ?? false, {
         ...options.projectDir === void 0 ? {} : { projectDir: options.projectDir },
-        ...options.appKey === void 0 ? {} : { appKey: options.appKey }
+        ...options.appKey === void 0 ? {} : { appKey: options.appKey },
+        onProductHydration: (res) => {
+          productHydration = res;
+        }
       });
       stamp();
       updateImportMaterialization(historyImports, { status: "applied", diagnostics: ["associated Vault files materialized by the owner maintenance boundary"] });
     });
+    const warnings = productHydration?.warnings ?? [];
+    const hydratedProducts = productHydration?.hydratedProducts ?? [];
     return {
       hydratedFiles: [...files.keys()].sort(),
       ...options.projectDir !== void 0 ? { materializedProjectFiles } : {},
+      ...hydratedProducts.length > 0 ? { hydratedProducts } : {},
+      ...warnings.length > 0 ? { productWarnings: warnings, summary: warnings.join("; ") } : {},
       historyImports: refreshVaultImports(historyImports),
       materialization: { status: "applied", diagnostics: [] }
     };
@@ -6095,15 +7133,18 @@ async function materializeFetchedVault(paseoHome, files, options, stamp) {
 export {
   STORE_LESSONS_MAX_LINES,
   STORE_MEMORY_DIR,
+  VAULT_PRODUCTS_FILE,
   assertStoreLessonsWithinLimit,
   buildVaultPath,
   builtinVaultRunner,
   clearGhAuthCache,
+  collectVaultProductsIntoRuntime,
   countStoreLessonLines,
   createDefaultVaultRunner,
   ensureLocalGitExcludeAndWorktreeInclude,
   ensureRemoteVaultRepo,
   hydrateVaultDirect,
+  hydrateVaultProductsFromRuntime,
   importVaultSecrets,
   inspectProjectVaultSecrets,
   isLocalCompanionGitSource,
@@ -6113,10 +7154,12 @@ export {
   parseEnvelope,
   parseStoreDefaults,
   parseVaultManifest,
+  parseVaultProductsFile,
   probeCompanionGitAccess,
   probeGhAuth,
   pullVault,
   pushVault,
+  readContainedRuntimeVaultProducts,
   readStoreAppNotebook,
   readStoreDefaults,
   readStoreLessons,
@@ -6126,6 +7169,7 @@ export {
   readVaultStoreReadiness,
   reconcileVaultLedgers,
   resolveVaultApps,
+  resolveVaultProductMemberIdentity,
   saveVaultConfig,
   sealVaultBuffer,
   sealVaultFile,

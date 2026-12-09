@@ -21,6 +21,13 @@ export const sharedTools: Record<string, ToolDefinition> = {
       properties: {
         message: { type: "string", description: "The directive text for Lead." },
         workspace: { type: "string", description: "Optional Project root path (defaults to current project root)." },
+        project: { type: "string", description: "Optional Member Project slug within the Product (required in >= 2-member Products when workspace is omitted)." },
+        dispatchId: { type: "string", description: "Optional safe dispatch identifier for Product waitFor chaining (generated automatically when in a Product)." },
+        waitFor: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional upstream dispatchIds in the same Product that must settle cleanly before delivering this directive.",
+        },
         release: {
           type: "object",
           description: "Optional Owner release intent for `on-request` / `auto` Release modes.",
@@ -262,6 +269,23 @@ export const sharedTools: Record<string, ToolDefinition> = {
       properties: {
         message: { type: "string", description: "Report message for Supervisor." },
         workspace: { type: "string", description: "Optional Project root path." },
+        dispatchId: { type: "string", description: "Optional Product dispatchId settled by this report." },
+        outcome: {
+          type: "string",
+          enum: ["complete", "blocked", "needs_human"],
+          description: "Optional outcome classification (`complete` settles waitFor dependents; `blocked` / `needs_human` fails them closed).",
+        },
+        contractDigest: {
+          type: "object",
+          description: "Optional structured Contract Handoff Digest details for downstream Product siblings.",
+          properties: {
+            summary: { type: "string", description: "Concise contract change summary." },
+            contractFiles: { type: "array", items: { type: "string" }, description: "Changed files intersecting declared contractPaths." },
+            breakingChanges: { type: "array", items: { type: "string" }, description: "Optional breaking contract notes." },
+            exports: { type: "array", items: { type: "string" }, description: "Optional exported symbols/endpoints." },
+            migrationNotes: { type: "array", items: { type: "string" }, description: "Optional downstream migration notes." },
+          },
+        },
       },
       required: ["message"],
     },
@@ -340,18 +364,18 @@ export const sharedTools: Record<string, ToolDefinition> = {
   supervisor_inspect_factory: {
     name: "supervisor_inspect_factory",
     description:
-      "Inspect secret-free, context-bounded Factory readiness for the Project (isMobile, detectedPlatforms, hasOrigin, hasStoreManifest, companions, release, storeRelease, skillPacks, helperMcps with transportMode, osSandbox, openDesign, boolean vault, ghAuth, and pending Setup Proposal summary). Context-triggered only — never call on clear Turn-1 implementation directives.",
+      "Inspect secret-free, context-bounded Factory readiness for the Project — or when in a multi-member Product and `workspace` is omitted, return a bounded summary across all Member Projects (isMobile, detectedPlatforms, hasOrigin, hasStoreManifest, companions, release, storeRelease, skillPacks, helperMcps with transportMode, osSandbox, openDesign, boolean vault, ghAuth, and pending Setup Proposal summary). Context-triggered only — never call on clear Turn-1 implementation directives.",
     inputSchema: {
       type: "object",
       properties: {
-        workspace: { type: "string", description: "Optional Project root path (defaults to current project root)." },
+        workspace: { type: "string", description: "Optional Project root path (defaults to current project root, or whole Product when omitted inside a Product)." },
       },
     },
   },
   supervisor_setup_factory: {
     name: "supervisor_setup_factory",
     description:
-      "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, set_project_helper_mcp, sync_open_design; Tier 2 external/daemon/machine-wide/repo-trust changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, set_release_mode, set_store_release_mode, set_helper_mcp, approve_repo_mcp).",
+      "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, set_project_helper_mcp, sync_open_design; Tier 2 external/daemon/machine-wide/repo-trust/product-contract changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, set_release_mode, set_store_release_mode, set_helper_mcp, approve_repo_mcp, set_product_member_contract).",
     inputSchema: {
       type: "object",
       properties: {
@@ -372,6 +396,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
                   "set_project_helper_mcp",
                   "approve_repo_mcp",
                   "sync_open_design",
+                  "set_product_member_contract",
                   "vault_hydrate",
                 ],
                 description: "Setup action kind.",
@@ -408,6 +433,29 @@ export const sharedTools: Record<string, ToolDefinition> = {
               projectId: {
                 type: "string",
                 description: "Open Design project ID for `sync_open_design`.",
+              },
+              project: {
+                type: "string",
+                description: "Target Member Project slug for `set_product_member_contract`.",
+              },
+              role: {
+                type: "string",
+                description: "Optional descriptive role for `set_product_member_contract`.",
+              },
+              dependsOn: {
+                type: "array",
+                items: { type: "string" },
+                description: "Optional upstream sibling slugs for `set_product_member_contract`.",
+              },
+              contractPaths: {
+                type: "array",
+                items: { type: "string" },
+                description: "Optional workspace-relative read-only contract paths for `set_product_member_contract` ([] clears exposed paths).",
+              },
+              contractPolicy: {
+                type: "string",
+                enum: ["read-only"],
+                description: "Read-only contract policy for `set_product_member_contract`.",
               },
             },
             required: ["kind"],
@@ -501,6 +549,60 @@ export const sharedTools: Record<string, ToolDefinition> = {
       required: ["workspace", "message"],
     },
   },
+  linked_list_files: {
+    name: "linked_list_files",
+    description:
+      "List committed HEAD files inside a linked sibling Member Project's declared read-only contractPaths (available only in multi-repo Products; excludes secrets and uncommitted files).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: {
+          type: "string",
+          description: "Target sibling Member Project slug (or exact Project name) within the same Product.",
+        },
+        pathPrefix: {
+          type: "string",
+          description: "Optional workspace-relative directory or path prefix filter.",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 1000,
+          description: "Optional maximum files to return (default 500).",
+        },
+      },
+      required: ["project"],
+    },
+  },
+  linked_read_file: {
+    name: "linked_read_file",
+    description:
+      "Read committed HEAD lines of a file inside a linked sibling Member Project's declared read-only contractPaths (available only in multi-repo Products; locked to landed HEAD, bounded at 800 lines / 46,080 bytes).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: {
+          type: "string",
+          description: "Target sibling Member Project slug (or exact Project name) within the same Product.",
+        },
+        path: {
+          type: "string",
+          description: "Workspace-relative file path within the target member's contractPaths.",
+        },
+        startLine: {
+          type: "integer",
+          minimum: 1,
+          description: "Optional 1-based starting line number (default 1).",
+        },
+        endLine: {
+          type: "integer",
+          minimum: 1,
+          description: "Optional 1-based inclusive ending line number (capped at 800 lines / 46,080 bytes per call).",
+        },
+      },
+      required: ["project", "path"],
+    },
+  },
   factory_status: {
     name: "factory_status",
     description: "Return the Project's folded Ledger task digest. By default for seats (`lead_read_ledger` / `supervisor_read_ledger`), settled (`accepted` / `closed`) Tasks collapse into one summary line and only active unaccepted Tasks expand (`LEAN_HISTORY`); pass `full: true` to return every historical row.",
@@ -516,9 +618,9 @@ export const sharedTools: Record<string, ToolDefinition> = {
 
 
 export const sharedRoles = {
-  supervisor: ["supervisor_accept_task", "supervisor_dispatch_lead", "supervisor_read_ledger", "supervisor_record_store_note", "supervisor_inspect_factory", "supervisor_setup_factory", "supervisor_end_cycle"],
-  lead: ["lead_reply_peer", "lead_needs_human", "lead_set_contract", "lead_dispatch_agent", "lead_verify", "lead_merge", "lead_release", "lead_store_release", "lead_record_store_note", "lead_report_to_supervisor", "lead_close_task", "lead_update_notebook", "lead_read_ledger"],
-  agent: ["agent_claim", "agent_ask"],
+  supervisor: ["supervisor_accept_task", "supervisor_dispatch_lead", "supervisor_read_ledger", "supervisor_record_store_note", "supervisor_inspect_factory", "supervisor_setup_factory", "supervisor_end_cycle", "linked_list_files", "linked_read_file"],
+  lead: ["lead_reply_peer", "lead_needs_human", "lead_set_contract", "lead_dispatch_agent", "lead_verify", "lead_merge", "lead_release", "lead_store_release", "lead_record_store_note", "lead_report_to_supervisor", "lead_close_task", "lead_update_notebook", "lead_read_ledger", "linked_list_files", "linked_read_file"],
+  agent: ["agent_claim", "agent_ask", "linked_list_files", "linked_read_file"],
   unbound: ["factory_dispatch_supervisor", "factory_status"],
 };
 

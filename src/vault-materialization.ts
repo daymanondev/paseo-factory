@@ -4,9 +4,29 @@ import { collectHelperMcpVault, hydrateHelperMcpVault } from "./helper-mcp-vault
 import { ensureProviderSkillSymlinks } from "./companion-tools.ts";
 import { FactoryError } from "./errors.ts";
 import { LedgerAdmission } from "./history-admission.ts";
-import { mergeLaneProfilesFiles, projectLanesPath, readLaneProfilesFile } from "./lanes.ts";
+import { laneError, mergeLaneProfilesFiles, migrateLegacyZcodeLane, projectLanesPath, readLaneProfilesFile } from "./lanes.ts";
 import type { LaneProfile, LaneProfilesFile } from "./lanes.ts";
-import { listProjectRegistrations, discoverProjects, resolveProject } from "./project.ts";
+import { normalizeContractPaths } from "./product-contracts.ts";
+import {
+  findProductByProject,
+  isValidProductSlug,
+  listProductRegistrations,
+  productLanesPath,
+  productRegistrationPath,
+  productsDir,
+  readProductRegistration,
+  validateProductMemberDependencies,
+  writeProductRegistration,
+} from "./products.ts";
+import type { ProductMember, ProductRegistration } from "./products.ts";
+import {
+  discoverProjects,
+  ensureProjectRegistered,
+  listProjectRegistrations,
+  readProjectRegistration,
+  resolveProject,
+  writeProjectRegistration,
+} from "./project.ts";
 import { safeId } from "./safe-id.ts";
 import {
   hydrateProjectSettingsFromVault,
@@ -14,8 +34,24 @@ import {
   projectSettingsPath,
   readProjectSettings,
 } from "./project-settings.ts";
-import { vaultStateDir, sharedSecretExists, SHARED_SECRET_FILES, STORE_DEFAULTS_FILE, loadVaultConfig } from "./vault-config.ts";
-import type { VaultRuntimeEnv, VaultStoreDefaults } from "./vault-config.ts";
+import {
+  SHARED_SECRET_FILES,
+  STORE_DEFAULTS_FILE,
+  VAULT_PRODUCTS_FILE,
+  loadVaultConfig,
+  nowIso,
+  sharedSecretExists,
+  vaultStateDir,
+} from "./vault-config.ts";
+import type {
+  VaultProductEntry,
+  VaultProductHydrationResult,
+  VaultProductMemberEntry,
+  VaultProductMemberIdentity,
+  VaultProductsFile,
+  VaultRuntimeEnv,
+  VaultStoreDefaults,
+} from "./vault-config.ts";
 import { unsealVaultBuffer, resolveVaultPassphrase } from "./vault-envelope.ts";
 import { expandImportPath } from "./vault-secrets.ts";
 import { buildVaultPath } from "./vault-transport.ts";
@@ -966,6 +1002,8 @@ export function collectLocalStateIntoRuntime(paseoHome: string, options?: { user
   if (manifestUpdated) {
     writeRuntimeFile(paseoHome, "vault.manifest.json", Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8"));
   }
+
+  collectVaultProductsIntoRuntime(paseoHome);
 }
 
 /**
@@ -1075,9 +1113,10 @@ export function materializeConfigsFromRuntime(
   paseoHome: string,
   overwriteConfigs = false,
   options?: { userHome?: string },
-): void {
+): VaultProductHydrationResult {
   const runtimeRootReal = assertContainedRuntimeRoot(paseoHome);
   const manifest = readContainedRuntimeVaultManifest(paseoHome);
+  assertContainedRuntimeEntry(paseoHome, VAULT_PRODUCTS_FILE, "file");
   const runtimeConfigReal = assertContainedRuntimeEntry(paseoHome, "config", "dir");
   const stateDir = vaultStateDir(paseoHome);
 
@@ -1179,6 +1218,8 @@ export function materializeConfigsFromRuntime(
       }
     }
   }
+
+  return hydrateVaultProductsFromRuntime(paseoHome, overwriteConfigs);
 }
 
 /**
@@ -1193,7 +1234,7 @@ export function materializeConfigsFromRuntime(
 export function applyVaultHydration(
   paseoHome: string,
   overwriteConfigs = false,
-  options?: { userHome?: string; projectDir?: string; appKey?: string },
+  options?: { userHome?: string; projectDir?: string; appKey?: string; onProductHydration?: (result: VaultProductHydrationResult) => void },
 ): string[] {
   let materializedProjectFiles: string[] = [];
   if (options?.projectDir !== undefined) {
@@ -1206,7 +1247,8 @@ export function applyVaultHydration(
       if (written.length > 0) ensureLocalGitExcludeAndWorktreeInclude(app.projectRoot, written);
     }
   }
-  materializeConfigsFromRuntime(paseoHome, overwriteConfigs, options);
+  const productHydration = materializeConfigsFromRuntime(paseoHome, overwriteConfigs, options);
+  options?.onProductHydration?.(productHydration);
   writeVaultRuntimeEnv(paseoHome);
   return materializedProjectFiles;
 }
@@ -1596,4 +1638,677 @@ export function writeStoreAppNotebook(paseoHome: string, canonicalAppKey: string
     writeRuntimeFile(paseoHome, `${STORE_MEMORY_DIR}/apps/${key}.md`, Buffer.from(content, "utf8"));
     return target;
   });
+}
+
+// ===== M5 (ADR 0085 §2.12): Segregated config/products.json Canonical-Identity Product Sync =====
+
+export interface LocalProductProjectCandidate {
+  slug: string;
+  root: string;
+  facts: RootFacts;
+  registered: boolean;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function nonEmptyTrimmed(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed === "" ? undefined : trimmed;
+}
+
+function parseVaultProductMemberIdentity(raw: unknown, productLabel: string, index: number): VaultProductMemberIdentity {
+  if (!isPlainRecord(raw)) {
+    throw new FactoryError("corrupted-vault-products", `${productLabel} member[${index}].identity must be an object`);
+  }
+  const slugHint = nonEmptyTrimmed(Object.hasOwn(raw, "slugHint") ? raw.slugHint : undefined);
+  if (slugHint === undefined || UNSAFE_VAULT_APP_KEYS.has(slugHint) || !safeId(slugHint)) {
+    throw new FactoryError("corrupted-vault-products", `${productLabel} member[${index}].identity.slugHint must be a valid safe identifier`);
+  }
+  const out: VaultProductMemberIdentity = { slugHint };
+  for (const field of ["gitRemote", "bundleId", "packageName", "repoBasename"] as const) {
+    if (!Object.hasOwn(raw, field) || raw[field] === undefined) continue;
+    if (typeof raw[field] !== "string") {
+      throw new FactoryError("corrupted-vault-products", `${productLabel} member[${index}].identity.${field} must be a string`);
+    }
+    const trimmed = (raw[field] as string).trim();
+    if (trimmed !== "") out[field] = trimmed;
+  }
+  return out;
+}
+
+function parseVaultProductEntry(raw: unknown, index: number): VaultProductEntry {
+  if (!isPlainRecord(raw)) {
+    throw new FactoryError("corrupted-vault-products", `products[${index}] must be an object`);
+  }
+  const slug = nonEmptyTrimmed(Object.hasOwn(raw, "slug") ? raw.slug : undefined);
+  if (slug === undefined || UNSAFE_VAULT_APP_KEYS.has(slug) || !isValidProductSlug(slug)) {
+    throw new FactoryError("corrupted-vault-products", `products[${index}].slug "${String(raw.slug)}" is invalid`);
+  }
+  const productLabel = `product "${slug}"`;
+  const name = nonEmptyTrimmed(Object.hasOwn(raw, "name") ? raw.name : undefined);
+  if (name === undefined) {
+    throw new FactoryError("corrupted-vault-products", `${productLabel} name must be a non-empty string`);
+  }
+  const primarySlugHint = nonEmptyTrimmed(Object.hasOwn(raw, "primarySlugHint") ? raw.primarySlugHint : undefined);
+  if (primarySlugHint === undefined || UNSAFE_VAULT_APP_KEYS.has(primarySlugHint) || !safeId(primarySlugHint)) {
+    throw new FactoryError("corrupted-vault-products", `${productLabel} primarySlugHint must be a valid safe identifier`);
+  }
+  const rawMembers = Object.hasOwn(raw, "members") ? raw.members : undefined;
+  if (!Array.isArray(rawMembers) || rawMembers.length === 0) {
+    throw new FactoryError("corrupted-vault-products", `${productLabel} members must be a non-empty array`);
+  }
+
+  const members: VaultProductMemberEntry[] = [];
+  const seenHints = new Set<string>();
+  for (let i = 0; i < rawMembers.length; i += 1) {
+    const rawMember = rawMembers[i];
+    if (!isPlainRecord(rawMember)) {
+      throw new FactoryError("corrupted-vault-products", `${productLabel} member[${i}] must be an object`);
+    }
+    const identity = parseVaultProductMemberIdentity(
+      Object.hasOwn(rawMember, "identity") ? rawMember.identity : undefined,
+      productLabel,
+      i,
+    );
+    if (seenHints.has(identity.slugHint)) {
+      throw new FactoryError("corrupted-vault-products", `${productLabel} has duplicate member slugHint "${identity.slugHint}"`);
+    }
+    seenHints.add(identity.slugHint);
+
+    let role: string | undefined;
+    if (Object.hasOwn(rawMember, "role") && rawMember.role !== undefined) {
+      if (typeof rawMember.role !== "string") {
+        throw new FactoryError("corrupted-vault-products", `${productLabel} member[${i}].role must be a string`);
+      }
+      const trimmedRole = rawMember.role.trim();
+      if (trimmedRole !== "") role = trimmedRole;
+    }
+
+    const dependsOnHints: string[] = [];
+    const rawDeps = Object.hasOwn(rawMember, "dependsOnHints") ? rawMember.dependsOnHints : [];
+    if (!Array.isArray(rawDeps)) {
+      throw new FactoryError("corrupted-vault-products", `${productLabel} member[${i}].dependsOnHints must be an array`);
+    }
+    for (const dep of rawDeps) {
+      if (typeof dep !== "string" || !safeId(dep.trim()) || UNSAFE_VAULT_APP_KEYS.has(dep.trim())) {
+        throw new FactoryError("corrupted-vault-products", `${productLabel} member[${i}].dependsOnHints contains invalid hint`);
+      }
+      const cleanDep = dep.trim();
+      if (!dependsOnHints.includes(cleanDep)) dependsOnHints.push(cleanDep);
+    }
+
+    const rawPaths = Object.hasOwn(rawMember, "contractPaths") ? rawMember.contractPaths : [];
+    const contractPaths = normalizeContractPaths(rawPaths);
+
+    const rawPolicy = Object.hasOwn(rawMember, "contractPolicy") ? rawMember.contractPolicy : "read-only";
+    if (rawPolicy !== "read-only") {
+      throw new FactoryError("corrupted-vault-products", `${productLabel} member[${i}].contractPolicy must be "read-only"`);
+    }
+
+    members.push({
+      identity,
+      ...(role !== undefined ? { role } : {}),
+      dependsOnHints,
+      contractPaths,
+      contractPolicy: "read-only",
+    });
+  }
+
+  if (!seenHints.has(primarySlugHint)) {
+    throw new FactoryError("corrupted-vault-products", `${productLabel} primarySlugHint "${primarySlugHint}" is missing from members`);
+  }
+
+  let supervisorLane: string | undefined;
+  if (Object.hasOwn(raw, "supervisorLane") && raw.supervisorLane !== undefined) {
+    if (typeof raw.supervisorLane !== "string") {
+      throw new FactoryError("corrupted-vault-products", `${productLabel} supervisorLane must be a string`);
+    }
+    const migrated = migrateLegacyZcodeLane(raw.supervisorLane.trim());
+    const laneErr = laneError("supervisor", migrated);
+    if (laneErr !== undefined) {
+      throw new FactoryError("corrupted-vault-products", `${productLabel} invalid supervisorLane: ${laneErr}`);
+    }
+    supervisorLane = migrated;
+  }
+
+  return {
+    slug,
+    name,
+    primarySlugHint,
+    members,
+    ...(supervisorLane !== undefined ? { supervisorLane } : {}),
+  };
+}
+
+/** Parses and validates `<paseoHome>/vault-runtime/config/products.json` strictly. */
+export function parseVaultProductsFile(raw: string): VaultProductsFile {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new FactoryError("corrupted-vault-products", `${VAULT_PRODUCTS_FILE} is not valid JSON`);
+  }
+  if (!isPlainRecord(parsed) || parsed.schemaVersion !== 1 || !Array.isArray(parsed.products)) {
+    throw new FactoryError("corrupted-vault-products", `${VAULT_PRODUCTS_FILE} must have schemaVersion: 1 and a products array`);
+  }
+  const products: VaultProductEntry[] = [];
+  const seenSlugs = new Set<string>();
+  for (let i = 0; i < parsed.products.length; i += 1) {
+    const entry = parseVaultProductEntry(parsed.products[i], i);
+    if (seenSlugs.has(entry.slug)) {
+      throw new FactoryError("corrupted-vault-products", `${VAULT_PRODUCTS_FILE} contains duplicate product slug "${entry.slug}"`);
+    }
+    seenSlugs.add(entry.slug);
+    products.push(entry);
+  }
+  return { schemaVersion: 1, products };
+}
+
+/** Reads `<paseoHome>/vault-runtime/config/products.json` after validating containment; returns `null` when absent. */
+export function readContainedRuntimeVaultProducts(paseoHome: string): VaultProductsFile | null {
+  const productsReal = assertContainedRuntimeEntry(paseoHome, VAULT_PRODUCTS_FILE, "file");
+  if (productsReal === null) return null;
+  return parseVaultProductsFile(readFileSync(productsReal, "utf8"));
+}
+
+function collectLocalProductCandidates(paseoHome: string): LocalProductProjectCandidate[] {
+  const stateDir = vaultStateDir(paseoHome);
+  const candidates: LocalProductProjectCandidate[] = [];
+  const seenRoots = new Set<string>();
+
+  for (const reg of listProjectRegistrations(stateDir)) {
+    const facts = inspectProjectRootFacts(reg.root);
+    if (facts === null) continue;
+    seenRoots.add(facts.root);
+    candidates.push({ slug: reg.slug, root: facts.root, facts, registered: true });
+  }
+
+  for (const root of collectCandidateProjectRoots(paseoHome)) {
+    const facts = inspectProjectRootFacts(root);
+    if (facts === null || seenRoots.has(facts.root)) continue;
+    seenRoots.add(facts.root);
+    candidates.push({ slug: facts.slug, root: facts.root, facts, registered: false });
+  }
+
+  return candidates.sort((a, b) => {
+    if (a.registered !== b.registered) return a.registered ? -1 : 1;
+    return a.slug.localeCompare(b.slug);
+  });
+}
+
+function pickBestIdentityMatch(
+  identity: VaultProductMemberIdentity,
+  matches: readonly LocalProductProjectCandidate[],
+): LocalProductProjectCandidate | null {
+  if (matches.length === 0) return null;
+  if (matches.length === 1) return matches[0]!;
+  const gitRemote = nonEmptyTrimmed(identity.gitRemote);
+  const bundleId = nonEmptyTrimmed(identity.bundleId);
+  const packageName = nonEmptyTrimmed(identity.packageName);
+  const repoBasename = nonEmptyTrimmed(identity.repoBasename);
+  const score = (c: LocalProductProjectCandidate): number => {
+    let s = 0;
+    if (gitRemote !== undefined && c.facts.originUrl !== null && c.facts.originUrl !== "" && gitRemotesMatch(gitRemote, c.facts.originUrl)) {
+      s += 8;
+    }
+    if (bundleId !== undefined && c.facts.bundleId === bundleId) s += 4;
+    if (packageName !== undefined && c.facts.packageName === packageName) s += 4;
+    if (repoBasename !== undefined && c.facts.basename === repoBasename) s += 2;
+    if (c.slug === identity.slugHint) s += 1;
+    if (c.registered) s += 1;
+    return s;
+  };
+  return [...matches].sort((a, b) => {
+    const diff = score(b) - score(a);
+    if (diff !== 0) return diff;
+    if (a.registered !== b.registered) return a.registered ? -1 : 1;
+    return a.slug.localeCompare(b.slug);
+  })[0]!;
+}
+
+/**
+ * Resolves a portable `VaultProductMemberIdentity` against local checkouts:
+ * matches `gitRemote` (`gitRemotesMatch`), `bundleId`, or `packageName` FIRST;
+ * falls back to `repoBasename` ONLY when all three strong identifiers are
+ * absent AND the local basename match is unique.
+ */
+export function resolveVaultProductMemberIdentity(
+  identity: VaultProductMemberIdentity,
+  candidates: readonly LocalProductProjectCandidate[],
+): LocalProductProjectCandidate | null {
+  const gitRemote = nonEmptyTrimmed(identity.gitRemote);
+  const bundleId = nonEmptyTrimmed(identity.bundleId);
+  const packageName = nonEmptyTrimmed(identity.packageName);
+  const repoBasename = nonEmptyTrimmed(identity.repoBasename);
+  const hasStrongIdentity = gitRemote !== undefined || bundleId !== undefined || packageName !== undefined;
+
+  if (hasStrongIdentity) {
+    if (gitRemote !== undefined) {
+      const remoteMatches = candidates.filter(
+        (c) => c.facts.originUrl !== null && c.facts.originUrl !== "" && gitRemotesMatch(gitRemote, c.facts.originUrl),
+      );
+      if (remoteMatches.length > 0) return pickBestIdentityMatch(identity, remoteMatches);
+    }
+    if (bundleId !== undefined) {
+      const bundleMatches = candidates.filter((c) => c.facts.bundleId === bundleId);
+      if (bundleMatches.length > 0) return pickBestIdentityMatch(identity, bundleMatches);
+    }
+    if (packageName !== undefined) {
+      const pkgMatches = candidates.filter((c) => c.facts.packageName === packageName);
+      if (pkgMatches.length > 0) return pickBestIdentityMatch(identity, pkgMatches);
+    }
+    return null;
+  }
+
+  if (repoBasename !== undefined) {
+    const basenameMatches = candidates.filter((c) => c.facts.basename === repoBasename);
+    return basenameMatches.length === 1 ? basenameMatches[0]! : null;
+  }
+  return null;
+}
+
+function readProductSupervisorLaneOrUndefined(lanesPath: string): string | undefined {
+  const parsed = readJsonFile(lanesPath);
+  const rawSup = jsonStringField(parsed, "supervisor");
+  if (rawSup === null) return undefined;
+  const migrated = migrateLegacyZcodeLane(rawSup.trim());
+  return laneError("supervisor", migrated) === undefined ? migrated : undefined;
+}
+
+/**
+ * Exports every local `ProductRegistration` whose members resolve to local
+ * `ProjectRegistration` facts (plus `<productDir>/lanes.json` `supervisor` lane)
+ * into `<paseoHome>/vault-runtime/config/products.json` using canonical repo
+ * identity (zero raw host paths). Preserves remote Products from other hosts
+ * whose primary project is not registered on this host.
+ */
+export function collectVaultProductsIntoRuntime(paseoHome: string): VaultProductEntry[] {
+  const stateDir = vaultStateDir(paseoHome);
+  const stateProductsDir = productsDir(stateDir);
+  const stateProductsReal = existsSync(stateDir)
+    ? assertContainedNonSymlinkEntry(realpathSync(stateDir), stateProductsDir, "dir", "products")
+    : null;
+
+  const runtimeProductsReal = assertContainedRuntimeEntry(paseoHome, VAULT_PRODUCTS_FILE, "file");
+  let existingRuntimeProducts: VaultProductEntry[] = [];
+  if (runtimeProductsReal !== null) {
+    try {
+      existingRuntimeProducts = parseVaultProductsFile(readFileSync(runtimeProductsReal, "utf8")).products;
+    } catch {
+      existingRuntimeProducts = [];
+    }
+  }
+
+  if (stateProductsReal !== null) {
+    for (const dirEntry of readdirSync(stateProductsReal, { withFileTypes: true })) {
+      const prodDirReal = assertContainedNonSymlinkEntry(
+        stateProductsReal,
+        join(stateProductsDir, dirEntry.name),
+        "dir",
+        `products/${dirEntry.name}`,
+      );
+      if (prodDirReal === null) continue;
+      assertContainedNonSymlinkEntry(
+        prodDirReal,
+        join(prodDirReal, "product.json"),
+        "file",
+        `products/${dirEntry.name}/product.json`,
+      );
+      assertContainedNonSymlinkEntry(
+        prodDirReal,
+        join(prodDirReal, "lanes.json"),
+        "file",
+        `products/${dirEntry.name}/lanes.json`,
+      );
+    }
+  }
+
+  const exportedBySlug = new Map<string, VaultProductEntry>();
+  for (const product of listProductRegistrations(stateDir)) {
+    const members: VaultProductMemberEntry[] = [];
+    let allResolved = true;
+    for (const member of product.members) {
+      const reg = readProjectRegistration(stateDir, member.slug);
+      if (reg === undefined) {
+        allResolved = false;
+        break;
+      }
+      const facts = inspectProjectRootFacts(reg.root);
+      if (facts === null) {
+        allResolved = false;
+        break;
+      }
+      const identity: VaultProductMemberIdentity = {
+        ...(facts.originUrl !== null && facts.originUrl !== "" ? { gitRemote: facts.originUrl } : {}),
+        ...(facts.bundleId !== null && facts.bundleId !== "" ? { bundleId: facts.bundleId } : {}),
+        ...(facts.packageName !== null && facts.packageName !== "" ? { packageName: facts.packageName } : {}),
+        repoBasename: facts.basename,
+        slugHint: member.slug,
+      };
+      members.push({
+        identity,
+        ...(member.role !== undefined ? { role: member.role } : {}),
+        dependsOnHints: [...member.dependsOn],
+        contractPaths: [...member.contractPaths],
+        contractPolicy: "read-only",
+      });
+    }
+    if (!allResolved) continue;
+
+    const supervisorLane = readProductSupervisorLaneOrUndefined(productLanesPath(stateDir, product.slug));
+    exportedBySlug.set(product.slug, {
+      slug: product.slug,
+      name: product.name,
+      primarySlugHint: product.primaryProject,
+      members,
+      ...(supervisorLane !== undefined ? { supervisorLane } : {}),
+    });
+  }
+
+  // Keep remote Products whose primary checkout is not locally registered here
+  // (e.g. a partial-clone host pushing back via syncVault), while dropping
+  // Products whose primary is registered locally and no longer grouped.
+  const localRegisteredCandidates: LocalProductProjectCandidate[] = [];
+  for (const reg of listProjectRegistrations(stateDir)) {
+    const facts = inspectProjectRootFacts(reg.root);
+    if (facts !== null) localRegisteredCandidates.push({ slug: reg.slug, root: facts.root, facts, registered: true });
+  }
+  for (const existing of existingRuntimeProducts) {
+    if (exportedBySlug.has(existing.slug)) continue;
+    const primaryMember = existing.members.find((m) => m.identity.slugHint === existing.primarySlugHint);
+    const localPrimary =
+      primaryMember !== undefined
+        ? resolveVaultProductMemberIdentity(primaryMember.identity, localRegisteredCandidates)
+        : null;
+    if (localPrimary === null) {
+      exportedBySlug.set(existing.slug, existing);
+    }
+  }
+
+  const merged = [...exportedBySlug.values()].sort((a, b) => a.slug.localeCompare(b.slug));
+  if (merged.length > 0 || runtimeProductsReal !== null) {
+    const payload: VaultProductsFile = { schemaVersion: 1, products: merged };
+    writeRuntimeFile(paseoHome, VAULT_PRODUCTS_FILE, Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, "utf8"));
+  }
+  return merged;
+}
+
+function productTopologyEquals(
+  existing: ProductRegistration,
+  primaryProject: string,
+  members: readonly ProductMember[],
+): boolean {
+  if (existing.primaryProject !== primaryProject || existing.members.length !== members.length) return false;
+  for (let i = 0; i < members.length; i += 1) {
+    const a = existing.members[i]!;
+    const b = members[i]!;
+    if (
+      a.slug !== b.slug ||
+      a.role !== b.role ||
+      a.contractPolicy !== b.contractPolicy ||
+      a.dependsOn.length !== b.dependsOn.length ||
+      a.contractPaths.length !== b.contractPaths.length ||
+      a.dependsOn.some((dep, idx) => dep !== b.dependsOn[idx]) ||
+      a.contractPaths.some((p, idx) => p !== b.contractPaths[idx])
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function writeProductSupervisorLane(stateDir: string, productSlug: string, supervisorLane: string): void {
+  const lanesRel = `products/${productSlug}/lanes.json`;
+  const target = assertContainedStateWritableTarget(stateDir, lanesRel, lanesRel);
+  const existing = readJsonFile(target) ?? {};
+  const next: Record<string, unknown> = { ...existing, supervisor: supervisorLane };
+  atomicJson(target, next);
+}
+
+/**
+ * Hydrates `<paseoHome>/vault-runtime/config/products.json` into local
+ * `<stateDir>/products/<slug>/product.json`, updates `project.json.productSlug`,
+ * and restores `<productDir>/lanes.json` `supervisor` lane. Skips missing
+ * remote members (or skips the Product with a warning when `primary` is absent
+ * or conflicts) without failing hydration.
+ */
+export function hydrateVaultProductsFromRuntime(
+  paseoHome: string,
+  overwriteConfigs = false,
+): VaultProductHydrationResult {
+  if (assertContainedRuntimeRoot(paseoHome) === null) {
+    return { hydratedProducts: [], skippedProducts: [], warnings: [] };
+  }
+  if (assertContainedRuntimeEntry(paseoHome, "config", "dir") === null) {
+    return { hydratedProducts: [], skippedProducts: [], warnings: [] };
+  }
+  const runtimeProductsReal = assertContainedRuntimeEntry(paseoHome, VAULT_PRODUCTS_FILE, "file");
+  if (runtimeProductsReal === null) {
+    return { hydratedProducts: [], skippedProducts: [], warnings: [] };
+  }
+
+  let rawParsed: unknown;
+  try {
+    rawParsed = JSON.parse(readFileSync(runtimeProductsReal, "utf8"));
+  } catch {
+    return {
+      hydratedProducts: [],
+      skippedProducts: [],
+      warnings: [`Skipped ${VAULT_PRODUCTS_FILE}: file is not valid JSON`],
+    };
+  }
+  if (!isPlainRecord(rawParsed) || rawParsed.schemaVersion !== 1 || !Array.isArray(rawParsed.products)) {
+    return {
+      hydratedProducts: [],
+      skippedProducts: [],
+      warnings: [`Skipped ${VAULT_PRODUCTS_FILE}: expected schemaVersion 1 with a products array`],
+    };
+  }
+
+  const stateDir = vaultStateDir(paseoHome);
+  const candidates = collectLocalProductCandidates(paseoHome);
+  const hydratedProducts: string[] = [];
+  const skippedProducts: string[] = [];
+  const warnings: string[] = [];
+  const seenSlugs = new Set<string>();
+
+  for (let i = 0; i < rawParsed.products.length; i += 1) {
+    const rawEntry = rawParsed.products[i];
+    let entry: VaultProductEntry;
+    try {
+      entry = parseVaultProductEntry(rawEntry, i);
+    } catch (err) {
+      const hintSlug = isPlainRecord(rawEntry) && typeof rawEntry.slug === "string" ? rawEntry.slug : `index-${i}`;
+      skippedProducts.push(hintSlug);
+      warnings.push(`Skipped vault product "${hintSlug}": ${err instanceof Error ? err.message : String(err)}`);
+      continue;
+    }
+
+    if (seenSlugs.has(entry.slug)) {
+      warnings.push(`Skipped duplicate vault product "${entry.slug}"`);
+      continue;
+    }
+    seenSlugs.add(entry.slug);
+
+    assertContainedStateWritableTarget(stateDir, `products/${entry.slug}/product.json`, `products/${entry.slug}/product.json`);
+    assertContainedStateWritableTarget(stateDir, `products/${entry.slug}/lanes.json`, `products/${entry.slug}/lanes.json`);
+
+    const existingProduct = readProductRegistration(stateDir, entry.slug);
+    if (existingProduct !== undefined && !overwriteConfigs) {
+      if (entry.supervisorLane !== undefined && !existsSync(productLanesPath(stateDir, entry.slug))) {
+        writeProductSupervisorLane(stateDir, entry.slug, entry.supervisorLane);
+      }
+      continue;
+    }
+
+    const matchedByHint = new Map<string, { memberEntry: VaultProductMemberEntry; candidate: LocalProductProjectCandidate }>();
+    const usedLocalSlugs = new Set<string>();
+    const unresolvedHints: string[] = [];
+    let primaryConflictWarning: string | null = null;
+
+    // Resolve primary first so primary gets first claim if candidates overlap,
+    // then resolve remaining members in declaration order.
+    const primaryEntry = entry.members.find((m) => m.identity.slugHint === entry.primarySlugHint)!;
+    const orderedEntries = [primaryEntry, ...entry.members.filter((m) => m.identity.slugHint !== entry.primarySlugHint)];
+
+    for (const memberEntry of orderedEntries) {
+      const available = candidates.filter((c) => !usedLocalSlugs.has(c.slug));
+      const match = resolveVaultProductMemberIdentity(memberEntry.identity, available);
+      if (match === null) {
+        unresolvedHints.push(memberEntry.identity.slugHint);
+        continue;
+      }
+
+      const owningProduct = findProductByProject(stateDir, match.slug);
+      const regProductSlug = readProjectRegistration(stateDir, match.slug)?.productSlug;
+      const conflictSlug =
+        owningProduct?.slug ??
+        (regProductSlug !== undefined && regProductSlug !== "" ? regProductSlug : undefined);
+      if (conflictSlug !== undefined && conflictSlug !== entry.slug) {
+        if (memberEntry.identity.slugHint === entry.primarySlugHint) {
+          primaryConflictWarning = `Product "${entry.slug}" skipped: primary project "${match.slug}" already belongs to Product "${conflictSlug}"`;
+          break;
+        }
+        warnings.push(`Product "${entry.slug}": skipped member "${match.slug}" (already belongs to Product "${conflictSlug}")`);
+        continue;
+      }
+
+      usedLocalSlugs.add(match.slug);
+      matchedByHint.set(memberEntry.identity.slugHint, { memberEntry, candidate: match });
+    }
+
+    if (primaryConflictWarning !== null) {
+      skippedProducts.push(entry.slug);
+      warnings.push(primaryConflictWarning);
+      continue;
+    }
+
+    const primaryMatch = matchedByHint.get(entry.primarySlugHint);
+    if (primaryMatch === undefined) {
+      skippedProducts.push(entry.slug);
+      warnings.push(`Product "${entry.slug}" skipped: primary project "${entry.primarySlugHint}" is not cloned/registered locally`);
+      continue;
+    }
+
+    if (unresolvedHints.length > 0) {
+      warnings.push(`Product "${entry.slug}": skipped unresolved member(s): ${unresolvedHints.join(", ")}`);
+    }
+
+    const remappedMembers: ProductMember[] = [];
+    for (const memberEntry of entry.members) {
+      const matched = matchedByHint.get(memberEntry.identity.slugHint);
+      if (matched === undefined) continue;
+      const localSlug = matched.candidate.slug;
+      const dependsOn: string[] = [];
+      for (const depHint of memberEntry.dependsOnHints) {
+        const depMatch = matchedByHint.get(depHint);
+        if (depMatch === undefined) continue;
+        const depSlug = depMatch.candidate.slug;
+        if (depSlug !== localSlug && !dependsOn.includes(depSlug)) {
+          dependsOn.push(depSlug);
+        }
+      }
+      remappedMembers.push({
+        slug: localSlug,
+        ...(memberEntry.role !== undefined ? { role: memberEntry.role } : {}),
+        dependsOn,
+        contractPaths: [...memberEntry.contractPaths],
+        contractPolicy: "read-only",
+      });
+    }
+
+    try {
+      validateProductMemberDependencies(remappedMembers);
+    } catch (err) {
+      skippedProducts.push(entry.slug);
+      warnings.push(`Product "${entry.slug}" skipped: ${err instanceof Error ? err.message : String(err)}`);
+      continue;
+    }
+
+    for (const matched of matchedByHint.values()) {
+      assertContainedStateWritableTarget(
+        stateDir,
+        `projects/${matched.candidate.slug}/project.json`,
+        `projects/${matched.candidate.slug}/project.json`,
+      );
+    }
+    if (existingProduct !== undefined) {
+      for (const oldMember of existingProduct.members) {
+        if (usedLocalSlugs.has(oldMember.slug)) continue;
+        assertContainedStateWritableTarget(
+          stateDir,
+          `projects/${oldMember.slug}/project.json`,
+          `projects/${oldMember.slug}/project.json`,
+        );
+      }
+    }
+
+    const now = nowIso();
+    const topologyChanged =
+      existingProduct === undefined ||
+      existingProduct.name !== entry.name ||
+      !productTopologyEquals(existingProduct, primaryMatch.candidate.slug, remappedMembers);
+    const nextProduct: ProductRegistration = {
+      schemaVersion: 1,
+      slug: entry.slug,
+      name: entry.name,
+      primaryProject: primaryMatch.candidate.slug,
+      members: remappedMembers,
+      topologyRevision:
+        existingProduct === undefined
+          ? 1
+          : topologyChanged
+            ? existingProduct.topologyRevision + 1
+            : existingProduct.topologyRevision,
+      ...(existingProduct?.supervisor !== undefined ? { supervisor: existingProduct.supervisor } : {}),
+      ...(existingProduct?.workspaceId !== undefined ? { workspaceId: existingProduct.workspaceId } : {}),
+      ...(existingProduct?.releasedSupervisors !== undefined ? { releasedSupervisors: existingProduct.releasedSupervisors } : {}),
+      ...(existingProduct?.rotationState !== undefined ? { rotationState: existingProduct.rotationState } : {}),
+      ...(existingProduct?.handoffRequestedAt !== undefined ? { handoffRequestedAt: existingProduct.handoffRequestedAt } : {}),
+      createdAt: existingProduct?.createdAt ?? now,
+      updatedAt: now,
+    };
+
+    // Clear removed members before writeProductRegistration so single-Product checks stay consistent.
+    if (existingProduct !== undefined) {
+      for (const oldMember of existingProduct.members) {
+        if (usedLocalSlugs.has(oldMember.slug)) continue;
+        const oldReg = readProjectRegistration(stateDir, oldMember.slug);
+        if (oldReg !== undefined && oldReg.productSlug === entry.slug) {
+          writeProjectRegistration(stateDir, oldMember.slug, {
+            root: oldReg.root,
+            productSlug: null,
+            deliveredTopologyRevision: null,
+          });
+        }
+      }
+    }
+
+    writeProductRegistration(stateDir, nextProduct);
+
+    for (const matched of matchedByHint.values()) {
+      const candidate = matched.candidate;
+      if (!candidate.registered) {
+        ensureProjectRegistered(stateDir, candidate.root);
+      }
+      writeProjectRegistration(stateDir, candidate.slug, {
+        root: candidate.root,
+        productSlug: entry.slug,
+      });
+    }
+
+    if (entry.supervisorLane !== undefined) {
+      const prodLanesFile = productLanesPath(stateDir, entry.slug);
+      if (overwriteConfigs || !existsSync(prodLanesFile)) {
+        writeProductSupervisorLane(stateDir, entry.slug, entry.supervisorLane);
+      }
+    }
+
+    hydratedProducts.push(entry.slug);
+  }
+
+  return { hydratedProducts, skippedProducts, warnings };
 }

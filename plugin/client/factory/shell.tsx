@@ -9,7 +9,7 @@ import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
-import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, lanesSet, lanesReset, lanesSetBatch, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, helperMcpsSetProject, helperMcpsResetProject, helperMcpsApproveRepo, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, snapshot, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultInspectProjects, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
+import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, lanesSet, lanesReset, lanesSetBatch, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, helperMcpsSetProject, helperMcpsResetProject, helperMcpsApproveRepo, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, snapshot, overview, productSetMemberContract, productSetPrimary, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultInspectProjects, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
 import { GH_LOGIN_CMD } from "./github-release-card.tsx";
 import type { GitHubPublishSubmitInput, ReleaseCardFeedback } from "./github-release-card.tsx";
 import type { StoreReleaseCardFeedback } from "./store-release-card.tsx";
@@ -23,7 +23,7 @@ import type { SeatEditorRequest } from "./editor-request.ts";
 import type { SettingsOpenInput, SettingsOpenRequest } from "./settings-request.ts";
 import type { SettingsSectionId } from "./settings-state.ts";
 import { ProjectPanel } from "./project-panel.tsx";
-import type { GateQueueCancelError } from "./project-panel.tsx";
+import type { GateQueueCancelError, ProductContractUpdateInput, ProductPanelMutationReply, ProductPrimaryUpdateInput } from "./project-panel.tsx";
 import { useSelfUpdate } from "./self-update.tsx";
 import { ProjectMenu } from "./project-menu.tsx";
 import { useOnboardingRunTracker } from "./onboarding-run-tracker.tsx";
@@ -143,6 +143,9 @@ export function FactoryShell({
   const setupProposalApproveCall = useRpc(setupProposalApprove);
   const setupProposalDeclineCall = useRpc(setupProposalDecline);
   const setupProposalDismissCall = useRpc(setupProposalDismiss);
+  const overviewRefreshCall = useRpc(overview);
+  const productSetMemberContractCall = useRpc(productSetMemberContract);
+  const productSetPrimaryCall = useRpc(productSetPrimary);
 
   const [busy, setBusy] = useState(false);
   const [handover, setHandover] = useState<{ seat: string; text: string; source: "extracted" | "substitute" } | null>(null);
@@ -782,6 +785,51 @@ export function FactoryShell({
     if (projectRoot === undefined || mobile) return;
     runSetupProposalAct("Dismiss Setup Proposal", () => setupProposalDismissCall({ projectRoot, proposalId }));
   };
+  const setProductMemberContract = async (input: ProductContractUpdateInput): Promise<ProductPanelMutationReply> => {
+    if (mobile) {
+      return { ok: false, code: "mobile-read-only", error: "Product contracts can only be edited on Paseo Desktop." };
+    }
+    let capturedReply: ProductPanelMutationReply | null = null;
+    await act("Update sibling contract", async () => {
+      try {
+        const reply = await productSetMemberContractCall(input);
+        capturedReply = reply;
+        if (reply.ok) {
+          if (reply.supervisorNeedsHandoff === true) {
+            toast.show("Product Supervisor handoff recommended to activate updated contract tools.", { variant: "warning" });
+          }
+          void overviewRefreshCall({}).catch(() => {});
+        }
+        return reply;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        capturedReply = { ok: false, code: "request-failed", error: message };
+        throw err;
+      }
+    });
+    return capturedReply ?? { ok: false, code: "request-failed", error: "Failed to update sibling contract." };
+  };
+  const setProductPrimary = async (input: ProductPrimaryUpdateInput): Promise<ProductPanelMutationReply> => {
+    if (mobile) {
+      return { ok: false, code: "mobile-read-only", error: "Primary Project can only be changed on Paseo Desktop." };
+    }
+    let capturedReply: ProductPanelMutationReply | null = null;
+    await act("Set Primary Project", async () => {
+      try {
+        const reply = await productSetPrimaryCall(input);
+        capturedReply = reply;
+        if (reply.ok) {
+          void overviewRefreshCall({}).catch(() => {});
+        }
+        return reply;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        capturedReply = { ok: false, code: "request-failed", error: message };
+        throw err;
+      }
+    });
+    return capturedReply ?? { ok: false, code: "request-failed", error: "Failed to set Primary Project." };
+  };
   const incompleteTools = (view.companionTools ?? []).filter((t) => t.status !== "running" || t.error !== null);
   const isInstallingPrereqs = activePluginAct !== null && activePluginAct.kind === "install" && activePluginAct.target === "all";
   /** Installs every required skill & tool — the Needs-you item's action and the Settings banner's button. */
@@ -1199,6 +1247,7 @@ export function FactoryShell({
           <ProjectPanel
             theme={theme}
             panel={view.panel}
+            {...(view.project?.slug !== undefined ? { projectSlug: view.project.slug } : {})}
             holdOnboarding={holdOnboardingWizard}
             modelView={view}
             {...(editorRequest === undefined ? {} : { editorRequest })}
@@ -1248,7 +1297,7 @@ export function FactoryShell({
             mobile={mobile}
             now={now}
             daemonError={view.daemonError}
-            actions={{ openAgent, installPrerequisites, handoffStart: startHandoff, handoffReplaceNow: replaceHandoff, handoffCancel: cancelHandoff, handoffRetry: retryHandoff, viewHandover, startSupervisor, syncOpenDesign, adoptSupervisor, saveSeatModel, setMachineDefault, applyProfile: applyProjectProfile, toggleSkillPack: toggleProjectSkillPack, resetSkillPacks: resetProjectSkillPacks, ...(!mobile ? { setProjectHelperMcp, resetProjectHelperMcps, approveRepoHelperMcp } : {}), saveProfile: saveProjectProfile, resetProjectLanes, cancelGateQueueItem, approveSetupProposal, declineSetupProposal, dismissSetupProposal, manageSkillPacks: () => { if (!mobile) openSettings?.(); }, busy: busy || activePluginAct !== null }}
+            actions={{ openAgent, installPrerequisites, handoffStart: startHandoff, handoffReplaceNow: replaceHandoff, handoffCancel: cancelHandoff, handoffRetry: retryHandoff, viewHandover, startSupervisor, syncOpenDesign, adoptSupervisor, saveSeatModel, setMachineDefault, applyProfile: applyProjectProfile, toggleSkillPack: toggleProjectSkillPack, resetSkillPacks: resetProjectSkillPacks, ...(!mobile ? { setProjectHelperMcp, resetProjectHelperMcps, approveRepoHelperMcp, onSetProductMemberContract: setProductMemberContract, onSetProductPrimary: setProductPrimary } : {}), saveProfile: saveProjectProfile, resetProjectLanes, cancelGateQueueItem, approveSetupProposal, declineSetupProposal, dismissSetupProposal, manageSkillPacks: () => { if (!mobile) openSettings?.(); }, busy: busy || activePluginAct !== null }}
             openDesignActions={
               !mobile && view.project !== null && view.project.missingRoot !== true ? (
                 <OpenDesignControl

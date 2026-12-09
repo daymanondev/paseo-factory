@@ -32,6 +32,7 @@ import type { UpgradeInput, UpgradeResult, UpgradePreflight } from "./core/histo
  * request is processed again on boot, opening the next Attempt honestly.
  */
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { MCP_TOOL_TIMEOUT_MS } from "./core/mcp/shared.ts";
 import { homedir } from "node:os";
@@ -56,6 +57,10 @@ import { CorrelationRegistry, readCorrelations } from "./core/correlations.ts";
 import { loadLanes, normalizeLanesWithProviders, parseLane, PEER_THINKING_LEVELS, providerCatalogAlias, resolvePeerThinkingLane } from "./core/lanes.ts";
 import type { Lanes, LaneThinkingCatalogEntry, PeerThinkingLevel } from "./core/lanes.ts";
 import { listProjectRegistrations, readProjectRegistration, resolveProject, writeProjectRegistration } from "./core/project.ts";
+import { findProductByProject, readProductRegistration, resolveProductMember } from "./core/products.ts";
+import type { ProductContractPolicy } from "./core/products.ts";
+import { linkedListFiles, linkedReadFile } from "./core/product-contracts.ts";
+import type { ProductService } from "./product-service.ts";
 import { writeProjectNotebook } from "./core/preflight.ts";
 import { releaseProject } from "./release.ts";
 import { recordStoreNote, storeReleaseProject } from "./store-release.ts";
@@ -75,7 +80,7 @@ import { listDaemonPlugins, installDaemonPlugin, stopAgentViaCli } from "./daemo
 import type { DaemonReply } from "./daemon-cli.ts";
 import { isPaseoWorkspaceArchivedOnDisk, restoreDaemonWorkspaceViaWs } from "./daemon-cli.ts";
 import type { CompanionToolRunner } from "./core/companion-tools.ts";
-import { executeFactorySetup, inspectFactoryForProject } from "./factory-setup-runner.ts";
+import { executeFactorySetup, inspectFactoryForProduct, inspectFactoryForProject } from "./factory-setup-runner.ts";
 import type { FactorySetupRunnerDeps } from "./factory-setup-runner.ts";
 import type { SurfaceAgentSnapshot, SurfaceDaemonApi } from "./surface-rpc.ts";
 import type { HistoryImportSource } from "./core/history-import.ts";
@@ -326,11 +331,14 @@ export interface SpoolLeadDispatchRequest {
   workspace?: string;
   from?: "supervisor" | "owner" | "peer";
   message: string;
+  dispatchId?: string;
+  waitFor?: string[];
   release?: SpoolReleaseIntent;
   storeRelease?: SpoolStoreReleaseIntent;
   submitter?: string;
   /** Caller seat stamped from `PASEO_FACTORY_SEAT` when present (v0.0.23, ADR 0015 §1). */
   seat?: SpoolSeat;
+  projectSlug?: string;
 }
 
 /**
@@ -345,11 +353,14 @@ export interface SpoolSupervisorDispatchRequest {
   project?: string;
   workspace?: string;
   message: string;
+  dispatchId?: string;
+  waitFor?: string[];
   allowUnregistered?: boolean;
   release?: SpoolReleaseIntent;
   storeRelease?: SpoolStoreReleaseIntent;
   submitter?: string;
   seat?: SpoolSeat;
+  projectSlug?: string;
 }
 
 /**
@@ -358,14 +369,26 @@ export interface SpoolSupervisorDispatchRequest {
  * `kind: "report"`) in `<projectStateDir>/mailbox.jsonl` and pumps the
  * Supervisor lane.
  */
+export interface SpoolSupervisorReportContractDigest {
+  summary?: string;
+  contractFiles?: string[];
+  breakingChanges?: string[];
+  exports?: string[];
+  migrationNotes?: string[];
+}
+
 export interface SpoolSupervisorReportRequest {
   id: string;
   kind: "supervisor_report";
   project?: string;
   workspace?: string;
   message: string;
+  dispatchId?: string;
+  outcome?: "complete" | "blocked" | "needs_human";
+  contractDigest?: SpoolSupervisorReportContractDigest;
   submitter?: string;
   seat?: SpoolSeat;
+  projectSlug?: string;
 }
 
 /**
@@ -672,6 +695,106 @@ export interface SpoolFactorySetupRequest {
   seat?: SpoolSeat;
 }
 
+export interface SpoolLinkedListRequest {
+  id: string;
+  kind: "linked_list";
+  project: string;
+  pathPrefix?: string;
+  limit?: number;
+  projectSlug?: string;
+  submitter?: string;
+  seat?: SpoolSeat;
+}
+
+export interface SpoolLinkedReadRequest {
+  id: string;
+  kind: "linked_read";
+  project: string;
+  path: string;
+  startLine?: number;
+  endLine?: number;
+  projectSlug?: string;
+  submitter?: string;
+  seat?: SpoolSeat;
+}
+
+export interface SpoolProductCreateRequest {
+  id: string;
+  kind: "product_create";
+  name: string;
+  slug?: string;
+  primaryProject: string;
+  members?: Array<{
+    project: string;
+    role?: string;
+    dependsOn?: string[];
+    contractPaths?: string[];
+  }>;
+  submitter?: string;
+  seat?: SpoolSeat;
+}
+
+export interface SpoolProductAddMemberRequest {
+  id: string;
+  kind: "product_add_member";
+  product: string;
+  project: string;
+  role?: string;
+  dependsOn?: string[];
+  contractPaths?: string[];
+  submitter?: string;
+  seat?: SpoolSeat;
+}
+
+export interface SpoolProductRemoveMemberRequest {
+  id: string;
+  kind: "product_remove_member";
+  product: string;
+  project: string;
+  submitter?: string;
+  seat?: SpoolSeat;
+}
+
+export interface SpoolProductSetContractRequest {
+  id: string;
+  kind: "product_set_contract";
+  product: string;
+  project: string;
+  role?: string;
+  dependsOn?: string[];
+  contractPaths?: string[];
+  contractPolicy?: ProductContractPolicy;
+  submitter?: string;
+  seat?: SpoolSeat;
+}
+
+export interface SpoolProductSetPrimaryRequest {
+  id: string;
+  kind: "product_set_primary";
+  product: string;
+  project: string;
+  submitter?: string;
+  seat?: SpoolSeat;
+}
+
+export interface SpoolProductDeleteRequest {
+  id: string;
+  kind: "product_delete";
+  product: string;
+  submitter?: string;
+  seat?: SpoolSeat;
+}
+
+export interface SpoolProductCancelDispatchRequest {
+  id: string;
+  kind: "product_cancel_dispatch";
+  product: string;
+  dispatchId: string;
+  reason?: string;
+  submitter?: string;
+  seat?: SpoolSeat;
+}
+
 export type SpoolRequest =
   | ({ id: string; kind: "upgrade"; submitter?: string; seat?: SpoolSeat } & Omit<UpgradeInput, "controlId">)
   | { id: string; kind: "history_import" | "history_import_status"; sources?: HistoryImportSource[]; project?: string; submitter?: string; seat?: SpoolSeat }
@@ -702,7 +825,16 @@ export type SpoolRequest =
   | SpoolGateQueueRequest
   | SpoolPeerAskRequest
   | SpoolFactoryInspectRequest
-  | SpoolFactorySetupRequest;
+  | SpoolFactorySetupRequest
+  | SpoolLinkedListRequest
+  | SpoolLinkedReadRequest
+  | SpoolProductCreateRequest
+  | SpoolProductAddMemberRequest
+  | SpoolProductRemoveMemberRequest
+  | SpoolProductSetContractRequest
+  | SpoolProductSetPrimaryRequest
+  | SpoolProductDeleteRequest
+  | SpoolProductCancelDispatchRequest;
 
 /** Handles a synthetic ask — `createChoke(...).spoolAskHandler` is the implementation. */
 export type AskHandler = (request: AskRequest) => SpoolReply;
@@ -804,6 +936,7 @@ export type SpoolReply =
       leadAgentId?: string;
       supervisorAgentId?: string;
       mailId?: string;
+      dispatchId?: string;
       rotationState?: string;
       /** Spawn / respawn replies (v0.0.23, ADR 0015 §6): the Task worktree's Paseo workspace id and owning Project slug. */
       workspaceId?: string;
@@ -1135,6 +1268,8 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
     if (req.project !== undefined && (typeof req.project !== "string" || req.project.trim() === "")) return undefined;
     if (req.workspace !== undefined && (typeof req.workspace !== "string" || req.workspace.trim() === "")) return undefined;
     if (req.from !== undefined && req.from !== "supervisor" && req.from !== "owner" && !(req.from === "peer" && req.seat === "agent")) return undefined;
+    if (req.dispatchId !== undefined && (typeof req.dispatchId !== "string" || req.dispatchId.trim() === "")) return undefined;
+    if (req.waitFor !== undefined && (!Array.isArray(req.waitFor) || req.waitFor.some((w) => typeof w !== "string" || w.trim() === ""))) return undefined;
     const releaseParsed = parseReleaseField(req.release);
     if (!releaseParsed.ok) return undefined;
     const storeReleaseParsed = parseStoreReleaseField(req.storeRelease);
@@ -1147,25 +1282,30 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
       ...(req.workspace === undefined ? {} : { workspace: req.workspace }),
       ...(req.from === undefined ? {} : { from: req.from }),
       message: req.message,
+      ...(typeof req.dispatchId === "string" ? { dispatchId: req.dispatchId.trim() } : {}),
+      ...(Array.isArray(req.waitFor) ? { waitFor: req.waitFor.map((w) => w.trim()) } : {}),
       ...releaseParsed.field,
       ...storeReleaseParsed.field,
       ...submitterField,
       ...seatField,
+      ...projectSlugField,
     };
   }
   if (req.kind === "supervisor_dispatch" || req.kind === "supervisor_report") {
     if (typeof req.message !== "string" || req.message.trim() === "") return undefined;
     if (req.project !== undefined && (typeof req.project !== "string" || req.project.trim() === "")) return undefined;
     if (req.workspace !== undefined && (typeof req.workspace !== "string" || req.workspace.trim() === "")) return undefined;
-    const allowUnregistered = req.kind === "supervisor_dispatch" ? req.allowUnregistered : undefined;
-    if (allowUnregistered !== undefined && typeof allowUnregistered !== "boolean") {
-      return undefined;
-    }
-    const releaseParsed = req.kind === "supervisor_dispatch" ? parseReleaseField(req.release) : { ok: true as const, field: {} };
-    if (!releaseParsed.ok) return undefined;
-    const storeReleaseParsed = req.kind === "supervisor_dispatch" ? parseStoreReleaseField(req.storeRelease) : { ok: true as const, field: {} };
-    if (!storeReleaseParsed.ok) return undefined;
+    if (req.dispatchId !== undefined && (typeof req.dispatchId !== "string" || req.dispatchId.trim() === "")) return undefined;
     if (req.kind === "supervisor_dispatch") {
+      if (req.waitFor !== undefined && (!Array.isArray(req.waitFor) || req.waitFor.some((w) => typeof w !== "string" || w.trim() === ""))) return undefined;
+      const allowUnregistered = req.allowUnregistered;
+      if (allowUnregistered !== undefined && typeof allowUnregistered !== "boolean") {
+        return undefined;
+      }
+      const releaseParsed = parseReleaseField(req.release);
+      if (!releaseParsed.ok) return undefined;
+      const storeReleaseParsed = parseStoreReleaseField(req.storeRelease);
+      if (!storeReleaseParsed.ok) return undefined;
       return {
         id: req.id,
         kind: "supervisor_dispatch",
@@ -1173,10 +1313,36 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
         ...(req.workspace === undefined ? {} : { workspace: req.workspace }),
         ...(allowUnregistered === undefined ? {} : { allowUnregistered }),
         message: req.message,
+        ...(typeof req.dispatchId === "string" ? { dispatchId: req.dispatchId.trim() } : {}),
+        ...(Array.isArray(req.waitFor) ? { waitFor: req.waitFor.map((w) => w.trim()) } : {}),
         ...releaseParsed.field,
         ...storeReleaseParsed.field,
         ...submitterField,
         ...seatField,
+        ...projectSlugField,
+      };
+    }
+    if (req.outcome !== undefined && req.outcome !== "complete" && req.outcome !== "blocked" && req.outcome !== "needs_human") {
+      return undefined;
+    }
+    let contractDigest: SpoolSupervisorReportContractDigest | undefined;
+    if (req.contractDigest !== undefined) {
+      if (typeof req.contractDigest !== "object" || req.contractDigest === null || Array.isArray(req.contractDigest)) {
+        return undefined;
+      }
+      const d = req.contractDigest as Record<string, unknown>;
+      if (d.summary !== undefined && typeof d.summary !== "string") return undefined;
+      for (const arrField of ["contractFiles", "breakingChanges", "exports", "migrationNotes"] as const) {
+        if (d[arrField] !== undefined && (!Array.isArray(d[arrField]) || (d[arrField] as unknown[]).some((x) => typeof x !== "string"))) {
+          return undefined;
+        }
+      }
+      contractDigest = {
+        ...(typeof d.summary === "string" ? { summary: d.summary } : {}),
+        ...(Array.isArray(d.contractFiles) ? { contractFiles: d.contractFiles as string[] } : {}),
+        ...(Array.isArray(d.breakingChanges) ? { breakingChanges: d.breakingChanges as string[] } : {}),
+        ...(Array.isArray(d.exports) ? { exports: d.exports as string[] } : {}),
+        ...(Array.isArray(d.migrationNotes) ? { migrationNotes: d.migrationNotes as string[] } : {}),
       };
     }
     return {
@@ -1185,8 +1351,12 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
       ...(req.project === undefined ? {} : { project: req.project }),
       ...(req.workspace === undefined ? {} : { workspace: req.workspace }),
       message: req.message,
+      ...(typeof req.dispatchId === "string" ? { dispatchId: req.dispatchId.trim() } : {}),
+      ...(req.outcome !== undefined ? { outcome: req.outcome } : {}),
+      ...(contractDigest !== undefined ? { contractDigest } : {}),
       ...submitterField,
       ...seatField,
+      ...projectSlugField,
     };
   }
   if (req.kind === "reset") {
@@ -1530,6 +1700,162 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
       ...projectSlugField,
     };
   }
+  if (req.kind === "linked_list") {
+    if (typeof req.project !== "string" || req.project.trim() === "") return undefined;
+    if (req.pathPrefix !== undefined && typeof req.pathPrefix !== "string") return undefined;
+    if (req.limit !== undefined && (typeof req.limit !== "number" || !Number.isInteger(req.limit) || req.limit < 1)) {
+      return undefined;
+    }
+    return {
+      id: req.id,
+      kind: "linked_list",
+      project: req.project.trim(),
+      ...(typeof req.pathPrefix === "string" ? { pathPrefix: req.pathPrefix } : {}),
+      ...(req.limit !== undefined ? { limit: req.limit } : {}),
+      ...submitterField,
+      ...seatField,
+      ...projectSlugField,
+    };
+  }
+  if (req.kind === "linked_read") {
+    if (typeof req.project !== "string" || req.project.trim() === "") return undefined;
+    if (typeof req.path !== "string" || req.path.trim() === "") return undefined;
+    if (req.startLine !== undefined && (typeof req.startLine !== "number" || !Number.isInteger(req.startLine) || req.startLine < 1)) {
+      return undefined;
+    }
+    if (req.endLine !== undefined && (typeof req.endLine !== "number" || !Number.isInteger(req.endLine) || req.endLine < 1)) {
+      return undefined;
+    }
+    return {
+      id: req.id,
+      kind: "linked_read",
+      project: req.project.trim(),
+      path: req.path.trim(),
+      ...(req.startLine !== undefined ? { startLine: req.startLine } : {}),
+      ...(req.endLine !== undefined ? { endLine: req.endLine } : {}),
+      ...submitterField,
+      ...seatField,
+      ...projectSlugField,
+    };
+  }
+  const parseProductMemberEntry = (raw: unknown): { project: string; role?: string; dependsOn?: string[]; contractPaths?: string[] } | undefined => {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+    const m = raw as Record<string, unknown>;
+    if (typeof m.project !== "string" || m.project.trim() === "") return undefined;
+    if (m.role !== undefined && typeof m.role !== "string") return undefined;
+    if (m.dependsOn !== undefined && (!Array.isArray(m.dependsOn) || m.dependsOn.some((x) => typeof x !== "string"))) return undefined;
+    if (m.contractPaths !== undefined && (!Array.isArray(m.contractPaths) || m.contractPaths.some((x) => typeof x !== "string"))) return undefined;
+    return {
+      project: m.project.trim(),
+      ...(typeof m.role === "string" && m.role.trim() !== "" ? { role: m.role.trim() } : {}),
+      ...(Array.isArray(m.dependsOn) ? { dependsOn: m.dependsOn.map((x) => String(x).trim()).filter(Boolean) } : {}),
+      ...(Array.isArray(m.contractPaths) ? { contractPaths: m.contractPaths.map((x) => String(x)) } : {}),
+    };
+  };
+  if (req.kind === "product_create") {
+    if (typeof req.name !== "string" || req.name.trim() === "") return undefined;
+    if (req.slug !== undefined && (typeof req.slug !== "string" || req.slug.trim() === "")) return undefined;
+    if (typeof req.primaryProject !== "string" || req.primaryProject.trim() === "") return undefined;
+    let members: Array<{ project: string; role?: string; dependsOn?: string[]; contractPaths?: string[] }> | undefined;
+    if (req.members !== undefined) {
+      if (!Array.isArray(req.members) || req.members.length === 0) return undefined;
+      members = [];
+      for (const item of req.members) {
+        const parsed = parseProductMemberEntry(item);
+        if (parsed === undefined) return undefined;
+        members.push(parsed);
+      }
+    }
+    return {
+      id: req.id,
+      kind: "product_create",
+      name: req.name.trim(),
+      ...(typeof req.slug === "string" ? { slug: req.slug.trim() } : {}),
+      primaryProject: req.primaryProject.trim(),
+      ...(members !== undefined ? { members } : {}),
+      ...submitterField,
+      ...seatField,
+    };
+  }
+  if (req.kind === "product_add_member") {
+    if (typeof req.product !== "string" || req.product.trim() === "") return undefined;
+    if (typeof req.project !== "string" || req.project.trim() === "") return undefined;
+    if (req.role !== undefined && typeof req.role !== "string") return undefined;
+    if (req.dependsOn !== undefined && (!Array.isArray(req.dependsOn) || req.dependsOn.some((x) => typeof x !== "string"))) return undefined;
+    if (req.contractPaths !== undefined && (!Array.isArray(req.contractPaths) || req.contractPaths.some((x) => typeof x !== "string"))) return undefined;
+    return {
+      id: req.id,
+      kind: "product_add_member",
+      product: req.product.trim(),
+      project: req.project.trim(),
+      ...(typeof req.role === "string" && req.role.trim() !== "" ? { role: req.role.trim() } : {}),
+      ...(Array.isArray(req.dependsOn) ? { dependsOn: req.dependsOn.map((x) => String(x).trim()).filter(Boolean) } : {}),
+      ...(Array.isArray(req.contractPaths) ? { contractPaths: req.contractPaths.map((x) => String(x)) } : {}),
+      ...submitterField,
+      ...seatField,
+    };
+  }
+  if (req.kind === "product_remove_member" || req.kind === "product_set_primary") {
+    if (typeof req.product !== "string" || req.product.trim() === "") return undefined;
+    if (typeof req.project !== "string" || req.project.trim() === "") return undefined;
+    return {
+      id: req.id,
+      kind: req.kind,
+      product: req.product.trim(),
+      project: req.project.trim(),
+      ...submitterField,
+      ...seatField,
+    };
+  }
+  if (req.kind === "product_set_contract") {
+    if (typeof req.product !== "string" || req.product.trim() === "") return undefined;
+    if (typeof req.project !== "string" || req.project.trim() === "") return undefined;
+    if (req.role !== undefined && typeof req.role !== "string") return undefined;
+    if (req.dependsOn !== undefined && (!Array.isArray(req.dependsOn) || req.dependsOn.some((x) => typeof x !== "string"))) return undefined;
+    if (req.contractPaths !== undefined && (!Array.isArray(req.contractPaths) || req.contractPaths.some((x) => typeof x !== "string"))) return undefined;
+    if (req.contractPolicy !== undefined && req.contractPolicy !== "read-only") return undefined;
+    return {
+      id: req.id,
+      kind: "product_set_contract",
+      product: req.product.trim(),
+      project: req.project.trim(),
+      ...(typeof req.role === "string" ? { role: req.role.trim() } : {}),
+      ...(Array.isArray(req.dependsOn) ? { dependsOn: req.dependsOn.map((x) => String(x).trim()).filter(Boolean) } : {}),
+      ...(Array.isArray(req.contractPaths) ? { contractPaths: req.contractPaths.map((x) => String(x)) } : {}),
+      ...(req.contractPolicy !== undefined ? { contractPolicy: req.contractPolicy } : {}),
+      ...submitterField,
+      ...seatField,
+    };
+  }
+  if (req.kind === "product_delete") {
+    if (typeof req.product !== "string" || req.product.trim() === "") return undefined;
+    return {
+      id: req.id,
+      kind: "product_delete",
+      product: req.product.trim(),
+      ...submitterField,
+      ...seatField,
+    };
+  }
+  if (req.kind === "product_cancel_dispatch") {
+    if (typeof req.product !== "string" || req.product.trim() === "") return undefined;
+    const dispatchId = typeof req.dispatchId === "string" && req.dispatchId.trim() !== ""
+      ? req.dispatchId.trim()
+      : typeof req.target === "string" && req.target.trim() !== ""
+        ? req.target.trim()
+        : "";
+    if (dispatchId === "") return undefined;
+    if (req.reason !== undefined && typeof req.reason !== "string") return undefined;
+    return {
+      id: req.id,
+      kind: "product_cancel_dispatch",
+      product: req.product.trim(),
+      dispatchId,
+      ...(typeof req.reason === "string" && req.reason.trim() !== "" ? { reason: req.reason.trim() } : {}),
+      ...submitterField,
+      ...seatField,
+    };
+  }
   return undefined;
 }
 
@@ -1574,6 +1900,47 @@ async function resolveEffectiveSeat(
     }
   }
   return request.seat;
+}
+
+async function resolveSpoolCallerProjectSlug(
+  factory: Factory,
+  daemon: SurfaceDaemonApi | undefined,
+  request: { projectSlug?: string; submitter?: string },
+): Promise<string | undefined> {
+  if (request.projectSlug !== undefined && request.projectSlug.trim() !== "") {
+    return request.projectSlug.trim();
+  }
+  const submitter = typeof request.submitter === "string" ? request.submitter.trim() : "";
+  if (submitter !== "" && submitter !== "owner") {
+    const correlations = readCorrelations(factory.stateDir);
+    for (let i = correlations.length - 1; i >= 0; i -= 1) {
+      const rec = correlations[i];
+      if (rec !== undefined && (rec.correlationId === submitter || rec.agentId === submitter)) {
+        if (typeof rec.projectSlug === "string" && rec.projectSlug.trim() !== "") {
+          return rec.projectSlug.trim();
+        }
+      }
+    }
+    if (daemon?.agents?.list !== undefined) {
+      try {
+        const page = await daemon.agents.list({ filter: { includeArchived: false, includeBackground: true } });
+        const matched = page.entries.find((e) => e.agent.id === submitter && e.agent.archivedAt === null)?.agent;
+        if (typeof matched?.labels?.project === "string" && matched.labels.project.trim() !== "") {
+          return matched.labels.project.trim();
+        }
+        if (typeof matched?.labels?.product === "string" && matched.labels.product.trim() !== "") {
+          const prod = readProductRegistration(factory.stateDir, matched.labels.product.trim());
+          if (prod !== undefined) return prod.primaryProject;
+        }
+      } catch {
+        // best-effort live daemon lookup
+      }
+    }
+    for (const reg of listProjectRegistrations(factory.stateDir)) {
+      if (reg.supervisor === submitter || reg.lead === submitter) return reg.slug;
+    }
+  }
+  return undefined;
 }
 
 export function lastTaskAgentForTask(factory: Factory, task: string): string | undefined {
@@ -2136,6 +2503,20 @@ export function routeSpoolRequest(root: Factory, request: SpoolRequest, registry
   // slug → root binding exists before the router looks for it.
   if (request.kind === "contract") {
     const resolved = resolveProject(request.workspace);
+    const callerTarget = resolveTargetProject(registry, {
+      project: request.projectSlug,
+      submitter: request.submitter,
+    });
+    if (callerTarget.ok && resolved.ok && resolved.slug !== callerTarget.slug) {
+      return {
+        reply: {
+          id: request.id,
+          ok: false,
+          code: "cross-project-refused",
+          message: `contract workspace "${request.workspace}" resolves to Project "${resolved.slug}", which does not match caller Project "${callerTarget.slug}".`,
+        },
+      };
+    }
     if (resolved.ok) ensureProjectRegistered(registry.stateDir, resolved);
   }
   // A register's lane is the maintenance lane of the Project its folder is already registered as (see registerLaneSlug).
@@ -2716,8 +3097,23 @@ export async function handleSpoolRequest(
     }
     return handleAdmittedSpoolRequest(effective, request, deps, registry, routing.slug);
   }
-  const admitted = () => effective.history.runOperation(() => handleAdmittedSpoolRequest(effective, request, deps, registry, routing.slug), { newWork: !["ask", "meter", "repoke", "respawn", "needs_human", "factory_inspect"].includes(request.kind) });
-  const acquiresOuterIngressLock = !["claim", "needs_human", "close", "factory_inspect", "factory_setup"].includes(request.kind);
+  const admitted = () => effective.history.runOperation(() => handleAdmittedSpoolRequest(effective, request, deps, registry, routing.slug), { newWork: !["ask", "meter", "repoke", "respawn", "needs_human", "factory_inspect", "linked_list", "linked_read"].includes(request.kind) });
+  const acquiresOuterIngressLock = ![
+    "claim",
+    "needs_human",
+    "close",
+    "factory_inspect",
+    "factory_setup",
+    "linked_list",
+    "linked_read",
+    "product_create",
+    "product_add_member",
+    "product_remove_member",
+    "product_set_contract",
+    "product_set_primary",
+    "product_delete",
+    "product_cancel_dispatch",
+  ].includes(request.kind);
   const run = () => {
     if (!acquiresOuterIngressLock) return admitted();
     const workspace = request.kind === "contract"
@@ -2844,6 +3240,160 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         code: "seat-cannot-register",
         message: seatCannotRegisterMessage(effectiveSeat),
       };
+    }
+    if (
+      request.kind === "product_create" ||
+      request.kind === "product_add_member" ||
+      request.kind === "product_remove_member" ||
+      request.kind === "product_set_contract" ||
+      request.kind === "product_set_primary" ||
+      request.kind === "product_delete" ||
+      request.kind === "product_cancel_dispatch"
+    ) {
+      if (isProjectSeat(effectiveSeat)) {
+        return {
+          id: request.id,
+          ok: false,
+          code: "seat-cannot-mutate-product",
+          message: `Seat ${effectiveSeat} cannot mutate Product definitions; Product management is an Owner-only action.`,
+        };
+      }
+      if (deps.productService === undefined) {
+        return {
+          id: request.id,
+          ok: false,
+          code: "product-service-unavailable",
+          message: "this daemon's factory plugin does not support Multi-Repo Products",
+        };
+      }
+      try {
+        if (request.kind === "product_create") {
+          const created = await deps.productService.createProduct({
+            ...(request.slug !== undefined ? { slug: request.slug } : {}),
+            name: request.name,
+            primaryProject: request.primaryProject,
+            members: request.members ?? [{ project: request.primaryProject }],
+          });
+          return { id: request.id, ok: true, summary: created.summary, data: created };
+        }
+        if (request.kind === "product_add_member") {
+          const updated = await deps.productService.addProductMember({
+            product: request.product,
+            project: request.project,
+            ...(request.role !== undefined ? { role: request.role } : {}),
+            ...(request.dependsOn !== undefined ? { dependsOn: request.dependsOn } : {}),
+            ...(request.contractPaths !== undefined ? { contractPaths: request.contractPaths } : {}),
+          });
+          return { id: request.id, ok: true, summary: updated.summary, data: updated };
+        }
+        if (request.kind === "product_remove_member") {
+          const updated = await deps.productService.removeProductMember({
+            product: request.product,
+            project: request.project,
+          });
+          return { id: request.id, ok: true, summary: updated.summary, data: updated };
+        }
+        if (request.kind === "product_set_contract") {
+          const updated = await deps.productService.setProductMemberContract({
+            product: request.product,
+            project: request.project,
+            ...(request.role !== undefined ? { role: request.role } : {}),
+            ...(request.dependsOn !== undefined ? { dependsOn: request.dependsOn } : {}),
+            ...(request.contractPaths !== undefined ? { contractPaths: request.contractPaths } : {}),
+            ...(request.contractPolicy !== undefined ? { contractPolicy: request.contractPolicy } : {}),
+          });
+          return { id: request.id, ok: true, summary: updated.summary, data: updated };
+        }
+        if (request.kind === "product_set_primary") {
+          const updated = await deps.productService.setProductPrimary({
+            product: request.product,
+            project: request.project,
+          });
+          return { id: request.id, ok: true, summary: updated.summary, data: updated };
+        }
+        if (request.kind === "product_delete") {
+          const deleted = await deps.productService.deleteProduct({ product: request.product });
+          return { id: request.id, ok: true, summary: deleted.summary, data: deleted };
+        }
+        const canceled = await deps.productService.cancelDispatch({
+          product: request.product,
+          dispatchId: request.dispatchId,
+          ...(request.reason !== undefined ? { reason: request.reason } : {}),
+        });
+        return { id: request.id, ok: true, summary: canceled.summary, dispatchId: canceled.dispatchId, data: canceled };
+      } catch (err) {
+        if (err instanceof FactoryError) {
+          return { id: request.id, ok: false, code: err.code, message: err.message };
+        }
+        throw err;
+      }
+    }
+    if (request.kind === "linked_list" || request.kind === "linked_read") {
+      const callerSeat = effectiveSeat ?? request.seat;
+      if (callerSeat !== "supervisor" && callerSeat !== "lead" && callerSeat !== "agent") {
+        return {
+          id: request.id,
+          ok: false,
+          code: "seat-not-authorized",
+          message: `${request.kind} requires an active supervisor, lead, or agent seat.`,
+        };
+      }
+      const callerProjectSlug = await resolveSpoolCallerProjectSlug(factory, resolvedDaemon, request);
+      if (callerProjectSlug === undefined) {
+        return {
+          id: request.id,
+          ok: false,
+          code: "unknown-project",
+          message: `${request.kind} could not resolve the caller's Member Project within a Product.`,
+        };
+      }
+      const callerProduct = findProductByProject(factory.stateDir, callerProjectSlug);
+      if (callerProduct === undefined || callerProduct.members.length < 2) {
+        return {
+          id: request.id,
+          ok: false,
+          code: "not-in-product",
+          message: `${request.kind} requires membership in a Multi-Repo Product with at least 2 members.`,
+        };
+      }
+      try {
+        if (request.kind === "linked_list") {
+          const res = linkedListFiles({
+            stateDir: factory.stateDir,
+            callerProjectSlug,
+            callerSeat,
+            project: request.project,
+            ...(request.pathPrefix !== undefined ? { pathPrefix: request.pathPrefix } : {}),
+            ...(request.limit !== undefined ? { limit: request.limit } : {}),
+          });
+          return {
+            id: request.id,
+            ok: true,
+            summary: `Listed ${res.files.length} linked file(s) in ${res.project} at ${res.headSha ? res.headSha.slice(0, 7) : "HEAD"}${res.truncated ? " (truncated)" : ""}`,
+            data: res,
+          };
+        }
+        const res = linkedReadFile({
+          stateDir: factory.stateDir,
+          callerProjectSlug,
+          callerSeat,
+          project: request.project,
+          path: request.path,
+          ...(request.startLine !== undefined ? { startLine: request.startLine } : {}),
+          ...(request.endLine !== undefined ? { endLine: request.endLine } : {}),
+        });
+        return {
+          id: request.id,
+          ok: true,
+          summary: `Read lines ${res.startLine}-${res.endLine} of ${res.path} in ${res.project}`,
+          data: res,
+        };
+      } catch (err) {
+        if (err instanceof FactoryError) {
+          return { id: request.id, ok: false, code: err.code, message: err.message };
+        }
+        throw err;
+      }
     }
     if ((request.kind === "factory_inspect" || request.kind === "factory_setup") && effectiveSeat !== "supervisor") {
       return {
@@ -2978,6 +3528,39 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
       return project?.ok ? item.projectSlug === project.slug : true;
     };
     if (request.kind === "contract") {
+      const boundSlug =
+        routedSlug ??
+        (request.projectSlug !== undefined && request.projectSlug.trim() !== "" ? request.projectSlug.trim() : undefined);
+      if (boundSlug !== undefined) {
+        const resolvedWorkspace = resolveProject(request.workspace);
+        if (resolvedWorkspace.ok && resolvedWorkspace.slug !== boundSlug) {
+          return {
+            id: request.id,
+            ok: false,
+            code: "cross-project-refused",
+            message: `contract workspace "${request.workspace}" belongs to Project "${resolvedWorkspace.slug}" (caller is bound to "${boundSlug}").`,
+          };
+        }
+        const boundReg = readProjectRegistration(factory.stateDir, boundSlug);
+        if (!resolvedWorkspace.ok && boundReg !== undefined) {
+          let canonicalWs = request.workspace;
+          let canonicalRoot = boundReg.root;
+          try {
+            if (existsSync(request.workspace)) canonicalWs = realpathSync(request.workspace);
+            if (existsSync(boundReg.root)) canonicalRoot = realpathSync(boundReg.root);
+          } catch {
+            // keep unresolved paths if realpath fails
+          }
+          if (canonicalWs !== canonicalRoot) {
+            return {
+              id: request.id,
+              ok: false,
+              code: "cross-project-refused",
+              message: `contract workspace "${request.workspace}" does not resolve to bound Project "${boundSlug}" (${boundReg.root}).`,
+            };
+          }
+        }
+      }
       const hasRunningTaskGate = (): boolean =>
         gateQueue !== undefined &&
         gateQueue.snapshot().running.some((item) => matchesTaskQueueItem(item, request.workspace));
@@ -3369,6 +3952,92 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
       }
       return await leadRotateHandler(request);
     }
+    const guardSupervisorDispatchTarget = async (
+      req: SpoolLeadDispatchRequest | SpoolSupervisorDispatchRequest,
+    ): Promise<
+      | { ok: true; normalizedProject?: string; assignedDispatchId?: string }
+      | { ok: false; reply: SpoolReply }
+    > => {
+      const isSupervisorCaller =
+        effectiveSeat === "supervisor" || (req.kind === "lead_dispatch" && req.from === "supervisor");
+      const callerSlug = isSupervisorCaller
+        ? await resolveSpoolCallerProjectSlug(factory, resolvedDaemon, req)
+        : undefined;
+      const callerProduct =
+        callerSlug !== undefined ? findProductByProject(factory.stateDir, callerSlug) : undefined;
+      if (isSupervisorCaller && callerProduct !== undefined && callerProduct.members.length >= 2) {
+        if (req.project === undefined && req.workspace === undefined) {
+          return {
+            ok: false,
+            reply: {
+              id: req.id,
+              ok: false,
+              code: "project-required",
+              message: `Product "${callerProduct.slug}" has ${callerProduct.members.length} members — specify \`project\` or \`workspace\` when dispatching a Lead.`,
+            },
+          };
+        }
+      }
+      let targetSlug: string | undefined;
+      let normalizedProject = req.project;
+      if (req.workspace !== undefined) {
+        const resProj = resolveProject(req.workspace);
+        if (resProj.ok) targetSlug = resProj.slug;
+      } else if (req.project !== undefined) {
+        if (callerProduct !== undefined) {
+          const byMember = resolveProductMember(factory.stateDir, callerProduct, req.project);
+          if (byMember !== undefined) {
+            targetSlug = byMember.slug;
+            normalizedProject = byMember.slug;
+          } else {
+            targetSlug = req.project;
+          }
+        } else {
+          targetSlug = req.project;
+        }
+      }
+      if (isSupervisorCaller && callerSlug !== undefined && targetSlug !== undefined) {
+        if (callerProduct !== undefined) {
+          if (!callerProduct.members.some((m) => m.slug === targetSlug)) {
+            return {
+              ok: false,
+              reply: {
+                id: req.id,
+                ok: false,
+                code: "cross-project-refused",
+                message: `Target Project "${targetSlug}" is not a member of Product "${callerProduct.slug}".`,
+              },
+            };
+          }
+        } else if (targetSlug !== callerSlug && readProjectRegistration(factory.stateDir, targetSlug) !== undefined) {
+          return {
+            ok: false,
+            reply: {
+              id: req.id,
+              ok: false,
+              code: "cross-project-refused",
+              message: `Target Project "${targetSlug}" belongs to another Project (caller bound to "${callerSlug}").`,
+            },
+          };
+        }
+      }
+      const targetProduct =
+        targetSlug !== undefined ? findProductByProject(factory.stateDir, targetSlug) : callerProduct;
+      const assignedDispatchId =
+        targetProduct !== undefined && isSupervisorCaller
+          ? (req.dispatchId?.trim() || `dsp_${randomUUID().replace(/-/g, "").slice(0, 12)}`)
+          : req.dispatchId;
+      return {
+        ok: true,
+        ...(normalizedProject !== undefined ? { normalizedProject } : {}),
+        ...(assignedDispatchId !== undefined ? { assignedDispatchId } : {}),
+      };
+    };
+    const attachDispatchIdReply = (reply: SpoolReply, assignedDispatchId?: string): SpoolReply => {
+      if (!reply.ok || assignedDispatchId === undefined) return reply;
+      if (reply.dispatchId !== undefined) return reply;
+      return { ...reply, dispatchId: assignedDispatchId };
+    };
     if (request.kind === "lead_dispatch") {
       // The Lead dispatch (v0.0.20): delegated to the Lead-mailbox runtime —
       // the single writer of mailbox.jsonl — the same way the rotation is
@@ -3382,31 +4051,56 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
           message: "this daemon's factory plugin does not dispatch Lead mail — update the plugin to v0.0.20+",
         };
       }
-      return await leadDispatchHandler(request);
+      const guard = await guardSupervisorDispatchTarget(request);
+      if (!guard.ok) return guard.reply;
+      const forwardedRequest: SpoolLeadDispatchRequest = {
+        ...request,
+        ...(guard.normalizedProject !== undefined ? { project: guard.normalizedProject } : {}),
+        ...(guard.assignedDispatchId !== undefined ? { dispatchId: guard.assignedDispatchId } : {}),
+      };
+      return attachDispatchIdReply(await leadDispatchHandler(forwardedRequest), guard.assignedDispatchId);
     }
     if (request.kind === "supervisor_dispatch") {
       const normalizedRequest = effectiveSeat === undefined ? request : { ...request, seat: effectiveSeat };
+      if (effectiveSeat === "supervisor") {
+        const guard = await guardSupervisorDispatchTarget(normalizedRequest);
+        if (!guard.ok) return guard.reply;
+        const forwardedSupervisorReq: SpoolSupervisorDispatchRequest = {
+          ...normalizedRequest,
+          ...(guard.normalizedProject !== undefined ? { project: guard.normalizedProject } : {}),
+          ...(guard.assignedDispatchId !== undefined ? { dispatchId: guard.assignedDispatchId } : {}),
+        };
+        if (supervisorDispatchHandler !== undefined) {
+          return attachDispatchIdReply(await supervisorDispatchHandler(forwardedSupervisorReq), guard.assignedDispatchId);
+        }
+        if (leadDispatchHandler !== undefined) {
+          const leadReply = await leadDispatchHandler({
+            id: forwardedSupervisorReq.id,
+            kind: "lead_dispatch",
+            ...(forwardedSupervisorReq.project === undefined ? {} : { project: forwardedSupervisorReq.project }),
+            ...(forwardedSupervisorReq.workspace === undefined ? {} : { workspace: forwardedSupervisorReq.workspace }),
+            from: "supervisor",
+            message: forwardedSupervisorReq.message,
+            ...(forwardedSupervisorReq.dispatchId === undefined ? {} : { dispatchId: forwardedSupervisorReq.dispatchId }),
+            ...(forwardedSupervisorReq.waitFor === undefined ? {} : { waitFor: forwardedSupervisorReq.waitFor }),
+            ...(forwardedSupervisorReq.release === undefined ? {} : { release: forwardedSupervisorReq.release }),
+            ...(forwardedSupervisorReq.storeRelease === undefined ? {} : { storeRelease: forwardedSupervisorReq.storeRelease }),
+            ...(forwardedSupervisorReq.submitter === undefined ? {} : { submitter: forwardedSupervisorReq.submitter }),
+            ...(forwardedSupervisorReq.projectSlug === undefined ? {} : { projectSlug: forwardedSupervisorReq.projectSlug }),
+            seat: "supervisor",
+          });
+          if (!leadReply.ok) return leadReply;
+          return attachDispatchIdReply(
+            {
+              ...leadReply,
+              summary: `directive dispatched to Lead (${leadReply.leadAgentId ?? "lead"}) — end your turn now and wait for Lead's report`,
+            },
+            guard.assignedDispatchId,
+          );
+        }
+      }
       if (supervisorDispatchHandler !== undefined) {
         return await supervisorDispatchHandler(normalizedRequest);
-      }
-      if (effectiveSeat === "supervisor" && leadDispatchHandler !== undefined) {
-        const leadReply = await leadDispatchHandler({
-          id: request.id,
-          kind: "lead_dispatch",
-          ...(request.project === undefined ? {} : { project: request.project }),
-          ...(request.workspace === undefined ? {} : { workspace: request.workspace }),
-          from: "supervisor",
-          message: request.message,
-          ...(request.release === undefined ? {} : { release: request.release }),
-          ...(request.storeRelease === undefined ? {} : { storeRelease: request.storeRelease }),
-          ...(request.submitter === undefined ? {} : { submitter: request.submitter }),
-          seat: "supervisor",
-        });
-        if (!leadReply.ok) return leadReply;
-        return {
-          ...leadReply,
-          summary: `directive dispatched to Lead (${leadReply.leadAgentId ?? "lead"}) — end your turn now and wait for Lead's report`,
-        };
       }
       return {
         id: request.id,
@@ -3857,14 +4551,24 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
       // The peer hook (v0.0.20): a needs-human recording is a terminal Task
       // state the Project's Lead must hear — same lane, same hold law as the
       // verdict hook above. Skip when Lead itself invoked `lead_needs_human`.
+      const effectiveSlug = routedSlug ?? (project?.ok ? project.slug : request.projectSlug);
       if (effectiveSeat !== "lead") {
-        const effectiveSlug = routedSlug ?? (project?.ok ? project.slug : request.projectSlug);
         await peerMailHook?.({
           task: request.task,
           kind: "needs_human",
           ...(effectiveSlug === undefined ? {} : { projectSlug: effectiveSlug }),
           text: `Task ${request.task} needs a human: ${event.reason} (${detail})`,
         });
+      }
+      if ((effectiveSeat === "lead" || peerMailHook === undefined) && deps.productService !== undefined && effectiveSlug !== undefined) {
+        const needsProduct = findProductByProject(factory.stateDir, effectiveSlug);
+        if (needsProduct !== undefined) {
+          await deps.productService.onUpstreamBlocked(
+            needsProduct.slug,
+            effectiveSlug,
+            `Task ${request.task} needs_human (${event.reason})`,
+          );
+        }
       }
       return {
         id: request.id,
@@ -4162,13 +4866,44 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
       }
     }
     if (request.kind === "factory_inspect" || request.kind === "factory_setup") {
+      const boundSlug =
+        routedSlug ??
+        (request.projectSlug !== undefined && request.projectSlug.trim() !== "" ? request.projectSlug.trim() : undefined);
+      const paseoHome = resolveSpoolPaseoHome(factory.stateDir, home);
+      const runnerDeps: FactorySetupRunnerDeps = {
+        stateDir: factory.stateDir,
+        home: paseoHome,
+        ...(deps.userHome !== undefined ? { userHome: deps.userHome } : {}),
+        factory: registry?.root ?? factory,
+        ...(registry !== undefined ? { registry } : {}),
+        ...(resolvedDaemon !== undefined ? { daemon: resolvedDaemon } : {}),
+        ...(deps.listPlugins !== undefined ? { listPlugins: deps.listPlugins } : {}),
+        ...(deps.installPlugin !== undefined ? { installPlugin: deps.installPlugin } : {}),
+        ...(deps.vaultRunner !== undefined ? { vaultRunner: deps.vaultRunner } : {}),
+        ...(deps.companionToolRunner !== undefined ? { companionToolRunner: deps.companionToolRunner } : {}),
+        ...(deps.activeSetupProposalRuns !== undefined ? { activeProposalRuns: deps.activeSetupProposalRuns } : {}),
+        ...(deps.onStateChange !== undefined ? { onStateChange: deps.onStateChange } : {}),
+        ...(deps.onLog !== undefined ? { onLog: deps.onLog } : {}),
+        ...(deps.productService !== undefined ? { productService: deps.productService } : {}),
+      };
+      if (request.kind === "factory_inspect" && request.workspace === undefined && boundSlug !== undefined) {
+        const boundProduct = findProductByProject(factory.stateDir, boundSlug);
+        if (boundProduct !== undefined && boundProduct.members.length >= 2) {
+          const productSnapshot = await inspectFactoryForProduct(runnerDeps, boundProduct.slug);
+          if (productSnapshot !== undefined) {
+            return {
+              id: request.id,
+              ok: true,
+              summary: `Factory readiness inspected for Product ${boundProduct.slug} (${productSnapshot.members.length} members)`,
+              data: productSnapshot,
+            };
+          }
+        }
+      }
       const target = resolveSpoolTargetProject(factory.stateDir, request);
       if (!target.ok) {
         return { id: request.id, ok: false, code: target.code, message: target.message };
       }
-      const boundSlug =
-        routedSlug ??
-        (request.projectSlug !== undefined && request.projectSlug.trim() !== "" ? request.projectSlug.trim() : undefined);
       const projectSlug = target.projectSlug ?? routedSlug;
       const targetRegistration =
         projectSlug !== undefined ? readProjectRegistration(factory.stateDir, projectSlug) : undefined;
@@ -4187,29 +4922,17 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         };
       }
       if (boundSlug !== undefined && projectSlug !== boundSlug) {
-        return {
-          id: request.id,
-          ok: false,
-          code: "cross-project-refused",
-          message: `${request.kind} target "${projectSlug}" belongs to another Project (bound to "${boundSlug}")`,
-        };
+        const boundProduct = findProductByProject(factory.stateDir, boundSlug);
+        const sameProduct = boundProduct !== undefined && boundProduct.members.some((m) => m.slug === projectSlug);
+        if (!sameProduct) {
+          return {
+            id: request.id,
+            ok: false,
+            code: "cross-project-refused",
+            message: `${request.kind} target "${projectSlug}" belongs to another Project (bound to "${boundSlug}")`,
+          };
+        }
       }
-      const paseoHome = resolveSpoolPaseoHome(factory.stateDir, home);
-      const runnerDeps: FactorySetupRunnerDeps = {
-        stateDir: factory.stateDir,
-        home: paseoHome,
-        ...(deps.userHome !== undefined ? { userHome: deps.userHome } : {}),
-        factory: registry?.root ?? factory,
-        ...(registry !== undefined ? { registry } : {}),
-        ...(resolvedDaemon !== undefined ? { daemon: resolvedDaemon } : {}),
-        ...(deps.listPlugins !== undefined ? { listPlugins: deps.listPlugins } : {}),
-        ...(deps.installPlugin !== undefined ? { installPlugin: deps.installPlugin } : {}),
-        ...(deps.vaultRunner !== undefined ? { vaultRunner: deps.vaultRunner } : {}),
-        ...(deps.companionToolRunner !== undefined ? { companionToolRunner: deps.companionToolRunner } : {}),
-        ...(deps.activeSetupProposalRuns !== undefined ? { activeProposalRuns: deps.activeSetupProposalRuns } : {}),
-        ...(deps.onStateChange !== undefined ? { onStateChange: deps.onStateChange } : {}),
-        ...(deps.onLog !== undefined ? { onLog: deps.onLog } : {}),
-      };
       if (request.kind === "factory_inspect") {
         const snapshot = await inspectFactoryForProject(runnerDeps, { slug: projectSlug, root: projectRoot });
         return {
@@ -4362,6 +5085,8 @@ export interface SpoolOptions {
   projectDelete?: ProjectDeleteHandler;
   /** The Project-register handler; without it `project_register` requests are refused. */
   projectRegister?: ProjectRegisterHandler;
+  /** Multi-Repo Product service (ADR 0085). */
+  productService?: ProductService;
   /** The peer-outcome notifier (v0.0.20) — verdicts and needs_human recordings land as Lead mail. */
   peerMail?: PeerMailHook;
   /** The daemon API for workspace registration and worker/workspace archiving (v0.0.23, ADR 0015 §6). */

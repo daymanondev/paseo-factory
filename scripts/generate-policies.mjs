@@ -41,6 +41,7 @@ const targets = [
   ["src/process-policy.ts", "plugin/bin/process-policy.mjs"],
   ["src/helper-codemode.ts", "plugin/bin/helper-codemode.mjs"],
   ["src/helper-codemode-runner.ts", "plugin/bin/helper-codemode-runner.mjs"],
+  ["src/products.ts", "plugin/bin/product-read.mjs"],
 ];
 const sections = [
   ["src/shell-heredoc-policy.ts", "plugin/bin/agy-pre-tool-hook.mjs", "GENERATED SHELL HEREDOC POLICY", "shellHeredocPolicy"],
@@ -58,6 +59,7 @@ const sections = [
   ["src/agy-capability-policy.ts", "plugin/bin/agy-pre-tool-hook.mjs", "GENERATED AGY CAPABILITY POLICY", "agyCapabilityPolicy"],
   ["src/peer-prompt.ts", "plugin/bin/bridge.mjs", "GENERATED PEER PROMPT POLICY", "peerPromptPolicy"],
   ["src/peer-prompt.ts", "plugin/bin/driver.mjs", "GENERATED PEER PROMPT POLICY", "peerPromptPolicy"],
+  ["src/products.ts", "plugin/bin/bridge.mjs", "GENERATED PRODUCT POLICY", "productPolicy"],
 ];
 const updates = new Map(await Promise.all(targets.map(async ([source, target]) => [target, await compile(source)])));
 for (const [source, target, section, globalName] of sections) {

@@ -2,8 +2,17 @@ import { FactoryError } from "./errors.ts";
 import { LedgerAdmission } from "./history-admission.ts";
 import { updateImportMaterialization } from "./history-stage.ts";
 import type { ImportMaterialization, ImportStatus } from "./history-stage.ts";
-import type { VaultConfig, VaultStoreDefaults } from "./vault-config.ts";
-import { loadVaultConfig, stampVaultConfig, nowIso, requiredVaultConfig, vaultStateDir, saveVaultConfig, withConfigDefaults } from "./vault-config.ts";
+import type {
+  VaultConfig,
+  VaultProductEntry,
+  VaultProductHydrationResult,
+  VaultProductMemberEntry,
+  VaultProductMemberIdentity,
+  VaultProductsFile,
+  VaultRuntimeEnv,
+  VaultStoreDefaults,
+} from "./vault-config.ts";
+import { VAULT_PRODUCTS_FILE, loadVaultConfig, stampVaultConfig, nowIso, requiredVaultConfig, vaultStateDir, saveVaultConfig, withConfigDefaults } from "./vault-config.ts";
 import { resolveVaultPassphrase, unsealVaultBuffer, stageRuntimeFileIntoCheckout } from "./vault-envelope.ts";
 import { snapshotVaultLedger, refreshVaultImports, stageFetchedVaultHistory, listDirNames } from "./vault-history.ts";
 import { assertContainedDirectoryRoot, assertContainedRuntimeRoot } from "./vault-containment.ts";
@@ -29,8 +38,27 @@ import { join, dirname } from "node:path";
 import { gunzipSync } from "node:zlib";
 
 export type { VaultEnvelope } from "./vault-envelope.ts";
-export type { VaultConfig, VaultRuntimeEnv, VaultStatusView, VaultStoreDefaults, VaultStoreReviewContact } from "./vault-config.ts";
-export type { VaultAppSummary, VaultProjectInspect, VaultStoreReadiness } from "./vault-materialization.ts";
+export type {
+  VaultConfig,
+  VaultProductEntry,
+  VaultProductHydrationResult,
+  VaultProductMemberEntry,
+  VaultProductMemberIdentity,
+  VaultProductsFile,
+  VaultRuntimeEnv,
+  VaultStatusView,
+  VaultStoreDefaults,
+  VaultStoreReviewContact,
+} from "./vault-config.ts";
+export { VAULT_PRODUCTS_FILE } from "./vault-config.ts";
+export type { LocalProductProjectCandidate, VaultAppSummary, VaultProjectInspect, VaultStoreReadiness } from "./vault-materialization.ts";
+export {
+  collectVaultProductsIntoRuntime,
+  hydrateVaultProductsFromRuntime,
+  parseVaultProductsFile,
+  readContainedRuntimeVaultProducts,
+  resolveVaultProductMemberIdentity,
+} from "./vault-materialization.ts";
 export type { VaultGhAuthStatus } from "./vault-transport.ts";
 export {
   STORE_LESSONS_MAX_LINES,
@@ -145,6 +173,8 @@ export interface SyncVaultResult {
   repo: string;
   branch: string;
   hydratedFiles: string[];
+  hydratedProducts?: string[];
+  productWarnings?: string[];
   pushedFiles: string[];
   pushed: boolean;
   summary: string;
@@ -205,6 +235,12 @@ export interface VaultHydrationResult {
   hydratedFiles: string[];
   /** The checkout-relative per-app paths materialized when `projectDir` was supplied. */
   materializedProjectFiles?: string[];
+  /** Product slugs materialized locally from `config/products.json`. */
+  hydratedProducts?: string[];
+  /** Clean non-fatal warnings when remote Product members or primary projects are missing locally. */
+  productWarnings?: string[];
+  /** Optional summary note when Product hydration produces warnings. */
+  summary?: string;
 }
 
 export interface VaultPushResult {
@@ -446,7 +482,11 @@ export async function syncVault(paseoHome: string, options: SyncVaultOptions = {
   const pushNote = pullResult.materialization?.status === "refused" ? "push deferred until materialization" : pushResult.pushed
     ? `pushed ${pushResult.pushedFiles.length} file(s)`
     : `up to date (${pushResult.pushedFiles.length} file(s) tracked)`;
-  const summary = `Vault ${pullResult.materialization?.status === "refused" ? "fetched from" : "synced with"} ${repo} (${branch}): ${createdNote}hydrated ${pullResult.hydratedFiles.length} file(s), ${pushNote}; history ${(pullResult.historyImports ?? []).map((item) => item.status).join(", ") || "not requested"}; materialization ${pullResult.materialization?.status ?? "applied"}.`;
+  const productWarningNote =
+    pullResult.productWarnings !== undefined && pullResult.productWarnings.length > 0
+      ? `; product warnings: ${pullResult.productWarnings.join("; ")}`
+      : "";
+  const summary = `Vault ${pullResult.materialization?.status === "refused" ? "fetched from" : "synced with"} ${repo} (${branch}): ${createdNote}hydrated ${pullResult.hydratedFiles.length} file(s), ${pushNote}; history ${(pullResult.historyImports ?? []).map((item) => item.status).join(", ") || "not requested"}; materialization ${pullResult.materialization?.status ?? "applied"}${productWarningNote}.`;
 
   return {
     createdRepo: ensured.created,
@@ -455,6 +495,12 @@ export async function syncVault(paseoHome: string, options: SyncVaultOptions = {
     repo,
     branch,
     hydratedFiles: pullResult.hydratedFiles,
+    ...(pullResult.hydratedProducts !== undefined && pullResult.hydratedProducts.length > 0
+      ? { hydratedProducts: pullResult.hydratedProducts }
+      : {}),
+    ...(pullResult.productWarnings !== undefined && pullResult.productWarnings.length > 0
+      ? { productWarnings: pullResult.productWarnings }
+      : {}),
     pushedFiles: pushResult.pushedFiles,
     pushed: pushResult.pushed,
     summary,
@@ -485,18 +531,26 @@ async function materializeFetchedVault(
   const historyImports = options.mergeLedgers === true ? stageFetchedVaultHistory(paseoHome, files) : [];
   try {
     let materializedProjectFiles: string[] = [];
+    let productHydration: VaultProductHydrationResult | undefined;
     await LedgerAdmission.withStateMaintenance(vaultStateDir(paseoHome), () => {
       for (const [path, bytes] of files) writeRuntimeFile(paseoHome, path, bytes);
       materializedProjectFiles = applyVaultHydration(paseoHome, options.overwriteConfigs ?? false, {
         ...(options.projectDir === undefined ? {} : { projectDir: options.projectDir }),
         ...(options.appKey === undefined ? {} : { appKey: options.appKey }),
+        onProductHydration: (res) => {
+          productHydration = res;
+        },
       });
       stamp();
       updateImportMaterialization(historyImports, { status: "applied", diagnostics: ["associated Vault files materialized by the owner maintenance boundary"] });
     });
+    const warnings = productHydration?.warnings ?? [];
+    const hydratedProducts = productHydration?.hydratedProducts ?? [];
     return {
       hydratedFiles: [...files.keys()].sort(),
       ...(options.projectDir !== undefined ? { materializedProjectFiles } : {}),
+      ...(hydratedProducts.length > 0 ? { hydratedProducts } : {}),
+      ...(warnings.length > 0 ? { productWarnings: warnings, summary: warnings.join("; ") } : {}),
       historyImports: refreshVaultImports(historyImports),
       materialization: { status: "applied", diagnostics: [] },
     };

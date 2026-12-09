@@ -55,6 +55,7 @@ import {
   saveLanes,
 } from "./lanes-config.mjs";
 import { resolveProject } from "./project.mjs";
+import { isValidProductSlug, listProductRegistrations, resolveProductRegistration } from "./product-read.mjs";
 import { diagnose, formatDiagnosis, readProjectRegistrations, readRecentCommits, workspaceRegistrationState } from "./project-read.mjs";
 
 // The contract stanza's authoring-law block mirrors docs/runbooks/live-run.md
@@ -361,6 +362,17 @@ commands:
              project.json (only well-formed registrations count; the plugin
              need not be running, nothing is written). --json prints
              {"home": "<home>", "projects": [{"slug", "root", "home"}]}.
+
+  product    Manage Multi-Repo Products (ADR 0085):
+             product list [--json]
+             product show <product> [--json]
+             product create <name> [--slug <slug>] --primary <project> [--member <project>...] [--json]
+             product add-member <product> --project <project> [--role <role>] [--depends-on <csv>] [--contract <csv>] [--json]
+             product remove-member <product> --project <project> [--json]
+             product set-contract <product> --project <project> [--role <role>] [--depends-on <csv>] [--contract <csv>] [--json]
+             product set-primary <product> --project <project> [--json]
+             product delete <product> [--json]
+             product cancel-dispatch <product> <dispatchId> [--reason <text>] [--json]
 
   preflight [--workspace <dir>] [--door <path>] [--json]
              Consolidated local-only Mode A preflight, never prompts: runs the
@@ -1609,6 +1621,333 @@ if (command === "doctor") {
   if (parsed.values.json === true) await writeJsonAndExit(diagnosis, code);
   console.log(formatDiagnosis(diagnosis));
   process.exit(code);
+}
+
+if (command === "product") {
+  const sub = rest[0];
+  const validSubs = ["list", "show", "create", "add-member", "remove-member", "set-contract", "set-primary", "delete", "cancel-dispatch"];
+  if (!validSubs.includes(sub ?? "")) {
+    fail(`product: unknown subcommand "${sub ?? "(none)"}" — use ${validSubs.join(" | ")}`);
+  }
+  const parseCsvFlag = (raw) =>
+    raw.trim() === ""
+      ? []
+      : raw
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+  if (sub === "list") {
+    const parsed = parseCommandOptions({ json: { type: "boolean", default: false } });
+    if (parsed.positionals.length > 1) fail(`product list: unexpected positional "${parsed.positionals[1]}"`);
+    const products = listProductRegistrations(stateDir);
+    if (parsed.values.json === true) await writeJsonAndExit({ home, products });
+    if (products.length === 0) {
+      console.log(`factory: no registered Products in ${home}`);
+      process.exit(0);
+    }
+    console.log(`factory: ${products.length} registered Product${products.length === 1 ? "" : "s"} in ${home}`);
+    for (const product of products) {
+      const memberSlugs = product.members.map((m) => (m.slug === product.primaryProject ? `${m.slug}*` : m.slug)).join(", ");
+      console.log(`  ${product.slug}  name="${product.name}"  primary=${product.primaryProject}  members=[${memberSlugs}]  rev=${product.topologyRevision}`);
+    }
+    process.exit(0);
+  }
+
+  if (sub === "show") {
+    const parsed = parseCommandOptions({
+      product: { type: "string" },
+      json: { type: "boolean", default: false },
+    });
+    const target = (parsed.values.product ?? parsed.positionals[1] ?? "").trim();
+    if (target === "") fail("product show: pass <product> slug or name");
+    const product = resolveProductRegistration(stateDir, target);
+    if (product === undefined) {
+      console.error(`factory: unknown-product: Product "${target}" does not exist in ${home}`);
+      process.exit(2);
+    }
+    if (parsed.values.json === true) await writeJsonAndExit({ ok: true, home, product });
+    console.log(`factory: product ${product.slug} ("${product.name}")`);
+    console.log(`  primary:  ${product.primaryProject}`);
+    console.log(`  rev:      ${product.topologyRevision}`);
+    if (product.supervisor) console.log(`  supervisor: ${product.supervisor}`);
+    for (const member of product.members) {
+      const tags = [
+        member.slug === product.primaryProject ? "primary" : "",
+        member.role ? `role=${member.role}` : "",
+        member.dependsOn.length > 0 ? `dependsOn=${member.dependsOn.join(",")}` : "",
+        member.contractPaths.length > 0 ? `contracts=${member.contractPaths.join(",")}` : "",
+      ].filter(Boolean);
+      console.log(`  - ${member.slug}${tags.length > 0 ? ` (${tags.join(" ")})` : ""}`);
+    }
+    process.exit(0);
+  }
+
+  if (stampedSeat !== undefined) {
+    console.error(
+      `factory: seat-cannot-mutate-product: Seat ${stampedSeat} cannot call factory product ${sub}; Product management is an Owner-only action.`,
+    );
+    process.exit(2);
+  }
+
+  if (sub === "create") {
+    const parsed = parseCommandOptions({
+      name: { type: "string" },
+      slug: { type: "string" },
+      primary: { type: "string" },
+      member: { type: "string", multiple: true },
+      json: { type: "boolean", default: false },
+      "wait-secs": { type: "string" },
+    });
+    const positionalSlug = (parsed.positionals[1] ?? "").trim();
+    const flagSlug = typeof parsed.values.slug === "string" && parsed.values.slug.trim() !== "" ? parsed.values.slug.trim() : undefined;
+    if (positionalSlug !== "" && !isValidProductSlug(positionalSlug)) {
+      fail(`invalid-product-slug: "${positionalSlug}" is not a valid Product slug (expected ^[a-z0-9][a-z0-9-]{0,63}$)`);
+    }
+    if (flagSlug !== undefined && !isValidProductSlug(flagSlug)) {
+      fail(`invalid-product-slug: "${flagSlug}" is not a valid Product slug (expected ^[a-z0-9][a-z0-9-]{0,63}$)`);
+    }
+    const slug = flagSlug ?? (positionalSlug !== "" ? positionalSlug : undefined);
+    const flagName = typeof parsed.values.name === "string" ? parsed.values.name.trim() : "";
+    const name = flagName !== "" ? flagName : (slug ?? "");
+    const primaryProject = (parsed.values.primary ?? "").trim();
+    if (name === "") fail("product create: <slug> or --name <name> is required");
+    if (primaryProject === "") fail("product create: --primary <project> is required");
+
+    const parseMemberSpec = (rawSpec) => {
+      const parts = rawSpec.split(":");
+      if (parts.length > 4) {
+        fail(`product create: invalid --member "${rawSpec}" (expected <dir|slug>[:<role>[:<p1,p2>[:<dep1,dep2>]]])`);
+      }
+      const project = (parts[0] ?? "").trim();
+      if (project === "") {
+        fail(`product create: invalid --member "${rawSpec}" — missing project slug or directory`);
+      }
+      const role = parts[1] !== undefined && parts[1].trim() !== "" ? parts[1].trim() : undefined;
+      const contractPaths = parts[2] !== undefined && parts[2].trim() !== "" ? parseCsvFlag(parts[2]) : undefined;
+      const dependsOn = parts[3] !== undefined && parts[3].trim() !== "" ? parseCsvFlag(parts[3]) : undefined;
+      return {
+        project,
+        ...(role !== undefined ? { role } : {}),
+        ...(dependsOn !== undefined ? { dependsOn } : {}),
+        ...(contractPaths !== undefined ? { contractPaths } : {}),
+      };
+    };
+
+    const rawMembers = Array.isArray(parsed.values.member) ? parsed.values.member.map((m) => m.trim()).filter(Boolean) : [];
+    const parsedMembers = rawMembers.map(parseMemberSpec);
+    const membersByKey = new Map();
+    membersByKey.set(primaryProject, { project: primaryProject });
+    for (const m of parsedMembers) {
+      membersByKey.set(m.project, m);
+    }
+    const members = [...membersByKey.values()];
+    const reply = await roundTrip(
+      {
+        id: randomId(),
+        kind: "product_create",
+        name,
+        ...(slug !== undefined ? { slug } : {}),
+        primaryProject,
+        members,
+      },
+      waitSeconds(parsed),
+    );
+    if (parsed.values.json === true) {
+      await writeJsonAndExit({ ok: true, summary: reply.summary, ...(reply.data && typeof reply.data === "object" ? reply.data : {}) });
+    }
+    console.log(`factory: ${reply.summary}`);
+    process.exit(0);
+  }
+
+  if (sub === "add-member") {
+    const parsed = parseCommandOptions({
+      product: { type: "string" },
+      project: { type: "string" },
+      role: { type: "string" },
+      "depends-on": { type: "string" },
+      contract: { type: "string" },
+      paths: { type: "string" },
+      json: { type: "boolean", default: false },
+      "wait-secs": { type: "string" },
+    });
+    const product = (parsed.values.product ?? parsed.positionals[1] ?? "").trim();
+    const project = (parsed.values.project ?? parsed.positionals[2] ?? "").trim();
+    if (product === "" || project === "") {
+      fail("product add-member: requires <product> and --project <project>");
+    }
+    const role = typeof parsed.values.role === "string" && parsed.values.role.trim() !== "" ? parsed.values.role.trim() : undefined;
+    const dependsOn = typeof parsed.values["depends-on"] === "string" ? parseCsvFlag(parsed.values["depends-on"]) : undefined;
+    const contractRaw = parsed.values.contract ?? parsed.values.paths;
+    const contractPaths = typeof contractRaw === "string" ? parseCsvFlag(contractRaw) : undefined;
+    const reply = await roundTrip(
+      {
+        id: randomId(),
+        kind: "product_add_member",
+        product,
+        project,
+        ...(role !== undefined ? { role } : {}),
+        ...(dependsOn !== undefined ? { dependsOn } : {}),
+        ...(contractPaths !== undefined ? { contractPaths } : {}),
+      },
+      waitSeconds(parsed),
+    );
+    if (parsed.values.json === true) {
+      await writeJsonAndExit({ ok: true, summary: reply.summary, ...(reply.data && typeof reply.data === "object" ? reply.data : {}) });
+    }
+    console.log(`factory: ${reply.summary}`);
+    process.exit(0);
+  }
+
+  if (sub === "remove-member") {
+    const parsed = parseCommandOptions({
+      product: { type: "string" },
+      project: { type: "string" },
+      json: { type: "boolean", default: false },
+      "wait-secs": { type: "string" },
+    });
+    const product = (parsed.values.product ?? parsed.positionals[1] ?? "").trim();
+    const project = (parsed.values.project ?? parsed.positionals[2] ?? "").trim();
+    if (product === "" || project === "") {
+      fail("product remove-member: requires <product> and --project <project>");
+    }
+    const reply = await roundTrip(
+      {
+        id: randomId(),
+        kind: "product_remove_member",
+        product,
+        project,
+      },
+      waitSeconds(parsed),
+    );
+    if (parsed.values.json === true) {
+      await writeJsonAndExit({ ok: true, summary: reply.summary, ...(reply.data && typeof reply.data === "object" ? reply.data : {}) });
+    }
+    console.log(`factory: ${reply.summary}`);
+    process.exit(0);
+  }
+
+  if (sub === "set-contract") {
+    const parsed = parseCommandOptions({
+      product: { type: "string" },
+      project: { type: "string" },
+      role: { type: "string" },
+      "depends-on": { type: "string" },
+      contract: { type: "string" },
+      paths: { type: "string" },
+      json: { type: "boolean", default: false },
+      "wait-secs": { type: "string" },
+    });
+    const product = (parsed.values.product ?? parsed.positionals[1] ?? "").trim();
+    const project = (parsed.values.project ?? parsed.positionals[2] ?? "").trim();
+    if (product === "" || project === "") {
+      fail("product set-contract: requires <product> and --project <project>");
+    }
+    const role = typeof parsed.values.role === "string" ? parsed.values.role.trim() : undefined;
+    const dependsOn = typeof parsed.values["depends-on"] === "string" ? parseCsvFlag(parsed.values["depends-on"]) : undefined;
+    const contractRaw = parsed.values.contract ?? parsed.values.paths;
+    const contractPaths = typeof contractRaw === "string" ? parseCsvFlag(contractRaw) : undefined;
+    const reply = await roundTrip(
+      {
+        id: randomId(),
+        kind: "product_set_contract",
+        product,
+        project,
+        ...(role !== undefined ? { role } : {}),
+        ...(dependsOn !== undefined ? { dependsOn } : {}),
+        ...(contractPaths !== undefined ? { contractPaths } : {}),
+      },
+      waitSeconds(parsed),
+    );
+    if (parsed.values.json === true) {
+      await writeJsonAndExit({ ok: true, summary: reply.summary, ...(reply.data && typeof reply.data === "object" ? reply.data : {}) });
+    }
+    console.log(`factory: ${reply.summary}`);
+    process.exit(0);
+  }
+
+  if (sub === "set-primary") {
+    const parsed = parseCommandOptions({
+      product: { type: "string" },
+      project: { type: "string" },
+      json: { type: "boolean", default: false },
+      "wait-secs": { type: "string" },
+    });
+    const product = (parsed.values.product ?? parsed.positionals[1] ?? "").trim();
+    const project = (parsed.values.project ?? parsed.positionals[2] ?? "").trim();
+    if (product === "" || project === "") {
+      fail("product set-primary: requires <product> and --project <project>");
+    }
+    const reply = await roundTrip(
+      {
+        id: randomId(),
+        kind: "product_set_primary",
+        product,
+        project,
+      },
+      waitSeconds(parsed),
+    );
+    if (parsed.values.json === true) {
+      await writeJsonAndExit({ ok: true, summary: reply.summary, ...(reply.data && typeof reply.data === "object" ? reply.data : {}) });
+    }
+    console.log(`factory: ${reply.summary}`);
+    process.exit(0);
+  }
+
+  if (sub === "delete") {
+    const parsed = parseCommandOptions({
+      product: { type: "string" },
+      json: { type: "boolean", default: false },
+      "wait-secs": { type: "string" },
+    });
+    const product = (parsed.values.product ?? parsed.positionals[1] ?? "").trim();
+    if (product === "") fail("product delete: requires <product>");
+    const reply = await roundTrip(
+      {
+        id: randomId(),
+        kind: "product_delete",
+        product,
+      },
+      waitSeconds(parsed),
+    );
+    if (parsed.values.json === true) {
+      await writeJsonAndExit({ ok: true, summary: reply.summary, ...(reply.data && typeof reply.data === "object" ? reply.data : {}) });
+    }
+    console.log(`factory: ${reply.summary}`);
+    process.exit(0);
+  }
+
+  if (sub === "cancel-dispatch") {
+    const parsed = parseCommandOptions({
+      product: { type: "string" },
+      dispatch: { type: "string" },
+      target: { type: "string" },
+      reason: { type: "string" },
+      json: { type: "boolean", default: false },
+      "wait-secs": { type: "string" },
+    });
+    const product = (parsed.values.product ?? parsed.positionals[1] ?? "").trim();
+    const dispatchId = (parsed.values.dispatch ?? parsed.values.target ?? parsed.positionals[2] ?? "").trim();
+    const reason = typeof parsed.values.reason === "string" && parsed.values.reason.trim() !== "" ? parsed.values.reason.trim() : undefined;
+    if (product === "" || dispatchId === "") {
+      fail("product cancel-dispatch: requires <product> and <dispatchId>");
+    }
+    const reply = await roundTrip(
+      {
+        id: randomId(),
+        kind: "product_cancel_dispatch",
+        product,
+        dispatchId,
+        ...(reason !== undefined ? { reason } : {}),
+      },
+      waitSeconds(parsed),
+    );
+    if (parsed.values.json === true) {
+      await writeJsonAndExit({ ok: true, summary: reply.summary, ...(reply.data && typeof reply.data === "object" ? reply.data : {}) });
+    }
+    console.log(`factory: ${reply.summary}`);
+    process.exit(0);
+  }
 }
 
 if (command === "reset" || command === "delete" || command === "project") {

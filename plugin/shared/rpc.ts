@@ -12,7 +12,7 @@ import { OpenDesignProjectLinkSchema } from "./view.ts";
  */
 import * as paseoPlugin from "@getpaseo/plugin";
 import { z } from "zod";
-import { FactoryOverviewViewSchema, GateQueueViewSchema, GitHubPublishPreflightViewSchema, HelperMcpViewSchema, ImportMaterializationSchema, ImportStatusSchema, FactoryViewSchema, LaneNameSchema, LaneProfileViewSchema, LanesSchema, LanesUpdateSchema, ProjectDirectoryEntrySchema, ProjectHelperMcpViewSchema, ProjectViewSchema, ReleaseModeSchema, ReleaseSettingsViewSchema, SeatDirectoryEntrySchema, StoreReleaseModeSchema, StoreReleaseViewSchema, VaultProjectInspectSchema, VaultStatusViewSchema } from "./view.ts";
+import { FactoryOverviewViewSchema, GateQueueViewSchema, GitHubPublishPreflightViewSchema, HelperMcpViewSchema, ImportMaterializationSchema, ImportStatusSchema, FactoryViewSchema, LaneNameSchema, LaneProfileViewSchema, LanesSchema, LanesUpdateSchema, ProductSummaryViewSchema, ProjectDirectoryEntrySchema, ProjectHelperMcpViewSchema, ProjectViewSchema, ReleaseModeSchema, ReleaseSettingsViewSchema, SeatDirectoryEntrySchema, StoreReleaseModeSchema, StoreReleaseViewSchema, VaultProjectInspectSchema, VaultStatusViewSchema } from "./view.ts";
 
 const { defineRpc } = paseoPlugin;
 
@@ -1018,6 +1018,14 @@ export const SetupProposalActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("set_project_helper_mcp"), name: z.string(), enabled: z.boolean() }),
   z.object({ kind: z.literal("approve_repo_mcp"), name: z.string(), sha256: z.string() }),
   z.object({ kind: z.literal("sync_open_design"), projectId: z.string() }),
+  z.object({
+    kind: z.literal("set_product_member_contract"),
+    project: z.string(),
+    role: z.string().optional(),
+    dependsOn: z.array(z.string()).optional(),
+    contractPaths: z.array(z.string()).optional(),
+    contractPolicy: z.literal("read-only").optional(),
+  }),
   z.object({ kind: z.literal("vault_hydrate") }),
 ]);
 
@@ -1090,6 +1098,151 @@ export const setupProposalDismiss = defineRpc({
       project: z.string(),
       projectRoot: z.string(),
       proposalId: z.string(),
+      summary: z.string(),
+    }),
+    Failure,
+  ]),
+});
+
+export const productList = defineRpc({
+  name: "factory.product.list",
+  input: z.object({}),
+  output: z.union([
+    z.object({ ok: z.literal(true), products: z.array(ProductSummaryViewSchema) }),
+    Failure,
+  ]),
+});
+
+export const productCreate = defineRpc({
+  name: "factory.product.create",
+  input: z.object({
+    slug: z.string().optional(),
+    name: z.string().min(1),
+    primaryProject: z.string().min(1),
+    members: z.array(
+      z.object({
+        project: z.string().min(1),
+        role: z.string().optional(),
+        dependsOn: z.array(z.string()).optional(),
+        contractPaths: z.array(z.string()).optional(),
+      }),
+    ).min(1),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      product: ProductSummaryViewSchema,
+      summary: z.string(),
+      supervisorNeedsHandoff: z.boolean().optional(),
+      refreshedSeats: z.array(z.string()).optional(),
+    }),
+    Failure,
+  ]),
+});
+
+export const productAddMember = defineRpc({
+  name: "factory.product.add_member",
+  input: z.object({
+    product: z.string().min(1),
+    project: z.string().min(1),
+    role: z.string().optional(),
+    dependsOn: z.array(z.string()).optional(),
+    contractPaths: z.array(z.string()).optional(),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      product: ProductSummaryViewSchema,
+      summary: z.string(),
+      supervisorNeedsHandoff: z.boolean().optional(),
+      refreshedSeats: z.array(z.string()).optional(),
+    }),
+    Failure,
+  ]),
+});
+
+export const productRemoveMember = defineRpc({
+  name: "factory.product.remove_member",
+  input: z.object({
+    product: z.string().min(1),
+    project: z.string().min(1),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      product: ProductSummaryViewSchema,
+      dissolved: z.boolean().optional(),
+      summary: z.string(),
+      supervisorNeedsHandoff: z.boolean().optional(),
+      refreshedSeats: z.array(z.string()).optional(),
+    }),
+    Failure,
+  ]),
+});
+
+export const productSetMemberContract = defineRpc({
+  name: "factory.product.set_member_contract",
+  input: z.object({
+    product: z.string().min(1),
+    project: z.string().min(1),
+    role: z.string().optional(),
+    dependsOn: z.array(z.string()).optional(),
+    contractPaths: z.array(z.string()).optional(),
+    contractPolicy: z.literal("read-only").optional(),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      product: ProductSummaryViewSchema,
+      summary: z.string(),
+      supervisorNeedsHandoff: z.boolean().optional(),
+    }),
+    Failure,
+  ]),
+});
+
+export const productSetPrimary = defineRpc({
+  name: "factory.product.set_primary",
+  input: z.object({
+    product: z.string().min(1),
+    project: z.string().min(1),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      product: ProductSummaryViewSchema,
+      summary: z.string(),
+    }),
+    Failure,
+  ]),
+});
+
+export const productDelete = defineRpc({
+  name: "factory.product.delete",
+  input: z.object({
+    product: z.string().min(1),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      summary: z.string(),
+    }),
+    Failure,
+  ]),
+});
+
+export const productCancelDispatch = defineRpc({
+  name: "factory.product.cancel_dispatch",
+  input: z.object({
+    product: z.string().min(1),
+    dispatchId: z.string().min(1),
+    reason: z.string().optional(),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      dispatchId: z.string(),
+      canceledIds: z.array(z.string()),
       summary: z.string(),
     }),
     Failure,

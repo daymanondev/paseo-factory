@@ -165,7 +165,7 @@ async function runMcpSession(options: {
 }
 
 test("ADR 0069 MCP catalog advertises agent_ask + lead_reply_peer, hides legacy aliases from primary roles, and removes immutable Contract wording", () => {
-  assert.deepEqual(catalog.roles.agent, ["agent_claim", "agent_ask"]);
+  assert.deepEqual(catalog.roles.agent, ["agent_claim", "agent_ask", "linked_list_files", "linked_read_file"]);
   assert.equal(catalog.roles.agent.includes("agent_escalate_blocker"), false);
   assert.equal(catalog.roles.lead.includes("lead_reply_peer"), true);
   assert.equal(catalog.roles.lead.includes("lead_repoke_agent"), false);
@@ -228,9 +228,11 @@ test("ADR 0069 schema-heal writes primary tools for directory scans and still he
 
   const agentServerDir = join(home, ".gemini", "antigravity-cli", "mcp", "paseo_factory");
   const healedCount = healAgyMcpSchemasForDirectory({ seat: "agent", targetPath: agentServerDir });
-  assert.equal(healedCount, 2);
+  assert.equal(healedCount, 4);
   assert.equal(existsSync(join(agentServerDir, "agent_ask.json")), true);
   assert.equal(existsSync(join(agentServerDir, "agent_claim.json")), true);
+  assert.equal(existsSync(join(agentServerDir, "linked_list_files.json")), true);
+  assert.equal(existsSync(join(agentServerDir, "linked_read_file.json")), true);
   assert.equal(existsSync(join(agentServerDir, "agent_escalate_blocker.json")), false);
 
   // Legacy session explicitly requesting agent_escalate_blocker or lead_repoke_agent still heals.

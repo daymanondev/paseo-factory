@@ -35,6 +35,15 @@ import { isReadOnlyPeerDisposition } from "./core/events.ts";
 import type { Factory } from "./core/factory.ts";
 import { withProjectIngressLock } from "./core/project-ingress-lock.ts";
 import {
+  findProductByProject,
+  readProductRegistration,
+  resolveProductMember,
+  validateProductMemberDependencies,
+  type ProductMember,
+} from "./core/products.ts";
+import { readProjectRegistration } from "./core/project.ts";
+import type { ProductService } from "./product-service.ts";
+import {
   readProjectSettings,
   readReleaseSettings,
   readStoreReleaseSettings,
@@ -125,6 +134,7 @@ export interface FactorySetupRunnerDeps {
   factory?: Factory;
   registry?: FactoryRegistry;
   daemon?: SurfaceDaemonApi | (() => SurfaceDaemonApi | undefined);
+  productService?: ProductService;
   listPlugins?: typeof listDaemonPlugins;
   installPlugin?: typeof installDaemonPlugin;
   vaultRunner?: VaultRunner;
@@ -258,6 +268,10 @@ export interface ApplySetupProposalOptions {
   syncOpenDesign?: (input: {
     project: FactorySetupProjectTarget;
     projectId: string;
+  }) => Promise<string> | string;
+  setProductMemberContract?: (input: {
+    project: FactorySetupProjectTarget;
+    action: Extract<FactorySetupAction, { kind: "set_product_member_contract" }>;
   }) => Promise<string> | string;
   hydrateVault?: (input: { project: FactorySetupProjectTarget }) => Promise<string>;
   onStepDone?: (steps: SetupActionStepResult[]) => void;
@@ -614,6 +628,55 @@ export async function inspectFactoryForProject(
   };
 }
 
+export interface ProductInspectSnapshot {
+  product: {
+    slug: string;
+    name: string;
+    primaryProject: string;
+    topologyRevision: number;
+  };
+  members: Array<
+    FactoryInspectSnapshot & {
+      role?: string;
+      dependsOn: string[];
+      contractPaths: string[];
+      isPrimary: boolean;
+    }
+  >;
+}
+
+export async function inspectFactoryForProduct(
+  deps: FactorySetupRunnerDeps,
+  productOrProjectSlug: string,
+): Promise<ProductInspectSnapshot | undefined> {
+  const product =
+    readProductRegistration(deps.stateDir, productOrProjectSlug) ??
+    findProductByProject(deps.stateDir, productOrProjectSlug);
+  if (product === undefined) return undefined;
+  const members: ProductInspectSnapshot["members"] = [];
+  for (const member of product.members) {
+    const reg = readProjectRegistration(deps.stateDir, member.slug);
+    if (reg === undefined) continue;
+    const snap = await inspectFactoryForProject(deps, { slug: member.slug, root: reg.root });
+    members.push({
+      ...snap,
+      ...(member.role !== undefined ? { role: member.role } : {}),
+      dependsOn: [...member.dependsOn],
+      contractPaths: [...member.contractPaths],
+      isPrimary: member.slug === product.primaryProject,
+    });
+  }
+  return {
+    product: {
+      slug: product.slug,
+      name: product.name,
+      primaryProject: product.primaryProject,
+      topologyRevision: product.topologyRevision,
+    },
+    members,
+  };
+}
+
 async function executeSingleSetupAction(
   deps: FactorySetupRunnerDeps,
   project: FactorySetupProjectTarget,
@@ -853,6 +916,30 @@ async function executeSingleSetupAction(
         return `Synced Open Design project "${link.projectName}" (${link.projectId})`;
       });
     }
+    case "set_product_member_contract": {
+      if (options.setProductMemberContract !== undefined) {
+        return await options.setProductMemberContract({ project, action });
+      }
+      const product = findProductByProject(deps.stateDir, project.slug);
+      if (product === undefined) {
+        throw new FactoryError("not-in-product", `Project "${project.slug}" does not belong to a Multi-Repo Product.`);
+      }
+      if (deps.productService !== undefined) {
+        const updated = await deps.productService.setProductMemberContract({
+          product: product.slug,
+          project: action.project,
+          ...(action.role !== undefined ? { role: action.role } : {}),
+          ...(action.dependsOn !== undefined ? { dependsOn: action.dependsOn } : {}),
+          ...(action.contractPaths !== undefined ? { contractPaths: action.contractPaths } : {}),
+          ...(action.contractPolicy !== undefined ? { contractPolicy: action.contractPolicy } : {}),
+        });
+        return updated.summary;
+      }
+      throw new FactoryError(
+        "product-service-unavailable",
+        "ProductService is required to apply set_product_member_contract.",
+      );
+    }
   }
 }
 
@@ -953,6 +1040,7 @@ export async function executeFactorySetup(
   let cachedHelperServers: Map<string, HelperMcpServerEntry> | undefined;
   let cachedRepoMcps: Map<string, DiscoveredRepoMcp> | undefined;
   let cachedOpenDesignIds: Set<string> | undefined;
+  let simulatedProductMembers: ProductMember[] | undefined;
 
   for (const action of canonicalActions) {
     if (action.kind === "set_store_release_mode" && action.mode !== "off" && !capability.isMobile) {
@@ -1043,6 +1131,53 @@ export async function executeFactorySetup(
           code: "open-design-project-unavailable",
           error: `Open Design project "${action.projectId}" is not available on this host.`,
         };
+      }
+    }
+    if (action.kind === "set_product_member_contract") {
+      const product = findProductByProject(deps.stateDir, project.slug);
+      if (product === undefined) {
+        return {
+          ok: false,
+          code: "not-in-product",
+          error: `Project "${project.slug}" does not belong to a Multi-Repo Product.`,
+        };
+      }
+      const targetMember = resolveProductMember(deps.stateDir, product, action.project);
+      if (targetMember === undefined) {
+        return {
+          ok: false,
+          code: "cross-product-refused",
+          error: `Project "${action.project}" is not a member of Product "${product.slug}".`,
+        };
+      }
+      if (action.dependsOn !== undefined) {
+        const depSlugs: string[] = [];
+        for (const depRef of action.dependsOn) {
+          const depMember = resolveProductMember(deps.stateDir, product, depRef);
+          if (depMember === undefined) {
+            return {
+              ok: false,
+              code: "unknown-member-dependency",
+              error: `Dependency "${depRef}" is not a member of Product "${product.slug}".`,
+            };
+          }
+          depSlugs.push(depMember.slug);
+        }
+        simulatedProductMembers ??= product.members.map((m) => ({
+          ...m,
+          dependsOn: [...m.dependsOn],
+        }));
+        simulatedProductMembers = simulatedProductMembers.map((m) =>
+          m.slug === targetMember.slug ? { ...m, dependsOn: depSlugs } : m,
+        );
+        try {
+          validateProductMemberDependencies(simulatedProductMembers);
+        } catch (err) {
+          if (err instanceof FactoryError) {
+            return { ok: false, code: err.code, error: err.message };
+          }
+          throw err;
+        }
       }
     }
   }

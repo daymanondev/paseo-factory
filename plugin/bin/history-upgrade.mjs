@@ -800,7 +800,9 @@ function readProjectRegistration(stateDir, slug) {
       ...typeof parsed.workspaceId === "string" && parsed.workspaceId !== "" ? { workspaceId: parsed.workspaceId } : {},
       ...typeof parsed.paseoProjectId === "string" && parsed.paseoProjectId !== "" ? { paseoProjectId: parsed.paseoProjectId } : {},
       ...Object.keys(taskWorkspaces).length > 0 ? { taskWorkspaces } : {},
-      ...dispatchers.length > 0 ? { dispatchers } : {}
+      ...dispatchers.length > 0 ? { dispatchers } : {},
+      ...typeof parsed.productSlug === "string" && parsed.productSlug !== "" ? { productSlug: parsed.productSlug } : {},
+      ...typeof parsed.deliveredTopologyRevision === "number" && Number.isInteger(parsed.deliveredTopologyRevision) && parsed.deliveredTopologyRevision >= 0 ? { deliveredTopologyRevision: parsed.deliveredTopologyRevision } : {}
     };
   } catch {
     return void 0;

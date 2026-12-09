@@ -30,9 +30,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { provisionPiAgentHome } from "./pi-home.ts";
+import { findProductByProject, productLanesPath } from "./products.ts";
 import { projectStateDir } from "./project.ts";
 import { PEER_THINKING_LEVELS } from "./peer-thinking.ts";
 import type { PeerThinkingLevel } from "./peer-thinking.ts";
+
+export { productLanesPath } from "./products.ts";
 
 // ---- Owner-authored Lane profiles (v0.0.38, ADR 0026 §2) -----------------------------------
 // The Lane profile store and its pure operations live in ./lane-profiles.ts
@@ -448,7 +451,19 @@ export function loadLanes(stateDir: string, projectSlug?: string): LanesResult {
   if (projectSlug === undefined) return { ok: true, lanes };
   const project = lanesEntries(projectLanesPath(stateDir, projectSlug));
   if (!project.ok) return project;
-  lanes = { ...lanes, ...project.entries };
+  const product = findProductByProject(stateDir, projectSlug);
+  if (product === undefined) {
+    lanes = { ...lanes, ...project.entries };
+    return { ok: true, lanes };
+  }
+  const { supervisor: _ignoredProjectSupervisor, ...memberLanes } = project.entries;
+  const productEntries = lanesEntries(productLanesPath(stateDir, product.slug));
+  if (!productEntries.ok) return productEntries;
+  lanes = {
+    ...lanes,
+    ...memberLanes,
+    ...(productEntries.entries.supervisor !== undefined ? { supervisor: productEntries.entries.supervisor } : {}),
+  };
   return { ok: true, lanes };
 }
 
@@ -497,6 +512,30 @@ export function saveLanes(stateDir: string, update: Partial<Record<LaneName, str
     const error = laneError(name, value.trim());
     if (error !== undefined) return { ok: false, reason: error };
     trimmed[name] = migrateLegacyZcodeLane(value.trim());
+  }
+  const product = projectSlug !== undefined ? findProductByProject(stateDir, projectSlug) : undefined;
+  if (projectSlug !== undefined && product !== undefined) {
+    if (trimmed.supervisor !== undefined) {
+      const prodTarget = productLanesPath(stateDir, product.slug);
+      const prodPersisted = explicitLanes(prodTarget);
+      prodPersisted.supervisor = trimmed.supervisor;
+      next.supervisor = trimmed.supervisor;
+      mkdirSync(dirname(prodTarget), { recursive: true });
+      writeFileSync(prodTarget, `${JSON.stringify(prodPersisted, null, 2)}\n`);
+    }
+    const memberNames = LANE_NAMES.filter((name) => name !== "supervisor" && trimmed[name] !== undefined);
+    if (memberNames.length > 0) {
+      const projTarget = projectLanesPath(stateDir, projectSlug);
+      const projPersisted = explicitLanes(projTarget);
+      for (const name of memberNames) {
+        const value = trimmed[name]!;
+        next[name] = value;
+        projPersisted[name] = value;
+      }
+      mkdirSync(dirname(projTarget), { recursive: true });
+      writeFileSync(projTarget, `${JSON.stringify(projPersisted, null, 2)}\n`);
+    }
+    return { ok: true, lanes: next };
   }
   const target = projectSlug === undefined ? lanesPath(stateDir) : projectLanesPath(stateDir, projectSlug);
   const persisted = explicitLanes(target);

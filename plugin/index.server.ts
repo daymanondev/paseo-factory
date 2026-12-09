@@ -25,7 +25,7 @@ import { hasExpiringFactoryOAuth, syncHelperMcps } from "./server/core/helper-mc
 import { cancelAllFactoryOAuthFlows } from "./server/core/helper-mcp-oauth-flow.ts";
 import { provisionPiAgentHome } from "./server/core/pi-home.ts";
 import { effectiveLanesForReconcile, healFactoryRoleProvidersInConfig, reconcilePaseoRoleProviders } from "./server/core/role-providers.ts";
-import { reloadDaemonConfigViaWs, warmPluginDaemonApiViaWs } from "./server/daemon-cli.ts";
+import { reloadDaemonConfigViaWs, stopAgentViaCli, warmPluginDaemonApiViaWs } from "./server/daemon-cli.ts";
 import { claimCliBinDir, ensureClaimCli, ensureGitShim, ensureOwnerCli, injectClaimCliPath, ownerCliPath } from "./server/shell.ts";
 import { createChoke, normalizeAgentCreateRequest, startGitBlockIngestion } from "./server/choke.ts";
 import { createTimelineFetcher } from "./server/timeline.ts";
@@ -39,6 +39,7 @@ import { createStateHub } from "./server/state-hub.ts";
 import { onHandoffProgressChange } from "./server/handoff-progress.ts";
 import { stateUpdates, supportsSubscriptionContract } from "./shared/rpc.ts";
 import { createLeadMailRuntime, type LeadTurnEndedInput } from "./server/lead-mailbox.ts";
+import { createProductService } from "./server/product-service.ts";
 import { syncPeerHelpersBeforeCreate, injectRoleOnCreate, injectSessionEnv, sanitizeAgentCreateHookResult } from "./server/roles.ts";
 import { factoryRegistryFor } from "./server/projects.ts";
 import { listProjectRegistrations } from "./server/core/project.ts";
@@ -116,7 +117,7 @@ export function createSleepInhibitionMonitor(deps: SleepInhibitionMonitorDeps): 
   if (platform === "darwin" && deps.watchStateDir !== false) {
     try {
       activityWatcher = watch(deps.stateDir, { recursive: true, persistent: false }, (_event, file) => {
-        if (file && /(?:ledger\.jsonl|mailbox\.jsonl|gate-queue\.json|project\.json|spool[/\\])/.test(String(file))) {
+        if (file && /(?:ledger\.jsonl|mailbox\.jsonl|supervisor-mailbox\.jsonl|gate-queue\.json|project\.json|product\.json|dispatch-deps\.json|spool[/\\])/.test(String(file))) {
           void refresh();
         }
       });
@@ -221,7 +222,10 @@ export default function contribute(server: PluginServerContext) {
   const resolvedStateDir = resolve(stateDir);
   const offHandoffProgress = onHandoffProgressChange((event) => {
     if (resolve(event.stateDir) !== resolvedStateDir) return;
-    stateHub.emit("handoff.progress", { projectSlug: event.projectSlug });
+    stateHub.emit("handoff.progress", {
+      projectSlug: event.projectSlug,
+      ...(event.productSlug !== undefined ? { productSlug: event.productSlug } : {}),
+    });
   });
   let paseoApi: TimelineSourceApi | undefined;
   let onPaseoCaptured: (() => void) | undefined;
@@ -553,8 +557,37 @@ export default function contribute(server: PluginServerContext) {
   // reason "lead-rotated" — ADR 0013 §4's last arm), `leadDispatch` is the
   // UI quick-dispatch door onto the same enqueueLeadMail + pumpProjectLead
   // pipeline the spool's lead_dispatch rides.
+  const productService = createProductService({
+    stateDir,
+    home,
+    daemon: () => paseoApi as never,
+    stopAgent: (agentId, agentHome) => stopAgentViaCli(agentId, agentHome ?? home),
+    markPluginArchive: (agentId) => leadMail.markPluginArchive(agentId),
+    clearPluginArchive: (agentId) => leadMail.clearPluginArchive(agentId),
+    isSeatStarted: (agent) => leadMail.isSeatStarted(agent),
+    retireSeat: async (seat, _slug, root) =>
+      seat === "supervisor"
+        ? surface.supervisorRevoke({ projectRoot: root })
+        : surface.leadRotate({ projectRoot: root }),
+    handoff: (input) => leadMail.handoff(input),
+    pumpProductSupervisor: (productSlug) => leadMail.pumpProductSupervisor(productSlug),
+    pumpProjectLead: (projectSlug) => leadMail.pumpProjectLead(projectSlug),
+    onStateChange: ({ handler, productSlug, projectSlug }) => {
+      const target =
+        productSlug === undefined && projectSlug === undefined
+          ? undefined
+          : {
+              ...(productSlug !== undefined ? { productSlug } : {}),
+              ...(projectSlug !== undefined ? { projectSlug } : {}),
+            };
+      stateHub.emit(handler, target);
+    },
+    onLog: log,
+  });
+
   const surface = createSurfaceHandlers({
     ...surfaceDeps,
+    productService,
     handoff: input => leadMail.handoff(input),
     handoffPending: slug => leadMail.hasPendingHandoff(slug),
     onLeadRetired: (input) => leadMail.settleLeadRotation(input.slug),
@@ -564,12 +597,14 @@ export default function contribute(server: PluginServerContext) {
     clearPluginArchive: (input) => leadMail.clearPluginArchive(input.agentId),
     resetProjectMailbox: (slug) => leadMail.resetProjectMailbox(slug),
     rotateProjectMailbox: (slug) => leadMail.rotateProjectMailbox(slug),
+    rotateProductSupervisorMailbox: (productSlug) => leadMail.rotateProductSupervisorMailbox(productSlug),
     gateQueue: () => gateQueue,
     leadDispatch: (request, options) => leadMail.dispatchLead(request, options),
     supervisorReport: (request) => leadMail.reportSupervisor(request),
     // v0.6.1 (ADR 0057 §5): a newly bound Supervisor receives its Seat kickoff
     // packet plus every held report through the mailbox's own drain.
     pumpSupervisorMailbox: (slug) => leadMail.pumpProjectSupervisor(slug),
+    pumpProductSupervisorMailbox: (productSlug) => leadMail.pumpProductSupervisor(productSlug),
     notifySupervisorSetup: (slug, requestId, text) => leadMail.notifySupervisorSetup(slug, requestId, text),
     onStateChange: ({ handler, projectSlug, projectRoot }) => {
       const target =
@@ -601,6 +636,7 @@ export default function contribute(server: PluginServerContext) {
     // settles the released Supervisors waiting on it — the surface's settle
     // door is the implementation.
     settleReleasedSupervisor: (input) => surface.settleReleasedSupervisor(input),
+    productService,
     onStateChange: ({ projectSlug, kind }) => {
       stateHub.emit(`mailbox.${kind}`, { projectSlug });
     },
@@ -638,7 +674,13 @@ export default function contribute(server: PluginServerContext) {
       const rel = file === null ? "" : String(file).replace(/\\/g, "/");
       if (rel !== "" && /(?:^|\/)(?:ledger-owner\.json|ledger-owner-acquire)(?:$|\/)|(?:\.lock|\.tmp)$/.test(rel)) return;
       const projectMatch = /^projects\/([^/]+)(?:\/|$)/.exec(rel);
-      const target = projectMatch?.[1] ? { projectSlug: projectMatch[1] } : undefined;
+      const productMatch = /^products\/([^/]+)(?:\/|$)/.exec(rel);
+      const target =
+        projectMatch?.[1]
+          ? { projectSlug: projectMatch[1] }
+          : productMatch?.[1]
+            ? { productSlug: productMatch[1] }
+            : undefined;
       stateHub.emit("state.fs", target);
     };
     try {
@@ -997,6 +1039,7 @@ export default function contribute(server: PluginServerContext) {
     // Project-scoped command routes onto the target Project's own Factory.
     registry,
     gateQueue,
+    productService,
     storeReleaseNotify: async ({ slug, text }) => {
       await leadMail.enqueueLeadMail(slug, { from: "system", kind: "report", storeRelease: true, text });
       await leadMail.pumpProjectLead(slug);

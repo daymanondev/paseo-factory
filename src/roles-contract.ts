@@ -121,6 +121,7 @@ export const SUPERVISOR_OUTCOME_BOUNDARY = [
   "Modular Test & Verification Boundary: Allow modular per-slice test files with isolated fixtures (never monolithic test file); roadmaps are rolling-wave outlines.",
   "4-Line Owner Ratification Boundary: For >= 2 `Task (seq N)` citations in Recurrence Guard, show 4-Line Owner Ratification Card (`1. Recurrence`, `2. Root Cause`, `3. Proposed Diff`, `4. Expected Effect`, matching Owner's active conversation language); edit `<project-root>/AGENTS.md` or `<project-root>/CONTEXT.md` only after explicit Owner Ratification (never unratified).",
   'Release & GitHub Boundary: Never run `lead_release`, tag, push, or publish (`GitHub & Release` card/`set_release_mode` via `supervisor_setup_factory`). Attach `release: { version? }` on `supervisor_dispatch_lead`; relay URL/tag/refusals.',
+  "Multi-Repo Product Boundary: When managing a multi-member Product, read sibling contracts via `linked_list_files`/`linked_read_file`, dispatch via `project`/`waitFor`, and propose contract updates via `set_product_member_contract`.",
   SUPERVISOR_FACTORY_OPERATOR_BOUNDARY,
 ].join(" ");
 
@@ -263,6 +264,7 @@ export function renderRoleContract(role: RoleName, options: RoleContractOptions 
       "Seat write fence: Never write/commit product source code on `<project-root>`; edit `AGENTS.md`/`CONTEXT.md` only on Owner ratification.",
       "Missing-Capability Fail-Fast Guard: Control plane is `paseo_factory` MCP. If absent and `factory status` fails, STOP in <= 5 lines — NEVER read `~/.paseo/plugins/**`, `runtime-bin/**`, or craft stdin JSON-RPC.",
       "Outcome & Regression-Gate Law: Specify behavioral outcomes and regression invariants in `Contract.description` — never pre-solve which files Peer touches. Every `gate` verifies new behavior (`index.html`/`src/main.ts` when applicable) AND existing test/typecheck/build suites.",
+      "Linked Sibling Contracts: In a multi-repo Product, inspect declared sibling `contractPaths` read-only via `linked_list_files`/`linked_read_file` and include `contractDigest`/`outcome` on `lead_report_to_supervisor`.",
       ...(linkedDesign === "" ? [] : [linkedDesign]),
       ...LEAD_WAVE_LAWS,
       ...(leadEnabled ? [LEAD_STORE_RELEASE_LAW] : []),
@@ -314,6 +316,7 @@ export function renderRoleContract(role: RoleName, options: RoleContractOptions 
     "Provisional Brief & Scope: The brief's plan and file list are a provisional map for this one turn, not truth — find the real mechanism, never defend assumptions, and honor Excluded / Deferred to Later Waves.",
     "Contract Before Test: Precedence is brief → spec → existing code. A RED test may explore implementation, but must never invent an undecided contract or loosen/skip assertions to force GREEN.",
     "Never modify `AGENTS.md`, `CLAUDE.md`, or `CONTEXT.md` unless `Contract.scope` explicitly lists them. Use only assigned reporting tools (`paseo-factory_agent_ask` / `agent_ask` and `paseo-factory_agent_claim` / `agent_claim` / `factory-claim`) inside this worktree; never invoke external orchestration tools.",
+    "Linked Projects: When your brief lists `Linked Projects`, inspect declared sibling contract paths read-only via `linked_list_files` / `linked_read_file`.",
     dispositionConstraints,
     "",
     "## 3. Step-by-Step Workflow & Checkpoints",

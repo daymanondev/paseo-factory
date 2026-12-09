@@ -11,7 +11,7 @@ import type { AttemptState } from "./core/task-state.ts";
  */
 import { basename } from "node:path";
 import { FACTORY_VIEW_VERSION } from "../shared/view.ts";
-import type { AgentView, AttemptView, CompanionPluginView, CompanionStatus, FactoryView, Lanes, ProjectHelperMcpOrigin, ProjectHelperMcpView, ProjectUsageView, ProjectView, TaskView, VaultStatusView } from "../shared/view.ts";
+import type { AgentView, AttemptView, CompanionPluginView, CompanionStatus, FactoryView, Lanes, ProductSummaryView, ProjectHelperMcpOrigin, ProjectHelperMcpView, ProjectUsageView, ProjectView, TaskView, VaultStatusView } from "../shared/view.ts";
 import { foldProjectUsageSummary } from "./core/usage-status.ts";
 import type { ProjectUsageFile } from "./core/usage-status.ts";
 import { COMPANION_CATALOG, CORE_PLUGIN_DEFAULT_VERSION, CORE_PLUGIN_ENTRY } from "../shared/companions.ts";
@@ -650,6 +650,8 @@ export function foldView(input: {
   vault: VaultStatusView;
   /** The gathered probes the Project panel folds with the Task views and seat rows (v0.6.0, ADR 0056 §5). */
   panel: Omit<PanelInput, "tasks" | "agents" | "supervisor" | "lead">;
+  products?: ProductSummaryView[];
+  activeProduct?: ProductSummaryView | null;
 }): FactoryViewFold {
   const tasks = enrichTaskUsage(foldTasks(input.events), input.usage);
   return {
@@ -682,5 +684,7 @@ export function foldView(input: {
     companions: foldCompanions(input.companions.plugins, input.companions.updates),
     pluginsCheckedAt: input.companions.checkedAt ?? null,
     vault: input.vault,
+    ...(input.products !== undefined ? { products: input.products } : {}),
+    ...(input.activeProduct !== undefined ? { activeProduct: input.activeProduct } : {}),
   };
 }

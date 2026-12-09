@@ -164,7 +164,10 @@ export const TaskViewSchema = z.object({
 export type TaskView = z.infer<typeof TaskViewSchema>;
 
 /** The model chip's resolved lane and the role-specific layer it inherits. */
-export const ScopedLaneRefSchema = LaneRefSchema.extend({ scope: z.enum(["project", "machine"]) });
+export const ScopedLaneRefSchema = LaneRefSchema.extend({
+  scope: z.enum(["project", "machine"]),
+  sharedByProduct: z.boolean().optional(),
+});
 export type ScopedLaneRef = z.infer<typeof ScopedLaneRefSchema>;
 export const SeatAllowedActionSchema = z.enum(["switch-model", "hand-off-now", "replace-now", "cancel", "retry", "view-handover", "adopt"]);
 export type SeatAllowedAction = z.infer<typeof SeatAllowedActionSchema>;
@@ -534,7 +537,7 @@ export type SkillHubView = z.infer<typeof SkillHubViewSchema>;
 export const SetupProposalActionViewSchema = z.object({
   label: z.string(),
   machineWide: z.boolean().optional(),
-  scope: z.enum(["machine-wide", "project-scoped"]).optional(),
+  scope: z.enum(["machine-wide", "project-scoped", "product-scoped"]).optional(),
   status: z.enum(["pending", "done", "failed", "skipped"]),
   summary: z.string().optional(),
   error: z.string().optional(),
@@ -858,6 +861,8 @@ export const PanelViewSchema = z.object({
   gateQueue: z.array(PanelGateQueueEntrySchema).optional(),
   /** Single-focus Project activity projection (ADR 0079). */
   activity: ProjectActivityViewSchema.nullable().optional(),
+  /** Multi-repo Product membership context when this Project belongs to a Product (ADR 0085). */
+  product: z.lazy(() => ProductPanelContextSchema).nullable().optional(),
 });
 export type PanelView = z.infer<typeof PanelViewSchema>;
 
@@ -969,8 +974,61 @@ export const OverviewProjectEntrySchema = z.object({
   gateQueuePosition: z.number().int().min(1).nullable(),
   ledgerError: z.string().nullable().optional(),
   activity: ProjectActivityViewSchema.nullable().optional(),
+  productSlug: z.string().nullable().optional(),
+  productName: z.string().nullable().optional(),
+  productRole: z.string().nullable().optional(),
+  isProductPrimary: z.boolean().optional(),
 });
 export type OverviewProjectEntry = z.infer<typeof OverviewProjectEntrySchema>;
+
+export const ProductMemberSummarySchema = z.object({
+  slug: z.string(),
+  name: z.string(),
+  root: z.string(),
+  workspaceId: z.string().nullable(),
+  role: z.string().nullable(),
+  dependsOn: z.array(z.string()),
+  contractPaths: z.array(z.string()),
+  contractPolicy: z.literal("read-only"),
+  isPrimary: z.boolean(),
+  lead: OverviewProjectSeatSummarySchema.optional(),
+  peerCount: z.number().int().nonnegative().optional(),
+});
+export type ProductMemberSummary = z.infer<typeof ProductMemberSummarySchema>;
+
+export const ProductSummaryViewSchema = z.object({
+  slug: z.string(),
+  name: z.string(),
+  primaryProject: z.string(),
+  topologyRevision: z.number().int().min(1),
+  supervisor: OverviewProjectSeatSummarySchema,
+  supervisorWorkspaceId: z.string().nullable(),
+  members: z.array(ProductMemberSummarySchema),
+});
+export type ProductSummaryView = z.infer<typeof ProductSummaryViewSchema>;
+
+export const ProductPanelMemberSchema = z.object({
+  slug: z.string(),
+  name: z.string(),
+  role: z.string().nullable(),
+  dependsOn: z.array(z.string()),
+  isPrimary: z.boolean(),
+  contractPaths: z.array(z.string()),
+  contractPolicy: z.literal("read-only"),
+});
+export type ProductPanelMember = z.infer<typeof ProductPanelMemberSchema>;
+
+export const ProductPanelContextSchema = z.object({
+  slug: z.string(),
+  name: z.string(),
+  primaryProject: z.string(),
+  isPrimary: z.boolean(),
+  role: z.string().nullable(),
+  dependsOn: z.array(z.string()),
+  topologyRevision: z.number().int().min(1),
+  members: z.array(ProductPanelMemberSchema),
+});
+export type ProductPanelContext = z.infer<typeof ProductPanelContextSchema>;
 
 export const OverviewStoreReleaseEntrySchema = z.object({
   projectSlug: z.string(),
@@ -988,6 +1046,7 @@ export const FactoryOverviewViewSchema = z.object({
   gateQueue: GateQueueViewSchema,
   activeStoreReleases: z.array(OverviewStoreReleaseEntrySchema).optional(),
   projects: z.array(OverviewProjectEntrySchema),
+  products: z.array(ProductSummaryViewSchema).optional(),
 });
 export type FactoryOverviewView = z.infer<typeof FactoryOverviewViewSchema>;
 
@@ -1067,6 +1126,10 @@ export const FactoryViewSchema = z.object({
   projectUsage: ProjectUsageViewSchema.nullable().optional(),
   /** Daemon-wide GateQueue max concurrent Gate executions (ADR 0068, default 1). */
   gateQueueConcurrency: z.number().int().min(1).optional(),
+  /** Registered Multi-Repo Products on this daemon (ADR 0085). */
+  products: z.array(ProductSummaryViewSchema).optional(),
+  /** Owning Product for the currently scoped Project, when any (ADR 0085). */
+  activeProduct: ProductSummaryViewSchema.nullable().optional(),
 });
 export type FactoryView = z.infer<typeof FactoryViewSchema>;
 

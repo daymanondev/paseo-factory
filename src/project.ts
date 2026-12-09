@@ -516,6 +516,10 @@ export interface ProjectRegistration {
   taskWorkspaces?: Record<string, string>;
   /** Normal-chat agent ids that invoked `supervisor_dispatch` for this Project (v0.0.24, ADR 0015 §5). */
   dispatchers?: string[];
+  /** Owning Product slug when this Project belongs to a Multi-Repo Product (ADR 0085). */
+  productSlug?: string;
+  /** Latest Product `topologyRevision` already delivered to this Project's Lead mailbox (ADR 0085). */
+  deliveredTopologyRevision?: number;
 }
 
 const LEAD_ROTATION_STATES: readonly string[] = ["normal", "rotation_pending", "handing_over"];
@@ -581,6 +585,10 @@ export function readProjectRegistration(stateDir: string, slug: string): Project
       ...(typeof parsed.paseoProjectId === "string" && parsed.paseoProjectId !== "" ? { paseoProjectId: parsed.paseoProjectId } : {}),
       ...(Object.keys(taskWorkspaces).length > 0 ? { taskWorkspaces } : {}),
       ...(dispatchers.length > 0 ? { dispatchers } : {}),
+      ...(typeof parsed.productSlug === "string" && parsed.productSlug !== "" ? { productSlug: parsed.productSlug } : {}),
+      ...(typeof parsed.deliveredTopologyRevision === "number" && Number.isInteger(parsed.deliveredTopologyRevision) && parsed.deliveredTopologyRevision >= 0
+        ? { deliveredTopologyRevision: parsed.deliveredTopologyRevision }
+        : {}),
     };
   } catch {
     return undefined; // a corrupt file is ignored, not trusted
@@ -616,6 +624,8 @@ export function writeProjectRegistration(
     paseoProjectId?: string | null;
     taskWorkspaces?: Record<string, string | null> | null;
     dispatchers?: readonly string[] | null;
+    productSlug?: string | null;
+    deliveredTopologyRevision?: number | null;
   },
 ): void {
   const prior = readProjectRegistration(stateDir, slug);
@@ -628,6 +638,11 @@ export function writeProjectRegistration(
   const handoffRequestedAt = patch.handoffRequestedAt === null ? undefined : patch.handoffRequestedAt ?? prior?.handoffRequestedAt;
   const workspaceId = patch.workspaceId === null ? undefined : patch.workspaceId ?? prior?.workspaceId;
   const paseoProjectId = patch.paseoProjectId === null ? undefined : patch.paseoProjectId ?? prior?.paseoProjectId;
+  const productSlug = patch.productSlug === null ? undefined : patch.productSlug ?? prior?.productSlug;
+  const deliveredTopologyRevision =
+    patch.deliveredTopologyRevision === null
+      ? undefined
+      : patch.deliveredTopologyRevision ?? prior?.deliveredTopologyRevision;
   let taskWorkspaces: Record<string, string> | undefined;
   if (patch.taskWorkspaces === null) {
     taskWorkspaces = undefined;
@@ -670,6 +685,8 @@ export function writeProjectRegistration(
   if (paseoProjectId !== undefined) record.paseoProjectId = paseoProjectId;
   if (taskWorkspaces !== undefined && Object.keys(taskWorkspaces).length > 0) record.taskWorkspaces = taskWorkspaces;
   if (dispatchers !== undefined && dispatchers.length > 0) record.dispatchers = dispatchers;
+  if (productSlug !== undefined && productSlug !== "") record.productSlug = productSlug;
+  if (deliveredTopologyRevision !== undefined) record.deliveredTopologyRevision = deliveredTopologyRevision;
   mkdirSync(projectStateDir(stateDir, slug), { recursive: true });
   writeFileSync(registrationPath(stateDir, slug), `${JSON.stringify(record, null, 2)}\n`);
 }

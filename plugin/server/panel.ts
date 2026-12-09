@@ -11,7 +11,7 @@ import type { HandoffProgress } from "../shared/handoff.ts";
  */
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import type { AgentView, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelUsageWindow, PanelView, PanelProfile, ProjectActivityView, ScopedLaneRef, SeatAllowedAction, ProjectView, TaskView } from "../shared/view.ts";
+import type { AgentView, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelUsageWindow, PanelView, PanelProfile, ProductPanelContext, ProjectActivityView, ScopedLaneRef, SeatAllowedAction, ProjectView, TaskView } from "../shared/view.ts";
 import { foldProjectUsageSummary, type ModelUsageRow, type ProjectUsageFile, type UsageBuckets } from "./core/usage-status.ts";
 import { MAX_ATTEMPTS, type LedgerEvent } from "./core/events.ts";
 import { classifySetupActionScope, formatSetupActionLabel, isSetupActionMachineWide, type SetupProposalRecord } from "./core/factory-setup.ts";
@@ -89,6 +89,7 @@ export interface PanelInput {
   latestDirective?: { text: string; ts: string; resolvedByReport: boolean } | null;
   lastRelease?: { version: string; tag: string; ts: string } | null;
   ledgerEvents?: readonly LedgerEvent[];
+  product?: ProductPanelContext | null;
   now: number;
 }
 
@@ -196,7 +197,15 @@ function seatFields(agent: AgentView | null, lane: ScopedLaneRef, progress?: Han
 
 const fallbackLane: ScopedLaneRef = { provider: "", model: "", scope: "machine" };
 function seatRow(role: SeatRole, agent: AgentView | null, input: PanelInput): PanelSeatRow {
-  const fields = seatFields(agent, input.seatLanes?.[role] ?? fallbackLane, input.handoffs?.[role], input.handovers?.includes(role));
+  const baseFields = seatFields(agent, input.seatLanes?.[role] ?? fallbackLane, input.handoffs?.[role], input.handovers?.includes(role));
+  const sharedSupervisor = role === "supervisor" && input.product != null;
+  const fields = sharedSupervisor
+    ? {
+        ...baseFields,
+        lane: { ...baseFields.lane, sharedByProduct: true },
+        pendingLane: baseFields.pendingLane ? { ...baseFields.pendingLane, sharedByProduct: true } : null,
+      }
+    : baseFields;
   if (agent === null) return { ...fields, role, vacant: true, agentId: null, statusLabel: "vacant", tone: "normal", model: null, hint: role === "supervisor" ? "No Supervisor is running." : "No Lead is running — ask your Supervisor.", context: null };
   const status = statusOf(agent);
   return {
@@ -929,5 +938,6 @@ export function foldPanel(input: PanelInput): PanelView {
     onboarding: null,
     ...(input.gateQueue === undefined ? {} : { gateQueue: [...input.gateQueue] }),
     ...(activity !== null ? { activity } : {}),
+    ...(input.product !== undefined ? { product: input.product } : {}),
   };
 }
