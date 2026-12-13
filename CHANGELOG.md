@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.2] - 2026-12-14
+
+**Paseo `v0.21.2` SDK adaptation (`@getpaseo/{plugin,protocol}@0.21.2` + `zod@4.6.7`) and MCP tool identity hardening (`#12492`) across `choke`, `agy-pre-tool-hook`, and `watch` (ADR 0087).**
+
+### Added / Changed
+
+- **SDK & Manifest Alignment (`package.json`, `package-lock.json`, `plugin/server/roles.ts`, `test/{shell,choke}.test.ts`):** Bumped `devDependencies["@getpaseo/plugin"]` and `devDependencies["@getpaseo/protocol"]` from `0.20.2` to `0.21.2` and aligned `devDependencies.zod` to `4.6.7`, while preserving `"requirements": { "paseo": ">=0.13.0" }`; widened `AgentCreateRequest.config.toolPolicy` for `#12531` (`ToolRef`, `unmatched`, `denyMessage`); and added `capabilities` (`#12587`) to `PluginSessionOpenRequest` test fixtures.
+- **MCP Tool Identity Hardening (`src/{choke,watch}.ts`, `plugin/server/{choke,core/choke,core/watch}.ts`, `plugin/bin/agy-pre-tool-hook.mjs`, `test/{choke,watch,roles}.test.ts`):** Updated `isForbiddenPaseoToolName` and `isPaseoFactoryToolName` to inspect structured `request.mcp` (`server` / `tool`) and recognize `server.tool`, `server / tool`, `server:tool`, and `mcp__server__tool` formats without falsely matching `paseo_factory_*` or `paseo_helper_codemode_*`; extended `agy-pre-tool-hook.mjs` `seat-paseo-tool-fence` across `paseo:`, `paseo.`, `paseo / `, and `call_mcp_tool` `ServerName: "paseo"`; and updated `watch`'s `extractHelperExecutePayload` / `renderToolDetail` to inspect `item.mcp?.tool` and `.`, `:`, whitespace / `/` formats.
+
+### Documentation
+
+- **ADR 0087 (`docs/adr/0087-paseo-021-sdk-adaptation-and-mcp-tool-identity-hardening.md`):** Recorded and accepted ADR 0087 (keeping `CONTEXT.md` unchanged, skipping `v0.21.0`, and deferring optional `0.21` SDK additions to a separate feature wave).
+
 ## [0.41.1] - 2026-12-09
 
 **Paseo `v0.20.2` SDK adaptation, raw bounded popover canvas compliance, capability-gated workspace layout routing, and WebSocket-only daemon model/thinking bridge (ADR 0086).**
