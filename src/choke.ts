@@ -726,15 +726,35 @@ const FORBIDDEN_PASEO_TOOL_SET = new Set([
   "mcp__paseo__update_agent",
 ]);
 
-export function isForbiddenPaseoToolName(toolName: string | undefined): boolean {
+export interface McpToolIdentityLike {
+  readonly server?: string;
+  readonly tool?: string;
+}
+
+export function isForbiddenPaseoToolName(toolName: string | undefined, mcp?: McpToolIdentityLike): boolean {
+  if (typeof mcp?.server === "string" && mcp.server.trim().toLowerCase() === "paseo") return true;
+  if (typeof mcp?.tool === "string" && FORBIDDEN_PASEO_TOOL_SET.has(mcp.tool.trim())) return true;
   if (typeof toolName !== "string") return false;
   const trimmed = toolName.trim();
   if (FORBIDDEN_PASEO_TOOL_SET.has(trimmed)) return true;
-  if (trimmed.startsWith("mcp__paseo__") || trimmed.startsWith("paseo:")) return true;
+  if (
+    trimmed.startsWith("mcp__paseo__") ||
+    trimmed.startsWith("paseo:") ||
+    trimmed.startsWith("paseo.") ||
+    /^paseo\s*\/\s*/.test(trimmed)
+  ) {
+    return true;
+  }
   return false;
 }
 
-export function isPaseoFactoryToolName(toolName: string | undefined): boolean {
+export function isPaseoFactoryToolName(toolName: string | undefined, mcp?: McpToolIdentityLike): boolean {
+  if (typeof mcp?.server === "string") {
+    const srv = mcp.server.trim().toLowerCase();
+    if (srv === "paseo_factory" || srv === "paseo-factory" || srv === "paseo-factory_paseo_factory") {
+      return true;
+    }
+  }
   if (typeof toolName !== "string") return false;
   const trimmed = toolName.trim();
   return (
@@ -742,8 +762,13 @@ export function isPaseoFactoryToolName(toolName: string | undefined): boolean {
     trimmed.startsWith("mcp__paseo-factory__") ||
     trimmed.startsWith("paseo_factory_") ||
     trimmed.startsWith("paseo_factory/") ||
+    trimmed.startsWith("paseo_factory.") ||
+    trimmed.startsWith("paseo_factory:") ||
     trimmed.startsWith("paseo-factory_") ||
     trimmed.startsWith("paseo-factory/") ||
+    trimmed.startsWith("paseo-factory.") ||
+    trimmed.startsWith("paseo-factory:") ||
+    /^paseo[_-]factory\s*\/\s*/.test(trimmed) ||
     trimmed.startsWith("supervisor_") ||
     trimmed.startsWith("lead_") ||
     trimmed.startsWith("agent_") ||

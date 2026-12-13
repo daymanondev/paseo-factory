@@ -22,6 +22,12 @@ const sessionOpenRequest = (reason: PluginSessionOpenRequest["reason"], env: Rec
   background: false,
   metadata: {},
   labels: {},
+  capabilities: {
+    tools: true,
+    disabledTools: [],
+    appendSystemPrompt: true,
+    mcpServers: true,
+  },
   tools: [],
   mcpServers: {},
   env,

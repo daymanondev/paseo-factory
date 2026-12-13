@@ -949,7 +949,7 @@ function scanRepeatedErrorCounts(entries: readonly WatchTimelineEntry[] | undefi
         bump("shell_failure", sig);
       } else {
         if (detailType === "unknown" && detail) {
-          const helperExec = extractHelperExecutePayload(detail, str(item.name));
+          const helperExec = extractHelperExecutePayload(detail, str(item.name), item.mcp);
           if (helperExec && helperExec.outputObj?.ok === false) {
             const errText = normalizeErrorText(
               firstNonEmptyLine(str(helperExec.outputObj.error) || str(item.error) || "failed"),
@@ -1097,15 +1097,18 @@ interface ExtractedHelperExecutePayload {
 function extractHelperExecutePayload(
   detail: Record<string, unknown>,
   itemName?: string,
+  itemMcp?: unknown,
 ): ExtractedHelperExecutePayload | undefined {
   const inputObj = parseMaybeJsonObject(detail.input) ?? parseMaybeJsonObject(detail.args);
   const wrappedToolName = str(inputObj?.ToolName) ?? str(inputObj?.toolName);
   const wrappedArgs = inputObj ? parseMaybeJsonObject(inputObj.Arguments ?? inputObj.arguments) : undefined;
   const isWrappedHelperExec =
-    wrappedToolName !== undefined && /(?:^|[_/])helper_execute$/i.test(wrappedToolName);
+    wrappedToolName !== undefined && /(?:^|[_/.:\s])helper_execute$/i.test(wrappedToolName);
 
   const directCode = str(inputObj?.code);
-  const isDirectName = itemName !== undefined && /(?:^|[_/])helper_execute$/i.test(itemName);
+  const isDirectName = itemName !== undefined && /(?:^|[_/.:\s])helper_execute$/i.test(itemName);
+  const mcpTool = isPlainRecord(itemMcp) ? str(itemMcp.tool) : undefined;
+  const isMcpHelperExec = mcpTool !== undefined && /(?:^|[_/.:\s])helper_execute$/i.test(mcpTool.trim());
   const outputObj = unwrapMcpOutputObject(detail.output);
   const hasOutputShape =
     outputObj !== undefined &&
@@ -1118,6 +1121,7 @@ function extractHelperExecutePayload(
   if (
     !isWrappedHelperExec &&
     !isDirectName &&
+    !isMcpHelperExec &&
     !(directCode !== undefined && (hasOutputShape || detail.output === undefined))
   ) {
     return undefined;
@@ -1144,7 +1148,7 @@ function formatTraceSummary(trace: readonly unknown[]): string {
 }
 
 /** Renders one tool_call detail's payload — shell commands with their outputs dominate real timelines and are exactly the evidence the questions want. */
-function renderToolDetail(detail: unknown, itemName?: string): string {
+function renderToolDetail(detail: unknown, itemName?: string, itemMcp?: unknown): string {
   if (typeof detail !== "object" || detail === null) return flat(JSON.stringify(detail));
   const d = detail as Record<string, unknown>;
   switch (str(d.type)) {
@@ -1191,7 +1195,7 @@ function renderToolDetail(detail: unknown, itemName?: string): string {
       return `${url}${code === undefined ? "" : ` [${code}]`}${result === undefined ? "" : ` ${flat(result)}`}`;
     }
     case "unknown": {
-      const helperExec = extractHelperExecutePayload(d, itemName);
+      const helperExec = extractHelperExecutePayload(d, itemName, itemMcp);
       if (helperExec) {
         const parts: string[] = ["helper_execute"];
         if (helperExec.outputObj && typeof helperExec.outputObj.ok === "boolean") {
@@ -1242,7 +1246,7 @@ function renderTimelineItem(item: Record<string, unknown>): string {
       const failure = status === "failed" || error !== undefined ? ` ! ${status ?? "failed"}: ${flat(error ?? "")}` : "";
       const named = typeof detail === "object" && detail !== null ? str((detail as Record<string, unknown>).type) : undefined;
       const tool = named ?? str(item.name) ?? "tool";
-      return `tool_call/${tool}: ${renderToolDetail(detail, str(item.name))}${failure}`;
+      return `tool_call/${tool}: ${renderToolDetail(detail, str(item.name), item.mcp)}${failure}`;
     }
     case "todo": {
       const items = Array.isArray(item.items) ? item.items : [];

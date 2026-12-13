@@ -5404,13 +5404,21 @@ process.stdin.on("end", () => {
   const toolInput = agyCapabilityPolicy.parseAgyToolInput(rawInput);
   const mcpCalledToolName =
     toolName === "call_mcp_tool" ? String(toolInput.ToolName ?? toolInput.toolName ?? "").trim() : "";
+  const mcpCalledServerName =
+    toolName === "call_mcp_tool" ? String(toolInput.ServerName ?? toolInput.serverName ?? "").trim() : "";
+  const isForbiddenAgyPaseoTool = (name) =>
+    FORBIDDEN_PASEO_TOOLS.has(name) ||
+    name.startsWith("mcp__paseo__") ||
+    name.startsWith("paseo:") ||
+    name.startsWith("paseo.") ||
+    /^paseo\s*\/\s*/.test(name);
 
   if (
-    FORBIDDEN_PASEO_TOOLS.has(toolName) ||
-    toolName.startsWith("mcp__paseo__") ||
-    (mcpCalledToolName !== "" && (FORBIDDEN_PASEO_TOOLS.has(mcpCalledToolName) || mcpCalledToolName.startsWith("mcp__paseo__")))
+    isForbiddenAgyPaseoTool(toolName) ||
+    (mcpCalledToolName !== "" && isForbiddenAgyPaseoTool(mcpCalledToolName)) ||
+    mcpCalledServerName.toLowerCase() === "paseo"
   ) {
-    const blockedName = mcpCalledToolName || toolName;
+    const blockedName = mcpCalledToolName || (mcpCalledServerName.toLowerCase() === "paseo" ? "paseo" : toolName);
     deny(
       `Direct Paseo agent-lifecycle tool "${blockedName}" is forbidden for factory seats (seat-paseo-tool-fence); use paseo_factory MCP tools instead.`,
     );

@@ -316,7 +316,14 @@ export interface AgentCreateRequest {
     featureValues?: Record<string, unknown>;
     providerOptions?: Record<string, unknown>;
     mcpServers?: Record<string, unknown>;
-    toolPolicy?: { preapproved?: { server: string; tool: string }[] };
+    toolPolicy?: {
+      preapproved?: Array<
+        | { kind?: "mcp"; server: string; tool: string }
+        | { kind: "tool"; name: string }
+      >;
+      unmatched?: "ask" | "deny";
+      denyMessage?: string;
+    };
   };
   env?: Record<string, string>;
 }

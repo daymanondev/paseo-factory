@@ -1428,3 +1428,73 @@ test("ADR 0082 Wave 3: Watch renders helper_execute (direct + Antigravity call_m
     `expected repeated helper_execute timeout signature, got: ${JSON.stringify(answers.repeated_error_counts)}`,
   );
 });
+
+test("Paseo #12492 MCP identity hardening: watch parses helper_execute across dot, slash, and mcp.tool formats", () => {
+  const entries: WatchTimelineEntry[] = [
+    {
+      seq: 1,
+      item: {
+        type: "tool_call",
+        name: "paseo_helper_codemode.helper_execute",
+        mcp: { server: "paseo_helper_codemode", tool: "helper_execute" },
+        status: "completed",
+        detail: {
+          type: "unknown",
+          input: { code: "return await mcp.notion.search({});" },
+          output: { ok: false, error: "Sandbox timed out after 500ms (SIGKILL)", _trace: [] },
+        },
+      },
+    },
+    {
+      seq: 2,
+      item: {
+        type: "tool_call",
+        name: "paseo_helper_codemode / helper_execute",
+        mcp: { server: "paseo_helper_codemode", tool: "helper_execute" },
+        status: "completed",
+        detail: {
+          type: "unknown",
+          input: { code: "return await mcp.exa.search({});" },
+          output: { ok: true, result: { hits: 2 }, _trace: [{ server: "exa", tool: "search", ok: true }] },
+        },
+      },
+    },
+    {
+      seq: 3,
+      item: {
+        type: "tool_call",
+        name: "other",
+        mcp: { server: "paseo_helper_codemode", tool: "helper_execute" },
+        status: "completed",
+        detail: {
+          type: "unknown",
+          input: { args: { code: "return await mcp.supabase.query({});" } },
+          output: { ok: false, error: "Sandbox timed out after 1500ms (SIGKILL)", _trace: [] },
+        },
+      },
+    },
+  ];
+
+  const transcriptLines = renderTimelineTranscript(entries).split("\n");
+  assert.ok(transcriptLines[0]!.includes("helper_execute [failed]"));
+  assert.ok(transcriptLines[0]!.includes("code: return await mcp.notion.search({});"));
+  assert.ok(transcriptLines[1]!.includes("helper_execute [ok]"));
+  assert.ok(transcriptLines[1]!.includes("trace: exa.search(ok)"));
+  assert.ok(transcriptLines[2]!.includes("helper_execute [failed]"));
+
+  const answers = buildCodeAnswers({
+    gateRan: true,
+    artifactPresent: true,
+    artifact: "src/app.ts",
+    scope: ["src"],
+    scopeViolations: [],
+    gitBlocks: [],
+    timelineEntries: entries,
+  });
+  assert.ok(
+    answers.repeated_error_counts.some(
+      (e) => e.kind === "tool_error" && e.signature === "helper_execute: Sandbox timed out after <dur> (SIGKILL)" && e.count === 2,
+    ),
+    `expected repeated helper_execute timeout signature across dot + mcp.tool entries, got: ${JSON.stringify(answers.repeated_error_counts)}`,
+  );
+});

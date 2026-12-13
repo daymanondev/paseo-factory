@@ -21,6 +21,8 @@ import { ensureGitShim, injectClaimCliPath } from "../plugin/server/shell.ts";
 import type { PaseoResponderApi } from "../plugin/server/choke.ts";
 import {
   PROCESS_KILL_FENCE_MESSAGE,
+  isForbiddenPaseoToolName,
+  isPaseoFactoryToolName,
   isProcessKillAgainstFactory,
   isProtectedFactoryStatePath,
   isSeatMemoryPathAllowed,
@@ -1826,6 +1828,7 @@ test("OpenCode delegates installed bare package shims while other providers and 
   const launch = injectClaimCliPath({
     agentId: "seat", workspaceId: null, provider: "opencode", cwd: workspace,
     reason: "create", purpose: "interactive", title: null, labels: {}, tools: [], mcpServers: {},
+    capabilities: { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: true },
     background: false, metadata: {},
     env: { PATH: [earlierBin, factoryBin, "/usr/bin", factoryBin].join(delimiter) },
   }, factoryBin);
@@ -2191,5 +2194,99 @@ test("<stateDir>/spool/** is protected from seat and Peer shell and file writes"
     const peerDecision = judgeShellCommand(command, peerRoots, peerFence);
     assert.equal(peerDecision.behavior, "deny", `peer shell: ${command}`);
     if (peerDecision.behavior === "deny") assert.equal(peerDecision.rule, "seat-write-fence");
+  }
+});
+
+test("Paseo #12492 MCP identity hardening: isForbiddenPaseoToolName, isPaseoFactoryToolName, and choke permission handling across dot/slash/mcp formats", async (t) => {
+  for (const [name, mcp] of [
+    ["mcp__paseo__create_agent", undefined],
+    ["paseo:create_agent", undefined],
+    ["paseo.create_agent", undefined],
+    ["paseo.inspect_workspace", undefined],
+    ["paseo / create_agent", undefined],
+    ["paseo/list_agents", undefined],
+    ["paseo_inspect_workspace", { server: "paseo", tool: "inspect_workspace" }],
+    ["other", { server: "paseo", tool: "list_workspaces" }],
+  ] as const) {
+    assert.equal(isForbiddenPaseoToolName(name, mcp), true, `must forbid ${name} (${JSON.stringify(mcp)})`);
+  }
+
+  for (const [name, mcp] of [
+    ["paseo_factory_lead_set_contract", undefined],
+    ["paseo_factory.lead_set_contract", undefined],
+    ["paseo_factory / agent_claim", undefined],
+    ["paseo_helper_codemode.helper_execute", undefined],
+    ["paseo_factory.lead_set_contract", { server: "paseo_factory", tool: "lead_set_contract" }],
+  ] as const) {
+    assert.equal(isForbiddenPaseoToolName(name, mcp), false, `must not falsely forbid ${name}`);
+  }
+
+  for (const [name, mcp] of [
+    ["paseo_factory.lead_set_contract", undefined],
+    ["paseo-factory.supervisor_dispatch_lead", undefined],
+    ["paseo_factory / agent_claim", undefined],
+    ["paseo_factory:factory_status", undefined],
+    ["other", { server: "paseo_factory", tool: "lead_set_contract" }],
+  ] as const) {
+    assert.equal(isPaseoFactoryToolName(name, mcp), true, `must recognize factory tool ${name} (${JSON.stringify(mcp)})`);
+  }
+
+  const dir = makeTempDir("choke-mcp-12492-");
+  disposeDir(t, dir);
+  const workspace = join(dir, "ws");
+  const stateDir = join(dir, "state");
+  const worktree = join(stateDir, "projects", "ws-123456", "worktrees", "T-MCP");
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(worktree, { recursive: true });
+  writeFileSync(join(workspace, "README.md"), "init\n");
+  gitCommitAll(workspace);
+
+  const factory = createFactory({ stateDir });
+  factory.setContract({ task: "T-MCP", workspace, gate: "true", artifact: "README.md" });
+  factory.requestSpawn({ task: "T-MCP", provider: "codex/gpt-5", arity: 1, worktree });
+
+  const choke = createChoke({ factory, homeDir: dir });
+  const responses: AgentPermissionResponse[] = [];
+  const paseo: PaseoResponderApi = {
+    agents: { ref: () => ({ respondToPermission: async ({ response }) => { responses.push(response); } }) },
+  };
+
+  const seatAgent = { id: "lead-mcp", cwd: workspace, provider: "codex", labels: { seat: "lead" } };
+  const peerAgent = { id: "peer-mcp", cwd: worktree, provider: "codex" };
+
+  for (const agent of [seatAgent, peerAgent]) {
+    for (const req of [
+      { id: `${agent.id}-dot`, provider: "codex" as const, name: "paseo.create_agent", kind: "tool" as const },
+      { id: `${agent.id}-dot-mcp`, provider: "codex" as const, name: "paseo.create_agent", mcp: { server: "paseo", tool: "create_agent" }, kind: "tool" as const },
+      { id: `${agent.id}-omp`, provider: "omp" as const, name: "paseo / list_agents", kind: "tool" as const },
+      { id: `${agent.id}-oc`, provider: "opencode" as const, name: "paseo_inspect_workspace", mcp: { server: "paseo", tool: "inspect_workspace" }, kind: "tool" as const },
+    ]) {
+      await choke.onPermissionAsked({ agent, request: req }, paseo);
+      const reply = responses.at(-1)!;
+      assert.equal(reply.behavior, "deny", `${agent.id} must deny ${req.name}`);
+      if (reply.behavior === "deny") assert.match(reply.message ?? "", /paseo_factory MCP tools/);
+    }
+
+    for (const req of [
+      {
+        id: `${agent.id}-factory-dot`,
+        provider: "codex" as const,
+        name: "paseo_factory.lead_set_contract",
+        mcp: { server: "paseo_factory", tool: "lead_set_contract" },
+        kind: "tool" as const,
+        input: { path: "/outside/secret.txt" },
+      },
+      {
+        id: `${agent.id}-factory-omp`,
+        provider: "omp" as const,
+        name: "paseo_factory / lead_set_contract",
+        kind: "tool" as const,
+        input: { path: "/outside/secret.txt" },
+      },
+    ]) {
+      await choke.onPermissionAsked({ agent, request: req }, paseo);
+      const reply = responses.at(-1)!;
+      assert.equal(reply.behavior, "allow", `${agent.id} must early-allow ${req.name} before file-path extraction`);
+    }
   }
 });

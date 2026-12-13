@@ -892,7 +892,7 @@ export function createChoke(options: ChokeOptions): Choke {
   const executionRootOf = (task: string, workspace: string, judge: Factory = factory): string => judge.worktreeFor(task) ?? workspace;
 
   const decide = (request: AgentPermissionRequest, workspace: string, memory?: MemoryFence): { decision: ChokeDecision; command?: string } => {
-    if (isForbiddenPaseoToolName(request.name)) {
+    if (isForbiddenPaseoToolName(request.name, request.mcp)) {
       return {
         decision: {
           behavior: "deny",
@@ -902,7 +902,7 @@ export function createChoke(options: ChokeOptions): Choke {
         command: request.name,
       };
     }
-    if (isPaseoFactoryToolName(request.name)) {
+    if (isPaseoFactoryToolName(request.name, request.mcp)) {
       return { decision: { behavior: "allow" }, command: request.name };
     }
     const roots = writableRootsFor(workspace, factory.stateDir, homeDir);
@@ -932,7 +932,7 @@ export function createChoke(options: ChokeOptions): Choke {
     resolveSeatAtProjectRoot(factory.stateDir, agent);
 
   const decideSeat = (request: AgentPermissionRequest, projectRoot: string): { decision: ChokeDecision; command?: string } => {
-    if (isForbiddenPaseoToolName(request.name)) {
+    if (isForbiddenPaseoToolName(request.name, request.mcp)) {
       return {
         decision: {
           behavior: "deny",
@@ -942,7 +942,7 @@ export function createChoke(options: ChokeOptions): Choke {
         command: request.name,
       };
     }
-    if (isPaseoFactoryToolName(request.name)) {
+    if (isPaseoFactoryToolName(request.name, request.mcp)) {
       return { decision: { behavior: "allow" }, command: request.name };
     }
     const shellCmd = extractShellCommand(request);

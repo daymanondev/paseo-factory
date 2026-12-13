@@ -585,6 +585,45 @@ test("agy-pre-tool-hook.mjs fast-allows unbound sessions and enforces seat-write
 
   const leadNestedDocsAllow = runShellHook("lead", `bash -c "'git' 'add' 'docs/my file.md' && 'git' 'commit' '-m' 'docs: ok'"`);
   assert.equal(leadNestedDocsAllow.decision, "allow", "Lead allowed nested-quoted path with spaces under docs/");
+
+  // 6. Paseo #12492 seat-paseo-tool-fence hardening in agy-pre-tool-hook.mjs
+  for (const payload of [
+    { toolCall: { name: "paseo.create_agent", args: {} }, workspacePaths: [repoDir] },
+    { toolCall: { name: "paseo / list_agents", args: {} }, workspacePaths: [repoDir] },
+    {
+      toolCall: {
+        name: "call_mcp_tool",
+        args: { ServerName: "paseo", ToolName: "inspect_workspace", Arguments: {} },
+      },
+      workspacePaths: [repoDir],
+    },
+  ]) {
+    const res = JSON.parse(
+      execFileSync(process.execPath, [hookBin], {
+        input: JSON.stringify(payload),
+        env: supEnv,
+        encoding: "utf8",
+      }),
+    );
+    assert.equal(res.decision, "deny", `agy-pre-tool-hook must deny ${JSON.stringify(payload.toolCall)}`);
+    assert.match(String(res.reason), /seat-paseo-tool-fence/);
+  }
+
+  const allowFactoryDotTool = JSON.parse(
+    execFileSync(process.execPath, [hookBin], {
+      input: JSON.stringify({
+        toolCall: { name: "paseo_factory.lead_set_contract", args: {} },
+        workspacePaths: [repoDir],
+      }),
+      env: supEnv,
+      encoding: "utf8",
+    }),
+  );
+  assert.notEqual(
+    allowFactoryDotTool.decision,
+    "deny",
+    "paseo_factory.lead_set_contract must not be denied by seat-paseo-tool-fence",
+  );
 });
 
 test("agy-pre-tool-hook.mjs fences read-only dispositions at Layer 1 (ADR 0053 §3, ticket 05): a scout Peer's write tools and shell file-writes deny; engineer and omitted stay allowed; reads always pass", (t) => {
