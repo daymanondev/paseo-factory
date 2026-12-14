@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-14
+
+**Store Asset Studio v2 companion update: existing-first live-on-store icon preservation and strict anti-AI-slop brand candidate authoring (ADR 0088 amendment, companion to `factory-release-lab` v0.2.0 / ADR 0013).**
+
+### Added / Changed
+
+- **Store Asset Studio v2 Role Contract (`src/roles-contract.ts`, `plugin/server/core/roles-contract.ts`, `plugin/bin/**`, `test/roles.test.ts`):** Updated `LEAD_STORE_RELEASE_LAW` (still gated strictly to mobile Projects with active `Store release` per ADR 0071, single-line, and within the `12,288 B` active Lead budget with zero non-mobile or `mode: "off"` bloat) to enforce never overwriting `live-on-store` or unmodified Candidate #1 source app icons, strict anti-AI-slop authoring for `.store-release/brand/candidates/` (single `24×24`-grid geometric mark in the `66% Adaptive` safe zone or minimal Swiss lettermark on a solid/subtle tonal background, with zero nested boxes/polygons/rings/orbital dots), and zero-clip aspect-locked screenshot framing.
+
+### Documentation
+
+- **ADR 0088 Amendment (`docs/adr/0088-store-asset-studio-bridge-and-brand-candidate-authoring.md`):** Documented Store Asset Studio v2 existing-first preservation rules (SVG, Expo `app.json`, native iOS/Android icons, and Feature Graphics), anti-AI-slop candidate design constraints, zero-clip `object-fit: contain` device framing, 5 studio-grade screenshot presets with `schemaVersion: 1` legacy alias normalization, and Google Play 15%-safe-zone Feature Graphic templates.
+
 ## [0.42.0] - 2026-12-14
 
 **Store Asset Studio bridge, mobile-gated geometric SVG brand icon candidate authoring, and Day-0 `store-assets-approval` `Hole` relay (ADR 0088, companion to `factory-release-lab` v0.1.0 / ADR 0012).**
