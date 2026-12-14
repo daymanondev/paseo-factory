@@ -2357,10 +2357,12 @@ test("Lead and Supervisor role contracts gate Store release laws and commands by
   assert.match(LEAD_STORE_RELEASE_LAW, /5\.1\.1\(v\)/);
   assert.match(LEAD_STORE_RELEASE_LAW, /antiRejectionWarnings/);
   assert.match(LEAD_STORE_RELEASE_LAW, /never overwrite live-on-store\/unmodified Candidate #1/i);
-  assert.match(LEAD_STORE_RELEASE_LAW, /24×24-grid/);
+  assert.match(LEAD_STORE_RELEASE_LAW, /@frontend-design/);
+  assert.match(LEAD_STORE_RELEASE_LAW, /\.store-release\/studio\/templates\//);
+  assert.match(LEAD_STORE_RELEASE_LAW, /studio-preview/);
   assert.match(LEAD_STORE_RELEASE_LAW, /Swiss lettermark/);
   assert.match(LEAD_STORE_RELEASE_LAW, /solid\/subtle tonal/);
-  assert.match(LEAD_STORE_RELEASE_LAW, /zero nested boxes\/polygons\/rings\/orbital dots/);
+  assert.match(LEAD_STORE_RELEASE_LAW, /zero clipart\/nested-slop/);
   assert.match(LEAD_STORE_RELEASE_LAW, /zero-clip aspect-locked framing/);
 
   assert.match(SUPERVISOR_STORE_RELEASE_OFF_HINT, /Store Release/);
@@ -2462,10 +2464,12 @@ test("Lead and Supervisor role contracts gate Store release laws and commands by
       assert.match(surface, /\.store-release\/brand\/export\//);
       assert.match(surface, /unwiredTargets/);
       assert.match(surface, /never overwrite live-on-store\/unmodified Candidate #1/i);
-      assert.match(surface, /24×24-grid/);
+      assert.match(surface, /@frontend-design/);
+      assert.match(surface, /\.store-release\/studio\/templates\//);
+      assert.match(surface, /studio-preview/);
       assert.match(surface, /Swiss lettermark/);
       assert.match(surface, /solid\/subtle tonal/);
-      assert.match(surface, /zero nested boxes\/polygons\/rings\/orbital dots/);
+      assert.match(surface, /zero clipart\/nested-slop/);
       assert.match(surface, /zero-clip aspect-locked framing/);
     }
     const mobileLeadBytes = Buffer.byteLength(

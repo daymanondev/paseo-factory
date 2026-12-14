@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-14
+
+**Store Asset Studio v3 companion update: repo-owned `@frontend-design` custom studio themes, `release-lab studio-preview` PNG self-critique, and wireframe clipart retirement (ADR 0088 amendment, companion to `factory-release-lab` v0.3.0 / ADR 0014).**
+
+### Added / Changed
+
+- **Store Asset Studio v3 Role Contract (`src/roles-contract.ts`, `plugin/server/core/roles-contract.ts`, `plugin/bin/**`, `test/roles.test.ts`):** Updated `LEAD_STORE_RELEASE_LAW` (still gated strictly to mobile Projects with active `Store release` per ADR 0071, single-line, and within the `12,288 B` active Lead budget with zero non-mobile or `mode: "off"` bloat) so mobile `Peer`s author 4–6 bespoke `@frontend-design` `.store-release/brand/candidates/` SVGs (no generic wireframe clipart packs) and 2–3 distinct repo-owned `.store-release/studio/templates/<id>/` themes (`theme.json`, `slide.html`, optional `feature-graphic.html`, `{{DEVICE_FRAME_HTML}}` zero-clip), then run `release-lab studio-preview` and visually critique the rendered PNGs before handing off to Store Asset Studio.
+
+### Documentation
+
+- **ADR 0088 Amendment & `CONTEXT.md` (`docs/adr/0088-store-asset-studio-bridge-and-brand-candidate-authoring.md`, `CONTEXT.md`):** Documented Store Asset Studio v3 repo-owned custom studio themes, mandatory `release-lab studio-preview` self-critique, removal of 24×24 wireframe clipart in favor of bespoke `@frontend-design` SVG authoring and BYO `.svg`/`.png` uploads, 7 bundled offline Vietnamese WOFF2 fonts (`Be Vietnam Pro`, `Inter`, `Plus Jakarta Sans`, `Lora`, `Space Grotesk`, `Nunito`, `JetBrains Mono`) plus `.store-release/studio/fonts/`, and `surfaceFinish: "studio-depth" | "flat"`.
+
 ## [0.43.0] - 2026-12-14
 
 **Store Asset Studio v2 companion update: existing-first live-on-store icon preservation and strict anti-AI-slop brand candidate authoring (ADR 0088 amendment, companion to `factory-release-lab` v0.2.0 / ADR 0013).**
