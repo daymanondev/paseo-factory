@@ -4529,3 +4529,27 @@ test("dispatchLead skips writing release-request and store-release-request while
   assert.equal(readStoreReleaseRequest(f.stateDir, f.slug)?.target, "staging");
   assert.deepEqual(readStoreReleaseRequest(f.stateDir, f.slug)?.platforms, ["android"]);
 });
+
+test("reportSupervisor mentioning store-assets-approval injects compaction-safe Hole reminder", async (t) => {
+  const { setProjectStoreReleaseSettings } = await import("../plugin/server/core/project-settings.ts");
+  const { saveLanes } = await import("../plugin/server/core/lanes.ts");
+  const f = makeSpooledRuntime(t, [
+    { id: "sup-studio-hole", provider: "pi/zai/glm-5.3", status: "idle", lastUserMessageAt: "2026-11-25T10:00:00.000Z" },
+  ]);
+  mkdirSync(join(f.projectRoot, "ios", "Demo.xcodeproj"), { recursive: true });
+  setProjectStoreReleaseSettings(f.stateDir, f.slug, { mode: "on-request" });
+  saveLanes(f.stateDir, { supervisor: "pi/zai/glm-5.3", lead: "pi/zai/glm-5.3" });
+  f.fake.agents[0]!.labels = { seat: "supervisor", project: f.slug };
+  f.fake.agents[0]!.cwd = f.projectRoot;
+  writeProjectRegistration(f.stateDir, f.slug, { root: f.projectRoot, supervisor: "sup-studio-hole" });
+
+  await f.leadMail.reportSupervisor({
+    id: "rep-studio-hole",
+    kind: "supervisor_report",
+    project: f.slug,
+    message: "Paused at store-assets-approval (http://127.0.0.1:4199/). Please approve assets in Store Asset Studio.",
+  });
+  const supText = f.fake.sent.find((s) => s.agentId === "sup-studio-hole")?.text ?? "";
+  assert.match(supText, /Store Release Hole relay reminder \(compaction-safe\)/);
+  assert.match(supText, /store-assets-approval/);
+});

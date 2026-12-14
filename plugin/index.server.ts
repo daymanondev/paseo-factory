@@ -53,7 +53,7 @@ import { migrateLegacyRootState } from "./server/core/ledger-migration.ts";
 import { hasActiveStoreReleases, onStoreReleaseActivityChange } from "./server/store-release.ts";
 import { readJsonObject } from "./server/core/store-release-probe.ts";
 
-const SHELL_VERSION = "0.41.2";
+const SHELL_VERSION = "0.42.0";
 
 const log = (message: string) => console.log(`[${PLUGIN_ID}] ${message}`);
 
@@ -1170,6 +1170,7 @@ export default function contribute(server: PluginServerContext) {
     spool.stop();
     leadMail.stop();
     usage.stop();
+    surface.stop();
     // The registry stops every per-Project Factory it created plus the root
     // fallback (v0.0.89) — each Project's writer lane closes its own ledger.
     registry.stop();

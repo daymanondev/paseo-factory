@@ -2374,12 +2374,12 @@ test("Lead and Supervisor role contracts gate Store release laws and commands by
     renderSeatContract("supervisor", { root: nonMobileRoot, slug: nonMobileProj.slug }, { stateDir }),
     renderSeatContract("lead", { root: nonMobileRoot, slug: nonMobileProj.slug }, { stateDir }),
   ]) {
-    assert.doesNotMatch(surface, /Store Release|Store release|Store notebook|Console handoff guide|CONSOLE_GUIDE\.md|Review preflight|antiRejectionWarnings|storeRelease|supervisor_record_store_note|lead_store_release|lead_record_store_note|\bHole\b/);
+    assert.doesNotMatch(surface, /Store Release|Store release|Store notebook|Console handoff guide|CONSOLE_GUIDE\.md|Review preflight|antiRejectionWarnings|storeRelease|supervisor_record_store_note|lead_store_release|lead_record_store_note|\bHole\b|store-assets-approval|\.store-release\/brand\/candidates|unwiredTargets|\.store-release\/day0-kit\/listing-copy\.json/);
   }
 
   // 3. Mobile Project with mode="off": Lead stays clean; Supervisor receives strictly the 1-sentence off-hint
   const mobileLeadOff = renderSeatContract("lead", { root: mobileRoot, slug: mobileProj.slug }, { stateDir });
-  assert.doesNotMatch(mobileLeadOff, /Store Release|Store release|Store notebook|Console handoff guide|Review preflight|antiRejectionWarnings|lead_store_release|lead_record_store_note|\bHole\b/);
+  assert.doesNotMatch(mobileLeadOff, /Store Release|Store release|Store notebook|Console handoff guide|Review preflight|antiRejectionWarnings|lead_store_release|lead_record_store_note|\bHole\b|store-assets-approval|\.store-release\/brand\/candidates|unwiredTargets|\.store-release\/day0-kit\/listing-copy\.json/);
 
   const mobileSupOff = renderSeatContract("supervisor", { root: mobileRoot, slug: mobileProj.slug }, { stateDir });
   assert.ok(mobileSupOff.includes(SUPERVISOR_STORE_RELEASE_OFF_HINT), "mobile off Supervisor gets the 1-sentence off-hint");
@@ -2447,7 +2447,20 @@ test("Lead and Supervisor role contracts gate Store release laws and commands by
       assert.match(surface, /anti-rejection warnings/);
       assert.match(surface, /CONSOLE_GUIDE\.md/);
       assert.match(surface, /confirm in chat/i);
+      assert.match(surface, /4-6/);
+      assert.match(surface, /\.store-release\/brand\/candidates\//);
+      assert.match(surface, /66% Adaptive/);
+      assert.match(surface, /\.store-release\/day0-kit\/listing-copy\.json/);
+      assert.match(surface, /store-assets-approval/);
+      assert.match(surface, /\.store-release\/asset-studio\.json/);
+      assert.match(surface, /\.store-release\/brand\/export\//);
+      assert.match(surface, /unwiredTargets/);
     }
+    const mobileLeadBytes = Buffer.byteLength(
+      renderSeatContract("lead", { root: mobileRoot, slug: mobileProj.slug }, { stateDir }),
+      "utf8",
+    );
+    assert.ok(mobileLeadBytes <= 12288, `mobile active Lead contract ${mobileLeadBytes} B exceeds 12288 B`);
     assert.match(renderRoleContract("lead", { storeRelease: fullGate }), /paseo-factory_lead_store_release/);
     assert.match(renderRoleContract("lead", { storeRelease: fullGate }), /paseo-factory_lead_record_store_note/);
   }

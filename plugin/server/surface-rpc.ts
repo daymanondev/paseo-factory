@@ -16,7 +16,7 @@ import { discoverRepoMcps, discoverRepoSkills } from "./core/repo-capabilities.t
 import { normalizeMcpName } from "./core/safe-id.ts";
 import { detectMobilePlatforms, readLatestStoreReleaseRun, reconcileStoreReleaseRunStatus } from "./core/store-release-probe.ts";
 import { resolveStoreReleaseCapability } from "./core/store-release-capability.ts";
-import { hasActiveStoreReleaseForProject, resolveReleaseLabWithDaemon } from "./store-release.ts";
+import { hasActiveStoreReleaseForProject, resolveReleaseLabWithDaemon, resolveStoreReleaseRunnerBin } from "./store-release.ts";
 import { linkedPreviewBundle } from "./core/open-design/preview-bundle.ts";
 import { serveLinkedPreview } from "./core/open-design/preview-server.ts";
 import { discoverOpenDesignProjects, exportOpenDesignProject, syncOpenDesignLink, readOpenDesignLink, unlinkOpenDesign, prepareOpenDesignDispatch } from "./core/open-design/open-design-link.ts";
@@ -59,7 +59,7 @@ export { acceptanceSummary, archiveAcceptedTaskWorkspace } from "./commands.ts";
  * daemon acts the in-process API lacks (a live agent's model sync,
  * cancelling a running agent) ride the CLI bridge in daemon-cli.ts.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { CorrelationRegistry } from "./core/correlations.ts";
@@ -77,7 +77,7 @@ import { buildKickoffProductTopology } from "./core/product-contracts.ts";
 import { buildProductPanelContext, buildProductSummaryView } from "./product-service.ts";
 import type { ProductService } from "./product-service.ts";
 import { handleProjectDeleteProductCoordination, handleProjectResetProductCoordination } from "./project-reset.ts";
-import { builtinVaultRunner, hydrateVaultDirect, importVaultSecrets, inspectProjectVaultSecrets, isLocalCompanionGitSource, loadVaultConfig, probeCompanionGitAccess, probeGhAuth, pullVault, pushVault, readVaultStatus, readVaultStoreReadiness, saveVaultConfig, syncVault } from "./core/vault.ts";
+import { builtinVaultRunner, buildVaultPath, hydrateVaultDirect, importVaultSecrets, inspectProjectVaultSecrets, isLocalCompanionGitSource, loadVaultConfig, probeCompanionGitAccess, probeGhAuth, pullVault, pushVault, readVaultStatus, readVaultStoreReadiness, saveVaultConfig, syncVault } from "./core/vault.ts";
 import type { ImportVaultSecretsInput, SyncVaultOptions, VaultConfig, VaultRunner } from "./core/vault.ts";
 import { materializeVaultSkillsFromRuntime, resolveVaultUserHome } from "./core/vault-materialization.ts";
 import {
@@ -132,7 +132,7 @@ import {
   pluginsCheckUpdates,
   skillsImport, skillsTogglePack, skillsPackSave, skillsPackDelete, skillsPackReset,
   releaseSettingsRead, releaseSettingsWrite,
-  storeReleaseRead, storeReleaseWrite,
+  storeReleaseRead, storeReleaseWrite, storeReleaseStudioOpen,
   setupProposalApprove, setupProposalDecline, setupProposalDismiss,
   githubPublishPreflight, githubPublish,
   pluginsInstall,
@@ -401,6 +401,17 @@ export interface SurfaceDeps {
   checkPluginUpdates?: typeof checkDaemonPluginUpdates;
   /** Optional `factory-release-lab` runner install probe override (tests). */
   storeReleaseRunnerProbe?: () => Promise<StoreReleaseRunnerStatus>;
+  /** Optional Store Asset Studio launcher override (tests). */
+  storeReleaseStudioLauncher?: (input: {
+    binPath: string;
+    projectRoot: string;
+    runId?: string;
+    tab?: "brand" | "screenshots";
+    paseoHome: string;
+  }) => Promise<
+    | { ok: true; url: string; urls: string[]; commandHint?: string; stop?: () => void }
+    | { ok: false; code: string; error: string }
+  >;
   /** The self-update door's `git ls-remote --tags` override (tests) — the real git by default. */
   listRemoteTags?: (remote: string) => Promise<RemoteTagsReply>;
   /** Optional host home override and runner override for companion tools (`factory-skills-pack`; ADR 0040). */
@@ -582,6 +593,17 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
   const log = deps.onLog ?? (() => {});
   const failure = <C extends string>(code: C, error: string) => ({ ok: false as const, code, error });
   const activeSetupProposalRuns = deps.activeSetupProposalRuns ?? new Map<string, string>();
+  const activeStoreReleaseStudios = new Map<
+    string,
+    { url: string; urls: string[]; commandHint: string; runId?: string; stop: () => void }
+  >();
+  const inFlightStudioLaunches = new Map<
+    string,
+    Promise<
+      | { ok: true; url: string; urls: string[]; commandHint: string }
+      | { ok: false; code: string; error: string }
+    >
+  >();
   const DYNAMIC_TOOLS_LIST_CHANGED_PROVIDERS: ReadonlySet<string> = new Set(["opencode", "pi"]);
   const readRecoveredSetupProposal = (slug: string): SetupProposalRecord | null => {
     try {
@@ -6465,6 +6487,270 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       }
     },
 
+    async storeReleaseStudioOpen(
+      input: {
+        projectRoot?: string;
+        project?: string;
+        runId?: string;
+        tab?: "brand" | "screenshots";
+      } = {},
+      _context?: SurfaceCallContext,
+    ) {
+      const target = resolveActTarget(input, "open Store Asset Studio");
+      if (!target.ok) return target;
+      const canonicalRoot = realpathSafe(target.project.root);
+      const requestedRunId = nonEmptyString(input.runId);
+      const tab = input.tab;
+      const defaultCommandHint = `release-lab studio --project ${JSON.stringify(target.project.root)}${requestedRunId !== undefined ? ` --run ${JSON.stringify(requestedRunId)}` : ""} --no-open --json`;
+
+      const inFlight = inFlightStudioLaunches.get(canonicalRoot);
+      if (inFlight !== undefined) {
+        return inFlight;
+      }
+
+      const existing = activeStoreReleaseStudios.get(canonicalRoot);
+      if (existing !== undefined) {
+        if (requestedRunId === undefined || existing.runId === requestedRunId) {
+          return {
+            ok: true as const,
+            url: existing.url,
+            urls: existing.urls,
+            commandHint: existing.commandHint,
+          };
+        }
+        activeStoreReleaseStudios.delete(canonicalRoot);
+        try {
+          existing.stop();
+        } catch {
+          // ignore cleanup failure before restarting with a new runId
+        }
+      }
+
+      const launchPromise = (async () => {
+        const runnerBin = await resolveStoreReleaseRunnerBin(
+          deps.home,
+          deps.listPlugins ?? listDaemonPlugins,
+        );
+        if (runnerBin === null) {
+          return failure(
+            "runner-not-installed",
+            "factory-release-lab companion plugin is not installed or enabled under <paseoHome>/plugins/factory-release-lab/.",
+          );
+        }
+
+        if (deps.storeReleaseStudioLauncher !== undefined) {
+          const launched = await deps.storeReleaseStudioLauncher({
+            binPath: runnerBin.binPath,
+            projectRoot: target.project.root,
+            ...(requestedRunId !== undefined ? { runId: requestedRunId } : {}),
+            ...(tab !== undefined ? { tab } : {}),
+            paseoHome: deps.home,
+          });
+          if (!launched.ok) return launched;
+          const urls = launched.urls.length > 0 ? launched.urls : [launched.url];
+          const commandHint = nonEmptyString(launched.commandHint) ?? defaultCommandHint;
+          activeStoreReleaseStudios.set(canonicalRoot, {
+            url: launched.url,
+            urls,
+            commandHint,
+            ...(requestedRunId !== undefined ? { runId: requestedRunId } : {}),
+            stop: launched.stop ?? (() => {}),
+          });
+          return { ok: true as const, url: launched.url, urls, commandHint };
+        }
+
+        const args = [
+          runnerBin.binPath,
+          "studio",
+          "--project",
+          target.project.root,
+          ...(requestedRunId !== undefined ? ["--run", requestedRunId] : []),
+          ...(tab !== undefined ? ["--tab", tab] : []),
+          "--no-open",
+          "--json",
+        ];
+
+        return await new Promise<
+          | { ok: true; url: string; urls: string[]; commandHint: string }
+          | { ok: false; code: string; error: string }
+        >((resolvePromise) => {
+          let settled = false;
+          let stdoutBuf = "";
+          let stderrBuf = "";
+          let child: ReturnType<typeof spawn>;
+          try {
+            child = spawn(process.execPath, args, {
+              cwd: target.project.root,
+              env: {
+                ...process.env,
+                PASEO_HOME: deps.home,
+                PATH: buildVaultPath(process.env.PATH ?? ""),
+              },
+              stdio: ["ignore", "pipe", "pipe"],
+              detached: process.platform !== "win32",
+              windowsHide: true,
+            });
+          } catch (err) {
+            resolvePromise(
+              failure(
+                "studio-launch-failed",
+                `failed to launch Store Asset Studio: ${messageOf(err)}`,
+              ),
+            );
+            return;
+          }
+
+          const stopChild = () => {
+            if (child.pid !== undefined && process.platform !== "win32") {
+              try {
+                process.kill(-child.pid, "SIGTERM");
+              } catch {
+                // ignore ESRCH
+              }
+            }
+            try {
+              child.kill("SIGTERM");
+            } catch {
+              // ignore already exited
+            }
+          };
+
+          const startupTimer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            stopChild();
+            resolvePromise(
+              failure(
+                "studio-start-timeout",
+                "Store Asset Studio did not report a URL within 15s.",
+              ),
+            );
+          }, 15_000);
+          startupTimer.unref?.();
+
+          const finishWithError = (code: string, error: string) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(startupTimer);
+            stopChild();
+            resolvePromise(failure(code, error));
+          };
+
+          const tryParseStudioLine = (raw: string): boolean => {
+            const trimmed = raw.trim();
+            if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return false;
+            let parsed: Record<string, unknown>;
+            try {
+              const obj = JSON.parse(trimmed) as unknown;
+              if (obj === null || typeof obj !== "object" || Array.isArray(obj)) return false;
+              parsed = obj as Record<string, unknown>;
+            } catch {
+              return false;
+            }
+            if (parsed.ok === false) {
+              finishWithError(
+                nonEmptyString(parsed.code) ?? "studio-launch-failed",
+                nonEmptyString(parsed.error) ?? "Store Asset Studio exited with an error.",
+              );
+              return true;
+            }
+            const url = nonEmptyString(parsed.url);
+            if (url === undefined) return false;
+            const urls = Array.isArray(parsed.urls)
+              ? parsed.urls
+                  .map((u) => nonEmptyString(u))
+                  .filter((u): u is string => u !== undefined)
+              : [];
+            const effectiveUrls = urls.length > 0 ? urls : [url];
+            const commandHint = nonEmptyString(parsed.commandHint) ?? defaultCommandHint;
+
+            if (settled) return true;
+            settled = true;
+            clearTimeout(startupTimer);
+            const entry = {
+              url,
+              urls: effectiveUrls,
+              commandHint,
+              ...(requestedRunId !== undefined ? { runId: requestedRunId } : {}),
+              stop: stopChild,
+            };
+            activeStoreReleaseStudios.set(canonicalRoot, entry);
+            child.once("exit", () => {
+              if (activeStoreReleaseStudios.get(canonicalRoot) === entry) {
+                activeStoreReleaseStudios.delete(canonicalRoot);
+              }
+            });
+            child.unref?.();
+            resolvePromise({ ok: true as const, url, urls: effectiveUrls, commandHint });
+            return true;
+          };
+
+          child.stdout?.on("data", (chunk: Buffer) => {
+            stdoutBuf += chunk.toString("utf8");
+            if (stdoutBuf.length > 256 * 1024) stdoutBuf = stdoutBuf.slice(-256 * 1024);
+            for (const line of stdoutBuf.split(/\r?\n/)) {
+              if (tryParseStudioLine(line)) return;
+            }
+            tryParseStudioLine(stdoutBuf);
+          });
+
+          child.stderr?.on("data", (chunk: Buffer) => {
+            stderrBuf += chunk.toString("utf8");
+            if (stderrBuf.length > 64 * 1024) stderrBuf = stderrBuf.slice(-64 * 1024);
+          });
+
+          child.on("error", (err) => {
+            finishWithError("studio-launch-failed", `Store Asset Studio error: ${messageOf(err)}`);
+          });
+
+          child.on("exit", (code) => {
+            if (settled) return;
+            for (const line of stderrBuf.split(/\r?\n/)) {
+              const trimmed = line.trim();
+              if (!trimmed.startsWith("{")) continue;
+              try {
+                const errObj = JSON.parse(trimmed) as Record<string, unknown>;
+                const failureObj =
+                  errObj.failure !== null && typeof errObj.failure === "object"
+                    ? (errObj.failure as Record<string, unknown>)
+                    : errObj;
+                const errCode = nonEmptyString(failureObj.code) ?? "studio-launch-failed";
+                const errMsg = nonEmptyString(failureObj.message) ?? nonEmptyString(failureObj.error);
+                if (errMsg !== undefined) {
+                  finishWithError(errCode, errMsg);
+                  return;
+                }
+              } catch {
+                // ignore malformed stderr line
+              }
+            }
+            finishWithError(
+              "studio-launch-failed",
+              stderrBuf.trim() || `Store Asset Studio exited early with code ${code ?? 1}.`,
+            );
+          });
+        });
+      })().finally(() => {
+        if (inFlightStudioLaunches.get(canonicalRoot) === launchPromise) {
+          inFlightStudioLaunches.delete(canonicalRoot);
+        }
+      });
+
+      inFlightStudioLaunches.set(canonicalRoot, launchPromise);
+      return launchPromise;
+    },
+
+    stop(): void {
+      for (const [key, studio] of [...activeStoreReleaseStudios.entries()]) {
+        activeStoreReleaseStudios.delete(key);
+        try {
+          studio.stop();
+        } catch {
+          // ignore cleanup failure during shutdown
+        }
+      }
+    },
+
     async setupProposalApprove(
       input: { projectRoot?: string; project?: string; proposalId: string; actionsHash?: string; seat?: string },
       context?: SurfaceCallContext & { seat?: string },
@@ -7249,7 +7535,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
   const PROJECT_ACT_HANDLERS: ReadonlySet<string> = new Set(["projectReset", "projectDelete", "projectRotate"]);
   /** The handlers that take their lane's exclusive maintenance — the Project acts plus register. The one place the set is named. */
   const EXCLUSIVE_MAINTENANCE_HANDLERS: ReadonlySet<string> = new Set([...PROJECT_ACT_HANDLERS, "projectRegister"]);
-  const reads = new Set(["cachedProviders", "sanitizeLane", "snapshot", "seatsDirectory", "overview", "productList", "onboardingBrowse", "onboardingStatus", "pluginsCheckUpdates", "selfUpdateStatus", "selfUpdateApply", "historyImport", "historyImports", "historyUpgrade", "vaultHydrate", "vaultPull", "vaultPush", "vaultSync", "vaultImport", "vaultInspectProjects", "releaseSettingsRead", "storeReleaseRead", "githubPublishPreflight"]);
+  const reads = new Set(["stop", "cachedProviders", "sanitizeLane", "snapshot", "seatsDirectory", "overview", "productList", "onboardingBrowse", "onboardingStatus", "pluginsCheckUpdates", "selfUpdateStatus", "selfUpdateApply", "historyImport", "historyImports", "historyUpgrade", "vaultHydrate", "vaultPull", "vaultPush", "vaultSync", "vaultImport", "vaultInspectProjects", "releaseSettingsRead", "storeReleaseRead", "storeReleaseStudioOpen", "githubPublishPreflight"]);
   const nonEmptyString = (value: unknown): string | undefined =>
     typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
   const surfaceChangeTarget = (
@@ -7414,6 +7700,7 @@ export function registerSurfaceRpc(
   server.handle(releaseSettingsWrite, (input, context) => handlers.releaseSettingsWrite(input, pass(context)));
   server.handle(storeReleaseRead, (input, context) => handlers.storeReleaseRead(input, pass(context)));
   server.handle(storeReleaseWrite, (input, context) => handlers.storeReleaseWrite(input, pass(context)));
+  server.handle(storeReleaseStudioOpen, (input, context) => handlers.storeReleaseStudioOpen(input, pass(context)));
   server.handle(setupProposalApprove, (input, context) => handlers.setupProposalApprove(input, pass(context)));
   server.handle(setupProposalDecline, (input, context) => handlers.setupProposalDecline(input, pass(context)));
   server.handle(setupProposalDismiss, (input, context) => handlers.setupProposalDismiss(input, pass(context)));

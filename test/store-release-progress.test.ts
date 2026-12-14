@@ -394,3 +394,91 @@ test("foldPanel projects Project activity across store-release, wave, directive,
   assert.match(idleFailPanel.activity?.headline ?? "", /Staging \(Android\) failed at E2E/);
   assert.equal(idleFailPanel.needsYou.length, 0, "failed store release stays out of Needs you");
 });
+
+test("readLatestStoreReleaseRun and foldPanel project store-assets-approval metadata and open-asset-studio NeedsYou actions", () => {
+  const dir = mkdtempSync(join(tmpdir(), "store-progress-studio-"));
+  try {
+    const runsDir = join(dir, "release-lab", "runs");
+    mkdirSync(runsDir, { recursive: true });
+    writeFileSync(
+      join(runsDir, "run-asset-1.json"),
+      JSON.stringify({
+        id: "run-asset-1",
+        projectRoot: dir,
+        playbook: "stage-release",
+        status: "paused-hole",
+        executionTarget: "github-actions",
+        platforms: ["android", "ios"],
+        createdAt: "2026-12-14T00:00:00.000Z",
+        updatedAt: "2026-12-14T00:05:00.000Z",
+        completedAt: null,
+        error: null,
+        failure: null,
+        phases: [
+          {
+            id: "prepare-day0-kit",
+            label: "Prepare Day-0 Kit",
+            state: "paused-hole",
+            startedAt: "2026-12-14T00:00:00.000Z",
+            finishedAt: null,
+            durationMs: null,
+            hole: {
+              kind: "store-assets-approval",
+              rawShots: ["01-home.png", "02-detail.png"],
+              candidatesFound: 5,
+              locales: ["en-US", "ja-JP"],
+              studioUrl: "http://127.0.0.1:4199/?run=run-asset-1",
+              studioCommandHint: "release-lab studio --run run-asset-1",
+              openStudio: true,
+            },
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const latest = readLatestStoreReleaseRun(dir, { slug: "demo-mobile", root: dir });
+    assert.ok(latest.lastRun);
+    assert.ok(latest.activeHole);
+    assert.equal(latest.activeHole.kind, "store-assets-approval");
+    assert.equal(latest.activeHole.executionTarget, "github-actions");
+    assert.deepEqual(latest.activeHole.rawShots, ["01-home.png", "02-detail.png"]);
+    assert.equal(latest.activeHole.candidatesFound, 5);
+    assert.deepEqual(latest.activeHole.locales, ["en-US", "ja-JP"]);
+    assert.equal(latest.activeHole.studioUrl, "http://127.0.0.1:4199/?run=run-asset-1");
+    assert.equal(latest.activeHole.studioCommandHint, "release-lab studio --run run-asset-1");
+    assert.equal(latest.activeHole.openStudio, true);
+
+    // 1. Live Supervisor seat -> primary opens Supervisor, secondaryAction opens Asset Studio
+    const withLiveSup = foldPanel(
+      basePanelInput({
+        storeRelease: { activeHole: latest.activeHole, lastRun: latest.lastRun },
+      }),
+    );
+    assert.equal(withLiveSup.needsYou.length, 1);
+    assert.equal(withLiveSup.needsYou[0]?.action.kind, "open-agent");
+    assert.deepEqual(withLiveSup.needsYou[0]?.secondaryAction, {
+      kind: "open-asset-studio",
+      label: "Open Asset Studio",
+      runId: "run-asset-1",
+    });
+
+    // 2. No live seat -> primary action is open-asset-studio directly
+    const noLiveSeat = foldPanel(
+      basePanelInput({
+        supervisor: null,
+        lead: null,
+        storeRelease: { activeHole: latest.activeHole, lastRun: latest.lastRun },
+      }),
+    );
+    assert.equal(noLiveSeat.needsYou.length, 1);
+    assert.deepEqual(noLiveSeat.needsYou[0]?.action, {
+      kind: "open-asset-studio",
+      label: "Open Asset Studio",
+      runId: "run-asset-1",
+    });
+    assert.equal(noLiveSeat.needsYou[0]?.secondaryAction, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

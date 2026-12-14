@@ -560,6 +560,7 @@ export const PanelNeedsYouActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("retry-handoff"), seat: z.string(), label: z.string() }),
   z.object({ kind: z.literal("open-agent"), agentId: z.string(), label: z.string() }),
   z.object({ kind: z.literal("open-release-lab"), label: z.string() }),
+  z.object({ kind: z.literal("open-asset-studio"), label: z.string(), runId: z.string() }),
   z.object({ kind: z.literal("install-prerequisites"), label: z.string() }),
   /** No Supervisor or Lead lives to decide — the way forward is to start the Supervisor. */
   z.object({ kind: z.literal("start-supervisor"), label: z.string() }),
@@ -579,6 +580,7 @@ export const PanelNeedsYouItemSchema = z.object({
   detail: z.string().nullable(),
   /** Always one action — when no seat lives to resolve the item, it is Start Supervisor. */
   action: PanelNeedsYouActionSchema,
+  secondaryAction: PanelNeedsYouActionSchema.optional(),
   setupProposal: SetupProposalPanelViewSchema.optional(),
 });
 export type PanelNeedsYouItem = z.infer<typeof PanelNeedsYouItemSchema>;
@@ -767,6 +769,13 @@ export const StoreReleaseHoleSummarySchema = z.object({
   pausedAt: z.string(),
   defaultResolution: z.unknown().optional(),
   resolutionSpec: z.unknown().optional(),
+  executionTarget: z.enum(["local", "github-actions"]).optional(),
+  rawShots: z.array(z.string()).optional(),
+  candidatesFound: z.number().int().nonnegative().optional(),
+  locales: z.array(z.string()).optional(),
+  studioUrl: z.string().optional(),
+  studioCommandHint: z.string().optional(),
+  openStudio: z.boolean().optional(),
 });
 export type StoreReleaseHoleSummary = z.infer<typeof StoreReleaseHoleSummarySchema>;
 

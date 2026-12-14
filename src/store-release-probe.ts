@@ -22,6 +22,13 @@ export interface StoreReleaseHoleInfo {
   pausedAt: string;
   defaultResolution?: unknown;
   resolutionSpec?: unknown;
+  executionTarget?: "local" | "github-actions";
+  rawShots?: string[];
+  candidatesFound?: number;
+  locales?: string[];
+  studioUrl?: string;
+  studioCommandHint?: string;
+  openStudio?: boolean;
 }
 
 export interface StoreReleaseFailureInfo {
@@ -306,26 +313,121 @@ export function parseRunnerFailure(raw: unknown): StoreReleaseRunnerFailure | nu
   };
 }
 
+function extractHoleExtras(
+  kind: string,
+  hole: Record<string, unknown>,
+  record: Record<string, unknown>,
+): Pick<
+  StoreReleaseHoleInfo,
+  "executionTarget" | "rawShots" | "candidatesFound" | "locales" | "studioUrl" | "studioCommandHint" | "openStudio"
+> {
+  const payload = isPlainRecord(hole.payload)
+    ? hole.payload
+    : isPlainRecord(record.pausedAtHole) && isPlainRecord(record.pausedAtHole.payload)
+      ? record.pausedAtHole.payload
+      : hole;
+  const rawExecutionTarget = payload?.executionTarget ?? record.executionTarget;
+  const executionTarget =
+    rawExecutionTarget === "local" || rawExecutionTarget === "github-actions"
+      ? rawExecutionTarget
+      : undefined;
+  const rawShots = Array.isArray(payload?.rawShots)
+    ? payload.rawShots.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+    : undefined;
+  const candidatesFound =
+    typeof payload?.candidatesFound === "number" &&
+    Number.isInteger(payload.candidatesFound) &&
+    payload.candidatesFound >= 0
+      ? payload.candidatesFound
+      : undefined;
+  const locales = Array.isArray(payload?.locales)
+    ? payload.locales.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+    : undefined;
+  const studioUrl =
+    typeof payload?.studioUrl === "string" && payload.studioUrl.trim() !== ""
+      ? payload.studioUrl.trim()
+      : undefined;
+  const studioCommandHint =
+    typeof payload?.studioCommandHint === "string" && payload.studioCommandHint.trim() !== ""
+      ? payload.studioCommandHint.trim()
+      : undefined;
+  const openStudio =
+    typeof payload?.openStudio === "boolean"
+      ? payload.openStudio
+      : kind === "store-assets-approval"
+        ? true
+        : undefined;
+
+  return {
+    ...(executionTarget !== undefined ? { executionTarget } : {}),
+    ...(rawShots !== undefined ? { rawShots } : {}),
+    ...(candidatesFound !== undefined ? { candidatesFound } : {}),
+    ...(locales !== undefined ? { locales } : {}),
+    ...(studioUrl !== undefined ? { studioUrl } : {}),
+    ...(studioCommandHint !== undefined ? { studioCommandHint } : {}),
+    ...(openStudio !== undefined ? { openStudio } : {}),
+  };
+}
+
 /** Extracts the active unresumed `Hole` from a run record, or `null` if none is active. */
 export function extractActiveHole(
   runId: string,
   record: Record<string, unknown>,
   fallbackIso = new Date(0).toISOString(),
 ): StoreReleaseHoleInfo | null {
-  if (record.status !== "paused-hole" || !Array.isArray(record.phases)) return null;
-  for (const rawPhase of record.phases) {
-    if (!isPlainRecord(rawPhase)) continue;
-    const hole = isPlainRecord(rawPhase.hole) ? rawPhase.hole : null;
-    if (hole === null) continue;
-    if (rawPhase.state !== "paused-hole" && hole.resumedAt !== undefined) continue;
-    if (typeof rawPhase.id !== "string" || typeof hole.kind !== "string") continue;
+  if (record.status !== "paused-hole") return null;
+  if (Array.isArray(record.phases)) {
+    for (const rawPhase of record.phases) {
+      if (!isPlainRecord(rawPhase)) continue;
+      if (typeof rawPhase.id !== "string") continue;
+      if (isPlainRecord(rawPhase.hole)) {
+        const hole = rawPhase.hole;
+        if (rawPhase.state !== "paused-hole" && hole.resumedAt !== undefined) continue;
+        if (typeof hole.kind !== "string") continue;
+        return {
+          runId,
+          kind: hole.kind,
+          phase: rawPhase.id,
+          pausedAt: toIsoTimestamp(hole.pausedAt) ?? fallbackIso,
+          ...(hole.defaultResolution !== undefined ? { defaultResolution: hole.defaultResolution } : {}),
+          ...(hole.resolutionSpec !== undefined ? { resolutionSpec: hole.resolutionSpec } : {}),
+          ...extractHoleExtras(hole.kind, hole, record),
+        };
+      }
+      if (rawPhase.state === "paused-hole" && typeof rawPhase.hole === "string") {
+        const pausedHoleObj = isPlainRecord(record.pausedAtHole) ? record.pausedAtHole : {};
+        return {
+          runId,
+          kind: rawPhase.hole,
+          phase: rawPhase.id,
+          pausedAt: toIsoTimestamp(pausedHoleObj.pausedAt) ?? fallbackIso,
+          ...(pausedHoleObj.defaultResolution !== undefined
+            ? { defaultResolution: pausedHoleObj.defaultResolution }
+            : {}),
+          ...(pausedHoleObj.resolutionSpec !== undefined
+            ? { resolutionSpec: pausedHoleObj.resolutionSpec }
+            : {}),
+          ...extractHoleExtras(rawPhase.hole, pausedHoleObj, record),
+        };
+      }
+    }
+  }
+  if (
+    isPlainRecord(record.pausedAtHole) &&
+    typeof record.pausedAtHole.kind === "string" &&
+    typeof record.pausedAtHole.phase === "string"
+  ) {
+    const hole = record.pausedAtHole;
+    const holeKind = hole.kind as string;
+    const holePhase = hole.phase as string;
     return {
       runId,
-      kind: hole.kind,
-      phase: rawPhase.id,
+      kind: holeKind,
+      phase: holePhase,
       pausedAt: toIsoTimestamp(hole.pausedAt) ?? fallbackIso,
       ...(hole.defaultResolution !== undefined ? { defaultResolution: hole.defaultResolution } : {}),
       ...(hole.resolutionSpec !== undefined ? { resolutionSpec: hole.resolutionSpec } : {}),
+      ...extractHoleExtras(holeKind, hole, record),
     };
   }
   return null;

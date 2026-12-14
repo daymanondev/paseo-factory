@@ -972,6 +972,25 @@ export const storeReleaseWrite = defineRpc({
   ]),
 });
 
+export const storeReleaseStudioOpen = defineRpc({
+  name: "factory.store_release.studio_open",
+  input: z.object({
+    projectRoot: z.string().min(1).optional(),
+    project: z.string().min(1).optional(),
+    runId: z.string().min(1).optional(),
+    tab: z.enum(["brand", "screenshots"]).optional(),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      url: z.string(),
+      urls: z.array(z.string()),
+      commandHint: z.string(),
+    }),
+    Failure,
+  ]),
+});
+
 export const githubPublishPreflight = defineRpc({
   name: "factory.github.publish.preflight",
   input: z.object({

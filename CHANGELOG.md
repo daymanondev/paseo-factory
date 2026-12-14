@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-14
+
+**Store Asset Studio bridge, mobile-gated geometric SVG brand icon candidate authoring, and Day-0 `store-assets-approval` `Hole` relay (ADR 0088, companion to `factory-release-lab` v0.1.0 / ADR 0012).**
+
+### Added / Changed
+
+- **`store-assets-approval` Hole Relay & Desktop Studio Launch (`src/store-release-probe.ts`, `plugin/server/{store-release,panel,surface-rpc}.ts`, `plugin/shared/{rpc,view}.ts`, `plugin/client/factory/{store-release-card,project-panel,shell}.tsx`):** Added relay support for `factory-release-lab`'s 4th `Hole` (`store-assets-approval`) across `Needs you`, `StoreReleaseCard`, and `Lead` / `Supervisor` mailboxes, wired Desktop-only `factory.store_release.studio_open` RPC (`Open Asset Studio`, keeping Paseo mobile strictly read-only), and coordinated clean git/push preconditions prior to `resume` under `Execution target = github-actions`.
+- **Mobile-Gated `Peer` Brand Candidate Authoring (`src/roles-contract.ts`, `plugin/server/core/roles-contract.ts`, `plugin/bin/**`):** Updated `LEAD_STORE_RELEASE_LAW` (strictly scoped to mobile Projects with active `Store release` per ADR 0071, staying under `12,288 B` with zero non-mobile or `mode: "off"` bloat) so mobile `Peer`s author 4–6 geometric SVG icon candidates (66% safe-zone foreground + background metadata) and localized listing copy drafts instead of committing a single unreviewed icon, and wire `.store-release/brand/export/` outputs when `Release lab` flags a custom native layout.
+
+### Documentation
+
+- **Domain Glossary & ADR 0088 (`CONTEXT.md`, `docs/adr/0088-store-asset-studio-bridge-and-brand-candidate-authoring.md`):** Documented the thin `Store asset studio` bridge, geometric `Brand icon candidate` authoring boundaries, and `store-assets-approval` Hole relay.
+
 ## [0.41.2] - 2026-12-14
 
 **Paseo `v0.21.2` SDK adaptation (`@getpaseo/{plugin,protocol}@0.21.2` + `zod@4.6.7`) and MCP tool identity hardening (`#12492`) across `choke`, `agy-pre-tool-hook`, and `watch` (ADR 0087).**

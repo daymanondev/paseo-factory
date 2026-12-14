@@ -353,18 +353,35 @@ function needsYou(input: PanelInput): PanelNeedsYouItem[] {
   }
   if (input.storeRelease?.activeHole != null) {
     const hole = input.storeRelease.activeHole;
+    const isAssetStudioHole = hole.kind === "store-assets-approval";
+    const studioAction: PanelAction = {
+      kind: "open-asset-studio",
+      label: "Open Asset Studio",
+      runId: hole.runId,
+    };
     const holeAction: PanelAction =
       input.supervisor !== null
         ? openSeatAction("supervisor", input.supervisor)
         : input.lead !== null
           ? openSeatAction("lead", input.lead)
-          : { kind: "open-release-lab", label: "Open Release Lab" };
+          : isAssetStudioHole
+            ? studioAction
+            : { kind: "open-release-lab", label: "Open Release Lab" };
+    const holeSecondaryAction: PanelAction | undefined =
+      isAssetStudioHole && holeAction.kind === "open-agent" ? studioAction : undefined;
+    const detailParts = [`Phase ${hole.phase}`, `Run ${hole.runId}`];
+    if (isAssetStudioHole) {
+      const shotCount = hole.rawShots?.length ?? 0;
+      const candCount = hole.candidatesFound ?? 0;
+      detailParts.push(`${shotCount} shots`, `${candCount} candidates`);
+    }
     items.push({
       key: `store-release-hole:${hole.runId}`,
       kind: "store-release-hole",
       title: `Store release paused · ${hole.kind}`,
-      detail: `Phase ${hole.phase} · Run ${hole.runId}`,
+      detail: detailParts.join(" · "),
       action: holeAction,
+      ...(holeSecondaryAction !== undefined ? { secondaryAction: holeSecondaryAction } : {}),
     });
   }
   for (const task of input.tasks) {

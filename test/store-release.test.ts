@@ -3388,3 +3388,297 @@ test("ADR 0066 §7: read-only probe runs without Store release request in on-req
   assert.match(stageMsg, /App Store whatsNew: en-US \[fallback\] "1\.3\.2: improvements and fixes\."; vi \[manifest\] "Ghi chú iOS từ manifest\."/);
   assert.match(stageMsg, /Release notes warning: generic fallback text was used for en-US/);
 });
+
+test("store-assets-approval hole relay formats Studio URL + asset summary and fixes all three resume traps (Ticket 01)", async (t) => {
+  const dir = makeTempDir("store-studio-bridge-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const remoteDir = makeTempDir("store-studio-remote-");
+  disposeDir(t, remoteDir);
+  execFileSync("git", ["init", "--bare", remoteDir], { stdio: "ignore" });
+
+  const repoDir = makeMobileRepo(dir, ["android", "ios"]);
+  execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir, stdio: "ignore" });
+  const branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+  execFileSync("git", ["push", "-u", "origin", branch], { cwd: repoDir, stdio: "ignore" });
+
+  const project = ensureProjectRegistered(stateDir, repoDir);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+  acceptCommitOnRepo(factory, repoDir, "T-STUDIO-1");
+  await factory.accept({ task: "T-STUDIO-1", attempt: 1, accepted_by: "lead" });
+  execFileSync("git", ["push", "origin", branch], { cwd: repoDir, stdio: "ignore" });
+
+  installFakeRunnerPlugin(paseoHome);
+  writeVaultStoreEnv(paseoHome, {
+    ASC_KEY_PATH: "/tmp/synth-asc.p8",
+    ASC_KEY_ID: "SYNTHKEY",
+    ASC_ISSUER: "00000000-0000-0000-0000-000000000001",
+    APPLE_TEAM_ID: "SYNTHTEAM",
+    GPLAY_KEY_PATH: "/tmp/synth-gplay.json",
+  });
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "on-request" });
+  const listPlugins = async () => ({ ok: false as const, reason: "offline" });
+
+  // 1. Paused at store-assets-approval emits Studio URL, summary, and github-actions note
+  setStoreReleaseRequest(stateDir, project.slug, { target: "staging", platforms: ["android", "ios"] });
+  const holeMsgs: string[] = [];
+  const stagePause = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    platforms: ["android", "ios"],
+    listPlugins,
+    notifyLead: ({ text }) => {
+      holeMsgs.push(text);
+    },
+    runner: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        id: "run-studio-hole-1",
+        status: "paused-hole",
+        executionTarget: "github-actions",
+        platforms: ["android", "ios"],
+        phases: [
+          {
+            id: "prepare-day0-kit",
+            state: "paused-hole",
+            hole: {
+              kind: "store-assets-approval",
+              rawShots: ["shot-1.png", "shot-2.png"],
+              candidatesFound: 4,
+              locales: ["en-US", "fr-FR"],
+              studioUrl: "http://127.0.0.1:4188/?run=run-studio-hole-1",
+              studioCommandHint: "release-lab studio --project /repo --run run-studio-hole-1",
+              openStudio: true,
+            },
+          },
+        ],
+      }),
+      stderr: "",
+    }),
+  });
+  assert.equal(stagePause.ok, true);
+  if (stagePause.ok && "settled" in stagePause) await stagePause.settled;
+  const holeDigest = holeMsgs.at(-1) ?? "";
+  assert.match(holeDigest, /Store Asset Studio/);
+  assert.match(holeDigest, /http:\/\/127\.0\.0\.1:4188\/\?run=run-studio-hole-1/);
+  assert.match(holeDigest, /Raw shots \(2\): shot-1\.png, shot-2\.png/);
+  assert.match(holeDigest, /Brand candidates found: 4/);
+  assert.match(holeDigest, /Locales: en-US, fr-FR/);
+  assert.match(holeDigest, /commit and push \.store-release\/asset-studio\.json and generated native icons/i);
+
+  // Persist paused run file under <paseoHome>/release-lab/runs so extractRunHoleInfo inspects holeKind="store-assets-approval"
+  const runsDir = join(paseoHome, "release-lab", "runs");
+  mkdirSync(runsDir, { recursive: true });
+  writeFileSync(
+    join(runsDir, "run-studio-hole-1.json"),
+    JSON.stringify({
+      id: "run-studio-hole-1",
+      projectRoot: repoDir,
+      playbook: "staging",
+      status: "paused-hole",
+      executionTarget: "github-actions",
+      createdAt: "2026-12-14T00:00:00Z",
+      updatedAt: "2026-12-14T00:01:00Z",
+      phases: [
+        {
+          id: "prepare-day0-kit",
+          label: "Prepare Day-0 Kit",
+          state: "paused-hole",
+          startedAt: "2026-12-14T00:00:00Z",
+          finishedAt: null,
+          durationMs: null,
+          hole: {
+            kind: "store-assets-approval",
+            executionTarget: "github-actions",
+            rawShots: ["shot-1.png", "shot-2.png"],
+            candidatesFound: 4,
+            locales: ["en-US", "fr-FR"],
+            studioUrl: "http://127.0.0.1:4188/?run=run-studio-hole-1",
+          },
+        },
+      ],
+    }),
+    "utf8",
+  );
+
+  // Trap 3a: under github-actions, resume fails closed until .store-release/asset-studio.json has approved: true
+  writeReleaseLabTargetSettings(paseoHome, project.slug, "github-actions");
+  const blockedNoApproval = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "resume",
+    runId: "run-studio-hole-1",
+    resolution: { approved: true },
+    listPlugins,
+    runner: async () => {
+      throw new Error("runner must not execute before asset-studio approval check");
+    },
+  });
+  assert.equal(blockedNoApproval.ok, false);
+  if (!blockedNoApproval.ok) {
+    assert.match(blockedNoApproval.message, /asset-studio\.json/i);
+  }
+
+  // Write approved: true but leave working tree dirty -> Trap 3b blocks dirty repo before pushing
+  mkdirSync(join(repoDir, ".store-release"), { recursive: true });
+  writeFileSync(join(repoDir, ".store-release", "asset-studio.json"), JSON.stringify({ approved: true }), "utf8");
+  const blockedDirty = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "resume",
+    runId: "run-studio-hole-1",
+    resolution: { approved: true },
+    listPlugins,
+    runner: async () => {
+      throw new Error("runner must not execute on dirty working tree");
+    },
+  });
+  assert.equal(blockedDirty.ok, false);
+  if (!blockedDirty.ok) {
+    assert.match(blockedDirty.message, /uncommitted|dirty|clean/i);
+  }
+
+  // Land approved asset-studio.json via accepted Peer commit (ahead of origin) -> Trap 1 allows target=staging & Trap 3 pushes HEAD to origin
+  const localHead = await landAcceptedCommit(
+    factory,
+    repoDir,
+    "T-STUDIO-APPROVE",
+    ".store-release/asset-studio.json",
+    JSON.stringify({ approved: true }),
+  );
+
+  // Trap 2a: resume settles at another paused-hole -> pendingRequest MUST NOT be cleared
+  const resumeToSecondHole = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "resume",
+    runId: "run-studio-hole-1",
+    resolution: { approved: true },
+    listPlugins,
+    runner: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        id: "run-studio-hole-1",
+        status: "paused-hole",
+        phases: [{ id: "console-setup", state: "paused-hole", hole: { kind: "manual-console-step" } }],
+      }),
+      stderr: "",
+    }),
+  });
+  assert.equal(
+    resumeToSecondHole.ok,
+    true,
+    resumeToSecondHole.ok
+      ? "Trap 1: resume with approved:true allowed on non-production store-assets-approval"
+      : `Trap 1 unexpected failure [${resumeToSecondHole.code}]: ${resumeToSecondHole.message}`,
+  );
+  if (resumeToSecondHole.ok && "settled" in resumeToSecondHole) await resumeToSecondHole.settled;
+  const remoteHead = execFileSync("git", ["rev-parse", `refs/heads/${branch}`], { cwd: remoteDir, encoding: "utf8" }).trim();
+  assert.equal(remoteHead, localHead, "Trap 3 pushes approved commit to origin before invoking runner");
+  assert.notEqual(readStoreReleaseRequest(stateDir, project.slug), undefined, "Trap 2: second paused-hole keeps pendingRequest");
+
+  // Trap 2b: resume settling at completed clears pendingRequest
+  writeReleaseLabTargetSettings(paseoHome, project.slug, "local");
+  const resumeComplete = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "resume",
+    runId: "run-studio-hole-1",
+    resolution: { done: true },
+    listPlugins,
+    runner: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({ id: "run-studio-hole-1", status: "completed" }),
+      stderr: "",
+    }),
+  });
+  assert.equal(resumeComplete.ok, true);
+  if (resumeComplete.ok && "settled" in resumeComplete) await resumeComplete.settled;
+  assert.equal(readStoreReleaseRequest(stateDir, project.slug), undefined, "completed resume clears pendingRequest");
+});
+
+test("surface-rpc storeReleaseStudioOpen spawns, reuses per canonical root, restarts on runId change, and stops on shutdown", async (t) => {
+  const dir = makeTempDir("store-studio-rpc-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  installFakeRunnerPlugin(paseoHome);
+  const repoDir = makeMobileRepo(dir, ["android"]);
+
+  const project = ensureProjectRegistered(stateDir, repoDir);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir });
+  t.after(() => factory.history.stop());
+
+  const { createSurfaceHandlers } = await import("../plugin/server/surface-rpc.ts");
+  const launches: Array<{ runId?: string; stopped: boolean }> = [];
+  const handlers = createSurfaceHandlers({
+    home: paseoHome,
+    stateDir,
+    factory,
+    daemon: {} as never,
+    storeReleaseRunnerProbe: async () => ({
+      installed: true,
+      enabled: true,
+      status: "running",
+      path: join(paseoHome, "plugins", "factory-release-lab"),
+      binPath: join(paseoHome, "plugins", "factory-release-lab", "bin", "release-lab.mjs"),
+    }),
+    storeReleaseStudioLauncher: async (input) => {
+      const rec = { ...(input.runId !== undefined ? { runId: input.runId } : {}), stopped: false };
+      launches.push(rec);
+      const url = `http://127.0.0.1:${4200 + launches.length}/${input.runId ?? ""}`;
+      return {
+        ok: true as const,
+        url,
+        urls: [url],
+        commandHint: `release-lab studio --project ${JSON.stringify(input.projectRoot)}`,
+        stop: () => {
+          rec.stopped = true;
+        },
+      };
+    },
+  });
+
+  const first = await handlers.storeReleaseStudioOpen({ project: project.slug, runId: "run-1" });
+  assert.equal(first.ok, true);
+  if (first.ok) assert.equal(first.url, "http://127.0.0.1:4201/run-1");
+  assert.equal(launches.length, 1);
+
+  // Reusing same canonical root + same runId (or omitted runId) returns cached URL without spawning again
+  const reused = await handlers.storeReleaseStudioOpen({ projectRoot: join(repoDir, "."), runId: "run-1" });
+  assert.equal(reused.ok, true);
+  if (reused.ok) assert.equal(reused.url, "http://127.0.0.1:4201/run-1");
+  assert.equal(launches.length, 1);
+
+  // Changing runId stops prior studio and spawns new one
+  const second = await handlers.storeReleaseStudioOpen({ project: project.slug, runId: "run-2" });
+  assert.equal(second.ok, true);
+  if (second.ok) assert.equal(second.url, "http://127.0.0.1:4202/run-2");
+  assert.equal(launches.length, 2);
+  assert.equal(launches[0]!.stopped, true);
+  assert.equal(launches[1]!.stopped, false);
+
+  // handlers.stop() tears down remaining tracked Studio processes
+  await handlers.stop();
+  assert.equal(launches[1]!.stopped, true);
+});

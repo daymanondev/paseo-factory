@@ -9,9 +9,10 @@ import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
-import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, lanesSet, lanesReset, lanesSetBatch, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, helperMcpsSetProject, helperMcpsResetProject, helperMcpsApproveRepo, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, snapshot, overview, productSetMemberContract, productSetPrimary, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultInspectProjects, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
+import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, lanesSet, lanesReset, lanesSetBatch, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, helperMcpsSetProject, helperMcpsResetProject, helperMcpsApproveRepo, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, storeReleaseStudioOpen, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, snapshot, overview, productSetMemberContract, productSetPrimary, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultInspectProjects, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
 import { GH_LOGIN_CMD } from "./github-release-card.tsx";
 import type { GitHubPublishSubmitInput, ReleaseCardFeedback } from "./github-release-card.tsx";
+import { isSafeStudioUrl } from "./store-release-card.tsx";
 import type { StoreReleaseCardFeedback } from "./store-release-card.tsx";
 import type { ManageablePluginId } from "../../shared/companions.ts";
 import type { FactoryView, GitHubPublishPreflightView, LaneName, ReleaseSettingsView, StoreReleaseMode, StoreReleaseView } from "../../shared/view.ts";
@@ -128,6 +129,7 @@ export function FactoryShell({
   const releaseWriteCall = useRpc(releaseSettingsWrite);
   const storeReleaseReadCall = useRpc(storeReleaseRead);
   const storeReleaseWriteCall = useRpc(storeReleaseWrite);
+  const storeReleaseStudioOpenCall = useRpc(storeReleaseStudioOpen);
   const githubPublishPreflightCall = useRpc(githubPublishPreflight);
   const githubPublishCall = useRpc(githubPublish);
   const selfUpdate = useSelfUpdate({ status: selfUpdateStatusCall, apply: selfUpdateApplyCall, enabled: surface === "panel" });
@@ -523,6 +525,38 @@ export function FactoryShell({
         text: error instanceof Error ? error.message : String(error),
         tone: "error",
       });
+    } finally {
+      setStoreReleaseBusy(false);
+    }
+  };
+
+  const openAssetStudio = async (runId?: string): Promise<void> => {
+    const targetRoot = activeReleaseRoot ?? view?.project?.root ?? dir;
+    if (targetRoot === undefined || mobile || storeReleaseBusy) return;
+    setStoreReleaseBusy(true);
+    setStoreReleaseFeedback(null);
+    try {
+      const reply = await storeReleaseStudioOpenCall({
+        projectRoot: targetRoot,
+        ...(runId !== undefined && runId.trim() !== "" ? { runId: runId.trim() } : {}),
+      });
+      if (!reply.ok) {
+        toast.error(`Open Asset Studio: ${reply.error}`);
+        setStoreReleaseFeedback({ text: reply.error, tone: "error" });
+        return;
+      }
+      if (!isSafeStudioUrl(reply.url)) {
+        const msg = "Refused unsafe Store Asset Studio URL.";
+        toast.error(`Open Asset Studio: ${msg}`);
+        setStoreReleaseFeedback({ text: msg, tone: "error" });
+        return;
+      }
+      await openExternalUrl(reply.url);
+      setStoreReleaseFeedback({ text: `Store Asset Studio ready at ${reply.url}`, tone: "info" });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      toast.error(`Open Asset Studio: ${msg}`);
+      setStoreReleaseFeedback({ text: msg, tone: "error" });
     } finally {
       setStoreReleaseBusy(false);
     }
@@ -1279,10 +1313,12 @@ export function FactoryShell({
                   storeReleaseActions: {
                     setMode: updateStoreReleaseMode,
                     clearPendingRequest: clearStoreReleasePendingRequest,
+                    openAssetStudio,
                   },
                 })}
             cancellingGateQueueIds={cancellingGateQueueIds}
             gateQueueCancelError={gateQueueCancelError}
+            {...(mobile ? {} : { onOpenAssetStudio: openAssetStudio })}
             {...(mobile || openReleaseLab === undefined ? {} : { onOpenReleaseLab: openReleaseLab })}
             {...(mobile || openSettings === undefined ? {} : { onOpenSettings: (target) => openSettings(target) })}
             onOpenUrl={(url) => { void openExternalUrl(url); }}

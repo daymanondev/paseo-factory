@@ -37,6 +37,32 @@ export interface StoreReleaseCardFeedback {
 export interface StoreReleaseActions {
   setMode?: (mode: StoreReleaseMode) => void | Promise<void>;
   clearPendingRequest?: () => void | Promise<void>;
+  openAssetStudio?: (runId?: string) => void | Promise<void>;
+}
+
+/** Allows `https://` and loopback / RFC1918 LAN / Tailscale CGNAT `http://host:port` Studio URLs; rejects `javascript:`, `file:`, `data:`, and public `http://`. */
+export function isSafeStudioUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === "https:") return true;
+    if (parsed.protocol !== "http:" || parsed.port === "") return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]") return true;
+    const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (!ipv4) return false;
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    const c = Number(ipv4[3]);
+    const d = Number(ipv4[4]);
+    if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
+    if (a === 10) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 const PLATFORM_LABELS: Record<StoreReleasePlatform, string> = {
@@ -180,6 +206,7 @@ export function StoreReleaseCard({
   feedback = null,
   wide = false,
   actions = {},
+  onOpenAssetStudio,
   onOpenReleaseLab,
   onOpenSettings,
   onOpenVault,
@@ -193,6 +220,7 @@ export function StoreReleaseCard({
   feedback?: StoreReleaseCardFeedback | null;
   wide?: boolean;
   actions?: StoreReleaseActions;
+  onOpenAssetStudio?: (runId: string) => void | Promise<void>;
   onOpenReleaseLab?: () => void;
   onOpenSettings?: () => void;
   onOpenVault?: () => void;
@@ -542,20 +570,73 @@ export function StoreReleaseCard({
             ) : null}
           </StoreReleaseRow>
 
-          {storeRelease.activeHole !== null ? (
-            <AlertRow
-              theme={theme}
-              testID="factory-panel-store-release-hole"
-              colour={palette.wait}
-              title={`Active Hole · ${storeRelease.activeHole.kind}`}
-              wide={wide}
-            >
-              <Text style={text(theme, "meta")}>
-                {`Phase ${storeRelease.activeHole.phase} · Run ${storeRelease.activeHole.runId} · paused ${formatRelativeAgo(storeRelease.activeHole.pausedAt, now)}`}
-              </Text>
-              <Text style={text(theme, "meta")}>Resolve in Supervisor chat or Release Lab.</Text>
-            </AlertRow>
-          ) : null}
+          {storeRelease.activeHole !== null ? (() => {
+            const hole = storeRelease.activeHole;
+            const isAssetStudioHole = hole.kind === "store-assets-approval";
+            const effectiveExecutionTarget = hole.executionTarget ?? storeRelease.lastRun?.executionTarget;
+            const studioUrl = hole.studioUrl;
+            const handleOpenStudio =
+              onOpenAssetStudio !== undefined
+                ? () => { void onOpenAssetStudio(hole.runId); }
+                : actions.openAssetStudio !== undefined
+                  ? () => { void actions.openAssetStudio!(hole.runId); }
+                  : studioUrl !== undefined && isSafeStudioUrl(studioUrl) && onOpenUrl !== undefined
+                    ? () => { onOpenUrl(studioUrl); }
+                    : undefined;
+            const shotCount = hole.rawShots?.length ?? 0;
+            const candidateCount = hole.candidatesFound ?? 0;
+            const localesLabel = hole.locales && hole.locales.length > 0 ? hole.locales.join(", ") : "default";
+            return (
+              <AlertRow
+                theme={theme}
+                testID="factory-panel-store-release-hole"
+                colour={palette.wait}
+                title={`Active Hole · ${hole.kind}`}
+                wide={wide}
+                actions={
+                  isAssetStudioHole && !mobile ? (
+                    <Btn
+                      theme={theme}
+                      small
+                      variant="primary"
+                      icon="Palette"
+                      testID="factory-store-release-open-studio"
+                      label="Open Asset Studio"
+                      disabled={busy || handleOpenStudio === undefined}
+                      onPress={() => {
+                        handleOpenStudio?.();
+                      }}
+                    />
+                  ) : undefined
+                }
+              >
+                <Text style={text(theme, "meta")}>
+                  {`Phase ${hole.phase} · Run ${hole.runId} · paused ${formatRelativeAgo(hole.pausedAt, now)}`}
+                </Text>
+                {isAssetStudioHole ? (
+                  <>
+                    <Text testID="factory-store-release-studio-summary" style={text(theme, "meta")}>
+                      {`Assets: ${shotCount} raw shots · ${candidateCount} candidates · locales: ${localesLabel}`}
+                    </Text>
+                    {hole.rawShots && hole.rawShots.length > 0 ? (
+                      <Text style={text(theme, "meta")}>{`Raw shots: ${hole.rawShots.join(", ")}`}</Text>
+                    ) : null}
+                    {effectiveExecutionTarget === "github-actions" ? (
+                      <Text testID="factory-store-release-studio-gh-note" style={text(theme, "meta")}>
+                        GitHub Actions: after approving in Store Asset Studio, commit and push .store-release/asset-studio.json and generated native icons before resuming.
+                      </Text>
+                    ) : null}
+                    {mobile ? (
+                      <Text testID="factory-store-release-open-studio-mobile-hint" style={text(theme, "meta")}>
+                        Approve in Store Asset Studio on Paseo Desktop.
+                      </Text>
+                    ) : null}
+                  </>
+                ) : null}
+                <Text style={text(theme, "meta")}>Resolve in Supervisor chat or Release Lab.</Text>
+              </AlertRow>
+            );
+          })() : null}
 
           {!storeRelease.isMobile ? (
             <StoreReleaseRow theme={theme} wide={wide} label="Latest store run" testID="factory-panel-store-release-last">

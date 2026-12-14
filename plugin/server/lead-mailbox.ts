@@ -210,7 +210,7 @@ function isStoreReleaseRunnerWakeupText(text: string): boolean {
 }
 
 function isStoreReleaseHoleReportText(text: string): boolean {
-  return /Console handoff guide|CONSOLE_GUIDE\.md|Review preflight|antiRejectionWarnings|Anti-rejection warnings|day0-store-init|price-conflict|final-release-approval|holeKind|Store release paused|\bHole\b/i.test(text);
+  return /Console handoff guide|CONSOLE_GUIDE\.md|Review preflight|antiRejectionWarnings|Anti-rejection warnings|day0-store-init|price-conflict|store-assets-approval|final-release-approval|holeKind|Store release paused|\bHole\b/i.test(text);
 }
 
 export function isBlockedByAttention(agent: SurfaceAgentSnapshot): boolean {

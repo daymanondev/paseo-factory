@@ -149,12 +149,13 @@ function needsYouTone(item: PanelNeedsYouItem): "wait" | "bad" {
 }
 
 /** What mobile says in place of a desktop-only act — a settings write, a seat start, a design sync or a setup approval cannot finish on a phone. */
-const DESKTOP_ONLY_HINT: Record<"install-prerequisites" | "start-supervisor" | "sync-open-design" | "setup-proposal" | "open-release-lab", string> = {
+const DESKTOP_ONLY_HINT: Record<"install-prerequisites" | "start-supervisor" | "sync-open-design" | "setup-proposal" | "open-release-lab" | "open-asset-studio", string> = {
   "install-prerequisites": "Install them on Paseo Desktop.",
   "start-supervisor": "Start the Supervisor on Paseo Desktop.",
   "sync-open-design": "Sync the design again on Paseo Desktop.",
   "setup-proposal": "Approve on Paseo Desktop.",
   "open-release-lab": "Open Release Lab on Paseo Desktop.",
+  "open-asset-studio": "Approve in Store Asset Studio on Paseo Desktop.",
 };
 
 function toneColour(tone: PanelTone): Colour | undefined {
@@ -267,7 +268,7 @@ function SetupProposalCard({ theme, item, mobile, wide, actions }: { theme: Plug
   );
 }
 
-function NeedsYouRow({ theme, item, mobile, wide, actions, onOpenReleaseLab }: { theme: PluginTheme; item: PanelNeedsYouItem; mobile: boolean; wide: boolean; actions: ProjectPanelActions; onOpenReleaseLab?: (() => void) | undefined }) {
+function NeedsYouRow({ theme, item, mobile, wide, actions, onOpenAssetStudio, onOpenReleaseLab }: { theme: PluginTheme; item: PanelNeedsYouItem; mobile: boolean; wide: boolean; actions: ProjectPanelActions; onOpenAssetStudio?: ((runId: string) => void | Promise<void>) | undefined; onOpenReleaseLab?: (() => void) | undefined }) {
   if (item.kind === "setup-proposal") {
     return <SetupProposalCard theme={theme} item={item} mobile={mobile} wide={wide} actions={actions} />;
   }
@@ -276,18 +277,32 @@ function NeedsYouRow({ theme, item, mobile, wide, actions, onOpenReleaseLab }: {
   const buttonId = `factory-panel-needs-you-action-${item.key}`;
   // The item's one action is its primary; mobile swaps a desktop-only act for a hint.
   const primary = (onPress: () => void, gateOnBusy = true) => <Btn theme={theme} small variant="primary" testID={buttonId} label={action.label} disabled={gateOnBusy && actions.busy} onPress={onPress} />;
+  const secondaryStudio =
+    item.kind === "store-release-hole" &&
+    !mobile &&
+    action.kind === "open-agent" &&
+    item.secondaryAction?.kind === "open-asset-studio"
+      ? item.secondaryAction
+      : null;
+  const openStudioSecondary =
+    secondaryStudio !== null && onOpenAssetStudio !== undefined
+      ? <Btn theme={theme} small variant="secondary" icon="Palette" testID={`factory-panel-needs-you-studio-${item.key}`} label={secondaryStudio.label} disabled={actions.busy} onPress={() => { void onOpenAssetStudio(secondaryStudio.runId); }} />
+      : null;
   const openLabSecondary =
     item.kind === "store-release-hole" && !mobile && onOpenReleaseLab !== undefined && action.kind === "open-agent"
       ? <Btn theme={theme} small variant="secondary" icon="Rocket" testID={`factory-panel-needs-you-lab-${item.key}`} label="Release Lab" onPress={onOpenReleaseLab} />
       : null;
   const control =
     action.kind === "open-agent" ? (
-      openLabSecondary !== null ? <>{primary(() => actions.openAgent(action.agentId), false)}{openLabSecondary}</> : primary(() => actions.openAgent(action.agentId), false)
+      openStudioSecondary !== null || openLabSecondary !== null
+        ? <>{primary(() => actions.openAgent(action.agentId), false)}{openStudioSecondary}{openLabSecondary}</>
+        : primary(() => actions.openAgent(action.agentId), false)
     )
     : action.kind === "handoff-supervisor" ? primary(() => actions.handoffStart("supervisor"))
     : action.kind === "retry-handoff" ? (mobile ? <Text style={text(theme, "meta")}>Try again on Paseo Desktop, or use Replace now below.</Text> : primary(() => actions.handoffRetry(action.seat)))
     : action.kind === "setup-proposal" ? null
     : mobile ? <Text testID={`factory-panel-needs-you-hint-${item.key}`} style={text(theme, "meta")}>{DESKTOP_ONLY_HINT[action.kind]}</Text>
+    : action.kind === "open-asset-studio" ? (onOpenAssetStudio === undefined ? null : primary(() => { void onOpenAssetStudio(action.runId); }, false))
     : action.kind === "open-release-lab" ? (onOpenReleaseLab === undefined ? null : primary(onOpenReleaseLab, false))
     : action.kind === "install-prerequisites" ? primary(actions.installPrerequisites)
     : action.kind === "start-supervisor" ? primary(() => actions.startSupervisor())
@@ -305,12 +320,12 @@ function withoutShownHandoffFailures(items: PanelNeedsYouItem[], handoffs: Panel
 }
 
 /** No section title: the tone bars say enough; the wrapper keeps its hook. */
-function NeedsYou({ theme, items, mobile, wide, actions, onOpenReleaseLab }: { theme: PluginTheme; items: PanelNeedsYouItem[]; mobile: boolean; wide: boolean; actions: ProjectPanelActions; onOpenReleaseLab?: (() => void) | undefined }) {
+function NeedsYou({ theme, items, mobile, wide, actions, onOpenAssetStudio, onOpenReleaseLab }: { theme: PluginTheme; items: PanelNeedsYouItem[]; mobile: boolean; wide: boolean; actions: ProjectPanelActions; onOpenAssetStudio?: ((runId: string) => void | Promise<void>) | undefined; onOpenReleaseLab?: (() => void) | undefined }) {
   if (items.length === 0) return null;
   return (
     <View testID="factory-panel-needs-you" style={{ gap: SPACING[1.5] }}>
       {items.map((item) => (
-        <NeedsYouRow key={item.key} theme={theme} item={item} mobile={mobile} wide={wide} actions={actions} onOpenReleaseLab={onOpenReleaseLab} />
+        <NeedsYouRow key={item.key} theme={theme} item={item} mobile={mobile} wide={wide} actions={actions} onOpenAssetStudio={onOpenAssetStudio} onOpenReleaseLab={onOpenReleaseLab} />
       ))}
     </View>
   );
@@ -2546,6 +2561,7 @@ export function ProjectPanel({
   storeReleaseActions,
   cancellingGateQueueIds = [],
   gateQueueCancelError = null,
+  onOpenAssetStudio,
   onOpenReleaseLab,
   onOpenSettings,
   onOpenUrl,
@@ -2565,6 +2581,7 @@ export function ProjectPanel({
   storeReleaseActions?: StoreReleaseActions;
   cancellingGateQueueIds?: readonly string[];
   gateQueueCancelError?: GateQueueCancelError | null;
+  onOpenAssetStudio?: (runId: string) => void | Promise<void>;
   onOpenReleaseLab?: () => void;
   onOpenSettings?: (target?: SettingsOpenInput) => void;
   onOpenUrl?: (url: string) => void;
@@ -2614,7 +2631,7 @@ export function ProjectPanel({
   const wide = width >= WIDE;
   const boundary = (section: string, children: ReactNode) => <FactoryTabErrorBoundary theme={theme} section={section}>{children}</FactoryTabErrorBoundary>;
   const needsYouItems = withoutShownHandoffFailures(panel.needsYou, panel.handoffs);
-  const needsYou = <NeedsYou theme={theme} items={needsYouItems} mobile={mobile} wide={wide} actions={actions} onOpenReleaseLab={onOpenReleaseLab} />;
+  const needsYou = <NeedsYou theme={theme} items={needsYouItems} mobile={mobile} wide={wide} actions={actions} onOpenAssetStudio={onOpenAssetStudio} onOpenReleaseLab={onOpenReleaseLab} />;
   const handoff = <HandoffBlock theme={theme} handoffs={panel.handoffs} mobile={mobile} wide={wide} actions={actions} />;
   const nowRunning = (
     <NowRunningSection
@@ -2754,7 +2771,7 @@ export function ProjectPanel({
                 {boundary("Project Helper MCPs", helperMcpsCard)}
                 {panel.product == null ? null : boundary("Sibling Contracts", <SiblingContractsCard theme={theme} product={panel.product} mobile={mobile} busy={actions.busy} projectSlug={projectSlug} panelName={panel.name} {...(!mobile && actions.onSetProductMemberContract !== undefined ? { onSetMemberContract: actions.onSetProductMemberContract } : {})} {...(!mobile && actions.onSetProductPrimary !== undefined ? { onSetPrimary: actions.onSetProductPrimary } : {})} />)}
                 {release === null ? null : boundary("GitHub & Release", <GitHubReleaseCard theme={theme} release={release} publishPreflight={publishPreflight} mobile={mobile} wide={wide} now={now} busy={releaseBusy} feedback={releaseFeedback} copiedLogin={releaseCopiedLogin} {...(releaseActions === undefined ? {} : { actions: releaseActions })} />)}
-                {storeRelease === null ? null : boundary("Store Release", <StoreReleaseCard theme={theme} storeRelease={storeRelease} mobile={mobile} wide={wide} now={now} busy={storeReleaseBusy} feedback={storeReleaseFeedback} {...(storeReleaseActions === undefined ? {} : { actions: storeReleaseActions })} {...(onOpenReleaseLab === undefined ? {} : { onOpenReleaseLab })} {...(onOpenUrl === undefined ? {} : { onOpenUrl })} {...(onOpenSettings === undefined ? {} : { onOpenSettings: () => onOpenSettings({ section: "vault", ...(storeRelease.vault.appKey !== undefined ? { appKey: storeRelease.vault.appKey } : {}), projectRoot: storeRelease.projectRoot, openImport: true }) })} />)}
+                {storeRelease === null ? null : boundary("Store Release", <StoreReleaseCard theme={theme} storeRelease={storeRelease} mobile={mobile} wide={wide} now={now} busy={storeReleaseBusy} feedback={storeReleaseFeedback} {...(storeReleaseActions === undefined ? {} : { actions: storeReleaseActions })} {...(mobile || onOpenAssetStudio === undefined ? {} : { onOpenAssetStudio })} {...(onOpenReleaseLab === undefined ? {} : { onOpenReleaseLab })} {...(onOpenUrl === undefined ? {} : { onOpenUrl })} {...(onOpenSettings === undefined ? {} : { onOpenSettings: () => onOpenSettings({ section: "vault", ...(storeRelease.vault.appKey !== undefined ? { appKey: storeRelease.vault.appKey } : {}), projectRoot: storeRelease.projectRoot, openImport: true }) })} />)}
               </>
             )}
           </View>

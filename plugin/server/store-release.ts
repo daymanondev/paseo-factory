@@ -439,6 +439,7 @@ interface ParsedRunnerSummary {
   id?: string;
   playbook?: string;
   status?: string;
+  executionTarget?: string;
   platforms?: string[];
   error?: string | null;
   failure?: StoreReleaseRunnerFailure | null;
@@ -446,7 +447,7 @@ interface ParsedRunnerSummary {
     id?: string;
     state?: string;
     output?: unknown;
-    hole?: string;
+    hole?: string | Record<string, unknown>;
     error?: string;
     failure?: StoreReleaseRunnerFailure;
   }>;
@@ -669,8 +670,12 @@ async function validateStoreReleasePreconditions(
       : { holeKind: null, playbook: null, platforms: [] };
   const isFinalApprovalResume =
     input.action === "resume" &&
+    runHoleInfo.holeKind !== "store-assets-approval" &&
     (runHoleInfo.holeKind === "final-release-approval" ||
-      (runHoleInfo.holeKind === null && isPlainRecord(effectiveResolution) && effectiveResolution.approved === true)) &&
+      (runHoleInfo.holeKind === null &&
+        runHoleInfo.playbook !== "stage-release" &&
+        isPlainRecord(effectiveResolution) &&
+        effectiveResolution.approved === true)) &&
     isApprovingResolution(effectiveResolution);
 
   if ((input.action === "submit" || isFinalApprovalResume) && pendingRequest?.target !== "production") {
@@ -719,18 +724,54 @@ async function validateStoreReleasePreconditions(
     };
   }
 
-  // 3. Repo integrity gate (for stage and submit; relaxed for read-only probe and resume)
+  // 3. Repo integrity gate (for stage, submit, and remote store-assets-approval resume)
+  const executionTarget = readReleaseLabExecutionTarget(input.paseoHome, input.projectSlug);
+  const isRemoteStoreAssetsResume =
+    input.action === "resume" &&
+    runHoleInfo.holeKind === "store-assets-approval" &&
+    executionTarget === "github-actions";
+
+  if (isRemoteStoreAssetsResume) {
+    const studioConfigPath = join(input.projectRoot, ".store-release", "asset-studio.json");
+    let contained = false;
+    try {
+      contained = assertContainedProjectFile(input.projectRoot, studioConfigPath, ".store-release/asset-studio.json");
+    } catch (err) {
+      return {
+        ok: false,
+        result: failStoreRelease(
+          err instanceof FactoryError ? err.code : "asset-studio-not-approved",
+          err instanceof Error ? err.message : String(err),
+        ),
+      };
+    }
+    const studioConfig = contained ? readJsonObject(studioConfigPath) : null;
+    if (studioConfig === null || studioConfig.approved !== true) {
+      return {
+        ok: false,
+        result: failStoreRelease(
+          "asset-studio-not-approved",
+          ".store-release/asset-studio.json is missing or not approved (approved !== true); approve assets in Store Asset Studio on Paseo Desktop, commit, and push before resuming.",
+        ),
+      };
+    }
+  }
+
   let syncedRemote: { branch: string; commit: string } | undefined;
-  if (input.action === "stage" || input.action === "submit") {
+  if (input.action === "stage" || input.action === "submit" || isRemoteStoreAssetsResume) {
     const integrity = await checkRepoReleaseIntegrity({
       factory: input.factory,
       projectRoot: input.projectRoot,
       runner: vaultRunner,
     });
     if (!integrity.ok) {
-      return { ok: false, result: failStoreRelease(integrity.code, integrity.message) };
+      const message =
+        isRemoteStoreAssetsResume && integrity.code === "root-dirty"
+          ? `${integrity.message} Commit and push .store-release/asset-studio.json and generated native icons before resuming.`
+          : integrity.message;
+      return { ok: false, result: failStoreRelease(integrity.code, message) };
     }
-    if (readReleaseLabExecutionTarget(input.paseoHome, input.projectSlug) === "github-actions") {
+    if (executionTarget === "github-actions") {
       const syncRes = await syncBranchForRemoteStoreRelease({
         projectRoot: input.projectRoot,
         branch: integrity.branch,
@@ -848,6 +889,7 @@ function shouldClearOnRequestCompletion(
   stdoutObj: ParsedRunnerSummary | null,
 ): boolean {
   if (ctx.pendingRequest === undefined) return false;
+  if (stdoutObj?.status === "paused-hole") return false;
   if (action === "submit") return true;
   if (action === "stage") return ctx.pendingRequest.target !== "production";
   // For `resume`, consume immediately if not production-targeted, or if it completes final approval / production playbook.
@@ -966,6 +1008,27 @@ const OMITTED_GUIDE_PAYLOAD_KEYS = new Set([
   "antiRejectionWarnings",
 ]);
 
+const OMITTED_ASSET_STUDIO_PAYLOAD_KEYS = new Set([
+  "rawShots",
+  "candidatesFound",
+  "locales",
+  "projectKind",
+  "executionTarget",
+  "studioUrl",
+  "studioCommandHint",
+  "openStudio",
+]);
+
+interface ParsedAssetStudioHolePayload {
+  rawShots: string[];
+  candidatesFound?: number;
+  locales: string[];
+  projectKind?: string;
+  executionTarget?: "local" | "github-actions";
+  studioUrl?: string;
+  studioCommandHint?: string;
+}
+
 function nonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
 }
@@ -1080,9 +1143,56 @@ function parseConsoleGuide(raw: Record<string, unknown>): ParsedConsoleGuide {
   };
 }
 
-function extractSiblingPayload(payload: Record<string, unknown>): Record<string, unknown> | undefined {
-  const entries = Object.entries(payload).filter(([key, val]) => !OMITTED_GUIDE_PAYLOAD_KEYS.has(key) && val !== undefined);
+function extractSiblingPayload(
+  payload: Record<string, unknown>,
+  omittedKeys: ReadonlySet<string> = OMITTED_GUIDE_PAYLOAD_KEYS,
+): Record<string, unknown> | undefined {
+  const entries = Object.entries(payload).filter(([key, val]) => !omittedKeys.has(key) && val !== undefined);
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
+function extractAssetStudioHolePayload(
+  payload: unknown,
+  fallbackExecutionTarget?: string,
+): ParsedAssetStudioHolePayload | null {
+  if (!isPlainRecord(payload)) return null;
+  const rawShots = nonEmptyStrings(payload.rawShots);
+  const candidatesFound =
+    typeof payload.candidatesFound === "number" &&
+    Number.isInteger(payload.candidatesFound) &&
+    payload.candidatesFound >= 0
+      ? payload.candidatesFound
+      : undefined;
+  const locales = nonEmptyStrings(payload.locales);
+  const projectKind = nonEmptyString(payload.projectKind);
+  const rawTarget = payload.executionTarget ?? fallbackExecutionTarget;
+  const executionTarget =
+    rawTarget === "local" || rawTarget === "github-actions"
+      ? rawTarget
+      : undefined;
+  const studioUrl = nonEmptyString(payload.studioUrl);
+  const studioCommandHint = nonEmptyString(payload.studioCommandHint);
+  return {
+    rawShots,
+    ...(candidatesFound !== undefined ? { candidatesFound } : {}),
+    locales,
+    ...(projectKind !== undefined ? { projectKind } : {}),
+    ...(executionTarget !== undefined ? { executionTarget } : {}),
+    ...(studioUrl !== undefined ? { studioUrl } : {}),
+    ...(studioCommandHint !== undefined ? { studioCommandHint } : {}),
+  };
+}
+
+function formatAssetStudioHoleDigest(studio: ParsedAssetStudioHolePayload): string {
+  const lines: string[] = ["## Store Asset Studio approval"];
+  lines.push(`- Raw shots (${studio.rawShots.length}): ${studio.rawShots.length > 0 ? studio.rawShots.join(", ") : "none"}`);
+  lines.push(`- Brand candidates found: ${studio.candidatesFound ?? 0}`);
+  lines.push(`- Locales: ${studio.locales.length > 0 ? studio.locales.join(", ") : "default"}`);
+  if (studio.projectKind !== undefined) lines.push(`- Project kind: ${studio.projectKind}`);
+  lines.push(`- Execution target: ${studio.executionTarget ?? "local"}`);
+  if (studio.studioUrl !== undefined) lines.push(`- Studio URL: ${studio.studioUrl}`);
+  if (studio.studioCommandHint !== undefined) lines.push(`- Studio command: ${studio.studioCommandHint}`);
+  return lines.join("\n");
 }
 
 function extractConsoleGuidePayload(payload: unknown): ExtractedConsoleGuide | null {
@@ -1792,31 +1902,52 @@ async function settleStoreReleaseRun(params: {
 
   if (stdoutObj?.status === "paused-hole") {
     const pausedHole = stdoutObj.pausedAtHole;
+    const pausedPhase = stdoutObj.phases?.find((p) => p.state === "paused-hole");
+    const phaseHoleObj = isPlainRecord(pausedPhase?.hole) ? pausedPhase.hole : null;
+    const phaseHoleKind =
+      typeof pausedPhase?.hole === "string" && pausedPhase.hole.trim() !== ""
+        ? pausedPhase.hole.trim()
+        : phaseHoleObj !== null && typeof phaseHoleObj.kind === "string" && phaseHoleObj.kind.trim() !== ""
+          ? phaseHoleObj.kind.trim()
+          : undefined;
     const holePhase =
       (typeof pausedHole?.phase === "string" && pausedHole.phase.trim() !== "" ? pausedHole.phase.trim() : undefined) ??
-      stdoutObj.phases?.find((p) => p.state === "paused-hole")?.id ??
+      pausedPhase?.id ??
       "unknown-phase";
     const holeKind =
       (typeof pausedHole?.kind === "string" && pausedHole.kind.trim() !== "" ? pausedHole.kind.trim() : undefined) ??
-      stdoutObj.phases?.find((p) => p.state === "paused-hole")?.hole ??
+      phaseHoleKind ??
       "unknown-hole";
-    const extractedGuide = extractConsoleGuidePayload(pausedHole?.payload);
-    const extractedPreflight = extractReviewPreflightPayload(pausedHole?.payload);
-    const topLevelWarnings = extractTopLevelAntiRejectionWarnings(pausedHole?.payload);
+    const explicitPayload =
+      pausedHole?.payload ?? (isPlainRecord(phaseHoleObj?.payload) ? phaseHoleObj.payload : undefined);
+    const extractedGuide = extractConsoleGuidePayload(explicitPayload);
+    const extractedPreflight = extractReviewPreflightPayload(explicitPayload);
+    const extractedAssetStudio =
+      holeKind === "store-assets-approval"
+        ? extractAssetStudioHolePayload(explicitPayload ?? phaseHoleObj ?? pausedHole, stdoutObj.executionTarget)
+        : null;
+    const topLevelWarnings = extractTopLevelAntiRejectionWarnings(explicitPayload);
     const remainingWarnings = deduplicateAntiRejectionWarnings(
       [...(extractedPreflight?.antiRejectionWarnings ?? []), ...topLevelWarnings],
       extractedGuide?.guide.antiRejectionWarnings ?? [],
     );
     const hasStructuredDigest =
-      extractedGuide !== null || extractedPreflight !== null || remainingWarnings.length > 0;
-    const siblingPayload = isPlainRecord(pausedHole?.payload)
-      ? extractSiblingPayload(pausedHole.payload)
+      extractedGuide !== null ||
+      extractedPreflight !== null ||
+      extractedAssetStudio !== null ||
+      remainingWarnings.length > 0;
+    const omittedKeys =
+      extractedAssetStudio !== null
+        ? new Set([...OMITTED_GUIDE_PAYLOAD_KEYS, ...OMITTED_ASSET_STUDIO_PAYLOAD_KEYS])
+        : OMITTED_GUIDE_PAYLOAD_KEYS;
+    const siblingPayload = isPlainRecord(explicitPayload)
+      ? extractSiblingPayload(explicitPayload, omittedKeys)
       : undefined;
     const legacySanitizedPayload =
-      !hasStructuredDigest && pausedHole?.payload !== undefined
-        ? isPlainRecord(pausedHole.payload)
-          ? extractSiblingPayload(pausedHole.payload)
-          : pausedHole.payload
+      !hasStructuredDigest && explicitPayload !== undefined
+        ? isPlainRecord(explicitPayload)
+          ? extractSiblingPayload(explicitPayload, omittedKeys)
+          : explicitPayload
         : undefined;
 
     await input.factory.history.runOperation(() => {
@@ -1831,7 +1962,11 @@ async function settleStoreReleaseRun(params: {
     });
 
     const nextGuidance =
-      extractedGuide !== null && (extractedPreflight !== null || remainingWarnings.length > 0)
+      extractedAssetStudio !== null
+        ? extractedAssetStudio.executionTarget === "github-actions"
+          ? `Next: Relay this Store Asset Studio summary${extractedAssetStudio.studioUrl ? ` (${extractedAssetStudio.studioUrl})` : ""} to Supervisor so the Owner can approve assets in Store Asset Studio on Paseo Desktop, commit and push .store-release/asset-studio.json and generated native icons, and confirm in chat to dispatch resume (runId=${settledRunId}).`
+          : `Next: Relay this Store Asset Studio summary${extractedAssetStudio.studioUrl ? ` (${extractedAssetStudio.studioUrl})` : ""} to Supervisor so the Owner can approve assets in Store Asset Studio on Paseo Desktop and confirm in chat to dispatch resume (runId=${settledRunId}).`
+        : extractedGuide !== null && (extractedPreflight !== null || remainingWarnings.length > 0)
         ? `Next: Relay this Console handoff guide, Review preflight summary, and anti-rejection warnings verbatim to Supervisor (preserving exact URLs, values, answers, and CONSOLE_GUIDE.md path) so the Owner can complete the Console steps and confirm in chat to dispatch resume (runId=${settledRunId}).`
         : extractedGuide !== null
           ? `Next: Relay this Console handoff guide verbatim to Supervisor (preserving exact URLs, values, answers, anti-rejection warnings, and CONSOLE_GUIDE.md path) so the Owner can complete the Console steps and confirm in chat to dispatch resume (runId=${settledRunId}).`
@@ -1841,6 +1976,7 @@ async function settleStoreReleaseRun(params: {
 
     const holeSummaryLines = [
       `[Store release paused at Hole] action=${action} runId=${settledRunId} phase=${holePhase} holeKind=${holeKind}`,
+      ...(extractedAssetStudio !== null ? [formatAssetStudioHoleDigest(extractedAssetStudio)] : []),
       ...(extractedGuide !== null ? [formatConsoleHandoffGuideDigest(extractedGuide)] : []),
       ...(extractedPreflight !== null
         ? [formatReviewPreflightDigest(extractedPreflight, remainingWarnings)]
