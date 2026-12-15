@@ -424,6 +424,9 @@ function pendingRequestMatches(
   pending: StoreReleaseRequest,
   input: Pick<StoreReleaseInput, "action" | "platforms" | "runId">,
 ): boolean {
+  if (pending.target === "assets" && input.action !== "assets" && input.action !== "resume") {
+    return false;
+  }
   if (input.action === "resume" && pending.resumeRunId !== undefined && input.runId !== undefined) {
     if (pending.resumeRunId !== input.runId.trim()) return false;
   }
@@ -498,6 +501,8 @@ function buildCliArgs(input: {
   switch (input.action) {
     case "probe":
       return ["probe", "--project", input.projectRoot, ...platformsArgs];
+    case "assets":
+      return ["run", "--playbook", "screenshot-studio", "--project", input.projectRoot, "--slug", input.projectSlug, ...platformsArgs];
     case "stage":
       return ["run", "--playbook", "stage-release", "--project", input.projectRoot, "--slug", input.projectSlug, ...platformsArgs];
     case "submit":
@@ -671,6 +676,7 @@ async function validateStoreReleasePreconditions(
   const isFinalApprovalResume =
     input.action === "resume" &&
     runHoleInfo.holeKind !== "store-assets-approval" &&
+    runHoleInfo.playbook !== "screenshot-studio" &&
     (runHoleInfo.holeKind === "final-release-approval" ||
       (runHoleInfo.holeKind === null &&
         runHoleInfo.playbook !== "stage-release" &&
@@ -713,7 +719,13 @@ async function validateStoreReleasePreconditions(
           ? detectedTargets
           : runHoleInfo.platforms;
 
-  const missingCreds = missingVaultVariables(input.paseoHome, effectivePlatforms);
+  const isAssetsOnlyAction =
+    input.action === "assets" ||
+    (input.action === "resume" &&
+      runHoleInfo.holeKind === "store-assets-approval" &&
+      runHoleInfo.playbook === "screenshot-studio");
+
+  const missingCreds = isAssetsOnlyAction ? [] : missingVaultVariables(input.paseoHome, effectivePlatforms);
   if (missingCreds.length > 0) {
     return {
       ok: false,
@@ -724,12 +736,13 @@ async function validateStoreReleasePreconditions(
     };
   }
 
-  // 3. Repo integrity gate (for stage, submit, and remote store-assets-approval resume)
+  // 3. Repo integrity gate (for stage, submit, remote assets, and remote store-assets-approval resume)
   const executionTarget = readReleaseLabExecutionTarget(input.paseoHome, input.projectSlug);
   const isRemoteStoreAssetsResume =
     input.action === "resume" &&
     runHoleInfo.holeKind === "store-assets-approval" &&
     executionTarget === "github-actions";
+  const isRemoteAssetsStart = input.action === "assets" && executionTarget === "github-actions";
 
   if (isRemoteStoreAssetsResume) {
     const studioConfigPath = join(input.projectRoot, ".store-release", "asset-studio.json");
@@ -758,7 +771,7 @@ async function validateStoreReleasePreconditions(
   }
 
   let syncedRemote: { branch: string; commit: string } | undefined;
-  if (input.action === "stage" || input.action === "submit" || isRemoteStoreAssetsResume) {
+  if (input.action === "stage" || input.action === "submit" || isRemoteStoreAssetsResume || isRemoteAssetsStart) {
     const integrity = await checkRepoReleaseIntegrity({
       factory: input.factory,
       projectRoot: input.projectRoot,
@@ -891,7 +904,7 @@ function shouldClearOnRequestCompletion(
   if (ctx.pendingRequest === undefined) return false;
   if (stdoutObj?.status === "paused-hole") return false;
   if (action === "submit") return true;
-  if (action === "stage") return ctx.pendingRequest.target !== "production";
+  if (action === "stage" || action === "assets") return ctx.pendingRequest.target !== "production";
   // For `resume`, consume immediately if not production-targeted, or if it completes final approval / production playbook.
   if (ctx.pendingRequest.target !== "production") return true;
   if (ctx.isFinalApprovalResume) return true;
@@ -1017,6 +1030,8 @@ const OMITTED_ASSET_STUDIO_PAYLOAD_KEYS = new Set([
   "studioUrl",
   "studioCommandHint",
   "openStudio",
+  "recommendedTab",
+  "note",
 ]);
 
 interface ParsedAssetStudioHolePayload {
@@ -1027,6 +1042,8 @@ interface ParsedAssetStudioHolePayload {
   executionTarget?: "local" | "github-actions";
   studioUrl?: string;
   studioCommandHint?: string;
+  recommendedTab?: "brand" | "screenshots";
+  note?: string;
 }
 
 function nonEmptyString(value: unknown): string | undefined {
@@ -1172,6 +1189,11 @@ function extractAssetStudioHolePayload(
       : undefined;
   const studioUrl = nonEmptyString(payload.studioUrl);
   const studioCommandHint = nonEmptyString(payload.studioCommandHint);
+  const recommendedTab =
+    payload.recommendedTab === "brand" || payload.recommendedTab === "screenshots"
+      ? payload.recommendedTab
+      : undefined;
+  const note = nonEmptyString(payload.note);
   return {
     rawShots,
     ...(candidatesFound !== undefined ? { candidatesFound } : {}),
@@ -1180,6 +1202,8 @@ function extractAssetStudioHolePayload(
     ...(executionTarget !== undefined ? { executionTarget } : {}),
     ...(studioUrl !== undefined ? { studioUrl } : {}),
     ...(studioCommandHint !== undefined ? { studioCommandHint } : {}),
+    ...(recommendedTab !== undefined ? { recommendedTab } : {}),
+    ...(note !== undefined ? { note } : {}),
   };
 }
 
@@ -1190,6 +1214,8 @@ function formatAssetStudioHoleDigest(studio: ParsedAssetStudioHolePayload): stri
   lines.push(`- Locales: ${studio.locales.length > 0 ? studio.locales.join(", ") : "default"}`);
   if (studio.projectKind !== undefined) lines.push(`- Project kind: ${studio.projectKind}`);
   lines.push(`- Execution target: ${studio.executionTarget ?? "local"}`);
+  if (studio.recommendedTab !== undefined) lines.push(`- Recommended tab: ${studio.recommendedTab}`);
+  if (studio.note !== undefined) lines.push(`- Note: ${studio.note}`);
   if (studio.studioUrl !== undefined) lines.push(`- Studio URL: ${studio.studioUrl}`);
   if (studio.studioCommandHint !== undefined) lines.push(`- Studio command: ${studio.studioCommandHint}`);
   return lines.join("\n");

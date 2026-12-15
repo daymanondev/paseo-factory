@@ -12,7 +12,7 @@ import { OpenDesignProjectLinkSchema } from "./view.ts";
  */
 import * as paseoPlugin from "@getpaseo/plugin";
 import { z } from "zod";
-import { FactoryOverviewViewSchema, GateQueueViewSchema, GitHubPublishPreflightViewSchema, HelperMcpViewSchema, ImportMaterializationSchema, ImportStatusSchema, FactoryViewSchema, LaneNameSchema, LaneProfileViewSchema, LanesSchema, LanesUpdateSchema, ProductSummaryViewSchema, ProjectDirectoryEntrySchema, ProjectHelperMcpViewSchema, ProjectViewSchema, ReleaseModeSchema, ReleaseSettingsViewSchema, SeatDirectoryEntrySchema, StoreReleaseModeSchema, StoreReleaseViewSchema, VaultProjectInspectSchema, VaultStatusViewSchema } from "./view.ts";
+import { FactoryOverviewViewSchema, GateQueueViewSchema, GitHubPublishPreflightViewSchema, HelperMcpViewSchema, ImportMaterializationSchema, ImportStatusSchema, FactoryViewSchema, LaneNameSchema, LaneProfileViewSchema, LanesSchema, LanesUpdateSchema, ProductSummaryViewSchema, ProjectDirectoryEntrySchema, ProjectHelperMcpViewSchema, ProjectViewSchema, ReleaseModeSchema, ReleaseSettingsViewSchema, SeatDirectoryEntrySchema, StoreAssetsStatusSchema, StoreReleaseModeSchema, StoreReleaseViewSchema, VaultProjectInspectSchema, VaultStatusViewSchema } from "./view.ts";
 
 const { defineRpc } = paseoPlugin;
 
@@ -1028,6 +1028,26 @@ export const storeReleaseStudioOpen = defineRpc({
       url: z.string(),
       urls: z.array(z.string()),
       commandHint: z.string(),
+    }),
+    Failure,
+  ]),
+});
+
+export const storeReleaseAssetsPrep = defineRpc({
+  name: "factory.store_release.assets_prep",
+  input: z.object({
+    projectRoot: z.string().min(1).optional(),
+    project: z.string().min(1).optional(),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      agentId: z.string(),
+      created: z.boolean(),
+      slug: z.string(),
+      projectRoot: z.string(),
+      mode: StoreReleaseModeSchema,
+      assetsStatus: StoreAssetsStatusSchema,
     }),
     Failure,
   ]),

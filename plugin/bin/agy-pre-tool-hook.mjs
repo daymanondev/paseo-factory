@@ -156,7 +156,7 @@ function needsHumanEvidenceIsValid(evidence, reason) {
   return isDenialRepoke || isAttemptGate || isSpawnRespawn || isContract;
 }
 var STORE_RELEASE_MODES = ["off", "on-request", "auto-staging"];
-var STORE_RELEASE_ACTIONS = ["probe", "stage", "submit", "resume"];
+var STORE_RELEASE_ACTIONS = ["probe", "assets", "stage", "submit", "resume"];
 var STORE_RELEASE_FAILURE_CLASSES = ["app-repo", "tool-bug", "account-policy"];
 
 // src/peer-thinking.ts
@@ -1313,7 +1313,7 @@ function extendTool(tool, properties) {
 var sharedTools = {
   supervisor_dispatch_lead: {
     name: "supervisor_dispatch_lead",
-    description: "Dispatch an implementation directive to the Project's Lead seat via the serialized Lead mailbox. Pass `release` when the Owner wants to record a Release intent (optional pinned `version` X.Y.Z), or `storeRelease` when the Owner wants to record a Store release intent (`staging` | `production`, optional `platforms`, optional `resumeRunId` + `resolution` to resume a paused Hole). After calling this tool, end your turn immediately and wait for Lead's wave report.",
+    description: "Dispatch an implementation directive to the Project's Lead seat via the serialized Lead mailbox. Pass `release` when the Owner wants to record a Release intent (optional pinned `version` X.Y.Z), or `storeRelease` when the Owner wants to record a Store release intent (`assets` | `staging` | `production`, optional `platforms`, optional `resumeRunId` + `resolution` to resume a paused Hole). After calling this tool, end your turn immediately and wait for Lead's wave report.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1335,12 +1335,12 @@ var sharedTools = {
         },
         storeRelease: {
           type: "object",
-          description: "Optional Owner Store release intent (`staging` or `production`, optional `platforms`, optional `resumeRunId` + `resolution` to resume a paused Hole).",
+          description: "Optional Owner Store release intent (`assets`, `staging`, or `production`, optional `platforms`, optional `resumeRunId` + `resolution` to resume a paused Hole).",
           properties: {
             target: {
               type: "string",
-              enum: ["staging", "production"],
-              description: "Intended Store release target (defaults to `staging`)."
+              enum: ["assets", "staging", "production"],
+              description: "Intended Store release target (`assets` for Store assets prep / Studio review, `staging`, or `production`; defaults to `staging`)."
             },
             platforms: {
               type: "array",
@@ -1586,13 +1586,13 @@ var sharedTools = {
   },
   lead_store_release: {
     name: "lead_store_release",
-    description: "Run the deterministic factory-release-lab store runner server-side (`probe`, `stage`, `submit`, or `resume` a paused Hole). `probe` returns synchronous Vault/platform/store readiness JSON; `stage`, `submit`, and `resume` execute asynchronously at zero seat tokens and wake Lead via mailbox on completion, Hole pause, or failure. Never run release-lab inside a seat shell.",
+    description: "Run the deterministic factory-release-lab store runner server-side (`probe`, `assets`, `stage`, `submit`, or `resume` a paused Hole). `probe` returns synchronous Vault/platform/store readiness JSON; `assets` runs `screenshot-studio` (no Vault credentials needed); `stage`, `submit`, and `resume` execute asynchronously at zero seat tokens and wake Lead via mailbox on completion, Hole pause, or failure. Never run release-lab inside a seat shell.",
     inputSchema: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["probe", "stage", "submit", "resume"],
+          enum: ["probe", "assets", "stage", "submit", "resume"],
           description: "Store release action to execute."
         },
         platforms: {
@@ -4013,7 +4013,7 @@ var LEAD_WAVE_LAWS = [
   "Project Notebook & Recurrence Guard: `<projectStateDir>/notebook.md` (<= 80 lines/4 KB; `## 1. Verification & Run Recipe` + `## 2. Recurrence Guard` <= 12 rows). Record strictly project-owned verification/run facts \u2014 never record Factory MCP tool names, CLI commands/flags, or SLP workflow laws. Writer: `lead_update_notebook` (`factory notebook`), never `.scratch/notebook.md` or `AGENTS.md`/`CONTEXT.md`. >= 2 `Task (seq N)`s -> <= 1 hardening/Checkpoint (mechanical first; 4-Line Ratification Card); retire `verified`/3w, expire `1x`/5w.",
   "Release Discipline: Own `lead_release` (`off`|`on-request`|`auto`, after final wave with product changes). Prep `engineer` wave for manifests/`CHANGELOG.md` (`## [Unreleased]` -> `## [x.y.z]`; never auto-bump major incl. `0.x -> 1.0`). Clean HEAD, no Gate running."
 ];
-var LEAD_STORE_RELEASE_LAW = "Store Release Discipline: Own `lead_store_release` (`probe|stage|submit|resume`; `probe` read-only if `mode!=='off'`) & `lead_record_store_note` (never shell `release-lab`). Modes: `off` | `on-request` | `auto-staging` (`stage` post-`lead_release`). Never `submit`/promote to production without explicit Owner sign-off. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md` for preflight, assets, and `Hole` routing.";
+var LEAD_STORE_RELEASE_LAW = "Store Release Discipline: Own `lead_store_release` (`probe|assets|stage|submit|resume`; `probe` read-only if `mode!=='off'`) & `lead_record_store_note` (never shell `release-lab`). Modes: `off` | `on-request` | `auto-staging` (`stage` post-`lead_release`). Never `submit`/promote to production without explicit Owner sign-off. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md` for preflight, assets, and `Hole` routing.";
 var SUPERVISOR_FACTORY_OPERATOR_BOUNDARY = "Factory Operator: `supervisor_inspect_factory` for setup/vault; `supervisor_setup_factory` local (`set_skill_pack`, `set_project_helper_mcp`, `sync_open_design`, `vault_hydrate`) or `Needs you` (`factory-release-lab`, `set_release_mode`, `set_store_release_mode`, `set_helper_mcp`, `approve_repo_mcp`).";
 var SUPERVISOR_OUTCOME_BOUNDARY = [
   "Outcome & Architecture Boundary (neutral intent \u2014 framing is the Lead's): Not a second project Lead; keep multi-file architecture unless Owner confirms single-file `index.html`.",

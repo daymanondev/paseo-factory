@@ -269,11 +269,97 @@ test("ProjectPanel NeedsYou renders primary and secondary open-asset-studio on D
   assert.doesNotMatch(mobilePrimary, /data-testid="factory-panel-needs-you-studio-store-release:run-studio-1"/);
 });
 
-test("FactoryShell wires storeReleaseStudioOpen RPC to openExternalUrl on Desktop and suppresses onOpenAssetStudio on Mobile", () => {
+test("FactoryShell wires storeReleaseStudioOpen and storeReleaseAssetsPrep RPCs cleanly and suppresses Desktop controls on Mobile", () => {
   const shell = readFileSync(join(repoRoot, "plugin/client/factory/shell.tsx"), "utf8");
   assert.match(shell, /storeReleaseStudioOpen/);
   assert.match(shell, /useRpc\(storeReleaseStudioOpen\)/);
-  assert.match(shell, /const openAssetStudio = async \(runId\?: string\): Promise<void> =>/);
+  assert.match(shell, /storeReleaseAssetsPrep/);
+  assert.match(shell, /useRpc\(storeReleaseAssetsPrep\)/);
+  assert.match(shell, /const openAssetStudio = async \(runId\?: string, tab\?: "brand" \| "screenshots"\): Promise<void> =>/);
+  assert.match(shell, /const prepareStoreAssets = async \(\): Promise<void> =>/);
   assert.match(shell, /openExternalUrl\(reply\.url\)/);
   assert.match(shell, /\{\.\.\.\(mobile \? \{\} : \{ onOpenAssetStudio: openAssetStudio \}\)\}/);
+});
+
+test("StoreReleaseCard renders Assets badge and always-visible Desktop Prepare Store Assets + Asset Studio buttons (even when mode is off), while Mobile stays read-only", async () => {
+  const { StoreReleaseCard } = await loadClientModule(
+    "plugin/client/factory/store-release-card.tsx",
+  );
+  const now = Date.parse("2026-12-15T10:00:00Z");
+
+  // 1. mode: "off", assetsStatus: "not-set", activeHole: null -> Desktop still shows Prepare Store Assets + Asset Studio
+  const offNotSet = makeStoreRelease({ mode: "off", assetsStatus: "not-set", activeHole: null, lastRun: null });
+  const offMarkup = renderToStaticMarkup(
+    createElement(StoreReleaseCard, {
+      theme: testTheme,
+      storeRelease: offNotSet,
+      mobile: false,
+      now,
+      actions: { prepareStoreAssets: () => {}, openAssetStudio: () => {} },
+      onOpenReleaseLab: () => {},
+    }),
+  );
+  assert.match(offMarkup, /data-testid="factory-panel-store-release-assets-badge"/);
+  assert.match(offMarkup, /Assets · Not set/);
+  assert.match(offMarkup, /data-testid="factory-panel-store-release-prepare-assets"/);
+  assert.match(offMarkup, /Prepare Store Assets/);
+  assert.match(offMarkup, /data-testid="factory-panel-store-release-open-studio"/);
+  assert.match(offMarkup, /Asset Studio/);
+
+  // 2. assetsStatus: "draft" -> Assets · Draft
+  const draftMarkup = renderToStaticMarkup(
+    createElement(StoreReleaseCard, {
+      theme: testTheme,
+      storeRelease: makeStoreRelease({ assetsStatus: "draft", activeHole: null }),
+      mobile: false,
+      now,
+      actions: { prepareStoreAssets: () => {}, openAssetStudio: () => {} },
+    }),
+  );
+  assert.match(draftMarkup, /Assets · Draft/);
+
+  // 3. assetsStatus: "approved" -> Assets · Approved + Refresh Store Assets label
+  const approvedMarkup = renderToStaticMarkup(
+    createElement(StoreReleaseCard, {
+      theme: testTheme,
+      storeRelease: makeStoreRelease({ assetsStatus: "approved", activeHole: null }),
+      mobile: false,
+      now,
+      actions: { prepareStoreAssets: () => {}, openAssetStudio: () => {} },
+    }),
+  );
+  assert.match(approvedMarkup, /Assets · Approved/);
+  assert.match(approvedMarkup, /Refresh Store Assets/);
+
+  // 4. store-assets-approval Hole renders optional note
+  const noteMarkup = renderToStaticMarkup(
+    createElement(StoreReleaseCard, {
+      theme: testTheme,
+      storeRelease: makeStoreRelease({
+        activeHole: {
+          ...makeStoreRelease().activeHole!,
+          recommendedTab: "brand",
+          note: "No raw screenshots captured yet — review Brand & Icon first.",
+        },
+      }),
+      mobile: false,
+      now,
+      actions: { prepareStoreAssets: () => {}, openAssetStudio: () => {} },
+    }),
+  );
+  assert.match(noteMarkup, /data-testid="factory-store-release-studio-note"/);
+  assert.match(noteMarkup, /review Brand &amp; Icon first/);
+
+  // 5. Mobile stays strictly read-only (no Prepare Store Assets or Asset Studio buttons)
+  const mobileOffMarkup = renderToStaticMarkup(
+    createElement(StoreReleaseCard, {
+      theme: testTheme,
+      storeRelease: offNotSet,
+      mobile: true,
+      now,
+    }),
+  );
+  assert.match(mobileOffMarkup, /Assets · Not set/);
+  assert.doesNotMatch(mobileOffMarkup, /data-testid="factory-panel-store-release-prepare-assets"/);
+  assert.doesNotMatch(mobileOffMarkup, /data-testid="factory-panel-store-release-open-studio"/);
 });

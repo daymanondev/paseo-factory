@@ -8,6 +8,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export type StoreReleasePlatform = "android" | "ios" | "expo";
+export type StoreAssetsStatus = "not-set" | "draft" | "approved";
 export type StoreReleaseFailureClass = "app-repo" | "tool-bug" | "account-policy";
 export type ReleaseLabCompanionStatus = "not_installed" | "running" | "disabled" | "failed";
 
@@ -29,6 +30,8 @@ export interface StoreReleaseHoleInfo {
   studioUrl?: string;
   studioCommandHint?: string;
   openStudio?: boolean;
+  recommendedTab?: "brand" | "screenshots";
+  note?: string;
 }
 
 export interface StoreReleaseFailureInfo {
@@ -319,7 +322,7 @@ function extractHoleExtras(
   record: Record<string, unknown>,
 ): Pick<
   StoreReleaseHoleInfo,
-  "executionTarget" | "rawShots" | "candidatesFound" | "locales" | "studioUrl" | "studioCommandHint" | "openStudio"
+  "executionTarget" | "rawShots" | "candidatesFound" | "locales" | "studioUrl" | "studioCommandHint" | "openStudio" | "recommendedTab" | "note"
 > {
   const payload = isPlainRecord(hole.payload)
     ? hole.payload
@@ -357,6 +360,14 @@ function extractHoleExtras(
       : kind === "store-assets-approval"
         ? true
         : undefined;
+  const recommendedTab =
+    payload?.recommendedTab === "brand" || payload?.recommendedTab === "screenshots"
+      ? payload.recommendedTab
+      : undefined;
+  const note =
+    typeof payload?.note === "string" && payload.note.trim() !== ""
+      ? payload.note.trim()
+      : undefined;
 
   return {
     ...(executionTarget !== undefined ? { executionTarget } : {}),
@@ -366,6 +377,8 @@ function extractHoleExtras(
     ...(studioUrl !== undefined ? { studioUrl } : {}),
     ...(studioCommandHint !== undefined ? { studioCommandHint } : {}),
     ...(openStudio !== undefined ? { openStudio } : {}),
+    ...(recommendedTab !== undefined ? { recommendedTab } : {}),
+    ...(note !== undefined ? { note } : {}),
   };
 }
 
@@ -920,4 +933,75 @@ export function reconcileStoreReleaseRunStatus(params: {
   }
 
   return { lastRun, activeHole };
+}
+
+function dirHasFileWithSuffix(dirPath: string, suffix: string): boolean {
+  if (!existsSync(dirPath)) return false;
+  try {
+    return readdirSync(dirPath, { withFileTypes: true }).some(
+      (entry) => (entry.isFile() || entry.isSymbolicLink()) && entry.name.toLowerCase().endsWith(suffix),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function dirHasCustomStudioTheme(templatesDir: string): boolean {
+  if (!existsSync(templatesDir)) return false;
+  try {
+    return readdirSync(templatesDir, { withFileTypes: true }).some(
+      (entry) => entry.isDirectory() && existsSync(join(templatesDir, entry.name, "theme.json")),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function dirHasPngFilesRecursive(dirPath: string, depth = 0): boolean {
+  if (depth > 3 || !existsSync(dirPath)) return false;
+  try {
+    for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+      if ((entry.isFile() || entry.isSymbolicLink()) && entry.name.toLowerCase().endsWith(".png")) {
+        return true;
+      }
+      if (entry.isDirectory() && dirHasPngFilesRecursive(join(dirPath, entry.name), depth + 1)) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Pure filesystem inspection of a Project's Store Asset Studio state:
+ * `"approved"` when `.store-release/asset-studio.json` has `approved === true`,
+ * `"draft"` when config/candidates/themes/raw screenshots exist unapproved,
+ * or `"not-set"` otherwise.
+ */
+export function inspectStoreAssetsStatus(projectRoot: string): StoreAssetsStatus {
+  try {
+    const trimmed = projectRoot.trim();
+    if (trimmed === "") return "not-set";
+    const resolved = existsSync(trimmed) ? realpathSync(trimmed) : resolve(trimmed);
+    const configPath = join(resolved, ".store-release", "asset-studio.json");
+    if (existsSync(configPath)) {
+      const parsed = readJsonObject(configPath);
+      return parsed?.approved === true ? "approved" : "draft";
+    }
+    const candidatesDir = join(resolved, ".store-release", "brand", "candidates");
+    const templatesDir = join(resolved, ".store-release", "studio", "templates");
+    const rawDir = join(resolved, ".store-release", "screenshots", "raw");
+    if (
+      dirHasFileWithSuffix(candidatesDir, ".svg") ||
+      dirHasCustomStudioTheme(templatesDir) ||
+      dirHasPngFilesRecursive(rawDir)
+    ) {
+      return "draft";
+    }
+    return "not-set";
+  } catch {
+    return "not-set";
+  }
 }

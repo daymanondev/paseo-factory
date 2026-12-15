@@ -15,7 +15,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
   supervisor_dispatch_lead: {
     name: "supervisor_dispatch_lead",
     description:
-      "Dispatch an implementation directive to the Project's Lead seat via the serialized Lead mailbox. Pass `release` when the Owner wants to record a Release intent (optional pinned `version` X.Y.Z), or `storeRelease` when the Owner wants to record a Store release intent (`staging` | `production`, optional `platforms`, optional `resumeRunId` + `resolution` to resume a paused Hole). After calling this tool, end your turn immediately and wait for Lead's wave report.",
+      "Dispatch an implementation directive to the Project's Lead seat via the serialized Lead mailbox. Pass `release` when the Owner wants to record a Release intent (optional pinned `version` X.Y.Z), or `storeRelease` when the Owner wants to record a Store release intent (`assets` | `staging` | `production`, optional `platforms`, optional `resumeRunId` + `resolution` to resume a paused Hole). After calling this tool, end your turn immediately and wait for Lead's wave report.",
     inputSchema: {
       type: "object",
       properties: {
@@ -38,12 +38,12 @@ export const sharedTools: Record<string, ToolDefinition> = {
         storeRelease: {
           type: "object",
           description:
-            "Optional Owner Store release intent (`staging` or `production`, optional `platforms`, optional `resumeRunId` + `resolution` to resume a paused Hole).",
+            "Optional Owner Store release intent (`assets`, `staging`, or `production`, optional `platforms`, optional `resumeRunId` + `resolution` to resume a paused Hole).",
           properties: {
             target: {
               type: "string",
-              enum: ["staging", "production"],
-              description: "Intended Store release target (defaults to `staging`).",
+              enum: ["assets", "staging", "production"],
+              description: "Intended Store release target (`assets` for Store assets prep / Studio review, `staging`, or `production`; defaults to `staging`).",
             },
             platforms: {
               type: "array",
@@ -306,13 +306,13 @@ export const sharedTools: Record<string, ToolDefinition> = {
   lead_store_release: {
     name: "lead_store_release",
     description:
-      "Run the deterministic factory-release-lab store runner server-side (`probe`, `stage`, `submit`, or `resume` a paused Hole). `probe` returns synchronous Vault/platform/store readiness JSON; `stage`, `submit`, and `resume` execute asynchronously at zero seat tokens and wake Lead via mailbox on completion, Hole pause, or failure. Never run release-lab inside a seat shell.",
+      "Run the deterministic factory-release-lab store runner server-side (`probe`, `assets`, `stage`, `submit`, or `resume` a paused Hole). `probe` returns synchronous Vault/platform/store readiness JSON; `assets` runs `screenshot-studio` (no Vault credentials needed); `stage`, `submit`, and `resume` execute asynchronously at zero seat tokens and wake Lead via mailbox on completion, Hole pause, or failure. Never run release-lab inside a seat shell.",
     inputSchema: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["probe", "stage", "submit", "resume"],
+          enum: ["probe", "assets", "stage", "submit", "resume"],
           description: "Store release action to execute.",
         },
         platforms: {

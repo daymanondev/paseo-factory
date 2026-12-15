@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-15
+
+**Store Assets Prep, Per-Project `Assets` Status Badge & Always-Visible Studio Bridge (ADR 0088 amendment, companion to `factory-release-lab` v0.4.0).**
+
+### Added / Changed
+
+- **Per-Project `Assets` Status Badge & Always-Visible Studio Bridge (`src/store-release-probe.ts`, `plugin/client/factory/store-release-card.tsx`):** Added `inspectStoreAssetsStatus(projectRoot)` (`"not-set" | "draft" | "approved"`) surfacing `Assets · Not set / Draft / Approved` badges in `StoreReleaseCard`, and kept Desktop **Prepare Store Assets** / **Refresh Store Assets** and **Asset Studio** buttons always visible on mobile Projects (including `mode: "off"`) while keeping Mobile strictly read-only.
+- **Dedicated `factory.store_release.assets_prep` RPC (`plugin/shared/rpc.ts`, `plugin/server/surface-rpc.ts`, `plugin/client/factory/shell.tsx`):** Added `storeReleaseAssetsPrep` to ensure a Supervisor when vacant or reuse a live Supervisor and deliver the canonical **Store assets prep** directive directly from Paseo Desktop.
+- **Zero-Credential `assets` Pipeline & `store-assets-approval` Relay (`plugin/server/store-release.ts`, `plugin/server/spool.ts`, `src/events.ts`, `src/roles-contract.ts`):** Added `action: "assets"` (`screenshot-studio`) to `lead_store_release` and `target: "assets"` to `supervisor_dispatch_lead` without requiring Private Vault store credentials, and forwarded `recommendedTab` & `note` metadata on `store-assets-approval` holes.
+- **Documentation (`CONTEXT.md`, `docs/adr/0088-store-asset-studio-bridge-and-brand-candidate-authoring.md`):** Documented **Store assets prep**, `store-assets-approval` Brand-first hints, and updated ADR 0088 + lockstep version invariants (`0.47.0`).
+
 ## [0.46.1] - 2026-12-15
 
 **Cache slow warm `factory.snapshot` probes (`inspectSkillHub`, `probeOsNetworkSandbox`, `resolveProjectAsync`, `readReconciledStoreReleaseForProject`, `usage.json` stat cache) with `StateHub` invalidation so live `pos-tax-android` `factory.snapshot` p95 stays well under `250ms`.**

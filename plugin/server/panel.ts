@@ -370,6 +370,7 @@ function needsYou(input: PanelInput): PanelNeedsYouItem[] {
       kind: "open-asset-studio",
       label: "Open Asset Studio",
       runId: hole.runId,
+      ...(hole.recommendedTab !== undefined ? { tab: hole.recommendedTab } : {}),
     };
     const holeAction: PanelAction =
       input.supervisor !== null

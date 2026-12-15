@@ -83,7 +83,7 @@ function needsHumanEvidenceIsValid(evidence, reason) {
   return isDenialRepoke || isAttemptGate || isSpawnRespawn || isContract;
 }
 var STORE_RELEASE_MODES = ["off", "on-request", "auto-staging"];
-var STORE_RELEASE_ACTIONS = ["probe", "stage", "submit", "resume"];
+var STORE_RELEASE_ACTIONS = ["probe", "assets", "stage", "submit", "resume"];
 var STORE_RELEASE_FAILURE_CLASSES = ["app-repo", "tool-bug", "account-policy"];
 
 // src/constants.ts

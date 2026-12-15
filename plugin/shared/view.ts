@@ -560,7 +560,7 @@ export const PanelNeedsYouActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("retry-handoff"), seat: z.string(), label: z.string() }),
   z.object({ kind: z.literal("open-agent"), agentId: z.string(), label: z.string() }),
   z.object({ kind: z.literal("open-release-lab"), label: z.string() }),
-  z.object({ kind: z.literal("open-asset-studio"), label: z.string(), runId: z.string() }),
+  z.object({ kind: z.literal("open-asset-studio"), label: z.string(), runId: z.string(), tab: z.enum(["brand", "screenshots"]).optional() }),
   z.object({ kind: z.literal("install-prerequisites"), label: z.string() }),
   /** No Supervisor or Lead lives to decide — the way forward is to start the Supervisor. */
   z.object({ kind: z.literal("start-supervisor"), label: z.string() }),
@@ -784,6 +784,8 @@ export const StoreReleaseHoleSummarySchema = z.object({
   studioUrl: z.string().optional(),
   studioCommandHint: z.string().optional(),
   openStudio: z.boolean().optional(),
+  recommendedTab: z.enum(["brand", "screenshots"]).optional(),
+  note: z.string().optional(),
 });
 export type StoreReleaseHoleSummary = z.infer<typeof StoreReleaseHoleSummarySchema>;
 
@@ -1219,6 +1221,9 @@ export type StoreReleaseMode = z.infer<typeof StoreReleaseModeSchema>;
 export const StoreReleasePlatformSchema = z.enum(["android", "ios", "expo"]);
 export type StoreReleasePlatform = z.infer<typeof StoreReleasePlatformSchema>;
 
+export const StoreAssetsStatusSchema = z.enum(["not-set", "draft", "approved"]);
+export type StoreAssetsStatus = z.infer<typeof StoreAssetsStatusSchema>;
+
 export const StoreReleaseVaultReadinessSchema = z.object({
   ascKey: z.boolean(),
   appleTeamId: z.boolean(),
@@ -1243,7 +1248,7 @@ export const StoreReleaseViewSchema = z.object({
   mode: StoreReleaseModeSchema,
   updatedAt: z.string().nullable(),
   pendingRequest: z.object({
-    target: z.enum(["staging", "production"]),
+    target: z.enum(["assets", "staging", "production"]),
     platforms: z.array(z.enum(["android", "ios"])).optional(),
     resumeRunId: z.string().optional(),
     requestedAt: z.string(),
@@ -1251,6 +1256,7 @@ export const StoreReleaseViewSchema = z.object({
   vault: StoreReleaseVaultReadinessSchema,
   platforms: z.array(StoreReleasePlatformSchema),
   isMobile: z.boolean(),
+  assetsStatus: StoreAssetsStatusSchema.optional(),
   runner: StoreReleaseRunnerStatusSchema,
   lastRun: StoreReleaseRunSummarySchema.nullable(),
   activeHole: StoreReleaseHoleSummarySchema.nullable(),

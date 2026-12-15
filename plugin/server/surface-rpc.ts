@@ -14,7 +14,7 @@ import { applySetupProposalSteps } from "./factory-setup-runner.ts";
 import type { FactorySetupRunnerDeps } from "./factory-setup-runner.ts";
 import { discoverRepoMcps } from "./core/repo-capabilities.ts";
 import { normalizeMcpName } from "./core/safe-id.ts";
-import { detectMobilePlatforms, readLatestStoreReleaseRun, reconcileStoreReleaseRunStatus } from "./core/store-release-probe.ts";
+import { detectMobilePlatforms, inspectStoreAssetsStatus, readLatestStoreReleaseRun, reconcileStoreReleaseRunStatus } from "./core/store-release-probe.ts";
 import { resolveStoreReleaseCapability } from "./core/store-release-capability.ts";
 import { hasActiveStoreReleaseForProject, resolveReleaseLabWithDaemon, resolveStoreReleaseRunnerBin } from "./store-release.ts";
 import { linkedPreviewBundle } from "./core/open-design/preview-bundle.ts";
@@ -143,7 +143,7 @@ import {
   pluginsCheckUpdates,
   skillsImport, skillsTogglePack, skillsPackSave, skillsPackDelete, skillsPackReset,
   releaseSettingsRead, releaseSettingsWrite,
-  storeReleaseRead, storeReleaseWrite, storeReleaseStudioOpen,
+  storeReleaseRead, storeReleaseWrite, storeReleaseStudioOpen, storeReleaseAssetsPrep,
   setupProposalApprove, setupProposalDecline, setupProposalDismiss,
   githubPublishPreflight, githubPublish,
   pluginsInstall,
@@ -1317,6 +1317,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       vault,
       platforms,
       isMobile: platforms.length > 0,
+      ...(platforms.length > 0 ? { assetsStatus: inspectStoreAssetsStatus(project.root) } : {}),
       runner,
       lastRun,
       activeHole,
@@ -6457,6 +6458,54 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       return launchPromise;
     },
 
+    async storeReleaseAssetsPrep(
+      input: { projectRoot?: string; project?: string } = {},
+      context?: SurfaceCallContext,
+    ) {
+      const target = resolveActTarget(input, "prepare Store Assets");
+      if (!target.ok) return target;
+      const platforms = detectMobilePlatforms(target.project.root);
+      const isMobile =
+        platforms.length > 0 || existsSync(join(target.project.root, ".store-release", "manifest.json"));
+      if (!isMobile) {
+        return failure("not-mobile-project", "Store assets prep is only available for mobile Projects.");
+      }
+      const mode = readStoreReleaseSettings(deps.stateDir, target.project.slug).mode;
+      const assetsStatus = inspectStoreAssetsStatus(target.project.root);
+      const modeStep =
+        mode === "off"
+          ? "4. Since Store release mode is currently off, after Peer verification/studio-preview completes, report ready to the Owner so they can open Asset Studio directly from the Store Release card."
+          : "4. Once assets are authored and verified with `studio-preview`, dispatch Lead with `storeRelease: { target: \"assets\" }` so Lead runs `lead_store_release({ action: \"assets\" })` (`screenshot-studio`) and surfaces the `store-assets-approval` Hole for Owner approval.";
+      const directive = [
+        `Store assets prep for mobile project \`${target.project.slug}\` (${target.project.root}, current assetsStatus=${assetsStatus}, storeReleaseMode=${mode}).`,
+        "Coordinate a bounded Lead -> Peer wave following `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`:",
+        "1. Discover existing app icon / Feature Graphic first and preserve live-on-store icons (`preserveExistingIcon: true`).",
+        "2. Author 4–6 bespoke `@frontend-design` SVG icon candidates in `.store-release/brand/candidates/` (when pre-launch or refreshing) and 2–3 distinct Custom Studio Themes in `.store-release/studio/templates/<theme-id>/`.",
+        "3. Capture raw screenshots into `.store-release/screenshots/raw/` when a simulator/emulator is available (or proceed Brand-first if unavailable), and visually inspect `node bin/release-lab.mjs studio-preview --project <repo>` PNGs before handoff.",
+        modeStep,
+      ].join("\n");
+
+      const anchor = resolveSupervisorAnchorProject(target.project.slug, target.project.root);
+      const ensured = await serializeSeat(`${anchor.slug}:supervisor`, () =>
+        ensureSeatUnlocked(
+          "supervisor",
+          { projectRoot: anchor.root, message: directive },
+          context,
+          { roleProvider: true },
+        ),
+      );
+      if (!ensured.ok) return ensured;
+      return {
+        ok: true as const,
+        agentId: ensured.agentId,
+        created: ensured.created,
+        slug: target.project.slug,
+        projectRoot: target.project.root,
+        mode,
+        assetsStatus,
+      };
+    },
+
     stop(): void {
       offStateHub?.();
       snapshotCache.invalidateAll();
@@ -7639,6 +7688,7 @@ export function registerSurfaceRpc(
   server.handle(storeReleaseRead, (input, context) => handlers.storeReleaseRead(input, pass(context)));
   server.handle(storeReleaseWrite, (input, context) => handlers.storeReleaseWrite(input, pass(context)));
   server.handle(storeReleaseStudioOpen, (input, context) => handlers.storeReleaseStudioOpen(input, pass(context)));
+  server.handle(storeReleaseAssetsPrep, (input, context) => handlers.storeReleaseAssetsPrep(input, pass(context)));
   server.handle(setupProposalApprove, (input, context) => handlers.setupProposalApprove(input, pass(context)));
   server.handle(setupProposalDecline, (input, context) => handlers.setupProposalDecline(input, pass(context)));
   server.handle(setupProposalDismiss, (input, context) => handlers.setupProposalDismiss(input, pass(context)));

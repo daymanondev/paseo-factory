@@ -319,7 +319,7 @@ export interface SpoolReleaseIntent {
 }
 
 export interface SpoolStoreReleaseIntent {
-  target: "staging" | "production";
+  target: "assets" | "staging" | "production";
   platforms?: StoreReleasePlatformTarget[];
   resumeRunId?: string;
   resolution?: unknown;
@@ -1239,7 +1239,7 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
     if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return { ok: false };
     const rec = raw as Record<string, unknown>;
     const target = rec.target === undefined ? "staging" : rec.target;
-    if (target !== "staging" && target !== "production") return { ok: false };
+    if (target !== "assets" && target !== "staging" && target !== "production") return { ok: false };
     let platforms: StoreReleasePlatformTarget[] | undefined;
     if (rec.platforms !== undefined) {
       platforms = normalizeStoreReleasePlatforms(rec.platforms);

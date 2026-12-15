@@ -38,7 +38,7 @@ export interface ProjectStoreReleaseSettings {
   updatedAt: string;
 }
 
-export const STORE_RELEASE_REQUEST_TARGETS = ["staging", "production"] as const;
+export const STORE_RELEASE_REQUEST_TARGETS = ["assets", "staging", "production"] as const;
 export type StoreReleaseRequestTarget = (typeof STORE_RELEASE_REQUEST_TARGETS)[number];
 export type StoreReleaseRequestPlatform = "android" | "ios";
 

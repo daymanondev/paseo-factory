@@ -106,7 +106,7 @@ export const LEAD_WAVE_LAWS: readonly string[] = [
 
 /** Capability-gated Lead Store Release law (included only when mobile + active Store release mode, ADR 0071, trimmed ADR 0089). */
 export const LEAD_STORE_RELEASE_LAW =
-  "Store Release Discipline: Own `lead_store_release` (`probe|stage|submit|resume`; `probe` read-only if `mode!=='off'`) & `lead_record_store_note` (never shell `release-lab`). Modes: `off` | `on-request` | `auto-staging` (`stage` post-`lead_release`). Never `submit`/promote to production without explicit Owner sign-off. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md` for preflight, assets, and `Hole` routing.";
+  "Store Release Discipline: Own `lead_store_release` (`probe|assets|stage|submit|resume`; `probe` read-only if `mode!=='off'`) & `lead_record_store_note` (never shell `release-lab`). Modes: `off` | `on-request` | `auto-staging` (`stage` post-`lead_release`). Never `submit`/promote to production without explicit Owner sign-off. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md` for preflight, assets, and `Hole` routing.";
 
 /** Context-triggered Factory Operator rules for Supervisor (ADR 0073, trimmed ADR 0089). */
 export const SUPERVISOR_FACTORY_OPERATOR_BOUNDARY =
@@ -180,7 +180,7 @@ function renderSeatCommandBlock(seat: SeatName, cmdPrefix: string, storeRelease?
     '  paseo-factory_lead_release({ version: "<x.y.z>" })  (or lead_release)',
     ...(leadEnabled
       ? [
-          '  paseo-factory_lead_store_release({ action: "<probe|stage|submit|resume>", platforms?: ["<android|ios>"], runId?: "<runId>", resolution?: <payload>, workspace?: "<project-root>" })  (or lead_store_release)',
+          '  paseo-factory_lead_store_release({ action: "<probe|assets|stage|submit|resume>", platforms?: ["<android|ios>"], runId?: "<runId>", resolution?: <payload>, workspace?: "<project-root>" })  (or lead_store_release)',
           '  paseo-factory_lead_record_store_note({ target: "<lessons|app>", content: "<markdown>", appKey?: "<canonical-app>", workspace?: "<project-root>" })  (or lead_record_store_note)',
         ]
       : []),

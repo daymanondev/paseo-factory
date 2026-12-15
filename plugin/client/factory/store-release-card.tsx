@@ -37,7 +37,8 @@ export interface StoreReleaseCardFeedback {
 export interface StoreReleaseActions {
   setMode?: (mode: StoreReleaseMode) => void | Promise<void>;
   clearPendingRequest?: () => void | Promise<void>;
-  openAssetStudio?: (runId?: string) => void | Promise<void>;
+  openAssetStudio?: (runId?: string, tab?: "brand" | "screenshots") => void | Promise<void>;
+  prepareStoreAssets?: () => void | Promise<void>;
 }
 
 /** Allows `https://` and loopback / RFC1918 LAN / Tailscale CGNAT `http://host:port` Studio URLs; rejects `javascript:`, `file:`, `data:`, and public `http://`. */
@@ -88,6 +89,15 @@ function missingVaultKeysForPlatforms(
     missing.push("GPlay JSON");
   }
   return missing;
+}
+
+function assetsStatusBadgeMeta(
+  palette: FactoryPalette,
+  status: StoreReleaseView["assetsStatus"],
+): { label: string; colour: string; dot: boolean } {
+  if (status === "approved") return { label: "Assets · Approved", colour: palette.ok, dot: true };
+  if (status === "draft") return { label: "Assets · Draft", colour: palette.wait, dot: true };
+  return { label: "Assets · Not set", colour: palette.idle, dot: false };
 }
 
 function modeColour(palette: FactoryPalette, mode: StoreReleaseMode): string {
@@ -220,7 +230,7 @@ export function StoreReleaseCard({
   feedback?: StoreReleaseCardFeedback | null;
   wide?: boolean;
   actions?: StoreReleaseActions;
-  onOpenAssetStudio?: (runId: string) => void | Promise<void>;
+  onOpenAssetStudio?: (runId?: string, tab?: "brand" | "screenshots") => void | Promise<void>;
   onOpenReleaseLab?: () => void;
   onOpenSettings?: () => void;
   onOpenVault?: () => void;
@@ -261,9 +271,24 @@ export function StoreReleaseCard({
   }, [storeRelease.projectRoot, attentionKey]);
 
   const activeModeColour = modeColour(palette, storeRelease.mode);
+  const assetsBadge = assetsStatusBadgeMeta(palette, storeRelease.assetsStatus);
   const platformLabels = storeRelease.platforms.map((p) => PLATFORM_LABELS[p]);
   const modeInteractive = !mobile && actions.setMode !== undefined;
   const runnerReady = storeRelease.runner.installed && storeRelease.runner.enabled && storeRelease.runner.binPath !== null;
+  const headerStudioHandler =
+    onOpenAssetStudio !== undefined
+      ? () => {
+          const runId = storeRelease.activeHole?.kind === "store-assets-approval" ? storeRelease.activeHole.runId : undefined;
+          const tab = storeRelease.activeHole?.kind === "store-assets-approval" ? storeRelease.activeHole.recommendedTab : undefined;
+          void onOpenAssetStudio(runId, tab);
+        }
+      : actions.openAssetStudio !== undefined
+        ? () => {
+            const runId = storeRelease.activeHole?.kind === "store-assets-approval" ? storeRelease.activeHole.runId : undefined;
+            const tab = storeRelease.activeHole?.kind === "store-assets-approval" ? storeRelease.activeHole.recommendedTab : undefined;
+            void actions.openAssetStudio!(runId, tab);
+          }
+        : undefined;
   const runnerNote = !storeRelease.runner.installed
     ? "factory-release-lab not installed"
     : !storeRelease.runner.enabled
@@ -361,6 +386,13 @@ export function StoreReleaseCard({
                   dot={keystoreCheck.dot}
                 />
               ) : null}
+              <ToneBadge
+                theme={theme}
+                testID="factory-panel-store-release-assets-badge"
+                label={assetsBadge.label}
+                colour={assetsBadge.colour}
+                dot={assetsBadge.dot}
+              />
               {!expanded && storeRelease.activeHole !== null ? (
                 <ToneBadge theme={theme} label="Active Hole" colour={palette.wait} />
               ) : null}
@@ -381,6 +413,30 @@ export function StoreReleaseCard({
                     onPress={openVault}
                   />
                 ) : null}
+                <Btn
+                  theme={theme}
+                  small
+                  variant={storeRelease.assetsStatus === undefined || storeRelease.assetsStatus === "not-set" ? "primary" : "secondary"}
+                  icon={storeRelease.assetsStatus === "approved" ? "RefreshCw" : "Wrench"}
+                  testID="factory-panel-store-release-prepare-assets"
+                  label={storeRelease.assetsStatus === "approved" ? "Refresh Store Assets" : "Prepare Store Assets"}
+                  disabled={busy || actions.prepareStoreAssets === undefined}
+                  onPress={() => {
+                    void actions.prepareStoreAssets?.();
+                  }}
+                />
+                <Btn
+                  theme={theme}
+                  small
+                  variant={storeRelease.assetsStatus === "draft" || storeRelease.activeHole?.kind === "store-assets-approval" ? "primary" : "secondary"}
+                  icon="Palette"
+                  testID="factory-panel-store-release-open-studio"
+                  label="Asset Studio"
+                  disabled={busy || !runnerReady || headerStudioHandler === undefined}
+                  onPress={() => {
+                    headerStudioHandler?.();
+                  }}
+                />
                 <Btn
                   theme={theme}
                   small
@@ -577,9 +633,9 @@ export function StoreReleaseCard({
             const studioUrl = hole.studioUrl;
             const handleOpenStudio =
               onOpenAssetStudio !== undefined
-                ? () => { void onOpenAssetStudio(hole.runId); }
+                ? () => { void onOpenAssetStudio(hole.runId, hole.recommendedTab); }
                 : actions.openAssetStudio !== undefined
-                  ? () => { void actions.openAssetStudio!(hole.runId); }
+                  ? () => { void actions.openAssetStudio!(hole.runId, hole.recommendedTab); }
                   : studioUrl !== undefined && isSafeStudioUrl(studioUrl) && onOpenUrl !== undefined
                     ? () => { onOpenUrl(studioUrl); }
                     : undefined;
@@ -618,6 +674,11 @@ export function StoreReleaseCard({
                     <Text testID="factory-store-release-studio-summary" style={text(theme, "meta")}>
                       {`Assets: ${shotCount} raw shots · ${candidateCount} candidates · locales: ${localesLabel}`}
                     </Text>
+                    {hole.note ? (
+                      <Text testID="factory-store-release-studio-note" style={{ ...text(theme, "meta"), color: palette.wait }}>
+                        {hole.note}
+                      </Text>
+                    ) : null}
                     {hole.rawShots && hole.rawShots.length > 0 ? (
                       <Text style={text(theme, "meta")}>{`Raw shots: ${hole.rawShots.join(", ")}`}</Text>
                     ) : null}

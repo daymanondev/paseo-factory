@@ -92,7 +92,7 @@ function needsHumanEvidenceIsValid(evidence, reason) {
   return isDenialRepoke || isAttemptGate || isSpawnRespawn || isContract;
 }
 var STORE_RELEASE_MODES = ["off", "on-request", "auto-staging"];
-var STORE_RELEASE_ACTIONS = ["probe", "stage", "submit", "resume"];
+var STORE_RELEASE_ACTIONS = ["probe", "assets", "stage", "submit", "resume"];
 var STORE_RELEASE_FAILURE_CLASSES = ["app-repo", "tool-bug", "account-policy"];
 
 // src/constants.ts
@@ -3697,7 +3697,7 @@ var LEAD_WAVE_LAWS = [
   "Project Notebook & Recurrence Guard: `<projectStateDir>/notebook.md` (<= 80 lines/4 KB; `## 1. Verification & Run Recipe` + `## 2. Recurrence Guard` <= 12 rows). Record strictly project-owned verification/run facts \u2014 never record Factory MCP tool names, CLI commands/flags, or SLP workflow laws. Writer: `lead_update_notebook` (`factory notebook`), never `.scratch/notebook.md` or `AGENTS.md`/`CONTEXT.md`. >= 2 `Task (seq N)`s -> <= 1 hardening/Checkpoint (mechanical first; 4-Line Ratification Card); retire `verified`/3w, expire `1x`/5w.",
   "Release Discipline: Own `lead_release` (`off`|`on-request`|`auto`, after final wave with product changes). Prep `engineer` wave for manifests/`CHANGELOG.md` (`## [Unreleased]` -> `## [x.y.z]`; never auto-bump major incl. `0.x -> 1.0`). Clean HEAD, no Gate running."
 ];
-var LEAD_STORE_RELEASE_LAW = "Store Release Discipline: Own `lead_store_release` (`probe|stage|submit|resume`; `probe` read-only if `mode!=='off'`) & `lead_record_store_note` (never shell `release-lab`). Modes: `off` | `on-request` | `auto-staging` (`stage` post-`lead_release`). Never `submit`/promote to production without explicit Owner sign-off. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md` for preflight, assets, and `Hole` routing.";
+var LEAD_STORE_RELEASE_LAW = "Store Release Discipline: Own `lead_store_release` (`probe|assets|stage|submit|resume`; `probe` read-only if `mode!=='off'`) & `lead_record_store_note` (never shell `release-lab`). Modes: `off` | `on-request` | `auto-staging` (`stage` post-`lead_release`). Never `submit`/promote to production without explicit Owner sign-off. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md` for preflight, assets, and `Hole` routing.";
 var SUPERVISOR_FACTORY_OPERATOR_BOUNDARY = "Factory Operator: `supervisor_inspect_factory` for setup/vault; `supervisor_setup_factory` local (`set_skill_pack`, `set_project_helper_mcp`, `sync_open_design`, `vault_hydrate`) or `Needs you` (`factory-release-lab`, `set_release_mode`, `set_store_release_mode`, `set_helper_mcp`, `approve_repo_mcp`).";
 var SUPERVISOR_OUTCOME_BOUNDARY = [
   "Outcome & Architecture Boundary (neutral intent \u2014 framing is the Lead's): Not a second project Lead; keep multi-file architecture unless Owner confirms single-file `index.html`.",

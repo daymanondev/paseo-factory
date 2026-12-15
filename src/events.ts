@@ -841,7 +841,7 @@ export interface ReleaseFailed extends EventIdentityMetadata {
 export const STORE_RELEASE_MODES = ["off", "on-request", "auto-staging"] as const;
 export type StoreReleaseMode = (typeof STORE_RELEASE_MODES)[number];
 
-export const STORE_RELEASE_ACTIONS = ["probe", "stage", "submit", "resume"] as const;
+export const STORE_RELEASE_ACTIONS = ["probe", "assets", "stage", "submit", "resume"] as const;
 export type StoreReleaseAction = (typeof STORE_RELEASE_ACTIONS)[number];
 
 export const STORE_RELEASE_FAILURE_CLASSES = ["app-repo", "tool-bug", "account-policy"] as const;

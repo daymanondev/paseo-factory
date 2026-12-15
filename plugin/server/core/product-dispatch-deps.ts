@@ -21,7 +21,7 @@ export interface SpoolReleaseIntent {
 }
 
 export interface SpoolStoreReleaseIntent {
-  target: "staging" | "production";
+  target: "assets" | "staging" | "production";
   platforms?: Array<"android" | "ios">;
   resumeRunId?: string;
   resolution?: unknown;

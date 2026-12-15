@@ -44,3 +44,14 @@ In mobile app waves coordinated by `paseo-factory`, `Peer`s previously wrote a s
 - Mobile projects coordinated through `paseo-factory` stop shipping unreviewed single-shot AI or ad-hoc logos and automatically present 4–6 clean geometric SVG choices plus a live Store visual studio to the Owner.
 - `paseo-factory` stays clean and public-repo-safe with zero duplicate studio servers, zero new dependencies, and zero prompt bloat on non-mobile projects.
 - `CONTEXT.md` documents the thin `Store asset studio` bridge alongside existing `Store release` and `Hole` contracts.
+
+## Amendment (2026-12-15 — `Store assets prep`, Always-Visible Studio Launch & Per-App Identity, `/grill-with-docs` Q1–Q10)
+
+1. **Per-Project `StoreAssetsStatus` & always-visible Desktop controls (`Q1`, `Q2`, `Q7`):**
+   - `src/store-release-probe.ts` exports pure `inspectStoreAssetsStatus(projectRoot)` (`"not-set" | "draft" | "approved"`), projected into `StoreReleaseView.assetsStatus` and rendered as an `Assets · Not set / Draft / Approved` badge on `StoreReleaseCard`.
+   - Desktop `StoreReleaseCard` always shows **`Prepare Store Assets`** (or **`Refresh Store Assets`** when `approved`) and **`Asset Studio`** on mobile Projects (including `mode: "off"` when the `factory-release-lab` runner is ready), while Paseo Mobile stays strictly read-only.
+   - `factory-release-lab` renders per-row `Studio` buttons on `Apps`, hides the ambiguous global header button on `Apps`/`Issues` (showing `Asset Studio · <appName>` on `Runs`), and displays `appName`, `bundleId`/`packageName`, and `projectRoot` in the Web Studio `<title>` and topbar.
+2. **`Store assets prep` trigger & `lead_store_release({ action: "assets" })` (`Q3`, `Q4`, `Q5`, `Q6`, `Q8`, `Q9`):**
+   - Dedicated RPC `factory.store_release.assets_prep` (`storeReleaseAssetsPrep` in `plugin/shared/rpc.ts` + `plugin/server/surface-rpc.ts`) ensures Supervisor (creating via `roleProvider: true` if vacant or reusing the live Supervisor) and sends a canonical **Store assets prep** directive without weakening `supervisorStart` or importing `supervisorEnsure` in `shell.tsx`.
+   - `STORE_RELEASE_ACTIONS` adds `"assets"` (`screenshot-studio` playbook, zero Vault credentials required) and `STORE_RELEASE_REQUEST_TARGETS` adds `"assets"`, while `mode === "off"` preserves ADR 0071 by keeping `lead_store_release` disabled on `Lead` and routing Owner review straight to the `StoreReleaseCard` `Asset Studio` button.
+   - `factory-release-lab` supports Brand-first `screenshot-studio` (`recommendedTab: "brand"`, `note`) when 0 raw screenshots exist alongside existing/candidate brand icons.

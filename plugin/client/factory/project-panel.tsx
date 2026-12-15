@@ -270,7 +270,7 @@ function SetupProposalCard({ theme, item, mobile, wide, actions }: { theme: Plug
   );
 }
 
-function NeedsYouRow({ theme, item, mobile, wide, actions, onOpenAssetStudio, onOpenReleaseLab }: { theme: PluginTheme; item: PanelNeedsYouItem; mobile: boolean; wide: boolean; actions: ProjectPanelActions; onOpenAssetStudio?: ((runId: string) => void | Promise<void>) | undefined; onOpenReleaseLab?: (() => void) | undefined }) {
+function NeedsYouRow({ theme, item, mobile, wide, actions, onOpenAssetStudio, onOpenReleaseLab }: { theme: PluginTheme; item: PanelNeedsYouItem; mobile: boolean; wide: boolean; actions: ProjectPanelActions; onOpenAssetStudio?: ((runId?: string, tab?: "brand" | "screenshots") => void | Promise<void>) | undefined; onOpenReleaseLab?: (() => void) | undefined }) {
   if (item.kind === "setup-proposal") {
     return <SetupProposalCard theme={theme} item={item} mobile={mobile} wide={wide} actions={actions} />;
   }
@@ -288,7 +288,7 @@ function NeedsYouRow({ theme, item, mobile, wide, actions, onOpenAssetStudio, on
       : null;
   const openStudioSecondary =
     secondaryStudio !== null && onOpenAssetStudio !== undefined
-      ? <Btn theme={theme} small variant="secondary" icon="Palette" testID={`factory-panel-needs-you-studio-${item.key}`} label={secondaryStudio.label} disabled={actions.busy} onPress={() => { void onOpenAssetStudio(secondaryStudio.runId); }} />
+      ? <Btn theme={theme} small variant="secondary" icon="Palette" testID={`factory-panel-needs-you-studio-${item.key}`} label={secondaryStudio.label} disabled={actions.busy} onPress={() => { void onOpenAssetStudio(secondaryStudio.runId, secondaryStudio.tab); }} />
       : null;
   const openLabSecondary =
     item.kind === "store-release-hole" && !mobile && onOpenReleaseLab !== undefined && action.kind === "open-agent"
@@ -304,7 +304,7 @@ function NeedsYouRow({ theme, item, mobile, wide, actions, onOpenAssetStudio, on
     : action.kind === "retry-handoff" ? (mobile ? <Text style={text(theme, "meta")}>Try again on Paseo Desktop, or use Replace now below.</Text> : primary(() => actions.handoffRetry(action.seat)))
     : action.kind === "setup-proposal" ? null
     : mobile ? <Text testID={`factory-panel-needs-you-hint-${item.key}`} style={text(theme, "meta")}>{DESKTOP_ONLY_HINT[action.kind]}</Text>
-    : action.kind === "open-asset-studio" ? (onOpenAssetStudio === undefined ? null : primary(() => { void onOpenAssetStudio(action.runId); }, false))
+    : action.kind === "open-asset-studio" ? (onOpenAssetStudio === undefined ? null : primary(() => { void onOpenAssetStudio(action.runId, action.tab); }, false))
     : action.kind === "open-release-lab" ? (onOpenReleaseLab === undefined ? null : primary(onOpenReleaseLab, false))
     : action.kind === "install-prerequisites" ? primary(actions.installPrerequisites)
     : action.kind === "start-supervisor" ? primary(() => actions.startSupervisor())
@@ -322,7 +322,7 @@ function withoutShownHandoffFailures(items: PanelNeedsYouItem[], handoffs: Panel
 }
 
 /** No section title: the tone bars say enough; the wrapper keeps its hook. */
-function NeedsYou({ theme, items, mobile, wide, actions, onOpenAssetStudio, onOpenReleaseLab }: { theme: PluginTheme; items: PanelNeedsYouItem[]; mobile: boolean; wide: boolean; actions: ProjectPanelActions; onOpenAssetStudio?: ((runId: string) => void | Promise<void>) | undefined; onOpenReleaseLab?: (() => void) | undefined }) {
+function NeedsYou({ theme, items, mobile, wide, actions, onOpenAssetStudio, onOpenReleaseLab }: { theme: PluginTheme; items: PanelNeedsYouItem[]; mobile: boolean; wide: boolean; actions: ProjectPanelActions; onOpenAssetStudio?: ((runId?: string, tab?: "brand" | "screenshots") => void | Promise<void>) | undefined; onOpenReleaseLab?: (() => void) | undefined }) {
   if (items.length === 0) return null;
   return (
     <View testID="factory-panel-needs-you" style={{ gap: SPACING[1.5] }}>
@@ -2686,7 +2686,7 @@ export function ProjectPanel({
   storeReleaseActions?: StoreReleaseActions;
   cancellingGateQueueIds?: readonly string[];
   gateQueueCancelError?: GateQueueCancelError | null;
-  onOpenAssetStudio?: (runId: string) => void | Promise<void>;
+  onOpenAssetStudio?: (runId?: string, tab?: "brand" | "screenshots") => void | Promise<void>;
   onOpenReleaseLab?: () => void;
   onOpenSettings?: (target?: SettingsOpenInput) => void;
   onOpenUrl?: (url: string) => void;

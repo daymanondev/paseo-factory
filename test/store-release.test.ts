@@ -7,6 +7,10 @@ import { createFactory } from "../plugin/server/core/factory.ts";
 import { createFactoryRegistry } from "../plugin/server/projects.ts";
 import { ensureProjectRegistered } from "../plugin/server/core/project.ts";
 import {
+  detectMobilePlatforms,
+  inspectStoreAssetsStatus,
+} from "../plugin/server/core/store-release-probe.ts";
+import {
   readReleaseRequest,
   readStoreReleaseRequest,
   setProjectReleaseSettings,
@@ -3681,4 +3685,190 @@ test("surface-rpc storeReleaseStudioOpen spawns, reuses per canonical root, rest
   // handlers.stop() tears down remaining tracked Studio processes
   await handlers.stop();
   assert.equal(launches[1]!.stopped, true);
+});
+
+test("inspectStoreAssetsStatus and lead_store_release action=assets run screenshot-studio without Vault credentials and enforce target=assets matching", async (t) => {
+  const dir = makeTempDir("store-assets-action-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  installFakeRunnerPlugin(paseoHome);
+  const repoDir = makeMobileRepo(dir, ["android", "ios"]);
+
+  const project = ensureProjectRegistered(stateDir, repoDir);
+  assert.ok(project.ok);
+  assert.equal(inspectStoreAssetsStatus(repoDir), "not-set");
+
+  mkdirSync(join(repoDir, ".store-release", "brand", "candidates"), { recursive: true });
+  writeFileSync(join(repoDir, ".store-release", "brand", "candidates", "01-mark.svg"), "<svg/>");
+  assert.equal(inspectStoreAssetsStatus(repoDir), "draft");
+
+  writeFileSync(join(repoDir, ".store-release", "asset-studio.json"), JSON.stringify({ approved: true }));
+  assert.equal(inspectStoreAssetsStatus(repoDir), "approved");
+
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "on-request" });
+  setStoreReleaseRequest(stateDir, project.slug, { target: "assets" });
+
+  const pluginDir = join(paseoHome, "plugins", "factory-release-lab", "ver-001", "plugin");
+  const listPlugins = async () => ({
+    ok: true as const,
+    plugins: [{ id: "factory-release-lab", enabled: true, status: "running" as const, path: pluginDir }],
+  });
+
+  // No Vault credentials configured — `stage` must fail with vault-credentials-missing (after target mismatch),
+  // whereas `assets` runs `screenshot-studio` cleanly without Vault credentials.
+  const wrongStage = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    listPlugins,
+  });
+  assert.equal(wrongStage.ok, false);
+  if (!wrongStage.ok) assert.equal(wrongStage.code, "no-store-release-intent");
+
+  const seenArgs: string[][] = [];
+  const assetsRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "assets",
+    listPlugins,
+    runner: async (call) => {
+      seenArgs.push([...call.args]);
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          id: "run-assets-1",
+          playbook: "screenshot-studio",
+          status: "paused-hole",
+          platforms: ["android", "ios"],
+          pausedAtHole: {
+            phase: "phase-3-e2e-and-screenshots",
+            kind: "store-assets-approval",
+            payload: {
+              rawShots: [],
+              candidatesFound: 2,
+              locales: ["en-US"],
+              recommendedTab: "brand",
+              note: "No raw screenshots captured yet — review Brand & Icon first.",
+            },
+          },
+        }),
+        stderr: "",
+      };
+    },
+  });
+  assert.equal(assetsRes.ok, true, assetsRes.ok ? "" : `${assetsRes.code}: ${assetsRes.message}`);
+  if (assetsRes.ok && "settled" in assetsRes) await assetsRes.settled;
+  assert.ok(seenArgs[0]?.includes("--playbook"));
+  assert.equal(seenArgs[0]?.[seenArgs[0].indexOf("--playbook") + 1], "screenshot-studio");
+});
+
+test("surface-rpc storeReleaseAssetsPrep dispatches vacant and live Supervisors and refuses non-mobile Projects", async (t) => {
+  const dir = makeTempDir("store-assets-prep-rpc-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const mobileRepo = makeMobileRepo(dir, ["android"]);
+  const webRepo = join(dir, "web-app");
+  mkdirSync(webRepo, { recursive: true });
+  writeFileSync(join(webRepo, "package.json"), JSON.stringify({ name: "web-app" }));
+  gitCommitAll(webRepo);
+
+  const mobileProj = ensureProjectRegistered(stateDir, mobileRepo);
+  const webProj = ensureProjectRegistered(stateDir, webRepo);
+  assert.ok(mobileProj.ok && webProj.ok);
+  assert.deepEqual(detectMobilePlatforms(webRepo), []);
+
+  const factory = createFactory({ stateDir });
+  t.after(() => factory.history.stop());
+
+  const { createSurfaceHandlers } = await import("../plugin/server/surface-rpc.ts");
+  const sentMessages: Array<{ agentId: string; text: string }> = [];
+  let createdCount = 0;
+  const agentsList: Array<{
+    id: string;
+    provider: string;
+    title: string | null;
+    status: string;
+    model: string | null;
+    labels: Record<string, string>;
+    archivedAt: string | null;
+    cwd: string;
+  }> = [];
+
+  const fakeDaemon = {
+    providers: {
+      listAvailable: async () => ({ providers: [{ provider: "anthropic", available: true }] }),
+      listModels: async () => ({ models: [{ id: "claude-sonnet-4-5", label: "Sonnet" }] }),
+    },
+    agents: {
+      list: async () => ({ entries: agentsList.map((agent) => ({ agent })) }),
+      create: async (opts: { config: { provider: string }; cwd: string; title: string; labels: Record<string, string> }) => {
+        createdCount += 1;
+        const id = `sup-${createdCount}`;
+        agentsList.push({
+          id,
+          provider: opts.config.provider,
+          title: opts.title,
+          status: "idle",
+          model: null,
+          labels: opts.labels,
+          archivedAt: null,
+          cwd: opts.cwd,
+        });
+        return { id };
+      },
+      ref: (id: string) => ({
+        send: async (text: string) => {
+          sentMessages.push({ agentId: id, text });
+        },
+        archive: async () => {},
+      }),
+    },
+  };
+
+  const handlers = createSurfaceHandlers({
+    home: paseoHome,
+    stateDir,
+    factory,
+    daemon: fakeDaemon as never,
+  });
+
+  // 1. Refuses non-mobile project
+  const nonMobile = await handlers.storeReleaseAssetsPrep({ projectRoot: webRepo });
+  assert.equal(nonMobile.ok, false);
+  if (!nonMobile.ok) assert.equal(nonMobile.code, "not-mobile-project");
+
+  // 2. Vacant Supervisor in mode: "off" -> creates Supervisor and sends directive
+  const vacantRes = await handlers.storeReleaseAssetsPrep({ projectRoot: mobileRepo });
+  assert.equal(vacantRes.ok, true);
+  if (vacantRes.ok) {
+    assert.equal(vacantRes.created, true);
+    assert.equal(vacantRes.mode, "off");
+    assert.equal(vacantRes.assetsStatus, "not-set");
+    assert.equal(vacantRes.agentId, "sup-1");
+  }
+  assert.equal(createdCount, 1);
+  assert.match(sentMessages[0]?.text ?? "", /Store assets prep/);
+  assert.match(sentMessages[0]?.text ?? "", /Store release mode is currently off/);
+
+  // 3. Live Supervisor in mode: "on-request" -> reuses same agent and sends action: "assets" guidance
+  setProjectStoreReleaseSettings(stateDir, mobileProj.slug, { mode: "on-request" });
+  const liveRes = await handlers.storeReleaseAssetsPrep({ projectRoot: mobileRepo });
+  assert.equal(liveRes.ok, true);
+  if (liveRes.ok) {
+    assert.equal(liveRes.created, false);
+    assert.equal(liveRes.agentId, "sup-1");
+    assert.equal(liveRes.mode, "on-request");
+  }
+  assert.equal(createdCount, 1);
+  assert.match(sentMessages[1]?.text ?? "", /target: "assets"/);
 });
