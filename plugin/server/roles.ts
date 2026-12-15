@@ -1222,9 +1222,22 @@ export function injectRoleOnCreate<R extends AgentCreateRequest>(
       : resolveProject(request.config.cwd);
   if (!project.ok) return undefined; // a seat identity on an unresolvable/unsafe cwd is not ours to guess about
   const registered = ensureProjectRegistered(stateDir, project);
-  const projectIdentity: ProjectIdentity = registered.ok
+  let projectIdentity: ProjectIdentity = registered.ok
     ? { root: registered.root, slug: registered.slug }
     : { root: project.root, slug: project.slug };
+  if (role === "lead" && typeof reqLabels?.project === "string" && reqLabels.project.trim() !== "") {
+    const labeledReg = readProjectRegistration(stateDir, reqLabels.project.trim());
+    if (labeledReg !== undefined && labeledReg.slug !== projectIdentity.slug) {
+      projectIdentity = { root: labeledReg.root, slug: labeledReg.slug };
+      request = {
+        ...request,
+        config: {
+          ...request.config,
+          cwd: labeledReg.root,
+        },
+      };
+    }
+  }
   if (alreadyProvisioned(projectIdentity.slug)) return undefined;
   return finalizeRoleCreate({
     role,
@@ -1794,7 +1807,10 @@ export function injectSessionEnv<
         ensureProjectRegistered(stateDir, project);
         // Same law as the correlation arm above: only a session that actually
         // holds the seat persists its workspaceId (Implementation Decision 1).
-        if (bindSeatAgentId(stateDir, targetIdentity.slug, targetIdentity.root, identitySeat, request.agentId)) {
+        if (
+          bindSeatAgentId(stateDir, targetIdentity.slug, targetIdentity.root, identitySeat, request.agentId) &&
+          targetIdentity.slug === project.slug
+        ) {
           persistSeatWorkspaceId(stateDir, targetIdentity.slug, targetIdentity.root, request.workspaceId, identitySeat);
         }
       }

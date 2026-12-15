@@ -864,11 +864,17 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
             });
 
             const memberReg = readProjectRegistration(deps.stateDir, member.slug);
+            const primaryReg = readProjectRegistration(deps.stateDir, current.primaryProject);
             if (memberReg !== undefined) {
+              const poisonedWorkspace =
+                memberReg.workspaceId !== undefined &&
+                (memberReg.workspaceId === current.workspaceId ||
+                  (primaryReg !== undefined && memberReg.workspaceId === primaryReg.workspaceId));
               writeProjectRegistration(deps.stateDir, member.slug, {
                 root: memberReg.root,
                 productSlug: null,
                 deliveredTopologyRevision: null,
+                ...(poisonedWorkspace ? { workspaceId: null } : {}),
               });
             }
 
@@ -1172,25 +1178,27 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
     ): Promise<string[]> {
       const product = readProductRegistration(deps.stateDir, productSlug);
       if (product === undefined) return [];
-      const affectedIds = await withProductIngressLock(deps.stateDir, product.slug, async () => {
+      const { affectedIds, cascadedIds } = await withProductIngressLock(deps.stateDir, product.slug, async () => {
         const res = cascadeUpstreamFailure(deps.stateDir, product.slug, {
           status: "blocked",
           projectSlug,
           ...(dispatchId !== undefined ? { dispatchId } : {}),
           reason,
         });
-        if (res.affectedIds.length > 0) {
+        if (res.cascadedIds.length > 0) {
           enqueueSupervisorEvent(product.slug, {
-            requestId: `waitfor-blocked:${product.slug}:${dispatchId ?? projectSlug}:${res.affectedIds.join(",")}`,
+            requestId: `waitfor-blocked:${product.slug}:${dispatchId ?? projectSlug}:${res.cascadedIds.join(",")}`,
             fromProject: projectSlug,
             ...(dispatchId !== undefined ? { dispatchId } : {}),
-            text: `[WaitFor Blocked] Upstream member "${projectSlug}" blocked (${reason}). Dependent dispatches transitioned fail-closed to terminal "blocked": ${res.affectedIds.join(", ")}.`,
+            text: `[WaitFor Blocked] Upstream member "${projectSlug}" blocked (${reason}). Dependent dispatches transitioned fail-closed to terminal "blocked": ${res.cascadedIds.join(", ")}.`,
           });
         }
-        return res.affectedIds;
+        return res;
       });
-      if (affectedIds.length > 0) {
+      if (cascadedIds.length > 0) {
         await deps.pumpProductSupervisor?.(product.slug);
+      }
+      if (affectedIds.length > 0) {
         emitChange("product.waitfor.blocked", product.slug, projectSlug);
       }
       return affectedIds;
@@ -1203,7 +1211,7 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
     ): Promise<string[]> {
       const product = readProductRegistration(deps.stateDir, productSlug);
       if (product === undefined) return [];
-      const affectedIds = await withProductIngressLock(deps.stateDir, product.slug, async () => {
+      const { affectedIds, cascadedIds } = await withProductIngressLock(deps.stateDir, product.slug, async () => {
         const depsFile = readDispatchDeps(deps.stateDir, product.slug);
         const isDispatchId = depsFile.dispatches[projectSlugOrDispatchId] !== undefined;
         const res = cascadeUpstreamFailure(deps.stateDir, product.slug, {
@@ -1213,17 +1221,19 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
             : { projectSlug: projectSlugOrDispatchId }),
           reason,
         });
-        if (res.affectedIds.length > 0) {
+        if (res.cascadedIds.length > 0) {
           enqueueSupervisorEvent(product.slug, {
-            requestId: `waitfor-canceled:${product.slug}:${projectSlugOrDispatchId}:${res.affectedIds.join(",")}`,
+            requestId: `waitfor-canceled:${product.slug}:${projectSlugOrDispatchId}:${res.cascadedIds.join(",")}`,
             ...(isDispatchId ? { dispatchId: projectSlugOrDispatchId } : { fromProject: projectSlugOrDispatchId }),
-            text: `[WaitFor Canceled] Upstream "${projectSlugOrDispatchId}" canceled (${reason}). Dependent dispatches transitioned fail-closed to terminal "canceled": ${res.affectedIds.join(", ")}.`,
+            text: `[WaitFor Canceled] Upstream "${projectSlugOrDispatchId}" canceled (${reason}). Dependent dispatches transitioned fail-closed to terminal "canceled": ${res.cascadedIds.join(", ")}.`,
           });
         }
-        return res.affectedIds;
+        return res;
       });
-      if (affectedIds.length > 0) {
+      if (cascadedIds.length > 0) {
         await deps.pumpProductSupervisor?.(product.slug);
+      }
+      if (affectedIds.length > 0) {
         emitChange("product.waitfor.canceled", product.slug);
       }
       return affectedIds;

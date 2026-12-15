@@ -101,7 +101,7 @@ import { setAgentModelViaCli, setAgentThinkingViaCli, stopAgentViaCli } from "./
 import { createSelfUpdate, type RemoteTagsReply } from "./self-update.ts";
 import { probeOsNetworkSandbox, toPublicOsSandboxStatus } from "./core/os-sandbox.ts";
 import type { OsNetworkSandboxProbeResult } from "./core/os-sandbox.ts";
-import { checkDaemonPluginUpdates, cleanupDaemonWorkspacesAndProjectsViaWs, getCachedPluginUpdateStatus, installDaemonPlugin, isPaseoWorkspaceArchivedOnDisk, listDaemonPlugins, manageDaemonPlugin, prunePaseoProjectRegistry, reloadDaemonConfigViaWs, restoreDaemonWorkspaceViaWs } from "./daemon-cli.ts";
+import { checkDaemonPluginUpdates, cleanupDaemonWorkspacesAndProjectsViaWs, getCachedPluginUpdateStatus, installDaemonPlugin, isPaseoWorkspaceArchivedOnDisk, listDaemonPlugins, manageDaemonPlugin, prunePaseoProjectRegistry, readPaseoWorkspaceCwdOnDisk, reloadDaemonConfigViaWs, restoreDaemonWorkspaceViaWs } from "./daemon-cli.ts";
 import type { DaemonPluginAction, DaemonPluginItem, DaemonPluginSourceStatus, DaemonPluginUpdateRow, DaemonReply } from "./daemon-cli.ts";
 import { effectiveLanesForReconcile, reconcilePaseoRoleProviders } from "./core/role-providers.ts";
 import { FACTORY_SEAT_PROVIDER_IDS, SEAT_TITLES, inferRoleFromProviderId, isPiSeat, isSupervisorCandidate, resolveEffectiveProviderFamily, resolveEffectiveSupervisorStoreReleaseCapability } from "./roles.ts";
@@ -605,6 +605,36 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     >
   >();
   const DYNAMIC_TOOLS_LIST_CHANGED_PROVIDERS: ReadonlySet<string> = new Set(["opencode", "pi"]);
+  const isWorkspaceOwnedByProject = (
+    workspaceId: string,
+    project: { slug: string; root: string },
+  ): boolean => {
+    const diskCwd = readPaseoWorkspaceCwdOnDisk(deps.home, workspaceId);
+    if (diskCwd !== undefined) {
+      return realpathSafe(diskCwd) === realpathSafe(project.root);
+    }
+    for (const prod of listProductRegistrations(deps.stateDir)) {
+      if (prod.workspaceId === workspaceId) {
+        return prod.primaryProject === project.slug;
+      }
+    }
+    const selfReg = readProjectRegistration(deps.stateDir, project.slug);
+    const selfProduct = findProductByProject(deps.stateDir, project.slug);
+    const normSelfRoot = realpathSafe(project.root);
+    for (const other of listProjectRegistrations(deps.stateDir)) {
+      if (other.slug === project.slug || other.workspaceId !== workspaceId) continue;
+      if (realpathSafe(other.root) === normSelfRoot) continue;
+      if (
+        (selfProduct !== undefined && selfProduct.primaryProject === other.slug) ||
+        ((other.supervisor !== undefined || other.lead !== undefined) &&
+          selfReg?.supervisor === undefined &&
+          selfReg?.lead === undefined)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
   const readRecoveredSetupProposal = (slug: string): SetupProposalRecord | null => {
     try {
       return recoverInterruptedSetupProposal(deps.stateDir, slug, activeSetupProposalRuns) ?? null;
@@ -2260,28 +2290,48 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     }
     // The co-located main Workspace (v0.0.31, ADR 0017 §5): before opening
     // anything, resolve the Project's EXISTING main workspace — the live
-    // Supervisor agent's own workspaceId first, then `project.json` — so a
-    // Lead ensure creates its agent inside the Supervisor's Workspace as a
-    // second Agent tab, never a second `local_checkout` Workspace.
+    // Supervisor agent's own workspaceId first (only for standalone Projects
+    // or a Product's Primary Project, never a non-Primary Member Project whose
+    // Product Supervisor sits in Primary's workspace), then `project.json` —
+    // so a Lead ensure creates its agent inside its own Project's Workspace
+    // without cross-project misbinding.
     const registration = readProjectRegistration(deps.stateDir, project.slug);
+    const seatProduct = findProductByProject(deps.stateDir, project.slug);
+    const canCoLocateWithSupervisor =
+      seat === "supervisor" || seatProduct === undefined || seatProduct.primaryProject === project.slug;
     let supervisorSnapshot: SurfaceAgentSnapshot | undefined;
     if (seat === "supervisor") {
       supervisorSnapshot = agent;
-    } else {
+    } else if (canCoLocateWithSupervisor) {
       try {
         supervisorSnapshot = await seatOf(daemon, "supervisor", project.slug);
       } catch {
         // best-effort — the registration's workspaceId is the fallback below
       }
     }
-    if (
+    const supervisorWorkspaceId =
       typeof supervisorSnapshot?.workspaceId === "string" &&
       supervisorSnapshot.workspaceId !== "" &&
-      isPaseoWorkspaceArchivedOnDisk(deps.home, supervisorSnapshot.workspaceId)
+      (typeof supervisorSnapshot.cwd !== "string" ||
+        supervisorSnapshot.cwd === "" ||
+        supervisorSnapshot.cwd === "/tmp" ||
+        realpathSafe(supervisorSnapshot.cwd) === realpathSafe(project.root)) &&
+      isWorkspaceOwnedByProject(supervisorSnapshot.workspaceId, project)
+        ? supervisorSnapshot.workspaceId
+        : undefined;
+    if (
+      supervisorWorkspaceId !== undefined &&
+      isPaseoWorkspaceArchivedOnDisk(deps.home, supervisorWorkspaceId)
     ) {
-      await restoreDaemonWorkspaceViaWs(deps.home, supervisorSnapshot.workspaceId);
+      await restoreDaemonWorkspaceViaWs(deps.home, supervisorWorkspaceId);
     }
-    const candidateWorkspaceIds = [supervisorSnapshot?.workspaceId, registration?.workspaceId].filter(
+    const regWorkspaceId =
+      typeof registration?.workspaceId === "string" &&
+      registration.workspaceId !== "" &&
+      isWorkspaceOwnedByProject(registration.workspaceId, project)
+        ? registration.workspaceId
+        : undefined;
+    const candidateWorkspaceIds = [supervisorWorkspaceId, regWorkspaceId].filter(
       (id): id is string => typeof id === "string" && id !== "",
     );
     const resolvedWorkspaceId =
@@ -2364,6 +2414,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
               typeof registration?.workspaceId === "string" &&
               registration.workspaceId !== "" &&
               registration.workspaceId !== workspaceId &&
+              isWorkspaceOwnedByProject(registration.workspaceId, project) &&
               !isPaseoWorkspaceArchivedOnDisk(deps.home, registration.workspaceId)
             ) {
               try {
@@ -2433,12 +2484,23 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     // The durable slug→root + seat-id binding: the Project Selector's
     // discovery and the session-open env injection both read it.
     const supervisorProduct = seat === "supervisor" ? findProductByProject(deps.stateDir, project.slug) : undefined;
+    const ownedWorkspaceId =
+      workspaceId !== undefined && isWorkspaceOwnedByProject(workspaceId, project) ? workspaceId : undefined;
+    const clearPoisonedRegWorkspace =
+      ownedWorkspaceId === undefined &&
+      typeof registration?.workspaceId === "string" &&
+      registration.workspaceId !== "" &&
+      !isWorkspaceOwnedByProject(registration.workspaceId, project);
     writeProjectRegistration(deps.stateDir, project.slug, {
       root: project.root,
       ...(seat === "supervisor"
         ? { supervisor: supervisorProduct !== undefined ? null : agent.id }
         : { lead: agent.id }),
-      ...(workspaceId !== undefined ? { workspaceId } : {}),
+      ...(ownedWorkspaceId !== undefined
+        ? { workspaceId: ownedWorkspaceId }
+        : clearPoisonedRegWorkspace
+          ? { workspaceId: null }
+          : {}),
       ...(paseoProjectId !== undefined ? { paseoProjectId } : {}),
     });
     if (seat === "supervisor") {
@@ -2751,7 +2813,12 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       for (const wsId of Object.values(reg?.taskWorkspaces ?? {})) {
         if (typeof wsId === "string" && wsId !== "") wsIds.add(wsId);
       }
-      if (options.archiveMainWorkspace && typeof reg?.workspaceId === "string" && reg.workspaceId !== "") {
+      if (
+        options.archiveMainWorkspace &&
+        typeof reg?.workspaceId === "string" &&
+        reg.workspaceId !== "" &&
+        isWorkspaceOwnedByProject(reg.workspaceId, project)
+      ) {
         wsIds.add(reg.workspaceId);
       }
       for (const wsId of wsIds) {

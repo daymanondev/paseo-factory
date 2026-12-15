@@ -1301,18 +1301,16 @@ export async function cleanupDaemonWorkspacesAndProjectsViaWs(
   return { ok: true, removedWorkspaceIds, removedProjectIds };
 }
 
-/**
- * Checks `<home>/projects/workspaces.json` on disk and returns `true` only when
- * `workspaceId` is explicitly recorded with a non-empty `archivedAt` timestamp.
- * Never throws; returns `false` when the registry or entry is absent.
- */
-export function isPaseoWorkspaceArchivedOnDisk(home: string | undefined, workspaceId: string): boolean {
+function findPaseoWorkspaceEntryOnDisk(
+  home: string | undefined,
+  workspaceId: string,
+): { archivedAt?: unknown; cwd?: unknown; worktreeRoot?: unknown } | undefined {
   const targetHome = home ?? process.env.PASEO_HOME;
   if (typeof targetHome !== "string" || targetHome.trim() === "" || typeof workspaceId !== "string" || workspaceId.trim() === "") {
-    return false;
+    return undefined;
   }
   const workspacesPath = join(targetHome, "projects", "workspaces.json");
-  if (!existsSync(workspacesPath)) return false;
+  if (!existsSync(workspacesPath)) return undefined;
   try {
     const parsed = JSON.parse(readFileSync(workspacesPath, "utf8")) as { workspaces?: unknown };
     const entries = Array.isArray(parsed)
@@ -1322,16 +1320,36 @@ export function isPaseoWorkspaceArchivedOnDisk(home: string | undefined, workspa
         : [];
     for (const entry of entries) {
       if (typeof entry !== "object" || entry === null) continue;
-      const item = entry as { workspaceId?: unknown; id?: unknown; archivedAt?: unknown };
+      const item = entry as { workspaceId?: unknown; id?: unknown; archivedAt?: unknown; cwd?: unknown; worktreeRoot?: unknown };
       const id = typeof item.workspaceId === "string" ? item.workspaceId : typeof item.id === "string" ? item.id : null;
-      if (id === workspaceId) {
-        return typeof item.archivedAt === "string" && item.archivedAt.trim() !== "";
-      }
+      if (id === workspaceId) return item;
     }
   } catch {
     // ignore unreadable or malformed workspaces.json
   }
-  return false;
+  return undefined;
+}
+
+/**
+ * Checks `<home>/projects/workspaces.json` on disk and returns `true` only when
+ * `workspaceId` is explicitly recorded with a non-empty `archivedAt` timestamp.
+ * Never throws; returns `false` when the registry or entry is absent.
+ */
+export function isPaseoWorkspaceArchivedOnDisk(home: string | undefined, workspaceId: string): boolean {
+  const item = findPaseoWorkspaceEntryOnDisk(home, workspaceId);
+  return item !== undefined && typeof item.archivedAt === "string" && item.archivedAt.trim() !== "";
+}
+
+/**
+ * Reads the recorded `cwd` (or `worktreeRoot` fallback) of `workspaceId` from
+ * `<home>/projects/workspaces.json`. Never throws; returns `undefined` when absent.
+ */
+export function readPaseoWorkspaceCwdOnDisk(home: string | undefined, workspaceId: string): string | undefined {
+  const item = findPaseoWorkspaceEntryOnDisk(home, workspaceId);
+  if (item === undefined) return undefined;
+  if (typeof item.cwd === "string" && item.cwd.trim() !== "") return item.cwd.trim();
+  if (typeof item.worktreeRoot === "string" && item.worktreeRoot.trim() !== "") return item.worktreeRoot.trim();
+  return undefined;
 }
 
 /**

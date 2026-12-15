@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.1] - 2026-12-15
+
+**Fix cross-project `Lead` workspace misbinding for non-Primary `Member Project`s in multi-repo `Product`s (ADR 0085 / ADR 0017 §5).**
+
+### Fixed
+
+- **Non-Primary `Member Project` `Lead` Workspace Isolation (`plugin/server/daemon-cli.ts`, `plugin/server/surface-rpc.ts`, `plugin/server/product-service.ts`, `test/product-member-lead-workspace.test.ts`):** Added `readPaseoWorkspaceCwdOnDisk` and `isWorkspaceOwnedByProject` so `ensureSeatUnlocked` restricts `ADR 0017 §5` Lead-in-Supervisor co-location strictly to standalone `Project`s and a `Product`'s `Primary Project`; non-Primary `Member Project`s now open their `Lead` inside their own `<member-project-root>` Paseo Workspace, self-heal poisoned `workspaceId` entries, clear poisoned Primary/Product `workspaceId`s on `removeProductMember`, and prevent `Project delete` (`cleanupProjectArtifacts`) from archiving another Project's workspace.
+- **Seat Creation & Session-Open Ownership Hardening (`plugin/server/roles.ts`):** `injectRoleOnCreate` now honors `labels.project` over a mismatched `config.cwd` when creating a `lead` seat, and `injectSessionEnv` only persists `workspaceId` when `targetIdentity.slug === project.slug`.
+- **Accurate `[WaitFor Blocked]` / `[WaitFor Canceled]` Reporting (`plugin/server/product-service.ts`):** `onUpstreamBlocked` and `onUpstreamCanceled` now emit Supervisor `[WaitFor Blocked]` / `[WaitFor Canceled]` mail only when dependent `waitFor` dispatches (`cascadedIds`) exist, listing only those dependent dispatches rather than a root dispatch with `waitFor: []`.
+
+### Documentation
+
+- **ADR 0085 (`docs/adr/0085-multi-repo-products-shared-supervisor-and-read-only-contracts.md`):** Documented the `ADR 0017 §5` workspace isolation boundary for non-Primary `Member Project` `Lead` seats.
+
 ## [0.44.0] - 2026-12-14
 
 **Store Asset Studio v3 companion update: repo-owned `@frontend-design` custom studio themes, `release-lab studio-preview` PNG self-critique, and wireframe clipart retirement (ADR 0088 amendment, companion to `factory-release-lab` v0.3.0 / ADR 0014).**
