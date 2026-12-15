@@ -138,6 +138,14 @@ export interface UsageRuntime {
   meterAgentBoundary: (input: { task: string; agent: UsageAgentSnapshotLike; slug?: string; attempt?: number }) => Promise<void>;
   /** The snapshot gather's read: the rollup, lazily backfilled once from `<paseoHome>/agents/`. */
   loadOrBackfillProjectUsage: (slug: string) => Promise<ProjectUsageFile | undefined>;
+  /** Non-blocking snapshot read: returns the cached/existing `usage.json` immediately without running backfill. */
+  readCachedProjectUsage: (slug: string) => ProjectUsageFile | undefined;
+  /**
+   * Kicks off background async `backfillProject` for `slug` (deduped in-flight
+   * per `slug`) when `backfilledAt` is absent, invoking `onBackfilled` ONLY
+   * when `backfillProject` actually executed and completed.
+   */
+  triggerBackfillInBackground: (slug: string, onBackfilled?: (file: ProjectUsageFile) => void) => boolean;
   /** `factory reset --keep-seats`: keep only the surviving standing-seat sessions. */
   pruneForReset: (slug: string, keepAgentIds: readonly string[]) => void;
   /** Drop any in-memory debounce state for a Project (reset/delete hygiene). */
@@ -218,6 +226,70 @@ export function createUsageRuntime(deps: UsageRuntimeDeps): UsageRuntime {
   };
   const pending = new Map<string, SessionUsageRecord>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const backfillGeneration = new Map<string, number>();
+  const inFlightBackfill = new Map<
+    string,
+    {
+      promise: Promise<{ file: ProjectUsageFile | undefined; executed: boolean }>;
+      listeners: Set<(file: ProjectUsageFile) => void>;
+    }
+  >();
+
+  const runBackfillSingleFlight = (
+    slug: string,
+    onBackfilled?: (file: ProjectUsageFile) => void,
+  ): { startedOrActive: boolean; promise: Promise<{ file: ProjectUsageFile | undefined; executed: boolean }> } => {
+    const existing = readCachedUsage(slug);
+    if (existing !== undefined && existing.backfilledAt !== undefined) {
+      return { startedOrActive: false, promise: Promise.resolve({ file: existing, executed: false }) };
+    }
+    if (deps.paseoHome === undefined) {
+      return { startedOrActive: false, promise: Promise.resolve({ file: existing, executed: false }) };
+    }
+    const existingJob = inFlightBackfill.get(slug);
+    if (existingJob !== undefined) {
+      if (onBackfilled !== undefined && existingJob.listeners.size === 0) {
+        existingJob.listeners.add(onBackfilled);
+      }
+      return { startedOrActive: true, promise: existingJob.promise };
+    }
+
+    const gen = backfillGeneration.get(slug) ?? 0;
+    const listeners = new Set<(file: ProjectUsageFile) => void>();
+    if (onBackfilled !== undefined) listeners.add(onBackfilled);
+
+    const jobPromise = (async (): Promise<{ file: ProjectUsageFile | undefined; executed: boolean }> => {
+      try {
+        cachedUsage.delete(slug);
+        const result = await backfillProject(deps, extractor, slug, existing, () => (backfillGeneration.get(slug) ?? 0) !== gen);
+        if ((backfillGeneration.get(slug) ?? 0) !== gen) {
+          return { file: undefined, executed: false };
+        }
+        return result;
+      } catch (error) {
+        log(`usage: backfill of ${slug} deferred — ${String(error)}`);
+        return { file: existing, executed: false };
+      }
+    })().then((result) => {
+      const currentEntry = inFlightBackfill.get(slug);
+      if (currentEntry?.promise === jobPromise) {
+        inFlightBackfill.delete(slug);
+      }
+      if (result.executed && result.file !== undefined) {
+        for (const listener of [...listeners]) {
+          try {
+            listener(result.file);
+          } catch (error) {
+            log(`usage: backfill listener for ${slug} failed — ${String(error)}`);
+          }
+        }
+      }
+      return result;
+    });
+
+    inFlightBackfill.set(slug, { promise: jobPromise, listeners });
+    return { startedOrActive: true, promise: jobPromise };
+  };
 
   const projectSlugOf = (agent: UsageAgentSnapshotLike): string | undefined => {
     const labelled = agent.labels?.project;
@@ -388,21 +460,24 @@ export function createUsageRuntime(deps: UsageRuntimeDeps): UsageRuntime {
       }
     },
 
+    readCachedProjectUsage(slug) {
+      return readCachedUsage(slug);
+    },
+
+    triggerBackfillInBackground(slug, onBackfilled) {
+      const { startedOrActive, promise } = runBackfillSingleFlight(slug, onBackfilled);
+      if (startedOrActive) void promise.catch(() => {});
+      return startedOrActive;
+    },
+
     async loadOrBackfillProjectUsage(slug) {
-      const existing = readCachedUsage(slug);
-      if (existing !== undefined && existing.backfilledAt !== undefined) return existing;
-      if (deps.paseoHome === undefined) return existing;
-      try {
-        cachedUsage.delete(slug);
-        const backfilled = await backfillProject(deps, extractor, slug, existing);
-        return backfilled ?? existing;
-      } catch (error) {
-        log(`usage: backfill of ${slug} deferred — ${String(error)}`);
-        return existing;
-      }
+      const { promise } = runBackfillSingleFlight(slug);
+      const result = await promise;
+      return result.file;
     },
 
     pruneForReset(slug, keepAgentIds) {
+      backfillGeneration.set(slug, (backfillGeneration.get(slug) ?? 0) + 1);
       flushPendingFor(slug);
       cachedUsage.delete(slug);
       const file = readProjectUsage(deps.stateDir, slug);
@@ -415,6 +490,7 @@ export function createUsageRuntime(deps: UsageRuntimeDeps): UsageRuntime {
     },
 
     forget(slug) {
+      backfillGeneration.set(slug, (backfillGeneration.get(slug) ?? 0) + 1);
       flushPendingFor(slug);
       cachedUsage.delete(slug);
     },
@@ -520,11 +596,12 @@ async function backfillProject(
   extractor: ReturnType<typeof createUsageExtractor>,
   slug: string,
   existing: ProjectUsageFile | undefined,
-): Promise<ProjectUsageFile | undefined> {
+  isCanceled?: () => boolean,
+): Promise<{ file: ProjectUsageFile | undefined; executed: boolean }> {
   const registration = readProjectRegistration(deps.stateDir, slug);
-  if (registration === undefined) return existing;
+  if (registration === undefined) return { file: existing, executed: false };
   const agentsRoot = join(deps.paseoHome!, "agents");
-  if (!existsSync(agentsRoot)) return existing;
+  if (!existsSync(agentsRoot)) return { file: existing, executed: false };
   const taskScope = new Set<string>();
   for (const evt of deps.factory.ledger.events) {
     if (evt.event !== "contract_set") continue;
@@ -533,6 +610,7 @@ async function backfillProject(
   const file: ProjectUsageFile = existing ?? { version: 1, projectSlug: slug, updatedAt: new Date().toISOString(), sessions: {} };
   let matched = 0;
   for (const dir of readdirSync(agentsRoot, { withFileTypes: true })) {
+    if (isCanceled?.()) return { file: existing, executed: false };
     if (!dir.isDirectory()) continue;
     let files: string[];
     try {
@@ -541,6 +619,7 @@ async function backfillProject(
       continue;
     }
     for (const name of files) {
+      if (isCanceled?.()) return { file: existing, executed: false };
       if (!name.endsWith(".json")) continue;
       const agent = readPersistedAgent(join(agentsRoot, dir.name, name));
       if (agent === undefined) continue;
@@ -551,6 +630,7 @@ async function backfillProject(
         agent.id === registration.lead;
       if (!bound) continue;
       const usage = await extractor.extract(agent);
+      if (isCanceled?.()) return { file: existing, executed: false };
       const record = usage === undefined ? undefined : buildRecordFor(deps.stateDir, deps.factory, agent, usage, { slug });
       if (record !== undefined) {
         file.sessions[record.agentId] = record;
@@ -558,9 +638,10 @@ async function backfillProject(
       }
     }
   }
+  if (isCanceled?.()) return { file: existing, executed: false };
   const stamped: ProjectUsageFile = { ...file, backfilledAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
   writeProjectUsage(deps.stateDir, slug, stamped);
   if (matched > 0) deps.onLog?.(`usage: backfilled ${matched} session(s) of ${slug} from ${agentsRoot}`);
   else deps.onLog?.(`usage: backfill of ${slug} found no metered sessions — stamped, never rescanned`);
-  return stamped;
+  return { file: stamped, executed: true };
 }

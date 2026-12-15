@@ -170,8 +170,8 @@ test("R5.2 repokeContextFromLedger, formatActiveContractDelta, and formatDenialS
   assert.equal(formatDenialStallCitation(undefined), undefined);
 });
 
-test("R5.5 ROLE_PROMPT_BYTE_BUDGETS matches ADR 0074 role budgets", () => {
-  assert.deepEqual(ROLE_PROMPT_BYTE_BUDGETS, { supervisor: 6144, lead: 12288, agent: 4608 });
+test("R5.5 ROLE_PROMPT_BYTE_BUDGETS matches ADR 0074 / ADR 0089 role budgets", () => {
+  assert.deepEqual(ROLE_PROMPT_BYTE_BUDGETS, { supervisor: 4096, lead: 8192, agent: 3584 });
   for (const role of ["supervisor", "lead", "agent"] as const) {
     assert.ok(Buffer.byteLength(renderRoleContract(role), "utf8") <= ROLE_PROMPT_BYTE_BUDGETS[role]);
   }

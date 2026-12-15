@@ -12,7 +12,7 @@ import type { SetupProposalRecord } from "./core/factory-setup.ts";
 import { SUPERVISOR_STORE_RELEASE_BOUNDARY } from "./core/roles-contract.ts";
 import { applySetupProposalSteps } from "./factory-setup-runner.ts";
 import type { FactorySetupRunnerDeps } from "./factory-setup-runner.ts";
-import { discoverRepoMcps, discoverRepoSkills } from "./core/repo-capabilities.ts";
+import { discoverRepoMcps } from "./core/repo-capabilities.ts";
 import { normalizeMcpName } from "./core/safe-id.ts";
 import { detectMobilePlatforms, readLatestStoreReleaseRun, reconcileStoreReleaseRunStatus } from "./core/store-release-probe.ts";
 import { resolveStoreReleaseCapability } from "./core/store-release-capability.ts";
@@ -81,7 +81,7 @@ import { buildKickoffProductTopology } from "./core/product-contracts.ts";
 import { buildProductPanelContext, buildProductSummaryView } from "./product-service.ts";
 import type { ProductService } from "./product-service.ts";
 import { handleProjectDeleteProductCoordination, handleProjectResetProductCoordination } from "./project-reset.ts";
-import { builtinVaultRunner, buildVaultPath, hydrateVaultDirect, importVaultSecrets, inspectProjectVaultSecrets, isLocalCompanionGitSource, loadVaultConfig, probeCompanionGitAccess, probeGhAuth, pullVault, pushVault, readVaultStatus, readVaultStoreReadiness, saveVaultConfig, syncVault } from "./core/vault.ts";
+import { builtinVaultRunner, buildVaultPath, hydrateVaultDirect, importVaultSecrets, inspectProjectVaultSecrets, isLocalCompanionGitSource, loadVaultConfig, probeCompanionGitAccess, probeGhAuth, pullVault, pushVault, readVaultStoreReadiness, saveVaultConfig, syncVault } from "./core/vault.ts";
 import type { ImportVaultSecretsInput, SyncVaultOptions, VaultConfig, VaultRunner } from "./core/vault.ts";
 import { materializeVaultSkillsFromRuntime, resolveVaultUserHome } from "./core/vault-materialization.ts";
 import {
@@ -90,23 +90,23 @@ import {
   ensureProviderSkillSymlinks,
   inspectFactorySkillPack,
   installOrUpdateFactorySkillPack,
-  installOrUpdateExpoSkillPack, inspectSkillHub, importHostSkillOrPack, detectProjectSkillPacks,
+  installOrUpdateExpoSkillPack, importHostSkillOrPack, detectProjectSkillPacks,
 } from "./core/companion-tools.ts";
 import type { CompanionToolRunner, CompanionToolUpdateStatus } from "./core/companion-tools.ts";
 import { basename, dirname, join, resolve } from "node:path";
-import { foldProjectHelperMcps, foldTasks, foldView } from "./view.ts";
+import { foldProjectHelperMcps, foldTasks } from "./view.ts";
 import { foldPanel, inspectGitReadiness, probeOpenDesign } from "./panel.ts";
 import { handoffMarkTokens } from "./handoff-limits.ts";
 import { readLeadContextTokens } from "./context-tokens.ts";
 import type { UsagePaths } from "./core/usage-extractor.ts";
-import type { ProjectEventStream } from "./view.ts";
 import type { LedgerEvent } from "./core/events.ts";
 import { setAgentModelViaCli, setAgentThinkingViaCli, stopAgentViaCli } from "./daemon-cli.ts";
 import { createSelfUpdate, type RemoteTagsReply } from "./self-update.ts";
-import { probeOsNetworkSandbox, toPublicOsSandboxStatus } from "./core/os-sandbox.ts";
 import type { OsNetworkSandboxProbeResult } from "./core/os-sandbox.ts";
 import { checkDaemonPluginUpdates, cleanupDaemonWorkspacesAndProjectsViaWs, getCachedPluginUpdateStatus, installDaemonPlugin, isPaseoWorkspaceArchivedOnDisk, listDaemonPlugins, manageDaemonPlugin, prunePaseoProjectRegistry, readPaseoWorkspaceCwdOnDisk, reloadDaemonConfigViaWs, restoreDaemonWorkspaceViaWs } from "./daemon-cli.ts";
 import type { DaemonPluginAction, DaemonPluginItem, DaemonPluginSourceStatus, DaemonPluginUpdateRow, DaemonReply } from "./daemon-cli.ts";
+import { createSnapshotCache } from "./snapshot-cache.ts";
+import type { StateHub } from "./state-hub.ts";
 import { effectiveLanesForReconcile, reconcilePaseoRoleProviders } from "./core/role-providers.ts";
 import { FACTORY_SEAT_PROVIDER_IDS, SEAT_TITLES, inferRoleFromProviderId, isPiSeat, isSupervisorCandidate, resolveEffectiveProviderFamily, resolveEffectiveSupervisorStoreReleaseCapability } from "./roles.ts";
 import type { SeatName } from "./roles.ts";
@@ -536,11 +536,10 @@ export interface SurfaceDeps {
   onboardingSupervisorTimeoutMs?: number;
   /** Optional OS network sandbox probe override for deterministic snapshot tests (ADR 0082). */
   probeOsSandbox?: () => OsSandboxStatus | OsNetworkSandboxProbeResult;
+  /** Optional StateHub wired for immediate snapshot-cache invalidation and background backfill events. */
+  stateHub?: StateHub;
   onLog?: (message: string) => void;
 }
-
-/** How many agents one snapshot carries (seats + bound workers). */
-const SNAPSHOT_AGENT_CAP = 12;
 
 function realpathSafe(path: string): string {
   try {
@@ -610,6 +609,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
   };
   const log = deps.onLog ?? (() => {});
   const failure = <C extends string>(code: C, error: string) => ({ ok: false as const, code, error });
+  let snapshotCache!: ReturnType<typeof createSnapshotCache>;
   const activeSetupProposalRuns = deps.activeSetupProposalRuns ?? new Map<string, string>();
   const activeStoreReleaseStudios = new Map<
     string,
@@ -1031,35 +1031,9 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
    * damaged config into `error`; a probe that still throws degrades the same
    * way (the daemon-half law: never a failed snapshot).
    */
-  const vaultStatusOf = async (): Promise<VaultStatusView> => {
-    try {
-      const base = readVaultStatus(deps.home);
-      if (!base.configured) {
-        const ghAuth = await probeGhAuth(deps.vaultRunner);
-        return readVaultStatus(deps.home, undefined, ghAuth);
-      }
-      return base;
-    } catch (err) {
-      return {
-        configured: false,
-        historyImports: deps.factory.history.allStatus(),
-        repo: null,
-        branch: "main",
-        nodeId: "node",
-        hasPassphrase: false,
-        cloneExists: false,
-        lastHydratedAt: null,
-        lastHydrateMode: null,
-        lastPushedAt: null,
-        sharedSecrets: { ascKey: false, ascCredentials: false, gplayServiceAccount: false, eyeConfig: false },
-        hydratedApps: [],
-        ghInstalled: false,
-        ghAuthenticated: false,
-        ghUser: null,
-        suggestedRepo: null,
-        error: messageOf(err),
-      };
-    }
+  const vaultStatusOf = (options?: { refresh?: boolean }): Promise<VaultStatusView> => {
+    if (options?.refresh) snapshotCache.invalidateVaultStatus();
+    return snapshotCache.getVaultStatus();
   };
 
   /** The transport handlers' shared runner leg — the injected seam, else the core's default children. */
@@ -1298,53 +1272,8 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
 
   const readLatestDirectiveForProject = (
     slug: string,
-  ): { text: string; ts: string; resolvedByReport: boolean } | null => {
-    try {
-      const filePath = join(projectStateDir(deps.stateDir, slug), "mailbox.jsonl");
-      if (!existsSync(filePath)) return null;
-      const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
-      let latestDirective: { text: string; ts: string; idx: number } | null = null;
-      for (let i = lines.length - 1; i >= 0; i--) {
-        const line = lines[i]?.trim();
-        if (!line) continue;
-        let parsed: Record<string, unknown>;
-        try {
-          parsed = JSON.parse(line) as Record<string, unknown>;
-        } catch {
-          continue;
-        }
-        if (
-          parsed.type === "mail_queued" &&
-          parsed.kind === "directive" &&
-          parsed.to !== "supervisor" &&
-          typeof parsed.text === "string" &&
-          typeof parsed.ts === "string"
-        ) {
-          latestDirective = { text: parsed.text, ts: parsed.ts, idx: i };
-          break;
-        }
-      }
-      if (latestDirective === null) return null;
-      let resolvedByReport = false;
-      for (let i = latestDirective.idx + 1; i < lines.length; i++) {
-        const line = lines[i]?.trim();
-        if (!line) continue;
-        let parsed: Record<string, unknown>;
-        try {
-          parsed = JSON.parse(line) as Record<string, unknown>;
-        } catch {
-          continue;
-        }
-        if (parsed.type === "mail_queued" && parsed.to === "supervisor" && parsed.from === "lead") {
-          resolvedByReport = true;
-          break;
-        }
-      }
-      return { text: latestDirective.text, ts: latestDirective.ts, resolvedByReport };
-    } catch {
-      return null;
-    }
-  };
+  ): { text: string; ts: string; resolvedByReport: boolean } | null =>
+    snapshotCache.getLatestDirectiveForProject(slug);
 
   const readStoreReleaseViewForProject = async (project: { slug: string; root: string }): Promise<StoreReleaseView> => {
     const stored = readStoreReleaseSettings(deps.stateDir, project.slug);
@@ -1764,7 +1693,9 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     }
     const registration = projectSlug ? readProjectRegistration(deps.stateDir, projectSlug) : undefined;
     let queuedMailCount = 0;
-    if (projectSlug && role === "lead") try { queuedMailCount = readLeadMailbox(join(projectStateDir(deps.stateDir, projectSlug), "mailbox.jsonl")).queued.length; } catch { /* Unknown mailbox count. */ }
+    if (projectSlug && role === "lead") {
+      queuedMailCount = snapshotCache.getMailboxSummary(join(projectStateDir(deps.stateDir, projectSlug), "mailbox.jsonl")).queuedCount;
+    }
     const backgroundWorkCount = backgroundWorkCountOf(agent);
     return {
       lane,
@@ -3795,16 +3726,11 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         ...(lead === null ? [] : [lead]),
         ...peers.map((agent) => agentViewOf(agent, bound.get(agent.id) ?? agent.labels.task ?? null, undefined, registration.slug, providers)),
       ];
-      let heldSupervisorMailCount = 0;
-      try {
-        heldSupervisorMailCount = readLeadMailbox(
-          product !== undefined
-            ? productMailboxPath(deps.stateDir, product.slug)
-            : join(projectStateDir(deps.stateDir, registration.slug), "mailbox.jsonl"),
-        ).supervisorQueued.length;
-      } catch {
-        heldSupervisorMailCount = 0;
-      }
+      const heldSupervisorMailCount = snapshotCache.getMailboxSummary(
+        product !== undefined
+          ? productMailboxPath(deps.stateDir, product.slug)
+          : join(projectStateDir(deps.stateDir, registration.slug), "mailbox.jsonl"),
+      ).supervisorQueuedCount;
       const effective = loadLanes(deps.stateDir, registration.slug);
       const effectiveLanes = effective.ok ? normalizeLanesWithProviders(effective.lanes, providers) : undefined;
       const profiles = effectiveLanes !== undefined ? laneProfilesGather(registration.slug, effectiveLanes, providers) : { profiles: [], activeProfileId: null, activeProfileModified: false, hasProjectLaneOverride: false };
@@ -4078,6 +4004,42 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     };
   };
 
+  snapshotCache = createSnapshotCache({
+    factory: deps.factory,
+    ...(deps.registry !== undefined ? { registry: deps.registry } : {}),
+    stateDir: deps.stateDir,
+    home: deps.home,
+    ...(deps.userHome !== undefined ? { userHome: deps.userHome } : {}),
+    ...(deps.usage !== undefined ? { usage: deps.usage } : {}),
+    ...(deps.vaultRunner !== undefined ? { vaultRunner: deps.vaultRunner } : {}),
+    ...(deps.listPlugins !== undefined ? { listPlugins: deps.listPlugins } : {}),
+    ...(deps.probeOsSandbox !== undefined ? { probeOsSandbox: deps.probeOsSandbox } : {}),
+    ...(deps.stateHub !== undefined ? { stateHub: deps.stateHub } : {}),
+    ...(deps.onStateChange !== undefined ? { onStateChange: deps.onStateChange } : {}),
+    onLog: log,
+    resolveDaemon,
+    resolveProviders,
+    providersLoadingNow,
+    resolveSurfaceUserHome,
+    buildCompanionToolsView,
+    getLocalUpdateSnapshot: () => localUpdateSnapshot,
+    factoryForSlug,
+    agentTaskIndex,
+    seatCandidatesForScope,
+    seatAgentByIdentity,
+    agentViewOf,
+    agentInProjectWorkspace,
+    taskInProject,
+    laneProfilesGather,
+    seatLanesOf,
+    handoffPanelFacts,
+    currentGateQueueSnapshot,
+    panelGateQueueEntries,
+    readReconciledStoreReleaseForProject,
+    readRecoveredSetupProposal,
+  });
+  const offStateHub = deps.stateHub !== undefined ? snapshotCache.attachStateHub(deps.stateHub) : undefined;
+
   const handlers = {
     async openDesignCatalog(_input: {}) {
       try { return { ok: true as const, projects: discoverOpenDesignProjects(resolveSurfaceUserHome()) }; }
@@ -4113,12 +4075,17 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       } catch (error) { return failure(codeOf(error), messageOf(error)); }
     },
     async historyUpgrade(input: UpgradeInput) {
-      try { return { ok: true as const, result: await upgradeFactory(deps.factory, input) }; }
+      try {
+        const result = await upgradeFactory(deps.factory, input);
+        snapshotCache.invalidateVaultStatus();
+        return { ok: true as const, result };
+      }
       catch (error) { return failure(codeOf(error), messageOf(error)); }
     },
     async historyImport(input: { project?: string; sources?: import("./core/history-import.ts").HistoryImportSource[] }) {
       if (input.sources !== undefined) { if (input.project !== undefined) deps.factory.history.stageForProject(input.project, input.sources); else deps.factory.history.stage(input.sources); }
       else deps.factory.history.drain();
+      snapshotCache.invalidateVaultStatus();
       return { ok: true as const, imports: deps.factory.history.allStatus() };
     },
     async historyImports() { return { ok: true as const, imports: deps.factory.history.allStatus() }; },
@@ -4131,389 +4098,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     },
 
     async snapshot(input: { projectRoot?: string }, context?: SurfaceCallContext) {
-      // An unresolvable scope degrades to the global view — the panel must
-      // render outside git repos; the seats-only acts refuse instead. When a
-      // registered Project's directory was deleted on disk (v0.0.35, ADR 0024),
-      // reconstruct its identity from `<stateDir>/projects/<slug>/project.json`
-      // with `missingRoot: true` rather than snapping back to `All projects`.
-      let project: ProjectView | null = null;
-      if (input.projectRoot !== undefined && input.projectRoot.trim() !== "") {
-        const rawRoot = input.projectRoot.trim();
-        const resolved = resolveProject(rawRoot);
-        if (resolved.ok) {
-          project = {
-            slug: resolved.slug,
-            root: resolved.root,
-            name: basename(resolved.root) || resolved.slug,
-            commonDir: resolved.gitCommonDir,
-          };
-        } else {
-          const normInput = realpathSafe(resolve(rawRoot));
-          const matched = listProjectRegistrations(deps.stateDir).find(
-            (reg) =>
-              reg.root === rawRoot ||
-              resolve(reg.root) === resolve(rawRoot) ||
-              realpathSafe(resolve(reg.root)) === normInput ||
-              reg.slug === rawRoot,
-          );
-          if (matched !== undefined) {
-            const missing = !existsSync(matched.root);
-            project = {
-              slug: matched.slug,
-              root: matched.root,
-              name: matched.name ?? (basename(matched.root) || matched.slug),
-              ...(matched.commonDir !== undefined ? { commonDir: matched.commonDir } : {}),
-              ...(missing ? { missingRoot: true } : {}),
-            };
-          }
-          // Since v0.6.0 (ADR 0056) a read never bootstraps: a folder Git cannot
-          // answer for and no registration names is simply not a Project yet —
-          // onboarding (W7) offers `git init`, the snapshot never does.
-        }
-      }
-      if (project !== null) {
-        selfHealProjectSupervisorIfStale(deps.stateDir, project.slug, { onLog: log });
-      }
-      const panelFolder = input.projectRoot !== undefined && input.projectRoot.trim() !== "" ? input.projectRoot.trim() : null;
-      const lanes = loadLanes(deps.stateDir, project?.slug);
-      if (!lanes.ok) return failure("lanes-unreadable", lanes.reason);
-      // The machine-only table (v0.0.38, ADR 0026 §3): what a Reset to
-      // Machine Default re-inherits — the client's reset gate plans
-      // live-seat transitions against it (Implementation Decision 4). The
-      // machine half of the merged load above already parsed, so a refusal
-      // here is unreachable in practice but answered by the same law.
-      const machineLanes = loadLanes(deps.stateDir);
-      if (!machineLanes.ok) return failure("lanes-unreadable", machineLanes.reason);
-      const daemon = resolveDaemon(context);
-      // v0.0.89 (ADR 0045 §1.3): a selected Project reads its events strictly
-      // from `factoryForProject(slug)`. Since v0.6.0 (ADR 0056) there is no
-      // all-projects fold: an unscoped snapshot carries no events at all when
-      // the registry is wired, and the root Factory's ledger when it is not
-      // (the legacy single-Factory entrances).
-      // A selected Project that is REGISTERED reads its own Factory's ledger; a
-      // repo no Project Factory owns yet falls back to the root Factory's
-      // events — a read never mints a Project state directory. One damaged
-      // per-Project Ledger degrades to ITS OWN empty stream (v0.0.89, the
-      // daemon-half law: never a failed snapshot) — the error rides the
-      // Project row.
-      const streamErrors = new Map<string, string>();
-      const streamForSlug = (slug: string): ProjectEventStream => {
-        try {
-          return { slug, events: factoryForSlug(slug).ledger.events };
-        } catch (error) {
-          const message = messageOf(error);
-          streamErrors.set(slug, message);
-          log(`snapshot: project ${slug} ledger unreadable — ${message}`);
-          return { slug, events: [] };
-        }
-      };
-      const scopedStream = (slug: string): ProjectEventStream =>
-        readProjectRegistration(deps.stateDir, slug) !== undefined ? streamForSlug(slug) : { slug, events: deps.factory.ledger.events };
-      const allEvents: readonly LedgerEvent[] =
-        deps.registry === undefined ? deps.factory.ledger.events : project !== null ? scopedStream(project.slug).events : [];
-      const bound = agentTaskIndex(allEvents);
-
-      let rawAgents: SurfaceAgentSnapshot[] = [];
-      let providers: ProviderEntry[] = [];
-      let providersLoading = false;
-      let daemonError: string | null = null;
-      let supervisorRaw: SurfaceAgentSnapshot | undefined;
-      let leadRaw: SurfaceAgentSnapshot | undefined;
-      const activeProductReg = project !== null ? findProductByProject(deps.stateDir, project.slug) : undefined;
-      try {
-        const page = await daemon.agents.list({ filter: { includeArchived: false, includeBackground: true } });
-        rawAgents = page.entries.map((entry) => entry.agent).filter((agent) => agent.archivedAt === null);
-        const seatOfProject = (seat: "supervisor" | "lead"): SurfaceAgentSnapshot | undefined => {
-          return seatCandidatesForScope(rawAgents, seat, project?.slug)[0];
-        };
-        supervisorRaw = seatOfProject("supervisor");
-        leadRaw = seatOfProject("lead");
-        providers = await resolveProviders(daemon);
-        providersLoading = providers.length === 0 && providersLoadingNow();
-      } catch (err) {
-        daemonError = `daemon unavailable: ${messageOf(err)}`;
-      }
-      const allProductsList = listProductRegistrations(deps.stateDir);
-      const allProductsView = allProductsList.map((prod) => buildProductSummaryView(deps.stateDir, prod, rawAgents));
-      const activeProductView = project !== null ? (allProductsView.find((p) => p.members.some((m) => m.slug === project.slug)) ?? null) : null;
-      const panelProduct = project !== null ? buildProductPanelContext(deps.stateDir, project.slug) : null;
-
-      // The live companion half (v0.0.17, ADR 0012 §2–§3): every snapshot reads
-      // the daemon's plugin list through the bridge's 15s TTL + single-flight
-      // per-`home` cache (v0.0.20, ADR 0013 §1 — the 5s poll cadence shares one
-      // `plugin.list.request`, and install/manage invalidate the entry) strictly
-      // against `deps.home`, and an unavailable list degrades to the
-      // all-`not_installed` default rather than refusing.
-      const listPlugins = deps.listPlugins ?? listDaemonPlugins;
-      let daemonPlugins: DaemonPluginItem[] | null = null;
-      try {
-        const listed = await listPlugins(deps.home);
-        if (listed.ok) daemonPlugins = listed.plugins;
-      } catch {
-        // the degrade law — the cards render as not_installed
-      }
-
-      // The scoped snapshot narrows to this Project's world: its seat agents
-      // and the ledger-bound workers whose task's contract workspace sits
-      // inside the project root. Unscoped, every seat and bound worker shows
-      // (the global surface shows seats, not a census — strangers stay out).
-      const inScope = (agent: SurfaceAgentSnapshot): boolean => {
-        if (project === null) {
-          return (
-            agent.labels.seat !== undefined ||
-            supervisorRaw?.id === agent.id ||
-            leadRaw?.id === agent.id ||
-            inferRoleFromProviderId(agent.provider) === "supervisor" ||
-            inferRoleFromProviderId(agent.provider) === "lead" ||
-            bound.has(agent.id)
-          );
-        }
-        if (supervisorRaw?.id === agent.id || leadRaw?.id === agent.id) return true; // the native-picker seat or Product Supervisor renders its live state
-        if (
-          activeProductReg !== undefined &&
-          agent.labels.seat === "supervisor" &&
-          (agent.labels.project === activeProductReg.primaryProject || agent.labels.product === activeProductReg.slug)
-        ) {
-          return true;
-        }
-        if (agent.labels.seat !== undefined) return agent.labels.project === project.slug;
-        const task = bound.get(agent.id);
-        return task !== undefined && taskInProject(task, project.root, project.slug);
-      };
-      const relevant = rawAgents.filter(inScope).slice(0, SNAPSHOT_AGENT_CAP);
-      const agents: AgentView[] = [];
-      for (const agent of relevant) {
-        const seatOverride = agent.id === supervisorRaw?.id ? ("supervisor" as const) : agent.id === leadRaw?.id ? ("lead" as const) : undefined;
-        const viewSlug =
-          (agent.labels.seat === "supervisor" || seatOverride === "supervisor") && activeProductReg !== undefined
-            ? activeProductReg.primaryProject
-            : project?.slug;
-        agents.push(agentViewOf(agent, bound.get(agent.id) ?? null, seatOverride, viewSlug, providers));
-      }
-      const supervisor = supervisorRaw === undefined ? null : (agents.find((agent) => agent.id === supervisorRaw!.id) ?? null);
-      const lead = leadRaw === undefined ? null : (agents.find((agent) => agent.id === leadRaw!.id) ?? null);
-
-      // v0.6.1 (ADR 0057 §5): the Project's live Supervisor candidate chats —
-      // the raw agent census (a picker chat carries no task binding, so the
-      // scoped `relevant` list never sees it), narrowed to the Project's
-      // workspace and `isSupervisorCandidate`. Gathered only while a live
-      // Supervisor holds the seat: the panel's "Use this chat as Supervisor"
-      // rows are the Owner's choice between two live chats, and with the seat
-      // vacant the auto-bind door owns recovery.
-      let supervisorCandidates: AgentView[] = [];
-      if (project !== null && supervisorRaw !== undefined) {
-        for (const agent of rawAgents) {
-          if (supervisorCandidates.length >= 5) break;
-          if (agent.id === supervisorRaw.id || agent.id === leadRaw?.id) continue;
-          if (!agentInProjectWorkspace(agent, project)) continue;
-          if (!isSupervisorCandidate(agent, { stateDir: deps.stateDir, slug: project.slug, providers })) continue;
-          supervisorCandidates.push(agentViewOf(agent, null, undefined, project?.slug, providers));
-        }
-      }
-
-      const scopedProject = project;
-      const events =
-        scopedProject === null
-          ? allEvents
-          : allEvents.filter(
-              (evt) => !("task" in evt) || (typeof evt.task === "string" && taskInProject(evt.task, scopedProject.root, scopedProject.slug)),
-            );
-      const enrichProjectView = (entry: {
-        slug: string;
-        root: string;
-        name?: string;
-        commonDir?: string;
-        missingRoot?: boolean;
-        supervisorId?: string | null;
-        leadId?: string | null;
-      }): ProjectView => {
-        const reg = readProjectRegistration(deps.stateDir, entry.slug);
-        const entryProduct = findProductByProject(deps.stateDir, entry.slug);
-        const liveSup =
-          seatCandidatesForScope(rawAgents, "supervisor", entry.slug)[0];
-        const liveLead =
-          seatAgentByIdentity(rawAgents, entry.slug, "lead");
-        const resolvedCommonDir =
-          entry.commonDir ??
-          reg?.commonDir ??
-          (!entry.missingRoot && existsSync(entry.root)
-            ? (() => {
-                const r = resolveProject(entry.root);
-                return r.ok ? r.gitCommonDir : join(entry.root, ".git");
-              })()
-            : join(entry.root, ".git"));
-        const ledgerError = streamErrors.get(entry.slug);
-        return {
-          slug: entry.slug,
-          root: entry.root,
-          name: entry.name ?? reg?.name ?? (basename(entry.root) || entry.slug),
-          ...(resolvedCommonDir !== undefined ? { commonDir: resolvedCommonDir } : {}),
-          ...(entry.missingRoot ? { missingRoot: true } : {}),
-          ...(ledgerError !== undefined ? { ledgerError } : {}),
-          supervisorId: liveSup?.id ?? entryProduct?.supervisor ?? reg?.supervisor ?? entry.supervisorId ?? null,
-          leadId: liveLead?.id ?? reg?.lead ?? entry.leadId ?? null,
-        };
-      };
-      const enrichedProject = scopedProject === null ? null : enrichProjectView(scopedProject);
-
-      const updateSnap = localUpdateSnapshot ?? getCachedPluginUpdateStatus(deps.home);
-      // The Project Usage half (v0.0.87, ADR 0043 §4): the gatherer-owned
-      // rollup read — lazily backfilled ONCE from `<paseoHome>/agents/` —
-      // layered into the pure fold (the vault-status precedent). Unscoped or
-      // unwired, it degrades to null, never a failed snapshot.
-      let usageFile: Awaited<ReturnType<UsageRuntime["loadOrBackfillProjectUsage"]>> = undefined;
-      if (enrichedProject !== null && deps.usage !== undefined) {
-        try {
-          usageFile = await deps.usage.loadOrBackfillProjectUsage(enrichedProject.slug);
-        } catch (error) {
-          log(`usage: rollup read of ${enrichedProject.slug} deferred — ${messageOf(error)}`);
-        }
-      }
-      // The Project panel view-model (v0.6.0, ADR 0056 §5), projected here from
-      // the same gathered halves the fold read — the client only renders it.
-      const panelRegistration = enrichedProject === null ? undefined : readProjectRegistration(deps.stateDir, enrichedProject.slug);
-      // v0.6.1 (ADR 0057 §5): the held Supervisor-mail count — reports waiting
-      // with no live Supervisor to receive them. An unreadable mailbox is not a
-      // snapshot failure; the count reads 0.
-      let heldSupervisorMailCount = 0;
-      if (enrichedProject !== null) {
-        try {
-          heldSupervisorMailCount = readLeadMailbox(
-            activeProductReg !== undefined
-              ? productMailboxPath(deps.stateDir, activeProductReg.slug)
-              : join(projectStateDir(deps.stateDir, enrichedProject.slug), "mailbox.jsonl"),
-          ).supervisorQueued.length;
-        } catch {
-          heldSupervisorMailCount = 0;
-        }
-      }
-      const panelMissingPrerequisites = buildCompanionToolsView()
-        .filter((tool) => tool.status !== "running" || tool.error !== null)
-        .map((tool) => tool.title);
-      const effectiveLanes = normalizeLanesWithProviders(lanes.lanes, providers);
-      const effectiveMachineLanes = normalizeLanesWithProviders(machineLanes.lanes, providers);
-      const profileInfo = laneProfilesGather(enrichedProject?.slug, effectiveLanes, providers);
-      const panelRegistrations = new Map(listProjectRegistrations(deps.stateDir).map((reg) => [reg.slug, reg]));
-      const panelGateQueue =
-        enrichedProject !== null && panelRegistration !== undefined
-          ? panelGateQueueEntries(currentGateQueueSnapshot(), enrichedProject.slug, enrichedProject.root, panelRegistrations)
-          : undefined;
-      const panelNow = Date.now();
-      const panelStoreRelease =
-        enrichedProject !== null && panelRegistration !== undefined
-          ? readReconciledStoreReleaseForProject(
-              { slug: enrichedProject.slug, root: enrichedProject.root },
-              events,
-              panelNow,
-            )
-          : null;
-      const panelLatestDirective =
-        enrichedProject !== null && panelRegistration !== undefined
-          ? readLatestDirectiveForProject(enrichedProject.slug)
-          : null;
-      const view = foldView({
-        stateDir: deps.stateDir,
-        generatedAt: new Date().toISOString(),
-        lanes: effectiveLanes,
-        events,
-        usage: usageFile,
-        daemon: { agents, supervisor, lead, providers, providersLoading, daemonError },
-        // v0.0.17 (ADR 0012 §2) & v0.0.25 (ADR 0012 §3–§4): the daemon plugin
-        // list joined against Core + companion catalog and cached update check.
-        companions: {
-          plugins: daemonPlugins,
-          updates: updateSnap?.statuses ?? null,
-          checkedAt: updateSnap?.checkedAt ?? null,
-        },
-        // v0.0.21 (ADR 0014 §4): the Private vault status half, gathered per
-        // snapshot the way the companion list is — a probe that cannot answer
-        // degrades inside the view's own `error` field, never a refusal.
-        vault: await vaultStatusOf(),
-        project: enrichedProject,
-        products: allProductsView,
-        activeProduct: activeProductView,
-        panel: {
-          usage: deps.usage === undefined ? undefined : usageFile ?? null,
-          ...handoffPanelFacts(enrichedProject?.slug, foldTasks(events), effectiveLanes),
-          seatLanes: seatLanesOf(enrichedProject?.slug, effectiveLanes),
-          profile: { active: profileInfo.profiles.find(p => p.id === profileInfo.activeProfileId) ?? null, list: profileInfo.profiles, modified: profileInfo.activeProfileModified },
-          project: enrichedProject,
-          ...(panelProduct !== null ? { product: panelProduct } : {}),
-          registered: panelRegistration !== undefined,
-          folder: panelFolder,
-          git: inspectGitReadiness(panelFolder),
-          missingPrerequisites: panelMissingPrerequisites,
-          openDesign: enrichedProject === null || enrichedProject.missingRoot === true ? null : probeOpenDesign(deps.stateDir, enrichedProject.slug, enrichedProject.root),
-          rotationState: panelRegistration?.rotationState ?? null,
-          handoffRequestedAt: panelRegistration?.handoffRequestedAt ?? null,
-          heldSupervisorMailCount,
-          supervisorCandidates,
-          setupProposal: enrichedProject === null ? null : readRecoveredSetupProposal(enrichedProject.slug),
-          ...(panelGateQueue === undefined ? {} : { gateQueue: panelGateQueue }),
-          ...(panelStoreRelease !== null ? { storeRelease: panelStoreRelease } : {}),
-          ...(panelLatestDirective !== null ? { latestDirective: panelLatestDirective } : {}),
-          now: panelNow,
-        },
-      });
-      // v0.0.38 (ADR 0026 §5): the Lane profile half — the gatherer-owned
-      // filesystem probe layered over the fold (the vault-status precedent),
-      // so the view carries the Owner's profile library and the scope's
-      // active-profile / override state without the fold learning files.
-      let configuredPacks: string[] | undefined;
-      let projectSettings: ProjectSettings = { schemaVersion: 1, revision: 0 };
-      if (enrichedProject !== null) {
-        try {
-          projectSettings = readProjectSettings(deps.stateDir, enrichedProject.slug);
-          configuredPacks = projectSettings.skillPacks;
-        } catch {
-          configuredPacks = []; // a damaged settings record does not widen skills.
-          projectSettings = { schemaVersion: 1, revision: 0 };
-        }
-      }
-      let catalogServers: HelperMcpServerEntry[] = [];
-      try {
-        catalogServers = discoverHelperMcps({ stateDir: deps.stateDir, userHome: resolveSurfaceUserHome() }).servers;
-      } catch {
-        catalogServers = [];
-      }
-      const canScanRepo = enrichedProject !== null && enrichedProject.missingRoot !== true;
-      const classifiedRepoMcps = canScanRepo
-        ? classifyRepoMcps({
-            stateDir: deps.stateDir,
-            projectSlug: enrichedProject.slug,
-            projectRoot: enrichedProject.root,
-            projectSettings,
-          })
-        : [];
-      const repoSkills: RepoSkillView[] = canScanRepo
-        ? discoverRepoSkills(enrichedProject.root).map(({ name, source, relativePath }) => ({
-            name,
-            source,
-            relativePath,
-          }))
-        : [];
-      const { projectHelperMcps, projectHelperMcpsExplicit } = foldProjectHelperMcps({
-        project: enrichedProject,
-        catalogServers,
-        projectSettings,
-        classifiedRepoMcps,
-      });
-      return {
-        ok: true as const,
-        view: {
-          ...view,
-          machineLanes: effectiveMachineLanes,
-          skillHub: inspectSkillHub({ stateDir: deps.stateDir, paseoHome: deps.home, slpLanes: effectiveLanes, userHome: resolveSurfaceUserHome(), projectRoot: enrichedProject?.root, configuredPacks }),
-          companionTools: buildCompanionToolsView(),
-          helperMcps: helperMcpRoster(catalogServers),
-          projectHelperMcps,
-          projectHelperMcpsExplicit,
-          osSandbox: toPublicOsSandboxStatus(deps.probeOsSandbox?.() ?? probeOsNetworkSandbox()),
-          repoSkills,
-          gateQueueConcurrency: currentGateQueueSnapshot().concurrency,
-          ...profileInfo,
-        },
-      };
+      return snapshotCache.gatherSnapshot(input, context);
     },
 
     /**
@@ -6314,7 +5899,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         ...(prior?.lastHydrateMode === undefined ? {} : { lastHydrateMode: prior.lastHydrateMode }),
         ...(prior?.lastPushedAt === undefined ? {} : { lastPushedAt: prior.lastPushedAt }),
       });
-      const vault = await vaultStatusOf();
+      const vault = await vaultStatusOf({ refresh: true });
       const summary = `Saved vault config for ${repo} (branch ${vault.branch}).`;
       log(`vault: configured ${repo} (branch ${vault.branch})`);
       return { ok: true as const, vault, summary };
@@ -6332,7 +5917,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           ...(input.overwriteConfigs === undefined ? {} : { overwriteConfigs: input.overwriteConfigs }),
           ...vaultRunnerOptions(),
         });
-        const vault = await vaultStatusOf();
+        const vault = await vaultStatusOf({ refresh: true });
         const summary = `Direct hydrate unpacked ${result.hydratedFiles.length} file(s) from ${vault.repo ?? input.repo ?? "vault"}${result.historyImports?.length ? `; history ${result.historyImports.map((item) => item.status).join(", ")}` : ""}; materialization ${result.materialization?.status ?? "applied"}.`;
         log(`vault: direct hydrate wrote ${result.hydratedFiles.length} files from the gh api tarball stream (no clone left behind)`);
         return { ok: true as const, vault, hydratedFiles: result.hydratedFiles, summary, materialization: result.materialization, historyImports: result.historyImports };
@@ -6350,7 +5935,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           ...(input.mergeLedgers === undefined ? {} : { mergeLedgers: input.mergeLedgers }),
           ...vaultRunnerOptions(),
         });
-        const vault = await vaultStatusOf();
+        const vault = await vaultStatusOf({ refresh: true });
         const summary = `Pulled and hydrated ${result.hydratedFiles.length} file(s) from ${vault.repo ?? "vault"}${result.historyImports?.length ? `; history ${result.historyImports.map((item) => item.status).join(", ")}` : ""}; materialization ${result.materialization?.status ?? "applied"}.`;
         log(`vault: sync pull hydrated ${result.hydratedFiles.length} files from the cached checkout${input.mergeLedgers === true ? " and staged node history" : ""}`);
         return { ok: true as const, vault, hydratedFiles: result.hydratedFiles, summary, materialization: result.materialization, historyImports: result.historyImports };
@@ -6368,7 +5953,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           ...(input.includeLedgers === undefined ? {} : { includeLedger: input.includeLedgers }),
           ...vaultRunnerOptions(),
         });
-        const vault = await vaultStatusOf();
+        const vault = await vaultStatusOf({ refresh: true });
         const summary = result.pushed
           ? `Pushed ${result.pushedFiles.length} file(s) to ${vault.repo ?? "vault"}.`
           : `Vault ${vault.repo ?? "checkout"} is already up to date (${result.pushedFiles.length} file(s) tracked).`;
@@ -6391,7 +5976,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           ...input,
           ...vaultRunnerOptions(),
         });
-        const vault = await vaultStatusOf();
+        const vault = await vaultStatusOf({ refresh: true });
         log(`vault: ${result.summary}`);
         return {
           ok: true as const,
@@ -6421,7 +6006,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           ...input,
           ...vaultRunnerOptions(),
         });
-        const vault = await vaultStatusOf();
+        const vault = await vaultStatusOf({ refresh: true });
         log(`vault: ${result.summary}`);
         return {
           ok: true as const,
@@ -6870,6 +6455,8 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     },
 
     stop(): void {
+      offStateHub?.();
+      snapshotCache.invalidateAll();
       for (const [key, studio] of [...activeStoreReleaseStudios.entries()]) {
         activeStoreReleaseStudios.delete(key);
         try {

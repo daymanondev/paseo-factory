@@ -3176,9 +3176,9 @@ test("T1-F12-06: ROLE_PROMPT_BYTE_BUDGETS preserved across supervisor, lead, and
   const ROLE_PROMPT_BYTE_BUDGETS = requireExport(rcMod, "src/roles-contract.ts", "ROLE_PROMPT_BYTE_BUDGETS");
   const renderRoleContract = requireExport(rcMod, "src/roles-contract.ts", "renderRoleContract");
 
-  assert.equal(ROLE_PROMPT_BYTE_BUDGETS.supervisor, 6144);
-  assert.equal(ROLE_PROMPT_BYTE_BUDGETS.lead, 12288);
-  assert.equal(ROLE_PROMPT_BYTE_BUDGETS.agent, 4608);
+  assert.equal(ROLE_PROMPT_BYTE_BUDGETS.supervisor, 4096);
+  assert.equal(ROLE_PROMPT_BYTE_BUDGETS.lead, 8192);
+  assert.equal(ROLE_PROMPT_BYTE_BUDGETS.agent, 3584);
 
   const supBytes = Buffer.byteLength(
     renderRoleContract("supervisor", { project: { root: repo.root, slug: repo.slug } }),

@@ -152,7 +152,7 @@ test("interactive roles carry managed APPEND_SYSTEM.md; headless never does; onl
   // Supervisor/Lead; the working agent keeps its disposition-neutral core with
   // agent_claim / factory-claim and zero orchestration/CLI-help pointers.
   assert.ok(ROLE_PROMPTS.supervisor.includes("## 1. Role & Core Goal"), "the supervisor contract opens with the 5-section header");
-  assert.ok(ROLE_PROMPTS.supervisor.includes("You are the Supervisor seat of the paseo-factory"), "the supervisor contract names its seat");
+  assert.ok(ROLE_PROMPTS.supervisor.includes("Supervisor: sole Owner door; clarify intent, dispatch Lead, relay Verdicts/Watch/`needs_human`."), "the supervisor contract names its seat");
   for (const token of [
     "paseo-factory_supervisor_dispatch_lead",
     "supervisor_inspect_factory",
@@ -163,7 +163,7 @@ test("interactive roles carry managed APPEND_SYSTEM.md; headless never does; onl
   }
   assert.ok(
     ROLE_PROMPTS.supervisor.includes(
-      "Fire-and-End-Turn Law: After `supervisor_dispatch_lead`, end turn and wait for `lead_report_to_supervisor`/`needs_human`; never `sleep`, poll, decompose (`T-01..`), or edit/commit product code.",
+      "Fire-and-End-Turn Law: After `supervisor_dispatch_lead`, end turn and wait for `lead_report_to_supervisor`/`needs_human`; never `sleep`, poll, decompose, or edit product code.",
     ),
     "ROLE_PROMPTS.supervisor states the Fire-and-End-Turn law",
   );

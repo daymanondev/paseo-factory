@@ -11,6 +11,7 @@ import {
   renderRoleAppendSystem,
   renderRoleContract,
   renderSeatBootstrapPrompt,
+  ROLE_PROMPT_BYTE_BUDGETS,
   SUPERVISOR_FACTORY_OPERATOR_BOUNDARY,
   SUPERVISOR_OUTCOME_BOUNDARY,
   SUPERVISOR_STORE_RELEASE_BOUNDARY,
@@ -149,7 +150,10 @@ test("UTF-8 byte budgets and 5-section front-loaded order hold across minimal, O
   const neutralAppend = renderRoleAppendSystem("agent");
   assertOrderedSections(neutralAppend, "peer:append-system");
   assert.equal(neutralAppend, ROLE_PROMPTS.agent);
-  assert.ok(utf8Bytes(neutralAppend) <= 4608, `peer:append-system is ${utf8Bytes(neutralAppend)} B (limit 4608 B)`);
+  assert.deepEqual(ROLE_PROMPT_BYTE_BUDGETS, { supervisor: 4096, lead: 8192, agent: 3584 });
+  assert.ok(utf8Bytes(LEAD_STORE_RELEASE_LAW) <= 450, `LEAD_STORE_RELEASE_LAW is ${utf8Bytes(LEAD_STORE_RELEASE_LAW)} B (limit 450 B)`);
+  assert.ok(utf8Bytes(SUPERVISOR_STORE_RELEASE_BOUNDARY) <= 350, `SUPERVISOR_STORE_RELEASE_BOUNDARY is ${utf8Bytes(SUPERVISOR_STORE_RELEASE_BOUNDARY)} B (limit 350 B)`);
+  assert.ok(utf8Bytes(neutralAppend) <= Math.floor(4096 * 0.95) && utf8Bytes(neutralAppend) <= Math.floor(3584 * 0.95), `peer:append-system is ${utf8Bytes(neutralAppend)} B (limit 3584 B, >=5% headroom)`);
 
   for (const scenario of scenarios) {
     const { name, project, task } = scenario;
@@ -161,8 +165,10 @@ test("UTF-8 byte budgets and 5-section front-loaded order hold across minimal, O
         storeRelease: { leadEnabled, supervisorTier },
       });
       assertOrderedSections(contract, `${name}:supervisor:${supervisorTier}`);
+      assert.doesNotMatch(contract, /\bDriver\b/i, `${name}:supervisor:${supervisorTier} has zero Driver mentions`);
       const bytes = utf8Bytes(contract);
-      assert.ok(bytes <= 6144, `${name}:supervisor:${supervisorTier} is ${bytes} B (limit 6144 B)`);
+      assert.ok(bytes <= 4096, `${name}:supervisor:${supervisorTier} is ${bytes} B (limit 4096 B)`);
+      assert.ok(bytes <= Math.floor(4096 * 0.95), `${name}:supervisor:${supervisorTier} is ${bytes} B (needs >=5% headroom under 4096 B)`);
     }
 
     const supAppendFull = renderRoleAppendSystem("supervisor", {
@@ -171,7 +177,8 @@ test("UTF-8 byte budgets and 5-section front-loaded order hold across minimal, O
     });
     assertOrderedSections(supAppendFull, `${name}:supervisor:append-system:full`);
     const supAppendBytes = utf8Bytes(supAppendFull);
-    assert.ok(supAppendBytes <= 6144, `${name}:supervisor:append-system:full is ${supAppendBytes} B (limit 6144 B)`);
+    assert.ok(supAppendBytes <= 4096, `${name}:supervisor:append-system:full is ${supAppendBytes} B (limit 4096 B)`);
+    assert.ok(supAppendBytes <= Math.floor(4096 * 0.95), `${name}:supervisor:append-system:full is ${supAppendBytes} B (needs >=5% headroom under 4096 B)`);
 
     for (const [label, gate] of [
       ["lead:off", { leadEnabled: false, supervisorTier: "off-hint" as const }],
@@ -179,8 +186,10 @@ test("UTF-8 byte budgets and 5-section front-loaded order hold across minimal, O
     ] as const) {
       const contract = renderRoleContract("lead", { project, storeRelease: gate });
       assertOrderedSections(contract, `${name}:${label}`);
+      assert.doesNotMatch(contract, /\bDriver\b/i, `${name}:${label} has zero Driver mentions`);
       const bytes = utf8Bytes(contract);
-      assert.ok(bytes <= 12288, `${name}:${label} is ${bytes} B (limit 12288 B)`);
+      assert.ok(bytes <= 8192, `${name}:${label} is ${bytes} B (limit 8192 B)`);
+      assert.ok(bytes <= Math.floor(8192 * 0.95), `${name}:${label} is ${bytes} B (needs >=5% headroom under 8192 B)`);
       if (name !== "minimal") {
         assert.ok(contract.includes("Open Design Linked Specification"), `${name}:${label} embeds linked design`);
       }
@@ -189,8 +198,10 @@ test("UTF-8 byte budgets and 5-section front-loaded order hold across minimal, O
     for (const disposition of DISPOSITIONS) {
       const scoped = renderRoleContract("agent", { project, task, disposition });
       assertOrderedSections(scoped, `${name}:peer:${disposition}`);
+      assert.doesNotMatch(scoped, /\bDriver\b/i, `${name}:peer:${disposition} has zero Driver mentions`);
       const bytes = utf8Bytes(scoped);
-      assert.ok(bytes <= 4608, `${name}:peer:${disposition} is ${bytes} B (limit 4608 B)`);
+      assert.ok(bytes <= 3584, `${name}:peer:${disposition} is ${bytes} B (limit 3584 B)`);
+      assert.ok(bytes <= Math.floor(3584 * 0.95), `${name}:peer:${disposition} is ${bytes} B (needs >=5% headroom under 3584 B)`);
     }
   }
 });
@@ -241,6 +252,9 @@ test("Supervisor and Lead contracts use the 1-line CLI fallback pointer while bo
   assert.match(leadBoot, /contract --task <id>/);
   assert.match(leadBoot, /run <task>/);
   assert.ok(!leadBoot.includes("lead_create_worktree"), "bootstrap drops retired lead_create_worktree");
+  assert.ok(!leadBoot.includes("The Driver handles bounded re-pokes"), "bootstrap drops obsolete Driver re-poke line");
+  assert.doesNotMatch(leadBoot, /\bDriver\b/i, "Lead bootstrap contains zero Driver mentions");
+  assert.doesNotMatch(supBoot, /\bDriver\b/i, "Supervisor bootstrap contains zero Driver mentions");
 
   assert.doesNotMatch(renderRoleContract("agent"), /factory --help|Factory CLI/i);
   assert.doesNotMatch(ROLE_PROMPTS.agent, /factory --help|Factory CLI/i);
@@ -270,9 +284,9 @@ test("Product Supervisor, Lead, and Peer contracts stay within budgets and Peer 
   const supContract = renderRoleContract("supervisor", { project: { root: "/w/pos-tax-be", slug: "pos-tax-be-111111" } });
   const leadContract = renderRoleContract("lead", { project: { root: "/w/pos-tax-web", slug: "pos-tax-web-222222" } });
   const peerContract = renderRoleContract("agent", { project: { root: "/w/pos-tax-web", slug: "pos-tax-web-222222" }, task: "T-10", disposition: "engineer" });
-  assert.ok(utf8Bytes(supContract) <= 6144);
-  assert.ok(utf8Bytes(leadContract) <= 12288);
-  assert.ok(utf8Bytes(peerContract) <= 4608);
+  assert.ok(utf8Bytes(supContract) <= 4096);
+  assert.ok(utf8Bytes(leadContract) <= 8192);
+  assert.ok(utf8Bytes(peerContract) <= 3584);
   assertTopologyBlind(peerContract, "peer-contract:product");
 
   const driverPrompt = buildDriverPeerPrompt({
@@ -367,7 +381,7 @@ test("Supervisor 4-Line Ratification Card uses English labels + active conversat
 test("APPEND_SYSTEM.md stays disposition-neutral while each scoped Peer surface injects strictly one active disposition", () => {
   const neutral = renderRoleAppendSystem("agent");
   assert.equal(neutral, ROLE_PROMPTS.agent);
-  assert.match(neutral, /You are an independent Peer working a provisional brief/);
+  assert.match(neutral, /You are an independent Peer.*provisional brief/);
   for (const dispOnly of [
     "read-only-disposition-fence",
     "--runInBand",

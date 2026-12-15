@@ -25,7 +25,7 @@ import { hasExpiringFactoryOAuth, syncHelperMcps } from "./server/core/helper-mc
 import { cancelAllFactoryOAuthFlows } from "./server/core/helper-mcp-oauth-flow.ts";
 import { provisionPiAgentHome } from "./server/core/pi-home.ts";
 import { effectiveLanesForReconcile, healFactoryRoleProvidersInConfig, reconcilePaseoRoleProviders } from "./server/core/role-providers.ts";
-import { reloadDaemonConfigViaWs, stopAgentViaCli, warmPluginDaemonApiViaWs } from "./server/daemon-cli.ts";
+import { closeDaemonWsPool, reloadDaemonConfigViaWs, stopAgentViaCli, warmPluginDaemonApiViaWs } from "./server/daemon-cli.ts";
 import { claimCliBinDir, ensureClaimCli, ensureGitShim, ensureOwnerCli, injectClaimCliPath, ownerCliPath } from "./server/shell.ts";
 import { createChoke, normalizeAgentCreateRequest, startGitBlockIngestion } from "./server/choke.ts";
 import { createTimelineFetcher } from "./server/timeline.ts";
@@ -54,7 +54,7 @@ import { migrateLegacyRootState } from "./server/core/ledger-migration.ts";
 import { hasActiveStoreReleases, onStoreReleaseActivityChange } from "./server/store-release.ts";
 import { readJsonObject } from "./server/core/store-release-probe.ts";
 
-const SHELL_VERSION = "0.45.0";
+const SHELL_VERSION = "0.46.0";
 
 const log = (message: string) => console.log(`[${PLUGIN_ID}] ${message}`);
 
@@ -596,6 +596,7 @@ export default function contribute(server: PluginServerContext) {
 
   const surface = createSurfaceHandlers({
     ...surfaceDeps,
+    stateHub,
     productService,
     handoff: input => leadMail.handoff(input),
     handoffPending: slug => leadMail.hasPendingHandoff(slug),
@@ -1196,6 +1197,7 @@ export default function contribute(server: PluginServerContext) {
     leadMail.stop();
     usage.stop();
     surface.stop();
+    closeDaemonWsPool(home);
     // The registry stops every per-Project Factory it created plus the root
     // fallback (v0.0.89) — each Project's writer lane closes its own ledger.
     registry.stop();

@@ -54,14 +54,26 @@ export interface StateHubDaemonLike {
   };
 }
 
+export interface StateHubEmitEvent {
+  reason: string;
+  projectSlug?: string;
+  projectRoot?: string;
+  productSlug?: string;
+  target?: StateHubTarget;
+}
+
+export type StateHubEmitListener = (event: StateHubEmitEvent) => void;
+
 export interface StateHubOptions {
   stateDir: string;
   coalesceMs?: number;
   onLog?: (message: string) => void;
+  onEmit?: StateHubEmitListener;
 }
 
 export interface StateHub {
   subscribe(input: StateHubSubscriptionInput, context: StateHubSubscriptionContext): void;
+  onEmit(listener: StateHubEmitListener): () => void;
   emit(reason: string, target?: StateHubTarget): void;
   attachDaemon(paseo: unknown): void;
   stop(): void;
@@ -318,6 +330,10 @@ export function createStateHub(options: StateHubOptions): StateHub {
   const coalesceMs = Math.max(0, options.coalesceMs ?? DEFAULT_COALESCE_MS);
 
   const subscribers = new Set<SubscriberEntry>();
+  const emitListeners = new Set<StateHubEmitListener>();
+  if (options.onEmit !== undefined) {
+    emitListeners.add(options.onEmit);
+  }
   const pendingByScope = new Map<string, PendingBucket>();
 
   let seq = 0;
@@ -492,12 +508,38 @@ export function createStateHub(options: StateHubOptions): StateHub {
     }
   };
 
+  const onEmit = (listener: StateHubEmitListener): (() => void) => {
+    if (stopped) return () => {};
+    emitListeners.add(listener);
+    return () => {
+      emitListeners.delete(listener);
+    };
+  };
+
   const emit = (reason: string, target?: StateHubTarget): void => {
-    if (stopped || subscribers.size === 0) return;
+    if (stopped) return;
     const normalizedReason = normalizeNonEmpty(reason);
     if (normalizedReason === undefined) return;
+    if (emitListeners.size === 0 && subscribers.size === 0) return;
 
     const resolved = resolveTargetWithoutGit(stateDir, normalizedStateDir, target);
+    if (emitListeners.size > 0) {
+      const emitEvent: StateHubEmitEvent = {
+        reason: normalizedReason,
+        ...(resolved.projectSlug !== undefined ? { projectSlug: resolved.projectSlug } : {}),
+        ...(resolved.projectRoot !== undefined ? { projectRoot: resolved.projectRoot } : {}),
+        ...(resolved.productSlug !== undefined ? { productSlug: resolved.productSlug } : {}),
+        ...(target !== undefined ? { target } : {}),
+      };
+      for (const listener of [...emitListeners]) {
+        try {
+          listener(emitEvent);
+        } catch (error) {
+          onLog?.(`state-hub: onEmit listener failed — ${errorMessage(error)}`);
+        }
+      }
+    }
+    if (subscribers.size === 0) return;
     const scopeKey =
       resolved.productSlug !== undefined
         ? `product:${resolved.productSlug}`
@@ -590,10 +632,12 @@ export function createStateHub(options: StateHubOptions): StateHub {
       entry.cleanup();
     }
     subscribers.clear();
+    emitListeners.clear();
   };
 
   return {
     subscribe,
+    onEmit,
     emit,
     attachDaemon,
     stop,

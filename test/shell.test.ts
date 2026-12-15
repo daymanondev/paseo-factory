@@ -885,7 +885,7 @@ test("contribute gates live role contracts via server.registerWorktreeManager an
       assert.ok(supOpen !== undefined);
       assert.equal(supOpen.appendSystemPrompt?.length, 2);
       assert.equal(supOpen.appendSystemPrompt?.[0], "[other-plugin] keep");
-      assert.match(supOpen.appendSystemPrompt?.[1] ?? "", /Supervisor seat of the paseo-factory/);
+      assert.match(supOpen.appendSystemPrompt?.[1] ?? "", /Supervisor.*: sole Owner door/);
 
       // History open never appends or returns appendSystemPrompt (even if pre-populated)
       const supHistory = await openHook(
@@ -1008,7 +1008,7 @@ test("contribute gates live role contracts via server.registerWorktreeManager an
     ) as { appendSystemPrompt?: string[] } | undefined;
     assert.ok(leadOpened !== undefined);
     assert.equal(leadOpened.appendSystemPrompt?.length, 1);
-    assert.match(leadOpened.appendSystemPrompt?.[0] ?? "", /Lead seat of the paseo-factory/);
+    assert.match(leadOpened.appendSystemPrompt?.[0] ?? "", /Lead for this project/);
 
     // factory-supervisor resolves effective provider family from lanes.json (pi stays on APPEND_SYSTEM.md)
     writeFileSync(join(stateDir, "lanes.json"), JSON.stringify({ supervisor: "pi/zcode/glm-5.3" }));

@@ -15,7 +15,7 @@
  * function takes the daemon `home` first.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve as resolvePath } from "node:path";
@@ -33,97 +33,334 @@ export const PLUGIN_IO_TIMEOUT_MS = 300_000;
 /** How long a daemon plugin list stays fresh (v0.0.20, ADR 0013 §1) — the 5s UI poll cadence shares one list. */
 export const PLUGIN_LIST_TTL_MS = 15_000;
 
+/** How long an idle pooled daemon WebSocket stays open before closing cleanly. */
+export const DAEMON_WS_IDLE_TIMEOUT_MS = 60_000;
+
 /** A daemon reply that also carries the response message's payload (v0.0.17). */
 export type DaemonPayloadReply<T> = { ok: true; payload: T } | { ok: false; reason: string };
 
-/**
- * Direct daemon WebSocket call using `<home>/paseo.pid` and `<home>/local-credential`
- * (same protocol as driver.mjs), returning the response payload.
- */
-function daemonWsRequestPayload<T>(
-  home: string,
-  message: Record<string, unknown>,
-  responseType: string,
-  timeoutMs: number = BRIDGE_TIMEOUT_MS,
-): Promise<DaemonPayloadReply<T>> | null {
-  healFactoryRoleProvidersInConfig(home);
-  const pidPath = join(home, "paseo.pid");
-  const credPath = join(home, "local-credential");
-  if (!existsSync(pidPath) || !existsSync(credPath)) return null;
-  let listen: string;
-  let token: string;
-  try {
-    const pid = JSON.parse(readFileSync(pidPath, "utf8")) as { listen?: unknown };
-    token = readFileSync(credPath, "utf8").trim();
-    if (typeof pid.listen !== "string" || pid.listen === "" || token === "") return null;
-    listen = pid.listen;
-  } catch {
-    return null;
+interface PendingWsRequest {
+  responseType: string;
+  settle: (reply: DaemonPayloadReply<unknown>) => void;
+}
+
+interface PooledWsConnection {
+  poolKey: string;
+  home: string;
+  listen: string;
+  token: string;
+  daemonPid: string | null;
+  idleTimeoutMs: number;
+  ws: WebSocket;
+  ready: boolean;
+  connectSettled: boolean;
+  closed: boolean;
+  connectPromise: Promise<{ ok: true } | { ok: false; reason: string }>;
+  resolveConnect: (result: { ok: true } | { ok: false; reason: string }) => void;
+  pending: Map<string, PendingWsRequest>;
+  idleTimer: ReturnType<typeof setTimeout> | undefined;
+}
+
+const daemonWsPool = new Map<string, PooledWsConnection>();
+let configuredIdleTimeoutMs = DAEMON_WS_IDLE_TIMEOUT_MS;
+
+/** Deterministic clientId per `(pid, home)` so daemon sessions do not accumulate across calls. */
+export function daemonClientIdForHome(home: string): string {
+  const normalized = resolvePath(home);
+  const homeHash = createHash("sha256").update(normalized).digest("hex").slice(0, 8);
+  return `paseo-factory-surface-${process.pid}-${homeHash}`;
+}
+
+/** Overrides the idle close timeout for pooled daemon WebSockets (primarily for tests). */
+export function setDaemonWsIdleTimeoutMs(ms: number): void {
+  configuredIdleTimeoutMs = Number.isFinite(ms) && ms >= 0 ? ms : DAEMON_WS_IDLE_TIMEOUT_MS;
+}
+
+/** Returns the number of currently pooled daemon WebSocket connections. */
+export function getDaemonWsPoolSize(): number {
+  return daemonWsPool.size;
+}
+
+function clearPooledIdleTimer(entry: PooledWsConnection): void {
+  if (entry.idleTimer !== undefined) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = undefined;
   }
-  const requestId = `factory-bridge-${randomUUID().slice(0, 8)}`;
-  return new Promise((resolve) => {
-    let ws: WebSocket;
-    try {
-      ws = new WebSocket(`ws://${listen}/ws`);
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      resolve({ ok: false, reason: `invalid daemon socket address (ws://${listen}/ws): ${detail}` });
-      return;
+}
+
+function closePooledConnection(entry: PooledWsConnection, reason: string): void {
+  if (entry.closed) return;
+  entry.closed = true;
+  clearPooledIdleTimer(entry);
+  if (daemonWsPool.get(entry.poolKey) === entry) {
+    daemonWsPool.delete(entry.poolKey);
+  }
+  if (!entry.connectSettled) {
+    entry.connectSettled = true;
+    entry.resolveConnect({ ok: false, reason });
+  }
+  for (const [reqId, req] of entry.pending.entries()) {
+    entry.pending.delete(reqId);
+    req.settle({ ok: false, reason });
+  }
+  try {
+    entry.ws.close();
+  } catch {}
+}
+
+function schedulePooledIdleClose(entry: PooledWsConnection): void {
+  clearPooledIdleTimer(entry);
+  if (entry.closed || !entry.ready || entry.pending.size > 0) return;
+  entry.idleTimer = setTimeout(() => {
+    entry.idleTimer = undefined;
+    if (!entry.closed && entry.pending.size === 0) {
+      closePooledConnection(entry, "daemon socket idle timeout");
     }
-    let settled = false;
-    const finish = (reply: DaemonPayloadReply<T>): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      try {
-        ws.close();
-      } catch {}
-      resolve(reply);
-    };
-    const timer = setTimeout(() => finish({ ok: false, reason: `no ${responseType} within ${timeoutMs}ms` }), timeoutMs);
-    ws.addEventListener("open", () => {
+  }, entry.idleTimeoutMs);
+  entry.idleTimer.unref?.();
+}
+
+/** Closes pooled daemon WebSocket connection(s) cleanly (shutdown / tests). */
+export function closeDaemonWsPool(home?: string): void {
+  if (home !== undefined) {
+    const key = resolvePath(home);
+    const entry = daemonWsPool.get(key);
+    if (entry !== undefined) closePooledConnection(entry, "daemon socket pool closed");
+    return;
+  }
+  for (const entry of [...daemonWsPool.values()]) {
+    closePooledConnection(entry, "daemon socket pool closed");
+  }
+}
+
+function createPooledConnection(
+  poolKey: string,
+  home: string,
+  listen: string,
+  token: string,
+  daemonPid: string | null,
+  idleTimeoutMs: number,
+): PooledWsConnection | { errorReason: string } {
+  let ws: WebSocket;
+  try {
+    ws = new WebSocket(`ws://${listen}/ws`);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return { errorReason: `invalid daemon socket address (ws://${listen}/ws): ${detail}` };
+  }
+
+  let resolveConnect!: (result: { ok: true } | { ok: false; reason: string }) => void;
+  const connectPromise = new Promise<{ ok: true } | { ok: false; reason: string }>((resolve) => {
+    resolveConnect = resolve;
+  });
+
+  const entry: PooledWsConnection = {
+    poolKey,
+    home,
+    listen,
+    token,
+    daemonPid,
+    idleTimeoutMs,
+    ws,
+    ready: false,
+    connectSettled: false,
+    closed: false,
+    connectPromise,
+    resolveConnect,
+    pending: new Map(),
+    idleTimer: undefined,
+  };
+
+  daemonWsPool.set(poolKey, entry);
+
+  ws.addEventListener("open", () => {
+    if (entry.closed) return;
+    try {
       ws.send(
         JSON.stringify({
           type: "hello",
-          clientId: `paseo-factory-surface-${randomUUID().slice(0, 8)}`,
+          clientId: daemonClientIdForHome(home),
           clientType: "cli",
           protocolVersion: 1,
           capabilities: { all_providers: true },
           auth: { kind: "localCredential", token },
         }),
       );
-    });
-    ws.addEventListener("message", (event) => {
-      let envelope: Record<string, unknown>;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      closePooledConnection(entry, `daemon socket send error (ws://${listen}/ws): ${detail}`);
+    }
+  });
+
+  ws.addEventListener("message", (event) => {
+    if (entry.closed) return;
+    let envelope: Record<string, unknown>;
+    try {
+      envelope = JSON.parse(String(event.data)) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (envelope.type === "hello.rejected") {
+      closePooledConnection(entry, `daemon rejected hello: ${String(envelope.reason ?? "")}`);
+      return;
+    }
+    if (envelope.type !== "session" || typeof envelope.message !== "object" || envelope.message === null) return;
+    const msg = envelope.message as { type?: string; payload?: { status?: string; requestId?: string; error?: string | null } };
+    if (msg.type === "status" && msg.payload?.status === "server_info") {
+      entry.ready = true;
+      if (!entry.connectSettled) {
+        entry.connectSettled = true;
+        entry.resolveConnect({ ok: true });
+      }
+      schedulePooledIdleClose(entry);
+      return;
+    }
+    const reqId = typeof msg.payload?.requestId === "string" ? msg.payload.requestId : undefined;
+    if (reqId === undefined) return;
+    const req = entry.pending.get(reqId);
+    if (req === undefined) return;
+    if (msg.type === "rpc_error") {
+      entry.pending.delete(reqId);
+      schedulePooledIdleClose(entry);
+      req.settle({ ok: false, reason: msg.payload?.error ?? "daemon rpc error" });
+      return;
+    }
+    if (msg.type === req.responseType) {
+      entry.pending.delete(reqId);
+      schedulePooledIdleClose(entry);
+      if (typeof msg.payload?.error === "string" && msg.payload.error !== "") {
+        req.settle({ ok: false, reason: msg.payload.error });
+      } else {
+        req.settle({ ok: true, payload: msg.payload });
+      }
+    }
+  });
+
+  ws.addEventListener("error", () => {
+    closePooledConnection(entry, `daemon socket error (ws://${listen}/ws)`);
+  });
+  ws.addEventListener("close", () => {
+    closePooledConnection(entry, "daemon socket closed before response");
+  });
+
+  return entry;
+}
+
+/**
+ * Direct daemon WebSocket call using `<home>/paseo.pid` and `<home>/local-credential`
+ * over a persistent/pooled per-`home` WebSocket connection (multiplexed by
+ * `requestId`, single-flight handshake, auto-reconnect on close/error/PID change,
+ * and clean idle close), returning the response payload.
+ */
+export function daemonWsRequestPayload<T>(
+  home: string,
+  message: Record<string, unknown>,
+  responseType: string,
+  timeoutMs: number = BRIDGE_TIMEOUT_MS,
+  options?: { idleTimeoutMs?: number },
+): Promise<DaemonPayloadReply<T>> | null {
+  healFactoryRoleProvidersInConfig(home);
+  const poolKey = resolvePath(home);
+  const pidPath = join(home, "paseo.pid");
+  const credPath = join(home, "local-credential");
+  if (!existsSync(pidPath) || !existsSync(credPath)) {
+    const stale = daemonWsPool.get(poolKey);
+    if (stale !== undefined) closePooledConnection(stale, "daemon socket credentials unavailable");
+    return null;
+  }
+  let listen: string;
+  let token: string;
+  let daemonPid: string | null = null;
+  try {
+    const pid = JSON.parse(readFileSync(pidPath, "utf8")) as { listen?: unknown; pid?: unknown };
+    token = readFileSync(credPath, "utf8").trim();
+    if (typeof pid.listen !== "string" || pid.listen === "" || token === "") {
+      const stale = daemonWsPool.get(poolKey);
+      if (stale !== undefined) closePooledConnection(stale, "daemon socket credentials unavailable");
+      return null;
+    }
+    listen = pid.listen;
+    if (typeof pid.pid === "number" && Number.isFinite(pid.pid)) daemonPid = String(pid.pid);
+    else if (typeof pid.pid === "string" && pid.pid.trim() !== "") daemonPid = pid.pid.trim();
+  } catch {
+    return null;
+  }
+
+  const idleTimeoutMs = options?.idleTimeoutMs ?? configuredIdleTimeoutMs;
+  let entry = daemonWsPool.get(poolKey);
+  if (
+    entry !== undefined &&
+    (entry.closed ||
+      entry.ws.readyState === WebSocket.CLOSING ||
+      entry.ws.readyState === WebSocket.CLOSED ||
+      entry.listen !== listen ||
+      entry.token !== token ||
+      entry.daemonPid !== daemonPid)
+  ) {
+    closePooledConnection(entry, "daemon restarted or socket closed");
+    entry = undefined;
+  }
+
+  if (entry === undefined) {
+    const created = createPooledConnection(poolKey, home, listen, token, daemonPid, idleTimeoutMs);
+    if ("errorReason" in created) {
+      return Promise.resolve({ ok: false, reason: created.errorReason });
+    }
+    entry = created;
+  } else {
+    entry.idleTimeoutMs = idleTimeoutMs;
+    clearPooledIdleTimer(entry);
+  }
+
+  const activeEntry = entry;
+  const requestId = `factory-bridge-${randomUUID().slice(0, 8)}`;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (reply: DaemonPayloadReply<T>): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      activeEntry.pending.delete(requestId);
+      schedulePooledIdleClose(activeEntry);
+      resolve(reply);
+    };
+
+    const timer = setTimeout(() => finish({ ok: false, reason: `no ${responseType} within ${timeoutMs}ms` }), timeoutMs);
+    timer.unref?.();
+
+    const sendRequest = (): void => {
+      if (settled) return;
+      if (activeEntry.closed || activeEntry.ws.readyState !== WebSocket.OPEN) {
+        finish({ ok: false, reason: "daemon socket closed before response" });
+        return;
+      }
+      clearPooledIdleTimer(activeEntry);
+      activeEntry.pending.set(requestId, {
+        responseType,
+        settle: (reply) => finish(reply as DaemonPayloadReply<T>),
+      });
       try {
-        envelope = JSON.parse(String(event.data)) as Record<string, unknown>;
-      } catch {
+        activeEntry.ws.send(JSON.stringify({ type: "session", message: { ...message, requestId } }));
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        closePooledConnection(activeEntry, `daemon socket send error (ws://${listen}/ws): ${detail}`);
+      }
+    };
+
+    if (activeEntry.ready && activeEntry.ws.readyState === WebSocket.OPEN) {
+      sendRequest();
+      return;
+    }
+
+    void activeEntry.connectPromise.then((connectResult) => {
+      if (settled) return;
+      if (!connectResult.ok) {
+        finish({ ok: false, reason: connectResult.reason });
         return;
       }
-      if (envelope.type === "hello.rejected") {
-        finish({ ok: false, reason: `daemon rejected hello: ${String(envelope.reason ?? "")}` });
-        return;
-      }
-      if (envelope.type !== "session" || typeof envelope.message !== "object" || envelope.message === null) return;
-      const msg = envelope.message as { type?: string; payload?: { status?: string; requestId?: string; error?: string | null } };
-      if (msg.type === "status" && msg.payload?.status === "server_info") {
-        ws.send(JSON.stringify({ type: "session", message: { ...message, requestId } }));
-        return;
-      }
-      if (msg.type === "rpc_error" && msg.payload?.requestId === requestId) {
-        finish({ ok: false, reason: msg.payload.error ?? "daemon rpc error" });
-        return;
-      }
-      if (msg.type === responseType && msg.payload?.requestId === requestId) {
-        if (typeof msg.payload.error === "string" && msg.payload.error !== "") {
-          finish({ ok: false, reason: msg.payload.error });
-        } else {
-          finish({ ok: true, payload: msg.payload as T });
-        }
-      }
+      sendRequest();
     });
-    ws.addEventListener("error", () => finish({ ok: false, reason: `daemon socket error (ws://${listen}/ws)` }));
-    ws.addEventListener("close", () => finish({ ok: false, reason: "daemon socket closed before response" }));
   });
 }
 

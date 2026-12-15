@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-15
+
+**De-bloat & Decomposition (tightened prompt byte budgets, Store Release skill offloading, ADR 0089, pooled daemon WS client, `snapshot-cache` extraction with concurrent probes / TTL & StateHub invalidation / async background usage backfill, and wire perf tests).**
+
 ## [0.45.0] - 2026-12-15
 
 **Core Loop Reliability (`PeerWatchdog`, `Pause (user)` / `Hand back to Lead`, monotonic `Attempt`, additive `Meter`, `SeatBinding` self-heal, post-ack `deliveredTopologyRevision`, and wire integration tests).**

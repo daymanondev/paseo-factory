@@ -1462,7 +1462,7 @@ test("injectRoleOnCreate and injectSessionEnv: starting Supervisor (Factory) or 
   const headSha = execFileSync("git", ["rev-parse", "--verify", "HEAD"], { cwd: greenfieldSupDir, encoding: "utf8" }).trim();
   assert.match(headSha, /^[0-9a-f]{40}$/, "initial empty commit was created so HEAD resolves");
   assert.equal(supInjected.config.title, SEAT_TITLES.supervisor);
-  assert.match(supInjected.config.systemPrompt ?? "", /Supervisor seat of the paseo-factory/);
+  assert.match(supInjected.config.systemPrompt ?? "", /Supervisor.*sole Owner door/);
   assert.ok((supInjected.config.mcpServers as Record<string, unknown>)?.paseo_factory !== undefined, "paseo_factory MCP server injected");
   const slug = supInjected.env?.PASEO_FACTORY_PROJECT ?? "";
   assert.match(slug, /^new-workspace-sup-[0-9a-f]{6}$/);
@@ -1524,12 +1524,11 @@ test("role surfaces enforce rolling waves, modular isolated tests, bounded check
       buildSeatKickoffPacket({ role: seat, projectSlug: "repo", projectRoot: root, ledgerEvents: [] })];
     for (const surface of surfaces) {
       assert.match(surface, /monolithic test file/);
-      assert.match(surface, /per-slice test files/);
+      assert.match(surface, /Per-slice test files/i);
       assert.doesNotMatch(surface, /Godot|Unity|Phaser|playable Hero|Rain of Fire/);
       if (seat === "lead") {
-        assert.match(surface, /rolling-wave outline/);
-        assert.match(surface, /Stable Checkpoint inspect repo growth and split/);
-        assert.match(surface, /T-04a.*T-04b/);
+        assert.match(surface, /Rolling-Wave/);
+        assert.match(surface, /Stable Checkpoint split oversized waves/);
         assert.match(surface, /isolated fixture/);
         assert.match(surface, /timeout/);
         assert.match(surface, /BLOCKED \(context-ceiling\)/);
@@ -1558,10 +1557,9 @@ test("Lead role surfaces require vertical user journeys after at most two setup 
     renderSeatBootstrapPrompt(input), renderSeatBootstrap(input),
     buildSeatKickoffPacket({ role: "lead", projectSlug: project.slug, projectRoot: project.root, ledgerEvents: [] })]) {
     assert.match(surface, /1–2 setup waves/);
-    assert.match(surface, /T-01 shell\/harness\/tokens.*T-02 core schema\/seam/);
-    assert.match(surface, /T-03\+ delivers vertical user-facing journey slices.*interactive UI \+ wiring \+ journey test/);
-    assert.match(surface, /never horizontal backend chains over placeholder screens/);
-    assert.match(surface, /split oversized waves along distinct user journeys\/screens/);
+    assert.match(surface, /vertical.*journey slices.*UI \+ wiring \+ test/);
+    assert.match(surface, /no horizontal chains over placeholder screens/);
+    assert.match(surface, /split oversized waves by distinct user journey\/screen/);
   }
 });
 
@@ -1569,10 +1567,8 @@ test("Lead briefs preserve implementation freedom with focused journey verificat
   for (const surface of [renderRoleContract("lead"), renderSeatContract("lead", { root: "/workspace/repo", slug: "repo" }),
     ROLE_PROMPTS.lead, buildSeatKickoffPacket({ role: "lead", projectSlug: "repo", projectRoot: "/workspace/repo", ledgerEvents: [] })]) {
     assert.match(surface, /4-Part Brief: Cap/);
-    assert.match(surface, /Bounded Outcome.*Contract Boundary & Regression Invariants.*Excluded \/ Deferred to Later Waves.*Verification.*exact Gate command/);
+    assert.match(surface, /Bounded Outcome.*Contract Boundary & Regression Invariants.*Excluded \/ Deferred to Later Waves.*Verification/);
     assert.match(surface, /never pre-solve signatures/);
-    assert.match(surface, /require 4–6 test files/);
-    assert.match(surface, /1–2 slice\/journey files suffice/);
   }
 });
 
@@ -1602,8 +1598,7 @@ test("Lead wave laws cap 4-Part Briefs at 2,500 chars and make domain skills Pee
   assert.ok(briefLaw !== undefined, "the 4-Part Brief law exists");
   assert.match(briefLaw, /Cap `Contract\.description` <= 2,500 chars/);
   assert.match(briefLaw, /never pre-solve signatures/);
-  assert.match(briefLaw, /Peer-Owned Domain Skills: never `cat` framework SKILL\.md/);
-  assert.match(briefLaw, /Peer uses `<available_skills>`/);
+  assert.match(briefLaw, /Never `cat` SKILL\.md/);
 
   // The contract states the Peer-Owned rule as its own law line, and every Lead
   // surface carries the cap and the SKILL.md prohibition.
@@ -1613,20 +1608,18 @@ test("Lead wave laws cap 4-Part Briefs at 2,500 chars and make domain skills Pee
   for (const surface of [renderRoleContract("lead"), renderSeatContract("lead", project), ROLE_PROMPTS.lead,
     renderSeatBootstrapPrompt(input), renderSeatBootstrap(input),
     buildSeatKickoffPacket({ role: "lead", projectSlug: project.slug, projectRoot: project.root, ledgerEvents: [] })]) {
-    assert.match(surface, /Peer-Owned Domain Skills: [Nn]ever `cat` framework SKILL\.md/);
+    assert.match(surface, /Never `cat` SKILL\.md/);
     assert.match(surface, /<= 2,500 chars/);
-    assert.match(surface, /<available_skills>/);
   }
 });
 
 test("Lead closure review reads bounded per-file diffs without REPL middle-truncation batches (v0.0.97, ADR 0047 Decision 4)", () => {
-  const closureLaw = LEAD_WAVE_LAWS.find((law) => law.startsWith("Closure & Integration Loop"))!;
-  assert.ok(closureLaw !== undefined, "the Closure & Integration Loop law exists");
+  const closureLaw = LEAD_WAVE_LAWS.find((law) => law.startsWith("Closure & Integration"))!;
+  assert.ok(closureLaw !== undefined, "the Closure & Integration law exists");
   // Report and stat come first, then targeted per-file diffs in bounded chunks.
-  assert.match(closureLaw, /read `<projectStateDir>\/report-<task>-<n>\.md`.*`git show --stat "<sha>"`/);
+  assert.match(closureLaw, /read `report-<task>-<n>\.md`.*`git show --stat "<sha>"`/);
   assert.match(closureLaw, /`git diff "<sha>\^" "<sha>" -- <file>`/);
   assert.match(closureLaw, /<= 6,000-token chunks/);
-  assert.match(closureLaw, /never `JSON\.stringify` \(`text\(\{i,\.\.\.r\}\)`\) over multi-file diffs\/`cat`/);
 
   const project = { root: "/workspace/repo", slug: "repo" };
   const input = { seat: "lead" as const, home: "/trial", stateDir: "/trial/state", nodePath: process.execPath,
@@ -1635,7 +1628,6 @@ test("Lead closure review reads bounded per-file diffs without REPL middle-trunc
     renderSeatBootstrapPrompt(input), renderSeatBootstrap(input),
     buildSeatKickoffPacket({ role: "lead", projectSlug: project.slug, projectRoot: project.root, ledgerEvents: [] })]) {
     assert.match(surface, /<= 6,000-token chunks/);
-    assert.match(surface, /JSON\.stringify/);
     assert.match(surface, /report-<task>-<n>\.md/);
   }
 });
@@ -1668,10 +1660,8 @@ test("Lead review accepts genuine contracted GREEN proof without inventing post-
     assert.match(surface, /Gate GREEN \(exit 0\) and Watch < 0\.5/);
     assert.match(surface, /git show --stat "<sha>".*git diff "<sha>\^" "<sha>"/);
     assert.match(surface, /If claimed behavior disappeared, would test fail\?/);
-    assert.match(surface, /accept GREEN genuine proof via `lead_accept_task`\/`lead_merge`/);
-    assert.match(surface, /never.*`node -e`\/`node <<'JS'`\/`npx tsx -e`\/`python3 -c` probes/);
-    for (const example of ["node -e", "node <<'JS'", "npx tsx -e", "python3 -c"]) assert.ok(surface.includes(example));
-    assert.match(surface, /never re-contract for DRYness\/polish/);
+    assert.match(surface, /Accept GREEN proof via `lead_accept_task`\/`lead_merge`/);
+    assert.match(surface, /no DRYness re-contract or post-Gate probes/);
   }
 });
 
@@ -1679,18 +1669,11 @@ test("Lead wave laws require a bounded Project notebook at <projectStateDir>/not
   const notebookLaw = LEAD_WAVE_LAWS.find((law) => law.includes("<projectStateDir>/notebook.md"))!;
   assert.ok(notebookLaw !== undefined, "the Project notebook law exists");
 
-  // The law itself carries the cap, both fixed section headers with their
-  // subsections and table columns, and the audience-separation prohibition.
-  assert.match(notebookLaw, /<= 80 lines\/<= 4 KB/);
-  assert.match(notebookLaw, /outside `<project-root>`/);
+  assert.match(notebookLaw, /<= 80 lines\/4 KB/);
   assert.match(notebookLaw, /## 1\. Verification & Run Recipe/);
-  assert.match(notebookLaw, /Worktree & Env Setup.*Fast Slice Check.*Full Cumulative Gate.*Process & Port Cleanup/);
   assert.match(notebookLaw, /## 2\. Recurrence Guard/);
-  assert.match(notebookLaw, /\| ID \| Cause → Effect Mechanism \| Evidence \(Task \/ seq\) \| State \| Enforcement \|/);
-  assert.match(notebookLaw, /never write `<project-root>\/\.scratch\/notebook\.md` or Lead recipes in `AGENTS\.md`\/`CONTEXT\.md`/);
+  assert.match(notebookLaw, /never `\.scratch\/notebook\.md` or `AGENTS\.md`\/`CONTEXT\.md`/);
 
-  // Every Lead surface (contract, seat contract, ROLE_PROMPTS, bootstraps,
-  // Turn-1 kickoff packet) carries the notebook upkeep obligations.
   const project = { root: "/workspace/repo", slug: "repo" };
   const input = { seat: "lead" as const, home: "/trial", stateDir: "/trial/state", nodePath: process.execPath,
     path: "/usr/bin", lane: "codex", project };
@@ -1698,10 +1681,9 @@ test("Lead wave laws require a bounded Project notebook at <projectStateDir>/not
     renderSeatBootstrapPrompt(input), renderSeatBootstrap(input),
     buildSeatKickoffPacket({ role: "lead", projectSlug: project.slug, projectRoot: project.root, ledgerEvents: [] })]) {
     assert.match(surface, /<projectStateDir>\/notebook\.md/);
-    assert.match(surface, /<= 80 lines\/<= 4 KB/);
+    assert.match(surface, /<= 80 lines\/4 KB/);
     assert.match(surface, /## 1\. Verification & Run Recipe/);
     assert.match(surface, /## 2\. Recurrence Guard/);
-    assert.match(surface, /never write `<project-root>\/\.scratch\/notebook\.md` or Lead recipes in `AGENTS\.md`\/`CONTEXT\.md`/);
   }
 });
 
@@ -1709,21 +1691,12 @@ test("Lead wave laws condense the Project notebook / Recurrence Guard ceremonies
   const guardLaw = LEAD_WAVE_LAWS.find((law) => law.startsWith("Project Notebook & Recurrence Guard"))!;
   assert.ok(guardLaw !== undefined, "the condensed Project Notebook & Recurrence Guard law exists");
 
-  // The compact principle keeps the load-bearing levers: evidence citations, the
-  // recurrence threshold, the one-change cap, mechanical-first preference, and
-  // the Owner Ratification path for prose edits.
   assert.match(guardLaw, /Task \(seq N\)/);
-  assert.match(guardLaw, /no rule for 1x/);
-  assert.match(guardLaw, />= 2 distinct seqs/);
-  assert.match(guardLaw, /<= 1 hardening per Stable Checkpoint/);
+  assert.match(guardLaw, />= 2 `Task \(seq N\)`/);
+  assert.match(guardLaw, /<= 1 hardening\/Checkpoint/);
   assert.match(guardLaw, /mechanical first/);
   assert.match(guardLaw, /4-Line Ratification Card/);
 
-  // The bureaucratic state machine and the 3-Tier hierarchy are gone — from the
-  // law itself and from every Lead surface (contract, seat contract, ROLE_PROMPTS,
-  // bootstraps, Turn-1 kickoff packet). The graduation state names ADR 0052
-  // Decision 2 reintroduced (`State: verified`, `State: observed (1x)`) are the
-  // exception — the dedicated notebook-graduation test below pins those.
   const project = { root: "/workspace/repo", slug: "repo" };
   const input = { seat: "lead" as const, home: "/trial", stateDir: "/trial/state", nodePath: process.execPath,
     path: "/usr/bin", lane: "codex", project };
@@ -1736,7 +1709,7 @@ test("Lead wave laws condense the Project notebook / Recurrence Guard ceremonies
     assert.doesNotMatch(surface, /Tier 2 \(1-Line Repo Convention\)/);
     assert.doesNotMatch(surface, /Tier 3 \(No-Op Rule Deprecation\)/);
     assert.match(surface, /Task \(seq N\)/);
-    assert.match(surface, /<= 1 hardening per Stable Checkpoint/);
+    assert.match(surface, /<= 1 hardening\/Checkpoint/);
   }
 });
 
@@ -1744,23 +1717,14 @@ test("Lead wave laws rewrite the Project notebook for the plugin single writer �
   const guardLaw = LEAD_WAVE_LAWS.find((law) => law.startsWith("Project Notebook & Recurrence Guard"))!;
   assert.ok(guardLaw !== undefined, "the Project Notebook & Recurrence Guard law exists");
 
-  // The single-writer law: the notebook is maintained through the plugin's
-  // lead_update_notebook / factory notebook, never by writing a notebook file
-  // inside <project-root> (the OS-sandboxed codex Lead failure mode).
   assert.match(guardLaw, /lead_update_notebook/);
   assert.match(guardLaw, /factory notebook/);
-  assert.match(guardLaw, /never write `<project-root>\/\.scratch\/notebook\.md`/);
+  assert.match(guardLaw, /never `\.scratch\/notebook\.md`/);
 
-  // The row cap and the seatworks 3-rule graduation discipline.
   assert.match(guardLaw, /<= 12 rows/);
-  assert.match(guardLaw, /fold shared mechanisms/);
-  assert.match(guardLaw, /retire `State: verified` after 3 waves/);
-  assert.match(guardLaw, /expire `State: observed \(1x\)` after 5 waves/);
+  assert.match(guardLaw, /retire `verified`\/3w/);
+  assert.match(guardLaw, /expire `1x`\/5w/);
 
-  // The Tier-2 quote cap: prose conventions are a 2–3 wave bridge, then Tier-1.
-  assert.match(guardLaw, /<= 2–3 waves then Tier-1/);
-
-  // Every Lead surface carries the single writer, the row cap, and the graduation.
   const project = { root: "/workspace/repo", slug: "repo" };
   const input = { seat: "lead" as const, home: "/trial", stateDir: "/trial/state", nodePath: process.execPath,
     path: "/usr/bin", lane: "codex", project };
@@ -1770,25 +1734,17 @@ test("Lead wave laws rewrite the Project notebook for the plugin single writer �
     assert.match(surface, /lead_update_notebook/);
     assert.match(surface, /\.scratch\/notebook\.md/);
     assert.match(surface, /<= 12 rows/);
-    assert.match(surface, /State: observed \(1x\)/);
-    assert.match(surface, /State: verified/);
     assert.match(surface, /strictly project-owned verification\/run facts/);
     assert.match(surface, /never record Factory MCP tool names, CLI commands\/flags, or SLP workflow laws/);
   }
 });
 
 test("Lead wave laws cap post-split verification tails at 1 combined journey wave and forbid standalone test-only negative-matrix sub-wave chains (ADR 0052 Decision 3, User Story 24)", () => {
-  const boundedLaw = LEAD_WAVE_LAWS.find((law) => law.startsWith("Bounded Verification & Context-Ceiling Recovery"))!;
-  assert.ok(boundedLaw !== undefined, "the Bounded Verification & Context-Ceiling Recovery law exists");
+  const boundedLaw = LEAD_WAVE_LAWS.find((law) => law.startsWith("Bounded Verification & Context-Ceiling"))!;
+  assert.ok(boundedLaw !== undefined, "the Bounded Verification & Context-Ceiling law exists");
 
-  // The verification tail after a context-ceiling split is ONE combined journey
-  // wave — happy path and failure/retry recovery together, not a chain.
-  assert.match(boundedLaw, /<= 1 combined journey wave/);
-  assert.match(boundedLaw, /happy \+ failure\/retry/);
-  // Standalone test-only negative-matrix sub-wave chains are explicitly forbidden.
-  assert.match(boundedLaw, /standalone test-only negative-matrix sub-wave chains/);
-  assert.match(boundedLaw, /`src\/` frozen or stub refusals/);
-  assert.match(boundedLaw, /are forbidden/);
+  assert.match(boundedLaw, /<= 1 combined tail wave/);
+  assert.match(boundedLaw, /no test-only chains/);
 
   const project = { root: "/workspace/repo", slug: "repo" };
   const input = { seat: "lead" as const, home: "/trial", stateDir: "/trial/state", nodePath: process.execPath,
@@ -1796,23 +1752,18 @@ test("Lead wave laws cap post-split verification tails at 1 combined journey wav
   for (const surface of [renderRoleContract("lead"), renderSeatContract("lead", project), ROLE_PROMPTS.lead,
     renderSeatBootstrapPrompt(input), renderSeatBootstrap(input),
     buildSeatKickoffPacket({ role: "lead", projectSlug: project.slug, projectRoot: project.root, ledgerEvents: [] })]) {
-    assert.match(surface, /<= 1 combined journey wave/);
-    assert.match(surface, /test-only negative-matrix sub-wave chains/);
+    assert.match(surface, /<= 1 combined tail wave/);
+    assert.match(surface, /no test-only chains/);
   }
 });
 
 test("Lead wave laws make recurred context-ceiling on a >1,500-line central file a structural module/fixture extraction wave (ADR 0052 Decision 4)", () => {
-  const boundedLaw = LEAD_WAVE_LAWS.find((law) => law.startsWith("Bounded Verification & Context-Ceiling Recovery"))!;
-  assert.ok(boundedLaw !== undefined, "the Bounded Verification & Context-Ceiling Recovery law exists");
+  const boundedLaw = LEAD_WAVE_LAWS.find((law) => law.startsWith("Bounded Verification & Context-Ceiling"))!;
+  assert.ok(boundedLaw !== undefined, "the Bounded Verification & Context-Ceiling law exists");
 
-  // Two context-ceiling BLOCKEDs on Tasks touching the same central
-  // orchestration / provider / test-fixture file over 1,500 lines mandate the
-  // structural decomposition, not more micro-splitting around the monolith.
   assert.match(boundedLaw, />= 2 ceiling BLOCKEDs/);
-  assert.match(boundedLaw, /central file > 1,500 lines/);
-  assert.match(boundedLaw, /Wave Hardening extraction/);
+  assert.match(boundedLaw, /> 1,500-line file/);
   assert.match(boundedLaw, /~200–400 line modules/);
-  assert.match(boundedLaw, /instead of micro-splitting/);
 
   const project = { root: "/workspace/repo", slug: "repo" };
   const input = { seat: "lead" as const, home: "/trial", stateDir: "/trial/state", nodePath: process.execPath,
@@ -1820,24 +1771,15 @@ test("Lead wave laws make recurred context-ceiling on a >1,500-line central file
   for (const surface of [renderRoleContract("lead"), renderSeatContract("lead", project), ROLE_PROMPTS.lead,
     renderSeatBootstrapPrompt(input), renderSeatBootstrap(input),
     buildSeatKickoffPacket({ role: "lead", projectSlug: project.slug, projectRoot: project.root, ledgerEvents: [] })]) {
-    assert.match(surface, /central file > 1,500 lines/);
-    assert.match(surface, /Wave Hardening extraction/);
+    assert.match(surface, /> 1,500-line file/);
     assert.match(surface, /~200–400 line modules/);
   }
 });
 
 test("Lead closure reuses the shared cumulative Gate runner parameterized by the slice's test file and never re-contracts a GREEN wave for test polish (ADR 0052 Decision 5)", () => {
-  const closureLaw = LEAD_WAVE_LAWS.find((law) => law.startsWith("Closure & Integration Loop"))!;
-  assert.ok(closureLaw !== undefined, "the Closure & Integration Loop law exists");
-
-  // Shared Gate runner parameterized by the current slice's test file — no
-  // per-task scripts/verify-<task>.mjs minting.
-  assert.match(closureLaw, /Reuse shared cumulative Gate runner parameterized by slice test file/);
-  assert.match(closureLaw, /scripts\/verify-<task>\.mjs/);
-  // Once GREEN + outcome + falsification hold, landing is immediate — test
-  // polish alone never re-opens a GREEN wave; structural cleanup defers to
-  // Wave Hardening.
-  assert.match(closureLaw, /never re-contract for DRYness\/polish/);
+  const closureLaw = LEAD_WAVE_LAWS.find((law) => law.startsWith("Closure & Integration"))!;
+  assert.ok(closureLaw !== undefined, "the Closure & Integration law exists");
+  assert.match(closureLaw, /no DRYness re-contract/);
 
   const project = { root: "/workspace/repo", slug: "repo" };
   const input = { seat: "lead" as const, home: "/trial", stateDir: "/trial/state", nodePath: process.execPath,
@@ -1845,9 +1787,7 @@ test("Lead closure reuses the shared cumulative Gate runner parameterized by the
   for (const surface of [renderRoleContract("lead"), renderSeatContract("lead", project), ROLE_PROMPTS.lead,
     renderSeatBootstrapPrompt(input), renderSeatBootstrap(input),
     buildSeatKickoffPacket({ role: "lead", projectSlug: project.slug, projectRoot: project.root, ledgerEvents: [] })]) {
-    assert.match(surface, /shared cumulative Gate runner parameterized by slice test file/);
-    assert.match(surface, /scripts\/verify-<task>\.mjs/);
-    assert.match(surface, /never re-contract for DRYness\/polish/);
+    assert.match(surface, /no DRYness re-contract/);
   }
 });
 
@@ -1855,33 +1795,25 @@ test("Lead wave laws reference the ADR 0054 surfaces — single worker lane with
   const briefLaw = LEAD_WAVE_LAWS.find((law) => law.startsWith("4-Part Brief"))!;
   assert.ok(briefLaw !== undefined, "the 4-Part Brief law exists");
 
-  // Per-dispatch effort: the single Owner-configured worker lane carries all
-  // four dispositions; thinking is selected by uncertainty and verification
-  // burden with a mandatory reason — never by disposition label.
   assert.match(briefLaw, /`worker` lane/);
-  assert.match(briefLaw, /`thinking`.*`thinkingReason`/);
-  assert.match(briefLaw, /by uncertainty\/verification burden, never by disposition/);
+  assert.match(briefLaw, /`thinking`\/`thinkingReason`/);
+  assert.match(briefLaw, /by uncertainty, not disposition/);
 
-  // Disposition-specific 6-Field Handoff evidence expectations (ticket 03).
-  assert.match(briefLaw, /alternatives, counterargument, reversal conditions, `file:line`/);
-  assert.match(briefLaw, /`reviewer`.*argues strongest `claim` \+ `file:line` weakness without manufacturing objections/);
-  assert.match(briefLaw, /`scout`.*`file:line` paths, unknowns, confidence `low\|medium\|high`/);
+  assert.match(briefLaw, /alternatives\/counterargument\/reversal\/`file:line`/);
+  assert.match(briefLaw, /`reviewer`.*strongest `claim` \+ `file:line` weakness without manufacturing objections/);
+  assert.match(briefLaw, /`scout`: `file:line`\/unknowns\/confidence/);
 
-  // lead_close_task is the clean retirement for superseded or split unaccepted
-  // Tasks (ticket 05) — it lives where the context-ceiling split is ruled.
-  const boundedLaw = LEAD_WAVE_LAWS.find((law) => law.startsWith("Bounded Verification & Context-Ceiling Recovery"))!;
-  assert.ok(boundedLaw !== undefined, "the Bounded Verification & Context-Ceiling Recovery law exists");
+  const boundedLaw = LEAD_WAVE_LAWS.find((law) => law.startsWith("Bounded Verification & Context-Ceiling"))!;
+  assert.ok(boundedLaw !== undefined, "the Bounded Verification & Context-Ceiling law exists");
   assert.match(boundedLaw, /lead_close_task/);
-  assert.match(boundedLaw, /superseded Task/);
 
-  // Every Lead surface carries the per-dispatch effort law and the retirement.
   const project = { root: "/workspace/repo", slug: "repo" };
   const input = { seat: "lead" as const, home: "/trial", stateDir: "/trial/state", nodePath: process.execPath,
     path: "/usr/bin", lane: "codex", project };
   for (const surface of [renderRoleContract("lead"), renderSeatContract("lead", project), ROLE_PROMPTS.lead,
     renderSeatBootstrapPrompt(input), renderSeatBootstrap(input),
     buildSeatKickoffPacket({ role: "lead", projectSlug: project.slug, projectRoot: project.root, ledgerEvents: [] })]) {
-    assert.match(surface, /never by disposition/);
+    assert.match(surface, /not disposition/);
     assert.match(surface, /lead_close_task/);
   }
 });
@@ -1989,32 +1921,24 @@ test("Lead contract carries the canonical LEAD.md laws — neutral Briefs, Spec-
   for (const surface of [renderRoleContract("lead"), renderSeatContract("lead", project), ROLE_PROMPTS.lead,
     renderSeatBootstrapPrompt(input), renderSeatBootstrap(input),
     buildSeatKickoffPacket({ role: "lead", projectSlug: project.slug, projectRoot: project.root, ledgerEvents: [] })]) {
-    // Neutral Brief / no pre-solve: the provisional-map premise, stated to the Peer.
-    assert.match(surface, /Neutral provisional map for ONE Peer turn/);
+    assert.match(surface, /Neutral provisional map/);
     assert.match(surface, /never pre-solve signatures/);
-    // Spec-vs-Code conflict is the Lead's architectural ruling, or an architect rebuilds the boundary.
     assert.match(surface, /Spec-vs-Code Ruling/);
-    assert.match(surface, /rule one reading with reason or dispatch `architect` first — never pass both readings/);
-    // The four dispositions dispatched through lead_set_contract's disposition parameter.
+    assert.match(surface, /rule one reading with reason or dispatch `architect` first — never pass both readings/i);
     assert.match(surface, /Set `disposition` \(`scout`\|`architect`\|`engineer`\|`reviewer`\) on `lead_set_contract`/);
     for (const disposition of ["scout", "architect", "engineer", "reviewer"]) {
       assert.ok(surface.includes(`\`${disposition}\``), `the Lead vocabulary names the ${disposition} disposition`);
     }
-    // Live, in-place challenge reconciliation (ticket 02 surfaces, ADR 0069).
-    assert.match(surface, /Challenge Reconciliation \(live, in place\)/);
+    assert.match(surface, /Challenge Reconciliation/);
     assert.match(surface, /`lead_reply_peer` \(`lead_repoke_agent`\)/);
     assert.match(surface, /default `resetPeer: false`/);
-    assert.match(surface, /`resetPeer: true` only on context drift or disposition change/);
-    // Acceptance reads the 6-Field Handoff plus the attested diff before accepting.
-    assert.match(surface, /report-<task>-<n>\.md` \(6-Field Handoff: Outcome, Snapshot, Scope, Verification, Unknown\/risk, Ownership/);
+    assert.match(surface, /`true` on drift\/disposition change/);
+    assert.match(surface, /report-<task>-<n>\.md` \(6-Field Handoff/);
     assert.match(surface, /git diff "<sha>\^" "<sha>"/);
     assert.match(surface, /`lead_accept_task`/);
-    assert.match(surface, /missing = ask Peer/);
     assert.match(surface, /Unknown stays Unknown/);
-    // The independent Reviewer layer: default NO, five mandatory triggers.
-    assert.match(surface, /Independent Reviewer — default is NO/);
-    assert.match(surface, /5 triggers/);
-    assert.match(surface, /Brief pre-solved/);
+    assert.match(surface, /Independent Reviewer — default NO/);
+    assert.match(surface, /only if Brief pre-solved/);
     assert.match(surface, /hard-to-reverse/);
     assert.match(surface, /suspect proof/);
     assert.match(surface, /without new evidence/);
@@ -2028,14 +1952,11 @@ test("Supervisor contract carries neutral intent framing downward, the downward 
   for (const surface of [renderRoleContract("supervisor"), renderSeatContract("supervisor", project), ROLE_PROMPTS.supervisor,
     renderSeatBootstrapPrompt(input), renderSeatBootstrap(input),
     buildSeatKickoffPacket({ role: "supervisor", projectSlug: project.slug, projectRoot: project.root, ledgerEvents: [] })]) {
-    // Framing is the Lead's — the Supervisor transmits intent, never decomposition.
     assert.match(surface, /framing is the Lead's/);
-    assert.match(surface, /not a second project Lead/);
-    // The downward privacy firewall.
+    assert.match(surface, /Not a second project Lead/i);
     assert.match(surface, /Downward Privacy Firewall/);
-    assert.match(surface, /no verbatim Owner quotes\/transcripts/);
+    assert.match(surface, /No verbatim Owner quotes\/transcripts/i);
     assert.match(surface, /express decisions as project instructions/);
-    // Active SLP Loop Auditing with the named coaching triggers.
     assert.match(surface, /Active SLP Loop Auditing/);
     assert.match(surface, /original Lead Brief → actual Peer response → explicit Lead disposition/);
     assert.match(surface, /Lead's summary alone is not proof that the loop closed/);
@@ -2064,14 +1985,14 @@ test("role surfaces teach bounded serial waves, closure, and structured challeng
     buildSeatKickoffPacket({ role: "lead", projectSlug: "repo", projectRoot: root, ledgerEvents: [] })]) {
     assert.doesNotMatch(surface, /Fresh-eyes|wait for CLEAR|CONCERN-free/);
     assert.doesNotMatch(surface, /Parallel dispatch \(up to 3 Tasks\)/);
-    for (const law of [/Serial Waves by Default/, /~120K/, /single-task dispatch only for isolated fixes/i,
-      /never pass multi-subsystem.*monolithic Task/i, /index\.html/,
-      /current wave only/, /<= 1 active writable `engineer` Peer per Project/i,
+    for (const law of [/Serial Waves/, /~120K/, /single-task dispatch only for isolated fixes/i,
+      /never pass multi-subsystem.*Task/i, /index\.html/,
+      /Contract current wave only/i, /<= 1 writable `engineer` Peer\/Project/i,
       /Bounded Outcome/, /Contract Boundary & Regression Invariants/,
-      /Excluded \/ Deferred to Later Waves/, /Verification \(exact Gate command\)/,
-      /git show --stat/, /git diff/, /lead_merge/, /final wave before `lead_report_to_supervisor`/,
-      /spawn next wave same turn/, /never accept Needs-human/, /Peer \+ Lead = separation/i, /Re-contract defects/,
-      /REOPEN_REQUEST/, /foundation\|dependency\|lifecycle\|API\|ownership\|verification/,
+      /Excluded \/ Deferred to Later Waves/, /Verification/,
+      /git show --stat/, /git diff/, /lead_merge/, /land final wave before reporting/,
+      /never accept Needs-human/, /Independent Reviewer — default NO/i, /Re-contract defects/,
+      /REOPEN_REQUEST/, /layer` on `REOPEN_REQUEST/,
       /DEPENDENCY_REQUEST/, /BLOCKED/]) assert.match(surface, law);
   }
   for (const surface of [renderRoleContract("agent"), renderRoleAppendSystem("agent")]) {
@@ -2238,10 +2159,9 @@ test("Lead contracts enforce Scout-First Context Discipline (<= 3 boundary reads
   }
 
   for (const surface of [contract, renderSeatContract("lead", project), ROLE_PROMPTS.lead, renderSeatBootstrapPrompt(input), renderSeatBootstrap(input)]) {
-    assert.match(surface, /Scout-First Context Discipline & Assignment Vocabulary:/);
+    assert.match(surface, /Scout-First Context Discipline:/);
     assert.match(surface, /<= 3 boundary files/);
-    assert.match(surface, /disposition: "scout"/);
-    assert.match(surface, /disposition: "architect"/);
+    assert.match(surface, /dispatch `scout`\/`architect`/);
     assert.match(surface, /lead_read_ledger/);
   }
 });
@@ -2340,30 +2260,22 @@ test("Lead and Supervisor role contracts gate Store release laws and commands by
   };
   const leadInputBase = { ...supInputBase, seat: "lead" as const };
 
-  // 1. Extracted constants carry the Store Release laws & single-sentence off-hint
-  assert.match(SUPERVISOR_STORE_RELEASE_BOUNDARY, /Console handoff guide/);
-  assert.match(SUPERVISOR_STORE_RELEASE_BOUNDARY, /Review preflight/);
+  // 1. Trimmed Store Release laws (ADR 0089) & single-sentence off-hint
+  assert.ok(Buffer.byteLength(LEAD_STORE_RELEASE_LAW, "utf8") <= 450, `LEAD_STORE_RELEASE_LAW ${Buffer.byteLength(LEAD_STORE_RELEASE_LAW, "utf8")} B > 450 B`);
+  assert.ok(Buffer.byteLength(SUPERVISOR_STORE_RELEASE_BOUNDARY, "utf8") <= 350, `SUPERVISOR_STORE_RELEASE_BOUNDARY ${Buffer.byteLength(SUPERVISOR_STORE_RELEASE_BOUNDARY, "utf8")} B > 350 B`);
+  assert.match(SUPERVISOR_STORE_RELEASE_BOUNDARY, /supervisor_dispatch_lead/);
+  assert.match(SUPERVISOR_STORE_RELEASE_BOUNDARY, /"production" only on Owner sign-off/i);
+  assert.match(SUPERVISOR_STORE_RELEASE_BOUNDARY, /never `lead_store_release`/);
   assert.match(SUPERVISOR_STORE_RELEASE_BOUNDARY, /supervisor_record_store_note/);
+  assert.match(SUPERVISOR_STORE_RELEASE_BOUNDARY, /Hole/);
+  assert.match(SUPERVISOR_STORE_RELEASE_BOUNDARY, /\/Users\/andrewpham\/\.gemini\/config\/skills\/mobile-store-release\/SKILL\.md/);
+
   assert.ok(!LEAD_STORE_RELEASE_LAW.includes("\n"), "LEAD_STORE_RELEASE_LAW must stay single-line");
   assert.ok(LEAD_STORE_RELEASE_LAW.startsWith("Store Release Discipline:"));
   assert.match(LEAD_STORE_RELEASE_LAW, /lead_store_release/);
   assert.match(LEAD_STORE_RELEASE_LAW, /lead_record_store_note/);
-  assert.match(LEAD_STORE_RELEASE_LAW, /Review preflight/);
-  assert.match(LEAD_STORE_RELEASE_LAW, /reviewer/);
-  assert.match(LEAD_STORE_RELEASE_LAW, /file:line/);
-  assert.match(LEAD_STORE_RELEASE_LAW, /E2E/i);
-  assert.match(LEAD_STORE_RELEASE_LAW, /\.store-release\/manifest\.json/);
-  assert.match(LEAD_STORE_RELEASE_LAW, /3\.1\.1/);
-  assert.match(LEAD_STORE_RELEASE_LAW, /5\.1\.1\(v\)/);
-  assert.match(LEAD_STORE_RELEASE_LAW, /antiRejectionWarnings/);
-  assert.match(LEAD_STORE_RELEASE_LAW, /never overwrite live-on-store\/unmodified Candidate #1/i);
-  assert.match(LEAD_STORE_RELEASE_LAW, /@frontend-design/);
-  assert.match(LEAD_STORE_RELEASE_LAW, /\.store-release\/studio\/templates\//);
-  assert.match(LEAD_STORE_RELEASE_LAW, /studio-preview/);
-  assert.match(LEAD_STORE_RELEASE_LAW, /Swiss lettermark/);
-  assert.match(LEAD_STORE_RELEASE_LAW, /solid\/subtle tonal/);
-  assert.match(LEAD_STORE_RELEASE_LAW, /zero clipart\/nested-slop/);
-  assert.match(LEAD_STORE_RELEASE_LAW, /zero-clip aspect-locked framing/);
+  assert.match(LEAD_STORE_RELEASE_LAW, /Never `submit`\/promote to production without explicit Owner sign-off/i);
+  assert.match(LEAD_STORE_RELEASE_LAW, /\/Users\/andrewpham\/\.gemini\/config\/skills\/mobile-store-release\/SKILL\.md/);
 
   assert.match(SUPERVISOR_STORE_RELEASE_OFF_HINT, /Store Release/);
   assert.match(SUPERVISOR_STORE_RELEASE_OFF_HINT, /Private vault/);
@@ -2393,7 +2305,7 @@ test("Lead and Supervisor role contracts gate Store release laws and commands by
   assert.ok(mobileSupOff.includes(SUPERVISOR_STORE_RELEASE_OFF_HINT), "mobile off Supervisor gets the 1-sentence off-hint");
   assert.doesNotMatch(mobileSupOff, /\bHole\b|Console handoff guide|CONSOLE_GUIDE\.md|Store notebook|storeRelease|supervisor_record_store_note/);
 
-  // 4. Mobile Project with mode="on-request" or "auto-staging": full Store Release laws & commands across contracts & live/create hooks
+  // 4. Mobile Project with mode="on-request" or "auto-staging": trimmed Store Release laws & commands across contracts & live/create hooks
   for (const mode of ["on-request", "auto-staging"] as const) {
     setProjectStoreReleaseSettings(stateDir, mobileProj.slug, { mode });
     const fullGate = { leadEnabled: true, supervisorTier: "full" as const };
@@ -2405,19 +2317,10 @@ test("Lead and Supervisor role contracts gate Store release laws and commands by
     ]) {
       assert.match(surface, /Store Release/);
       assert.match(surface, /storeRelease/);
-      assert.match(surface, /target.*"staging"/);
       assert.match(surface, /"production"/);
-      assert.match(surface, /resumeRunId/);
-      assert.match(surface, /resolution/);
       assert.match(surface, /Hole/);
       assert.match(surface, /supervisor_record_store_note/);
-      assert.match(surface, /Store notebook/);
-      assert.match(surface, /Console handoff guide/);
-      assert.match(surface, /Review preflight/);
-      assert.match(surface, /verbatim/);
-      assert.match(surface, /anti-rejection warnings/);
-      assert.match(surface, /CONSOLE_GUIDE\.md/);
-      assert.match(surface, /confirm in chat/i);
+      assert.match(surface, /mobile-store-release\/SKILL\.md/);
       assert.doesNotMatch(surface, /lead_release\(/);
       assert.doesNotMatch(surface, /lead_store_release\(/);
       assert.doesNotMatch(surface, /lead_record_store_note/);
@@ -2429,54 +2332,18 @@ test("Lead and Supervisor role contracts gate Store release laws and commands by
       renderSeatContract("lead", { root: mobileRoot, slug: mobileProj.slug }, { stateDir }),
       renderSeatBootstrapPrompt({ ...leadInputBase, project: { root: mobileRoot, slug: mobileProj.slug }, storeRelease: fullGate }),
     ]) {
-      assert.match(surface, /Store notebook/);
-      assert.match(surface, /lessons\.md/);
       assert.match(surface, /lead_store_release/);
-      assert.match(surface, /probe/);
-      assert.match(surface, /mobile-store-release/);
-      assert.match(surface, /auto-staging/);
-      assert.match(surface, /app-repo/);
-      assert.match(surface, /(?:<=|at most|max)\s*2/i);
-      assert.match(surface, /tool-bug/);
-      assert.match(surface, /account-policy/);
-      assert.match(surface, /Upstream issue/);
       assert.match(surface, /lead_record_store_note/);
-      assert.match(surface, /never.*hack around/i);
-      assert.match(surface, /Console handoff guide/);
-      assert.match(surface, /Review preflight/);
-      assert.match(surface, /reviewer/);
-      assert.match(surface, /file:line/);
-      assert.match(surface, /E2E/i);
-      assert.match(surface, /\.store-release\/manifest\.json/);
-      assert.match(surface, /3\.1\.1/);
-      assert.match(surface, /5\.1\.1\(v\)/);
-      assert.match(surface, /antiRejectionWarnings/);
-      assert.match(surface, /verbatim/);
-      assert.match(surface, /anti-rejection warnings/);
-      assert.match(surface, /CONSOLE_GUIDE\.md/);
-      assert.match(surface, /confirm in chat/i);
-      assert.match(surface, /4-6/);
-      assert.match(surface, /\.store-release\/brand\/candidates\//);
-      assert.match(surface, /66% Adaptive/);
-      assert.match(surface, /\.store-release\/day0-kit\/listing-copy\.json/);
-      assert.match(surface, /store-assets-approval/);
-      assert.match(surface, /\.store-release\/asset-studio\.json/);
-      assert.match(surface, /\.store-release\/brand\/export\//);
-      assert.match(surface, /unwiredTargets/);
-      assert.match(surface, /never overwrite live-on-store\/unmodified Candidate #1/i);
-      assert.match(surface, /@frontend-design/);
-      assert.match(surface, /\.store-release\/studio\/templates\//);
-      assert.match(surface, /studio-preview/);
-      assert.match(surface, /Swiss lettermark/);
-      assert.match(surface, /solid\/subtle tonal/);
-      assert.match(surface, /zero clipart\/nested-slop/);
-      assert.match(surface, /zero-clip aspect-locked framing/);
+      assert.match(surface, /probe/);
+      assert.match(surface, /auto-staging/);
+      assert.match(surface, /Never `submit`\/promote to production without explicit Owner sign-off/i);
+      assert.match(surface, /mobile-store-release\/SKILL\.md/);
     }
     const mobileLeadBytes = Buffer.byteLength(
       renderSeatContract("lead", { root: mobileRoot, slug: mobileProj.slug }, { stateDir }),
       "utf8",
     );
-    assert.ok(mobileLeadBytes <= 12288, `mobile active Lead contract ${mobileLeadBytes} B exceeds 12288 B`);
+    assert.ok(mobileLeadBytes <= 8192, `mobile active Lead contract ${mobileLeadBytes} B exceeds 8192 B`);
     assert.match(renderRoleContract("lead", { storeRelease: fullGate }), /paseo-factory_lead_store_release/);
     assert.match(renderRoleContract("lead", { storeRelease: fullGate }), /paseo-factory_lead_record_store_note/);
   }
@@ -2555,7 +2422,7 @@ test("Lead and Supervisor role contracts gate Store release laws and commands by
     { liveRoleContract: true },
   );
   assert.match(mobileSupOnOpen?.appendSystemPrompt?.[0] ?? "", /paseo-factory_supervisor_record_store_note/);
-  assert.match(mobileSupOnOpen?.appendSystemPrompt?.[0] ?? "", /storeRelease\?:/);
+  assert.match(mobileSupOnOpen?.appendSystemPrompt?.[0] ?? "", /supervisor_dispatch_lead\(\{ storeRelease \}\)/);
 
   const mobileLegacyLeadCreate = injectRoleOnCreate<AgentCreateRequest>(
     { config: { provider: "antigravity/gemini-2.5-pro", cwd: mobileRoot, title: "Lead — mobile legacy" } },
@@ -2939,7 +2806,7 @@ test("injectSessionEnv delivers fresh live role contracts and Peer skill scope v
   assert.ok(supOpen !== undefined);
   assert.equal(supOpen.appendSystemPrompt?.length, 2, "appends live contract without clobbering existing entries");
   assert.equal(supOpen.appendSystemPrompt?.[0], "[other-plugin] keep me");
-  assert.match(supOpen.appendSystemPrompt?.[1] ?? "", /Supervisor seat of the paseo-factory/);
+  assert.match(supOpen.appendSystemPrompt?.[1] ?? "", /Supervisor.*sole Owner door/);
   assert.match(supOpen.appendSystemPrompt?.[1] ?? "", new RegExp(slug));
   assert.equal(supOpen.env.PASEO_FACTORY_CONTRACT_MODE, "live");
 
@@ -3110,15 +2977,14 @@ test("ADR 0068 role contracts enforce single writable Peer per Project, serial t
   ]) {
     assert.doesNotMatch(surface, /Parallel dispatch \(up to 3 Tasks\)/);
     assert.doesNotMatch(surface, /the full cumulative Gate runs before Claim/i);
-    assert.match(surface, /<= 1 active writable `engineer` Peer per Project/i);
+    assert.match(surface, /<= 1 writable `engineer` Peer\/Project/i);
     assert.match(surface, /read-only `scout`\/`architect`\/`reviewer` may run concurrently/i);
     assert.match(surface, /sequential/i);
     assert.match(surface, /--runInBand.*--no-file-parallelism.*--test-concurrency=1/);
-    assert.match(surface, /without bundlers\/compilers.*expo export.*next build.*gradlew.*xcodebuild.*inside unit tests/i);
-    assert.match(surface, /Wave Gates.*lint \+ serial tests \+ typecheck.*Checkpoint\/Build Gates/i);
+    assert.match(surface, /no bundlers\/compilers in unit tests/i);
+    assert.match(surface, /Wave vs Build Gates/i);
     assert.match(surface, /timeoutSeconds.*60.*3,600s.*900s/);
-    assert.match(surface, /never pre-run full Gate before Claim/i);
-    assert.match(surface, /Gate queue.*sleeps live at zero tokens/i);
+    assert.match(surface, /Never pre-run Gate before `agent_claim`/i);
   }
 
   for (const surface of [
