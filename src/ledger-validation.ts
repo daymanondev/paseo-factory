@@ -68,7 +68,7 @@ function identityMetadataIsValid(event: Record<string, unknown>): boolean {
   if (event.event === "contract_set" && event.epoch_id !== event.event_id) return false;
   if (event.references !== undefined) {
     if (event.event !== "needs_human" || typeof event.references !== "object" || event.references === null || Array.isArray(event.references)) return false;
-    for (const [key, target] of Object.entries(event.references)) if (!["denial", "repoke", "gate", "spawn", "respawn"].includes(key) || !nonempty(target)) return false;
+    for (const [key, target] of Object.entries(event.references)) if (!Object.keys(LEDGER_REFERENCE_KINDS).includes(key) || !nonempty(target)) return false;
   }
   if (event.event === "needs_human") {
     if (event.references === undefined) return false;

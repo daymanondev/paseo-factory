@@ -182,7 +182,7 @@ export interface EventIdentityMetadata {
   references?: Partial<Record<LedgerReferenceField, string>>;
 }
 
-export const LEDGER_REFERENCE_KINDS = { denial: "permit_denied", repoke: "repoke_dispatched", gate: "gate_finished", spawn: "spawn_dispatched", respawn: "respawn_dispatched" } as const;
+export const LEDGER_REFERENCE_KINDS = { denial: "permit_denied", repoke: "repoke_dispatched", gate: "gate_finished", spawn: "spawn_dispatched", respawn: "respawn_dispatched", contract: "contract_set" } as const;
 export type LedgerReferenceField = keyof typeof LEDGER_REFERENCE_KINDS;
 
 /** Unknown-Task dispatch refusals are factual records outside any Contract. */
@@ -702,38 +702,41 @@ export interface RespawnRefused extends EventIdentityMetadata {
   reason: string;
 }
 
-/** The four ways bounded automation ends — the fixed vocabulary (v0.0.10 §3, expanded in v0.0.12 ADR 0008 §4). */
-export type NeedsHumanReason = "denied-again" | "silent-after-repoke" | "attempt-ceiling" | "died-after-respawn";
+/** The five ways bounded automation ends — the fixed vocabulary (v0.0.10 §3, expanded in v0.0.12 ADR 0008 §4 and v0.45.0). */
+export type NeedsHumanReason = "denied-again" | "silent-after-repoke" | "attempt-ceiling" | "died-after-respawn" | "stalled-life-signal";
 
 /** The vocabulary as a runtime list — the single spelling every validator reads. */
-export const NEEDS_HUMAN_REASONS = ["denied-again", "silent-after-repoke", "attempt-ceiling", "died-after-respawn"] as const;
+export const NEEDS_HUMAN_REASONS = ["denied-again", "silent-after-repoke", "attempt-ceiling", "died-after-respawn", "stalled-life-signal"] as const;
 
 /** The evidence fields a `needs_human` line keys its reason on, discriminated by reason (ADR 0008 §4). */
 export type NeedsHumanEvidence =
   | { denial: number; repoke: number }
   | { attempt: number; gate: number }
-  | { spawn: number; respawn: number };
+  | { spawn: number; respawn: number }
+  | { contract: number };
 
 function posInt(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1;
 }
 
 /**
- * The evidence's shape rule: two positive integers matching the reason's own
- * two keys (or any of the three valid pairs when `reason` is omitted).
+ * The evidence's shape rule: positive integers matching the reason's own
+ * keys (or any of the valid shapes when `reason` is omitted).
  */
 export function needsHumanEvidenceIsValid(evidence: unknown, reason?: unknown): evidence is NeedsHumanEvidence {
   if (typeof evidence !== "object" || evidence === null || Array.isArray(evidence)) return false;
   const rec = evidence as Record<string, unknown>;
-  if (Object.keys(rec).length !== 2) return false;
-  const isDenialRepoke = posInt(rec.denial) && posInt(rec.repoke);
-  const isAttemptGate = posInt(rec.attempt) && posInt(rec.gate);
-  const isSpawnRespawn = posInt(rec.spawn) && posInt(rec.respawn);
+  const keys = Object.keys(rec);
+  const isDenialRepoke = keys.length === 2 && posInt(rec.denial) && posInt(rec.repoke);
+  const isAttemptGate = keys.length === 2 && posInt(rec.attempt) && posInt(rec.gate);
+  const isSpawnRespawn = keys.length === 2 && posInt(rec.spawn) && posInt(rec.respawn);
+  const isContract = keys.length === 1 && posInt(rec.contract);
   if (reason === "denied-again" || reason === "silent-after-repoke") return isDenialRepoke;
   if (reason === "attempt-ceiling") return isAttemptGate;
   if (reason === "died-after-respawn") return isSpawnRespawn;
+  if (reason === "stalled-life-signal") return isContract;
   if (reason !== undefined) return false;
-  return isDenialRepoke || isAttemptGate || isSpawnRespawn;
+  return isDenialRepoke || isAttemptGate || isSpawnRespawn || isContract;
 }
 
 /**

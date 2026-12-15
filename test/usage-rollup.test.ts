@@ -200,9 +200,18 @@ test("a Claim through the Spool lands ONE meter_written line and the usage.json 
     usageMeter: input => usage.meterTaskBoundary(input),
   });
   assert.equal(accepted.ok, true, accepted.ok ? "" : accepted.message);
-  assert.equal(meterLines(factory, "U1").length, 3, "the acceptance boundary lands the closing line");
-  const closing = meterLines(factory, "U1").at(-1)!;
-  assert.equal(closing.usage.inputTokens, 1_900 + 5_000 + 2_000, "cumulative uncached input across every boundary");
+  assert.equal(meterLines(factory, "U1").length, 3, "the acceptance boundary lands the closing additive delta line");
+  const allMeters = meterLines(factory, "U1");
+  const closing = allMeters.at(-1)!;
+  assert.deepEqual(closing.usage, { inputTokens: 2_000, cachedInputTokens: 1_000, outputTokens: 50 }, "additive delta only on closing meter_written");
+  const summedInput = allMeters.reduce((sum, m) => sum + (m.usage.inputTokens ?? 0), 0);
+  const summedCached = allMeters.reduce((sum, m) => sum + (m.usage.cachedInputTokens ?? 0), 0);
+  const summedOutput = allMeters.reduce((sum, m) => sum + (m.usage.outputTokens ?? 0), 0);
+  const summedCost = allMeters.reduce((sum, m) => sum + (m.usage.totalCostUsd ?? 0), 0);
+  assert.equal(summedInput, 1_900 + 5_000 + 2_000, "sum of additive deltas equals cumulative uncached input");
+  assert.equal(summedCached, 85_000 + 10_000 + 1_000, "sum of additive deltas equals cumulative cached input");
+  assert.equal(summedOutput, 550 + 100 + 50, "sum of additive deltas equals cumulative output");
+  assert.equal(Math.round(summedCost * 100) / 100, 0.75, "sum of additive deltas equals cumulative cost");
 });
 
 // ---- Seam 2: the multi-provider Lead/Peer context sensor + flush-before-archive ------------------------
@@ -834,4 +843,101 @@ test("foldProjectUsageSummary builds per-seat models, normalizes identities, fil
   assert.ok(seatLines.every(line => /· cache-hit (?:\d+%|–)/.test(line)), "every seat line includes cache-hit");
   assert.ok(modelLines.some(line => line.includes("github-copilot/gpt-6.1-sol") && /· cache-hit 80%/.test(line)), "merged copilot model line prints 80% cache-hit");
   assert.ok(modelLines.some(line => line.includes("zcode/glm-5.3") && /· cache-hit 0%/.test(line)), "zero-cache model prints 0% cache-hit");
+});
+
+test("Meter invariants: lead_verify skips task meter, Lead/Supervisor never leak onto Tasks, view.foldTasks sums deltas, and startedAt preserves createdAt", async t => {
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+  const userHome = join(dir, "user-home");
+  const stateDir = join(dir, "state");
+  const root = join(dir, "repo");
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, "r.md"), "x\n");
+  gitCommitAll(root);
+  const project = resolveProject(root);
+  assert.ok(project.ok);
+  const slug = project.slug;
+  const factory = createFactory({ stateDir });
+  writeProjectRegistration(stateDir, slug, { root, lead: "lead-m", supervisor: "sup-m" });
+  factory.setContract({ task: "M1", workspace: root, gate: "true", artifact: "r.md" });
+
+  const peerSession = join(dir, "peer-m.jsonl");
+  writeLines(peerSession, [piAssistant(1_000, 2_000, 100, 0.1)]);
+  const leadSession = join(dir, "lead-m.jsonl");
+  writeLines(leadSession, [piAssistant(9_000, 50_000, 900, 1.5)]);
+
+  const createdAt = "2026-10-01T08:00:00.000Z";
+  const fake = fakeDaemon([
+    {
+      id: "peer-m",
+      provider: "pi/zai/glm-5.3",
+      title: "Peer",
+      status: "idle",
+      model: null,
+      labels: { seat: "agent", project: slug, task: "M1" },
+      archivedAt: null,
+      requiresAttention: false,
+      attentionReason: null,
+      createdAt,
+      updatedAt: "2026-10-01T08:05:00.000Z",
+      cwd: root,
+      persistence: { nativeHandle: peerSession },
+      lastUsage: null,
+    },
+    {
+      id: "lead-m",
+      provider: "pi/zai/glm-5.3",
+      title: "Lead",
+      status: "idle",
+      model: null,
+      labels: { seat: "lead", project: slug },
+      archivedAt: null,
+      requiresAttention: false,
+      attentionReason: null,
+      createdAt: "2026-10-01T07:00:00.000Z",
+      updatedAt: "2026-10-01T08:05:00.000Z",
+      cwd: root,
+      persistence: { nativeHandle: leadSession },
+      lastUsage: null,
+    },
+  ]);
+  fake.bindStateDir(stateDir);
+  const usage = createUsageRuntime({ factory, stateDir, userHome, daemon: () => fake.daemon });
+  t.after(() => usage.stop());
+
+  // 1. Even if a meter_written or claim_reported had Lead ID or meterTaskBoundary was called with lead-m,
+  // Lead tokens never land on Task M1's ledger, while Lead usage.json still records under seat: "lead".
+  await usage.meterTaskBoundary({ task: "M1", agentId: "lead-m", slug });
+  assert.equal(meterLines(factory, "M1").length, 0, "Lead ID never emits meter_written onto a Task");
+  const usageAfterLead = readUsage(stateDir, slug);
+  assert.equal(usageAfterLead?.sessions["lead-m"]?.seat, "lead");
+  assert.equal(usageAfterLead?.sessions["lead-m"]?.startedAt, "2026-10-01T07:00:00.000Z");
+
+  // 2. lead_verify claim skips usageMeter completely.
+  writeFileSync(join(root, "r.md"), "y\n");
+  const sha = gitCommitChanges(root, "M1 work");
+  const verifyReply = await handleSpoolRequest(
+    factory,
+    { id: "lv-1", kind: "claim", mechanical: "lead_verify", task: "M1", sha, agent: "lead-m" },
+    { daemon: fake.daemon, usageMeter: input => usage.meterTaskBoundary(input) },
+  );
+  assert.equal(verifyReply.ok, true);
+  assert.equal(meterLines(factory, "M1").length, 0, "mechanical lead_verify never emits meter_written");
+
+  // 3. Peer boundary lands delta 1 + preserves createdAt as startedAt across subsequent flushes.
+  await usage.meterTaskBoundary({ task: "M1", agentId: "peer-m", slug });
+  appendLine(peerSession, piAssistant(400, 600, 50, 0.05));
+  await usage.meterTaskBoundary({ task: "M1", agentId: "peer-m", slug });
+  const peerMeters = meterLines(factory, "M1");
+  assert.equal(peerMeters.length, 2);
+  assert.deepEqual(peerMeters[0]!.usage, { inputTokens: 1_000, cachedInputTokens: 2_000, outputTokens: 100, totalCostUsd: 0.1 });
+  assert.deepEqual(peerMeters[1]!.usage, { inputTokens: 400, cachedInputTokens: 600, outputTokens: 50, totalCostUsd: 0.05 });
+
+  const { foldTasks } = await import("../plugin/server/view.ts");
+  const foldedTask = foldTasks(factory.ledger.eventsFor("M1"))[0]!;
+  assert.equal(foldedTask.totalTokens, 1_000 + 2_000 + 100 + 400 + 600 + 50, "foldTasks sums additive meter_written deltas");
+  assert.equal(foldedTask.costUsd, 0.15, "foldTasks sums additive cost deltas");
+
+  const finalUsage = readUsage(stateDir, slug);
+  assert.equal(finalUsage?.sessions["peer-m"]?.startedAt, createdAt, "startedAt stays pinned to agent.createdAt across flushes");
 });

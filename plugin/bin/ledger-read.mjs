@@ -59,26 +59,28 @@ var PEER_ASK_LAYERS = ["foundation", "dependency", "lifecycle", "API", "ownershi
 var PEER_ASK_SOURCES = ["agent_ask", "agent_claim", "legacy_blocker"];
 var REPOKE_KINDS = ["denial-stall", "ruling"];
 var REPOKE_MESSAGE_MAX_CHARS = 1e3;
-var LEDGER_REFERENCE_KINDS = { denial: "permit_denied", repoke: "repoke_dispatched", gate: "gate_finished", spawn: "spawn_dispatched", respawn: "respawn_dispatched" };
+var LEDGER_REFERENCE_KINDS = { denial: "permit_denied", repoke: "repoke_dispatched", gate: "gate_finished", spawn: "spawn_dispatched", respawn: "respawn_dispatched", contract: "contract_set" };
 function eventAllowsUnboundEpoch(kind) {
   return kind === "spawn_refused" || kind === "respawn_refused" || kind === "repoke_refused";
 }
-var NEEDS_HUMAN_REASONS = ["denied-again", "silent-after-repoke", "attempt-ceiling", "died-after-respawn"];
+var NEEDS_HUMAN_REASONS = ["denied-again", "silent-after-repoke", "attempt-ceiling", "died-after-respawn", "stalled-life-signal"];
 function posInt(value) {
   return typeof value === "number" && Number.isInteger(value) && value >= 1;
 }
 function needsHumanEvidenceIsValid(evidence, reason) {
   if (typeof evidence !== "object" || evidence === null || Array.isArray(evidence)) return false;
   const rec = evidence;
-  if (Object.keys(rec).length !== 2) return false;
-  const isDenialRepoke = posInt(rec.denial) && posInt(rec.repoke);
-  const isAttemptGate = posInt(rec.attempt) && posInt(rec.gate);
-  const isSpawnRespawn = posInt(rec.spawn) && posInt(rec.respawn);
+  const keys = Object.keys(rec);
+  const isDenialRepoke = keys.length === 2 && posInt(rec.denial) && posInt(rec.repoke);
+  const isAttemptGate = keys.length === 2 && posInt(rec.attempt) && posInt(rec.gate);
+  const isSpawnRespawn = keys.length === 2 && posInt(rec.spawn) && posInt(rec.respawn);
+  const isContract = keys.length === 1 && posInt(rec.contract);
   if (reason === "denied-again" || reason === "silent-after-repoke") return isDenialRepoke;
   if (reason === "attempt-ceiling") return isAttemptGate;
   if (reason === "died-after-respawn") return isSpawnRespawn;
+  if (reason === "stalled-life-signal") return isContract;
   if (reason !== void 0) return false;
-  return isDenialRepoke || isAttemptGate || isSpawnRespawn;
+  return isDenialRepoke || isAttemptGate || isSpawnRespawn || isContract;
 }
 var STORE_RELEASE_MODES = ["off", "on-request", "auto-staging"];
 var STORE_RELEASE_ACTIONS = ["probe", "stage", "submit", "resume"];
@@ -111,7 +113,7 @@ function identityMetadataIsValid(event) {
   if (event.event === "contract_set" && event.epoch_id !== event.event_id) return false;
   if (event.references !== void 0) {
     if (event.event !== "needs_human" || typeof event.references !== "object" || event.references === null || Array.isArray(event.references)) return false;
-    for (const [key, target] of Object.entries(event.references)) if (!["denial", "repoke", "gate", "spawn", "respawn"].includes(key) || !nonempty(target)) return false;
+    for (const [key, target] of Object.entries(event.references)) if (!Object.keys(LEDGER_REFERENCE_KINDS).includes(key) || !nonempty(target)) return false;
   }
   if (event.event === "needs_human") {
     if (event.references === void 0) return false;

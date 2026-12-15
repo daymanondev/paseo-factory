@@ -24,10 +24,18 @@ export {
   resolveOrBootstrapProject,
   ensureGitRepository,
   readProjectRegistration,
-  writeProjectRegistration,
   listProjectRegistrations,
   discoverProjects,
 } from "./core/project.ts";
+export {
+  writeNormalizedProjectRegistration,
+  writeNormalizedProjectRegistration as writeProjectRegistration,
+  resolveSupervisorBinding,
+  selfHealProjectSupervisorIfStale,
+  clearProductMemberSupervisors,
+  selfHealAllProductMembers,
+} from "./seat-binding.ts";
+export type { SeatBinding, SeatBindingSelfHealEvent } from "./seat-binding.ts";
 export type {
   ProjectResolution,
   BootstrapProjectOptions,
@@ -38,6 +46,7 @@ export type {
 
 import { resolveProject as resolveCoreProject, readProjectRegistration as existingRegistration, listProjectRegistrations } from "./core/project.ts";
 export { ensureProjectRegistered } from "./core/project.ts";
+import { selfHealProjectSupervisorIfStale } from "./seat-binding.ts";
 import { createFactory } from "./core/factory.ts";
 import type { Factory } from "./core/factory.ts";
 import type { TimelineFetcher } from "./core/watch.ts";
@@ -182,6 +191,7 @@ export function createFactoryRegistry(options: FactoryRegistryOptions): FactoryR
       // Opening validates the Project's ledger (fail closed) and closes
       // attempts a previous lifetime left interrupted (ADR 0003) — the same
       // boot law the single root Factory always followed, now per Project.
+      selfHealProjectSupervisorIfStale(stateDir, key, { onLog: options.onLog });
       const factory = createFactory({
         stateDir,
         projectSlug: key,

@@ -2,7 +2,7 @@ import { pendingUpgradeFor } from "./upgrade-state.ts";
 import { readLocalWriterIdentity } from "./writer-identity.ts";
 import { liveWorkspaceConflict, normalized, acceptedTasks } from "./workspace-conflict.ts";
 import { createHash } from "node:crypto";
-import { projectTask } from "./task-state.ts";
+import { maxTaskAttemptAcrossEpochs, projectTask } from "./task-state.ts";
 import type { AcceptanceRole } from "./task-state.ts";
 import { existsSync, readFileSync, renameSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
@@ -1229,7 +1229,8 @@ export function createFactory(options: FactoryOptions): Factory {
       return { kind: "replayed", outcome: replayed };
     }
 
-    if (lastAttempt >= MAX_ATTEMPTS) {
+    const epochState = projectTask(fullHistory, task);
+    if (epochState.attempts.length >= MAX_ATTEMPTS) {
       throw new FactoryError(
         "attempt-ceiling",
         `task ${task} reached the attempt ceiling (${MAX_ATTEMPTS} attempts) — no further Claim may open an Attempt`,
@@ -1242,7 +1243,7 @@ export function createFactory(options: FactoryOptions): Factory {
       disposition,
       executionDir,
       claimedSha,
-      attempt: lastAttempt + 1,
+      attempt: maxTaskAttemptAcrossEpochs(fullHistory) + 1,
       admittedHandoff,
       mechanical,
       agent,
@@ -2307,8 +2308,8 @@ export function createFactory(options: FactoryOptions): Factory {
           `task ${task} was already closed (reason: ${closure.reason}) — the retirement is terminal`,
         );
       }
-      const history = epochEventsFor(ledger, task);
-      if (maxAttempt(history) >= MAX_ATTEMPTS && !history.some((e) => e.event === "gate_finished" && e.verdict === "green")) {
+      const epochState = projectTask(fullHistory, task);
+      if (epochState.attempts.length >= MAX_ATTEMPTS && !epochState.epoch.some((e) => e.event === "gate_finished" && e.verdict === "green")) {
         return refuse(
           "attempt-ceiling",
           "spawn:attempt-ceiling",
@@ -2502,8 +2503,9 @@ export function createFactory(options: FactoryOptions): Factory {
           `task ${task} was already accepted at attempt ${priorAccept.attempt} — the task is closed`,
         );
       }
-      const history = epochEventsFor(ledger, task);
-      if (maxAttempt(history) >= MAX_ATTEMPTS) {
+      const epochState = projectTask(fullHistory, task);
+      const history = epochState.epoch;
+      if (epochState.attempts.length >= MAX_ATTEMPTS) {
         return refuse(
           "attempt-ceiling",
           "respawn:attempt-ceiling",
@@ -2551,7 +2553,9 @@ export function createFactory(options: FactoryOptions): Factory {
       if (this.contractFor(task) === undefined) {
         throw new FactoryError("unknown-task", `no contract set for task ${task} — needs_human records a stalled run, and no run was ever contracted`);
       }
-      const history = epochEventsFor(ledger, task);
+      const epochState = projectTask(ledger.eventsFor(task), task);
+      const contract = epochState.contract!;
+      const history = epochState.epoch;
       if (reason === "denied-again" || reason === "silent-after-repoke") {
         const ev = evidence as { denial: number; repoke: number };
         const spent = history.findLast((e): e is RepokeDispatched => e.event === "repoke_dispatched");
@@ -2569,17 +2573,32 @@ export function createFactory(options: FactoryOptions): Factory {
         }
       } else if (reason === "attempt-ceiling") {
         const ev = evidence as { attempt: number; gate: number };
-        if (ev.attempt !== MAX_ATTEMPTS) {
+        if (epochState.attempts.length < MAX_ATTEMPTS) {
           throw new FactoryError(
             "invalid-needs-human",
-            `attempt-ceiling evidence must name attempt ${MAX_ATTEMPTS}, got ${ev.attempt}`,
+            `task ${task} has only ${epochState.attempts.length} of ${MAX_ATTEMPTS} attempts in the current epoch`,
+          );
+        }
+        const expectedAttempt = epochState.attempts.at(-1)!.attempt;
+        if (ev.attempt !== expectedAttempt) {
+          throw new FactoryError(
+            "invalid-needs-human",
+            `attempt-ceiling evidence must name attempt ${expectedAttempt}, got ${ev.attempt}`,
           );
         }
         const gate = history.find((e): e is GateFinished => e.event === "gate_finished" && e.seq === ev.gate);
-        if (gate === undefined || gate.attempt !== MAX_ATTEMPTS || gate.verdict !== "red") {
+        if (gate === undefined || gate.attempt !== expectedAttempt || gate.verdict !== "red") {
           throw new FactoryError(
             "invalid-needs-human",
-            `task ${task} has no red gate_finished for attempt ${MAX_ATTEMPTS} at seq ${ev.gate}`,
+            `task ${task} has no red gate_finished for attempt ${expectedAttempt} at seq ${ev.gate}`,
+          );
+        }
+      } else if (reason === "stalled-life-signal") {
+        const ev = evidence as { contract: number };
+        if (ev.contract !== contract.seq) {
+          throw new FactoryError(
+            "invalid-needs-human",
+            `stalled-life-signal evidence must name the active Contract at seq ${contract.seq}, got ${ev.contract}`,
           );
         }
       } else {
@@ -3143,9 +3162,11 @@ function recoverInterruptedAttempts(ledger: Ledger, dataDir: string, stateDir: s
   // `retro_written` carries no task — only tasked events can need recovery.
   const tasks = [...new Set(ledger.events.flatMap((e) => ("task" in e && typeof e.task === "string" ? [e.task] : [])))];
   for (const task of tasks) {
-    const history = epochEventsFor(ledger, task);
-    for (let attempt = 1; attempt <= maxAttempt(history); attempt++) {
-      if (!attemptIsOpen(history, attempt)) continue;
+    const state = projectTask(ledger.eventsFor(task), task);
+    const history = state.epoch;
+    for (const entry of state.attempts) {
+      if (!entry.open) continue;
+      const attempt = entry.attempt;
       const events = attemptEvents(history, attempt);
       const gateStarted = events.some((e) => e.event === "gate_started");
       const claimReported = events.some((e) => e.event === "claim_reported");

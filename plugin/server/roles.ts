@@ -40,7 +40,13 @@ import {
 } from "./core/roles-contract.ts";
 import type { ProjectIdentity, RoleName, SeatBootstrapInput, SeatName } from "./core/roles-contract.ts";
 import type { PeerDisposition } from "./core/events.ts";
-import { ensureProjectRegistered, listProjectRegistrations, readProjectRegistration, writeProjectRegistration } from "./projects.ts";
+import { ensureProjectRegistered, listProjectRegistrations, readProjectRegistration } from "./projects.ts";
+import {
+  clearProductMemberSupervisors,
+  resolveSupervisorBinding,
+  selfHealProjectSupervisorIfStale,
+  writeNormalizedProjectRegistration,
+} from "./seat-binding.ts";
 import { parseTaskWorktreePath } from "../shared/worktree-shape.mjs";
 
 export { ROLE_SKILL_INDEX, SEAT_TITLES } from "./core/roles-contract.ts";
@@ -1222,12 +1228,14 @@ export function injectRoleOnCreate<R extends AgentCreateRequest>(
       : resolveProject(request.config.cwd);
   if (!project.ok) return undefined; // a seat identity on an unresolvable/unsafe cwd is not ours to guess about
   const registered = ensureProjectRegistered(stateDir, project);
+  selfHealProjectSupervisorIfStale(stateDir, project.slug);
   let projectIdentity: ProjectIdentity = registered.ok
     ? { root: registered.root, slug: registered.slug }
     : { root: project.root, slug: project.slug };
   if (role === "lead" && typeof reqLabels?.project === "string" && reqLabels.project.trim() !== "") {
     const labeledReg = readProjectRegistration(stateDir, reqLabels.project.trim());
     if (labeledReg !== undefined && labeledReg.slug !== projectIdentity.slug) {
+      selfHealProjectSupervisorIfStale(stateDir, labeledReg.slug);
       projectIdentity = { root: labeledReg.root, slug: labeledReg.slug };
       request = {
         ...request,
@@ -1290,21 +1298,31 @@ function bindSeatAgentId(
   if (seat === "supervisor") {
     const product = findProductByProject(stateDir, slug);
     if (product !== undefined) {
+      clearProductMemberSupervisors(stateDir, product);
       if (product.supervisor === agentId) return true;
       if (product.supervisor !== undefined) return false;
-      writeProductRegistration(stateDir, {
+      const written = writeProductRegistration(stateDir, {
         ...product,
         supervisor: agentId,
         updatedAt: new Date().toISOString(),
       });
+      clearProductMemberSupervisors(stateDir, written);
       return true;
     }
   }
+  selfHealProjectSupervisorIfStale(stateDir, slug);
   const registration = readProjectRegistration(stateDir, slug);
-  const bound = seat === "supervisor" ? registration?.supervisor : registration?.lead;
+  if (seat === "supervisor" && registration?.productSlug !== undefined && registration.productSlug !== "") {
+    return false;
+  }
+  const binding = resolveSupervisorBinding(stateDir, registration ?? slug);
+  const bound = seat === "supervisor" ? (binding.supervisor ?? undefined) : registration?.lead;
   if (bound === agentId) return true;
   if (bound !== undefined) return false; // another live session holds the seat
-  writeProjectRegistration(stateDir, slug, { root, ...(seat === "supervisor" ? { supervisor: agentId } : { lead: agentId }) });
+  writeNormalizedProjectRegistration(stateDir, slug, {
+    root,
+    ...(seat === "supervisor" ? { supervisor: agentId } : { lead: agentId }),
+  });
   return true;
 }
 
@@ -1335,7 +1353,7 @@ function persistSeatWorkspaceId(
       });
     }
   }
-  writeProjectRegistration(stateDir, slug, { root, workspaceId });
+  writeNormalizedProjectRegistration(stateDir, slug, { root, workspaceId });
 }
 
 export interface InjectSessionEnvOptions {
@@ -1743,8 +1761,12 @@ export function injectSessionEnv<
       Array.isArray(registration.dispatchers) &&
       registration.dispatchers.includes(request.agentId) &&
       (request.cwd === "" || request.cwd === registration.root || request.cwd.startsWith(`${registration.root}/`));
+    const binding = resolveSupervisorBinding(stateDir, registration);
+    if (!isHistoryOpen && binding.staleProjectSupervisor !== null) {
+      selfHealProjectSupervisorIfStale(stateDir, registration.slug);
+    }
     const seat =
-      request.agentId === registration.supervisor || isDispatcher
+      request.agentId === binding.supervisor || isDispatcher
         ? "supervisor"
         : request.agentId === registration.lead
           ? "lead"
@@ -1805,6 +1827,10 @@ export function injectSessionEnv<
       // Correlation token.
       if (!isHistoryOpen) {
         ensureProjectRegistered(stateDir, project);
+        selfHealProjectSupervisorIfStale(stateDir, project.slug);
+        if (targetIdentity.slug !== project.slug) {
+          selfHealProjectSupervisorIfStale(stateDir, targetIdentity.slug);
+        }
         // Same law as the correlation arm above: only a session that actually
         // holds the seat persists its workspaceId (Implementation Decision 1).
         if (

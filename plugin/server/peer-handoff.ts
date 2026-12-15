@@ -155,6 +155,8 @@ interface PeerHandoffDeps {
    * stops and archives — a handoff never loses the predecessor's tokens.
    */
   recordUsage?: (input: { slug: string; task: string; agent: SurfaceAgentSnapshot }) => Promise<void>;
+  /** Optional pause check from PeerWatchdog: skips auto-prompts when paused by Owner. */
+  isPausedByOwner?: (slug: string, task: string) => boolean;
   queueBlocked: (slug: string, task: string, epoch: number, text: string) => void;
   wake: (slug: string) => Promise<void>;
   log: (text: string) => void;
@@ -389,6 +391,13 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
           }
           continue;
         }
+        const isPausedByOwner =
+          deps.isPausedByOwner?.(slug, task) ??
+          (readOptionalJson(join(projectStateDir(deps.stateDir, slug), `peer-watchdog-${task}.json`)) as { pausedByOwner?: boolean } | undefined)?.pausedByOwner === true;
+        if (isPausedByOwner) {
+          clear(key);
+          continue;
+        }
         if (state.phase !== "idle") {
           if (readHandoffProgress(deps.stateDir, slug, `peer:${task}`)?.state === "failed") continue;
           const outgoingId = state.outgoingId;
@@ -586,6 +595,10 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
       return { ok: true, progress: current() };
     },
     observeProject,
+    isExtracting(slug: string, task: string): boolean {
+      const state = readOptionalJson(statePath(slug, task)) as PeerHandoffState | undefined;
+      return state?.phase === "extracting";
+    },
     reset(slug: string) { for (const key of timers.keys()) if (key.startsWith(`${slug}:`)) clear(key); },
     stop() { for (const key of timers.keys()) clear(key); },
   };

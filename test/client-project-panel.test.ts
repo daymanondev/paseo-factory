@@ -602,6 +602,7 @@ test("01-badges: statusBadgeColour and dispositionColour map strictly 1:1 from s
     ["working", "ok", "#337e58", "#68b78d"],
     ["starting", "wait", "#8f6802", "#cd9a22"],
     ["waiting for permission", "wait", "#8f6802", "#cd9a22"],
+    ["paused by owner", "wait", "#8f6802", "#cd9a22"],
     ["error", "bad", "#c8253d", "#fe5462"],
     ["idle", "idle", "#677176", "#6c767b"],
     ["vacant", "idle", "#677176", "#6c767b"],
@@ -5187,4 +5188,168 @@ test("M4c (ADR 0085 Wave C): Header, Team, Models, Setup Proposal, and Project S
     assert.match(mobileRow, /Depends: pos-tax-be/);
     assert.match(elementOf(mobileRow, "factory-panel-product-contract-paths-pos-tax-mobile"), /src\/types\//);
   }
+});
+
+test("A4: Paused by Owner Peer renders explicit badge, Resume & Hand back to Lead visibility/in-flight/error states, and shell RPC wiring", async () => {
+  const { statusBadgeTone } = await loadModule("plugin/client/kit/theme.ts");
+  assert.equal(statusBadgeTone("paused by owner"), "wait");
+  assert.equal(statusBadgeTone("Paused by Owner"), "wait");
+
+  // 1. Normal Peer hides paused badge and paused action buttons
+  const normalHtml = await render(makePanel());
+  assert.doesNotMatch(normalHtml, /Paused by Owner/);
+  assert.equal(hasHook(normalHtml, "peer-resume-T-08"), false);
+  assert.equal(hasHook(normalHtml, "peer-hand-back-T-08"), false);
+
+  // 2. Paused Peer with statusLabel: "paused by owner" renders single "Paused by Owner" badge (wait amber) + enabled action buttons
+  const pausedPanel = makePanel({
+    seats: {
+      ...healthySeats,
+      peers: [
+        {
+          ...healthySeats.peers[0]!,
+          task: "T-08",
+          statusLabel: "paused by owner",
+          tone: "waiting",
+          pausedByOwner: true,
+          pausedAt: "2026-12-15T05:00:00Z",
+          canResume: true,
+          canHandBackToLead: true,
+        },
+        {
+          ...healthySeats.peers[0]!,
+          agentId: "agent-peer-2",
+          task: "T-09",
+          title: "Peer · T-09",
+          statusLabel: "idle",
+          tone: "waiting",
+          pausedByOwner: true,
+          pausedAt: "2026-12-15T05:01:00Z",
+          canResume: false,
+          canHandBackToLead: true,
+        },
+      ],
+    },
+  });
+
+  for (const mobile of [false, true]) {
+    const html = await render(pausedPanel, { mobile, width: mobile ? 390 : 960 });
+    const row8 = elementOf(html, "factory-seat-peer-T-08");
+    const status8 = elementOf(row8, "factory-seat-status-peer-T-08");
+    assert.match(status8, />Paused by Owner</);
+    assert.ok(status8.includes("#8f6802"), "Paused by Owner badge uses wait amber palette");
+    assert.equal(hasHook(row8, "factory-peer-paused-T-08"), false, "does not duplicate Paused by Owner badge");
+    assert.ok(hasHook(row8, "peer-resume-T-08"), `Resume button renders (mobile=${mobile})`);
+    assert.ok(hasHook(row8, "peer-hand-back-T-08"), `Hand back to Lead button renders (mobile=${mobile})`);
+    assert.match(row8, />Resume</);
+    assert.match(row8, />Hand back to Lead</);
+
+    // T-09 has statusLabel: "idle" + pausedByOwner: true + canResume: false
+    const row9 = elementOf(html, "factory-seat-peer-T-09");
+    assert.ok(hasHook(row9, "factory-peer-paused-T-09"), "renders explicit Paused by Owner badge when statusLabel differs");
+    assert.match(elementOf(row9, "factory-peer-paused-T-09"), />Paused by Owner</);
+    assert.equal(hasHook(row9, "peer-resume-T-09"), false, "Resume hidden when canResume is false");
+    assert.ok(hasHook(row9, "peer-hand-back-T-09"), "Hand back to Lead renders when canHandBackToLead is true");
+  }
+
+  // 3. Interactive in-flight, disabled, and error state checks via JSDOM
+  const { ProjectPanel } = await loadPanel();
+  const { createElement, act } = await import("react");
+  const { JSDOM } = (await import(["jsdom"].join(""))) as { JSDOM: new (html: string) => { window: any } };
+  const dom = new JSDOM("<!doctype html><div id=root></div>");
+  const g = globalThis as Record<string, unknown>;
+  const saved = { window: g.window, document: g.document, IS_REACT_ACT_ENVIRONMENT: g.IS_REACT_ACT_ENVIRONMENT };
+  g.window = dom.window; g.document = dom.window.document; g.IS_REACT_ACT_ENVIRONMENT = true;
+  const { createRoot } = await import("react-dom/client");
+  const container = dom.window.document.getElementById("root")!;
+  const root = createRoot(container);
+  const byId = (id: string) => container.querySelector(`[data-testid="${id}"]`) as HTMLButtonElement | null;
+
+  try {
+    let resolveResume!: (val: { ok: boolean; error?: string }) => void;
+    const resumeCalls: string[] = [];
+    const handBackCalls: string[] = [];
+
+    await act(() =>
+      root.render(
+        createElement(ProjectPanel, {
+          theme,
+          panel: pausedPanel,
+          mobile: false,
+          width: 960,
+          now: Date.now(),
+          daemonError: null,
+          actions: {
+            ...noopActions(),
+            resumePeer: (task: string) => {
+              resumeCalls.push(task);
+              return new Promise((resolve) => {
+                resolveResume = resolve;
+              });
+            },
+            handBackPeerToLead: (task: string) => {
+              handBackCalls.push(task);
+              return Promise.resolve({ ok: false, error: "worktree missing" });
+            },
+          },
+        }),
+      ),
+    );
+
+    // Click Resume -> in-flight disables both buttons and shows "Resuming…"
+    await act(async () => {
+      byId("peer-resume-T-08")!.click();
+    });
+    assert.deepEqual(resumeCalls, ["T-08"]);
+    assert.equal(byId("peer-resume-T-08")?.textContent, "Resuming…");
+    assert.equal(byId("peer-resume-T-08")?.disabled, true);
+    assert.equal(byId("peer-hand-back-T-08")?.disabled, true);
+
+    await act(async () => {
+      resolveResume({ ok: true });
+    });
+    assert.equal(byId("peer-resume-T-08")?.textContent, "Resume");
+    assert.equal(byId("peer-resume-T-08")?.disabled, false);
+
+    // Click Hand back to Lead -> failure renders inline error
+    await act(async () => {
+      byId("peer-hand-back-T-08")!.click();
+    });
+    assert.deepEqual(handBackCalls, ["T-08"]);
+    assert.match(byId("peer-action-error-T-08")?.textContent ?? "", /worktree missing/);
+
+    // busy=true disables paused actions
+    await act(() =>
+      root.render(
+        createElement(ProjectPanel, {
+          theme,
+          panel: pausedPanel,
+          mobile: false,
+          width: 960,
+          now: Date.now(),
+          daemonError: null,
+          actions: {
+            ...noopActions(),
+            busy: true,
+            resumePeer: () => {},
+            handBackPeerToLead: () => {},
+          },
+        }),
+      ),
+    );
+    assert.equal(byId("peer-resume-T-08")?.disabled, true);
+    assert.equal(byId("peer-hand-back-T-08")?.disabled, true);
+  } finally {
+    await act(() => root.unmount());
+    Object.assign(g, saved);
+    dom.window.close();
+  }
+
+  // 4. Shell RPC wiring pins
+  const shell = read("plugin/client/factory/shell.tsx");
+  assert.match(shell, /useRpc\(peerResume\)/);
+  assert.match(shell, /useRpc\(peerHandBack\)/);
+  assert.match(shell, /peerResumeCall\(\{\s*projectRoot,\s*project,\s*task\s*\}\)/);
+  assert.match(shell, /peerHandBackCall\(\{\s*projectRoot,\s*project,\s*task\s*\}\)/);
+  assert.match(shell, /resumePeer,\s*handBackPeerToLead/);
 });

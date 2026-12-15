@@ -316,6 +316,48 @@ export const handoffCancel = defineRpc({ name: "factory.handoff.cancel", input: 
 export const handoffRetry = defineRpc({ name: "factory.handoff.retry", input: HandoffInput, output: HandoffOutput });
 export const handoffHandover = defineRpc({ name: "factory.handoff.handover", input: HandoffInput, output: HandoffOutput });
 
+const PeerActInput = z.object({
+  projectRoot: z.string().optional(),
+  project: z.string().optional(),
+  task: z.string().min(1),
+  note: z.string().optional(),
+  message: z.string().optional(),
+});
+
+export const peerResume = defineRpc({
+  name: "factory.peer.resume",
+  input: PeerActInput,
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      project: z.string(),
+      task: z.string(),
+      agentId: z.string(),
+      summary: z.string(),
+    }),
+    Failure,
+  ]),
+});
+
+export const peerHandBack = defineRpc({
+  name: "factory.peer.hand_back",
+  input: PeerActInput,
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      project: z.string(),
+      task: z.string(),
+      worktree: z.string().nullable(),
+      branch: z.string().nullable(),
+      commitsAhead: z.number().int().nonnegative(),
+      dirtyFiles: z.array(z.string()),
+      mailId: z.string(),
+      summary: z.string(),
+    }),
+    Failure,
+  ]),
+});
+
 export const projectReset = defineRpc({
   name: "factory.project.reset",
   input: z.object({

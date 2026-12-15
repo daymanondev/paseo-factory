@@ -10,7 +10,7 @@ import type { LedgerEvent } from "./events.ts";
 import { isAbsolute } from "node:path";
 import { artifactPathProblem } from "./artifact.ts";
 import { eventAllowsUnboundEpoch, MAX_ATTEMPTS } from "./events.ts";
-import { projectTask } from "./task-state.ts";
+import { maxTaskAttemptAcrossEpochs, projectTask } from "./task-state.ts";
 
 export interface HistoryArtifact {
   /** Source-local filename, never rewritten into an active local path. */
@@ -184,6 +184,14 @@ export function validateHistoryCausality(events: readonly LedgerEvent[]): string
     const reject = (reason: string) => reasons.push(`seq ${event.seq}: ${reason}`);
     if ("task" in event && typeof event.task === "string") {
       const state = projectTask(prior, event.task);
+      const allMaxAttempt = maxTaskAttemptAcrossEpochs(state.history);
+      const isLegacyEpochStart = state.attempts.length === 0 && "attempt" in event && event.attempt === 1;
+      const isLegacyEpochContinuation =
+        state.attempts.length > 0 &&
+        state.attempts[0]!.attempt === 1 &&
+        state.maxAttempt < allMaxAttempt &&
+        "attempt" in event &&
+        event.attempt === state.maxAttempt + 1;
       const attempt = "attempt" in event ? state.attempts.find((attempt) => attempt.attempt === event.attempt) : undefined;
       const claim = attempt?.events.find((item) => item.event === "claim_reported");
       if (event.event !== "contract_set" && !eventAllowsUnboundEpoch(event.event) && state.contract === undefined) reject("Task fact has no prior Contract");
@@ -195,14 +203,14 @@ export function validateHistoryCausality(events: readonly LedgerEvent[]): string
       if (event.event === "gate_queued") {
         if (!text(event.sha)) reject("Queued Gate SHA is missing");
         if (state.inFlightAttempt !== undefined) reject("Queued Gate arrived before the previous Report");
-        if (event.attempt !== state.maxAttempt + 1 || event.attempt > MAX_ATTEMPTS) reject("Queued Gate does not advance the Contract epoch's Attempt counter");
+        if (state.attempts.length >= MAX_ATTEMPTS || (event.attempt !== allMaxAttempt + 1 && !isLegacyEpochStart && !isLegacyEpochContinuation)) reject("Queued Gate does not advance the Contract epoch's Attempt counter");
         if (state.acceptance !== undefined) reject("Queued Gate follows Task acceptance");
       }
       if (event.event === "claim_reported") {
         const queuedAttempt = attempt?.events.some((item) => item.event === "gate_queued") && claim === undefined;
         if (!text(event.sha)) reject("Claim SHA is missing");
         if (!queuedAttempt && state.inFlightAttempt !== undefined) reject("Claim arrived before the previous Report");
-        if ((queuedAttempt ? event.attempt !== state.maxAttempt : event.attempt !== state.maxAttempt + 1) || event.attempt > MAX_ATTEMPTS) reject("Claim does not advance the Contract epoch's Attempt counter");
+        if ((queuedAttempt ? (state.attempts.length > MAX_ATTEMPTS || event.attempt !== state.maxAttempt) : (state.attempts.length >= MAX_ATTEMPTS || (event.attempt !== allMaxAttempt + 1 && !isLegacyEpochStart && !isLegacyEpochContinuation)))) reject("Claim does not advance the Contract epoch's Attempt counter");
         if (state.acceptance !== undefined) reject("Claim follows Task acceptance");
       }
       if (event.event === "gate_started") {
@@ -233,7 +241,8 @@ export function validateHistoryCausality(events: readonly LedgerEvent[]): string
         if (state.acceptance !== undefined && (state.acceptance.landing !== "pending-conflict" || state.acceptance.attempt !== event.attempt)) reject("acceptance contradicts a prior settled acceptance");
       }
       if (event.event === "needs_human") {
-        if ("attempt" in event.evidence && event.evidence.attempt !== MAX_ATTEMPTS) reject("Needs-human ceiling evidence names another Attempt");
+        if ("attempt" in event.evidence && (state.attempts.length !== MAX_ATTEMPTS || event.evidence.attempt !== state.maxAttempt)) reject("Needs-human ceiling evidence names another Attempt");
+        if ("contract" in event.evidence && event.evidence.contract !== state.contract?.seq) reject("stalled-life-signal evidence does not match the active Contract");
         if ("denial" in event.evidence && event.reason === "denied-again" && event.evidence.denial <= event.evidence.repoke) reject("denied-again evidence does not follow the re-poke");
         if ("denial" in event.evidence && event.reason === "silent-after-repoke" && event.evidence.denial >= event.evidence.repoke) reject("silent-after-repoke evidence does not precede the re-poke");
         if ("spawn" in event.evidence && event.evidence.respawn <= event.evidence.spawn) reject("respawn evidence does not follow its spawn");

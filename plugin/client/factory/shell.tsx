@@ -9,7 +9,7 @@ import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
-import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, lanesSet, lanesReset, lanesSetBatch, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, helperMcpsSetProject, helperMcpsResetProject, helperMcpsApproveRepo, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, storeReleaseStudioOpen, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, snapshot, overview, productSetMemberContract, productSetPrimary, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultInspectProjects, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
+import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, lanesSet, lanesReset, lanesSetBatch, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, peerResume, peerHandBack, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, helperMcpsSetProject, helperMcpsResetProject, helperMcpsApproveRepo, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, storeReleaseStudioOpen, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, snapshot, overview, productSetMemberContract, productSetPrimary, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultInspectProjects, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
 import { GH_LOGIN_CMD } from "./github-release-card.tsx";
 import type { GitHubPublishSubmitInput, ReleaseCardFeedback } from "./github-release-card.tsx";
 import { isSafeStudioUrl } from "./store-release-card.tsx";
@@ -86,6 +86,8 @@ export function FactoryShell({
   const handoffCancelCall = useRpc(handoffCancel);
   const handoffRetryCall = useRpc(handoffRetry);
   const handoffHandoverCall = useRpc(handoffHandover);
+  const peerResumeCall = useRpc(peerResume);
+  const peerHandBackCall = useRpc(peerHandBack);
   const supervisorStartCall = useRpc(supervisorStart);
   const supervisorAdoptCall = useRpc(supervisorAdopt);
   // Quick Start onboarding's doors (ADR 0073 / ADR 0065): folder inspection and async run start/status.
@@ -797,6 +799,36 @@ export function FactoryShell({
   const cancelGateQueueItem = (id: string): void => {
     void cancelGateQueueItemAsync(id);
   };
+  const resumePeer = (task: string): Promise<{ ok: boolean; error?: string }> | void => {
+    if (projectRoot === undefined && view.project?.slug === undefined) return;
+    const project = view.project?.slug;
+    let capturedError: string | undefined;
+    return act("Resume Peer", async () => {
+      try {
+        const reply = await peerResumeCall({ projectRoot, project, task });
+        if (!reply.ok) capturedError = reply.error;
+        return reply;
+      } catch (error) {
+        capturedError = error instanceof Error ? error.message : String(error);
+        throw error;
+      }
+    }).then((ok) => (ok ? { ok: true } : { ok: false, ...(capturedError !== undefined ? { error: capturedError } : {}) }));
+  };
+  const handBackPeerToLead = (task: string): Promise<{ ok: boolean; error?: string }> | void => {
+    if (projectRoot === undefined && view.project?.slug === undefined) return;
+    const project = view.project?.slug;
+    let capturedError: string | undefined;
+    return act("Hand back to Lead", async () => {
+      try {
+        const reply = await peerHandBackCall({ projectRoot, project, task });
+        if (!reply.ok) capturedError = reply.error;
+        return reply;
+      } catch (error) {
+        capturedError = error instanceof Error ? error.message : String(error);
+        throw error;
+      }
+    }).then((ok) => (ok ? { ok: true } : { ok: false, ...(capturedError !== undefined ? { error: capturedError } : {}) }));
+  };
   const runSetupProposalAct = (
     name: string,
     run: () => Promise<{ ok: boolean; error?: string | null; summary?: string }>,
@@ -1333,7 +1365,7 @@ export function FactoryShell({
             mobile={mobile}
             now={now}
             daemonError={view.daemonError}
-            actions={{ openAgent, installPrerequisites, handoffStart: startHandoff, handoffReplaceNow: replaceHandoff, handoffCancel: cancelHandoff, handoffRetry: retryHandoff, viewHandover, startSupervisor, syncOpenDesign, adoptSupervisor, saveSeatModel, setMachineDefault, applyProfile: applyProjectProfile, toggleSkillPack: toggleProjectSkillPack, resetSkillPacks: resetProjectSkillPacks, ...(!mobile ? { setProjectHelperMcp, resetProjectHelperMcps, approveRepoHelperMcp, onSetProductMemberContract: setProductMemberContract, onSetProductPrimary: setProductPrimary } : {}), saveProfile: saveProjectProfile, resetProjectLanes, cancelGateQueueItem, approveSetupProposal, declineSetupProposal, dismissSetupProposal, manageSkillPacks: () => { if (!mobile) openSettings?.(); }, busy: busy || activePluginAct !== null }}
+            actions={{ openAgent, installPrerequisites, handoffStart: startHandoff, handoffReplaceNow: replaceHandoff, handoffCancel: cancelHandoff, handoffRetry: retryHandoff, viewHandover, startSupervisor, syncOpenDesign, adoptSupervisor, saveSeatModel, setMachineDefault, applyProfile: applyProjectProfile, toggleSkillPack: toggleProjectSkillPack, resetSkillPacks: resetProjectSkillPacks, ...(!mobile ? { setProjectHelperMcp, resetProjectHelperMcps, approveRepoHelperMcp, onSetProductMemberContract: setProductMemberContract, onSetProductPrimary: setProductPrimary } : {}), saveProfile: saveProjectProfile, resetProjectLanes, cancelGateQueueItem, resumePeer, handBackPeerToLead, approveSetupProposal, declineSetupProposal, dismissSetupProposal, manageSkillPacks: () => { if (!mobile) openSettings?.(); }, busy: busy || activePluginAct !== null }}
             openDesignActions={
               !mobile && view.project !== null && view.project.missingRoot !== true ? (
                 <OpenDesignControl

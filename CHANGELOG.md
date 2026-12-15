@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-15
+
+**Core Loop Reliability (`PeerWatchdog`, `Pause (user)` / `Hand back to Lead`, monotonic `Attempt`, additive `Meter`, `SeatBinding` self-heal, post-ack `deliveredTopologyRevision`, and wire integration tests).**
+
 ## [0.44.1] - 2026-12-15
 
 **Fix cross-project `Lead` workspace misbinding for non-Primary `Member Project`s in multi-repo `Product`s (ADR 0085 / ADR 0017 §5).**

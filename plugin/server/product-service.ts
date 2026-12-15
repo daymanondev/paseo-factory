@@ -65,8 +65,8 @@ import {
   listProjectRegistrations,
   projectStateDir,
   readProjectRegistration,
-  writeProjectRegistration,
 } from "./core/project.ts";
+import { clearProductMemberSupervisors, writeNormalizedProjectRegistration } from "./seat-binding.ts";
 import { withProjectIngressLock } from "./core/project-ingress-lock.ts";
 import {
   readReleaseSettings,
@@ -549,8 +549,12 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
 
   return {
     async listProducts(): Promise<ProductSummaryView[]> {
+      const products = listProductRegistrations(deps.stateDir);
+      for (const p of products) {
+        clearProductMemberSupervisors(deps.stateDir, p, { onLog: deps.onLog });
+      }
       const live = await listLiveAgentsBestEffort();
-      return listProductRegistrations(deps.stateDir).map((p) =>
+      return products.map((p) =>
         buildProductSummaryView(deps.stateDir, p, live),
       );
     },
@@ -558,6 +562,7 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
     async getProductSummary(slugOrName: string): Promise<ProductSummaryView | undefined> {
       const reg = resolveProductRegistration(deps.stateDir, slugOrName);
       if (reg === undefined) return undefined;
+      clearProductMemberSupervisors(deps.stateDir, reg, { onLog: deps.onLog });
       const live = await listLiveAgentsBestEffort();
       return buildProductSummaryView(deps.stateDir, reg, live);
     },
@@ -640,13 +645,20 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
           for (const memberSlug of memberSlugs) {
             const reg = readProjectRegistration(deps.stateDir, memberSlug);
             if (reg !== undefined) {
-              writeProjectRegistration(deps.stateDir, memberSlug, {
-                root: reg.root,
-                productSlug: slug,
-                deliveredTopologyRevision: null,
-              });
+              writeNormalizedProjectRegistration(
+                deps.stateDir,
+                memberSlug,
+                {
+                  root: reg.root,
+                  productSlug: slug,
+                  supervisor: null,
+                  deliveredTopologyRevision: null,
+                },
+                { onLog: deps.onLog },
+              );
             }
           }
+          clearProductMemberSupervisors(deps.stateDir, written, { onLog: deps.onLog });
 
           if (written.supervisor !== undefined || absorbed.absorbed.length > 0 || absorbed.migratedMailCount > 0) {
             enqueueSupervisorEvent(slug, {
@@ -741,12 +753,19 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
 
           const memberReg = readProjectRegistration(deps.stateDir, memberSlug);
           if (memberReg !== undefined) {
-            writeProjectRegistration(deps.stateDir, memberSlug, {
-              root: memberReg.root,
-              productSlug: current.slug,
-              deliveredTopologyRevision: null,
-            });
+            writeNormalizedProjectRegistration(
+              deps.stateDir,
+              memberSlug,
+              {
+                root: memberReg.root,
+                productSlug: current.slug,
+                supervisor: null,
+                deliveredTopologyRevision: null,
+              },
+              { onLog: deps.onLog },
+            );
           }
+          clearProductMemberSupervisors(deps.stateDir, written, { onLog: deps.onLog });
 
           enqueueSupervisorEvent(current.slug, {
             requestId: `product-updated:${current.slug}:rev${nextRev}`,
@@ -808,12 +827,17 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
             });
             const reg = readProjectRegistration(deps.stateDir, member.slug);
             if (reg !== undefined) {
-              writeProjectRegistration(deps.stateDir, member.slug, {
-                root: reg.root,
-                productSlug: null,
-                deliveredTopologyRevision: null,
-                ...(existing.supervisor !== undefined ? { supervisor: existing.supervisor } : {}),
-              });
+              writeNormalizedProjectRegistration(
+                deps.stateDir,
+                member.slug,
+                {
+                  root: reg.root,
+                  productSlug: null,
+                  deliveredTopologyRevision: null,
+                  ...(existing.supervisor !== undefined ? { supervisor: existing.supervisor } : {}),
+                },
+                { onLog: deps.onLog },
+              );
             }
             deleteProductRegistration(deps.stateDir, existing.slug);
           });
@@ -870,12 +894,17 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
                 memberReg.workspaceId !== undefined &&
                 (memberReg.workspaceId === current.workspaceId ||
                   (primaryReg !== undefined && memberReg.workspaceId === primaryReg.workspaceId));
-              writeProjectRegistration(deps.stateDir, member.slug, {
-                root: memberReg.root,
-                productSlug: null,
-                deliveredTopologyRevision: null,
-                ...(poisonedWorkspace ? { workspaceId: null } : {}),
-              });
+              writeNormalizedProjectRegistration(
+                deps.stateDir,
+                member.slug,
+                {
+                  root: memberReg.root,
+                  productSlug: null,
+                  deliveredTopologyRevision: null,
+                  ...(poisonedWorkspace ? { workspaceId: null } : {}),
+                },
+                { onLog: deps.onLog },
+              );
             }
 
             enqueueSupervisorEvent(current.slug, {
@@ -1012,6 +1041,7 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
         );
       }
       if (existing.primaryProject === member.slug) {
+        clearProductMemberSupervisors(deps.stateDir, existing, { onLog: deps.onLog });
         const live = await listLiveAgentsBestEffort();
         return {
           product: buildProductSummaryView(deps.stateDir, existing, live),
@@ -1033,6 +1063,7 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
           topologyRevision: nextRev,
           updatedAt: nowIso(),
         });
+        clearProductMemberSupervisors(deps.stateDir, written, { onLog: deps.onLog });
 
         if (written.supervisor !== undefined) {
           try {
@@ -1100,14 +1131,19 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
           for (const slug of memberSlugs) {
             const reg = readProjectRegistration(deps.stateDir, slug);
             if (reg !== undefined) {
-              writeProjectRegistration(deps.stateDir, slug, {
-                root: reg.root,
-                productSlug: null,
-                deliveredTopologyRevision: null,
-                ...(slug === current.primaryProject && current.supervisor !== undefined
-                  ? { supervisor: current.supervisor }
-                  : {}),
-              });
+              writeNormalizedProjectRegistration(
+                deps.stateDir,
+                slug,
+                {
+                  root: reg.root,
+                  productSlug: null,
+                  deliveredTopologyRevision: null,
+                  ...(slug === current.primaryProject && current.supervisor !== undefined
+                    ? { supervisor: current.supervisor }
+                    : {}),
+                },
+                { onLog: deps.onLog },
+              );
             }
           }
           deleteProductRegistration(deps.stateDir, current.slug);

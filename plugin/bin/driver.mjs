@@ -1097,21 +1097,26 @@ export function repokeText(task, rule) {
 export function leadDecision(events, task, now = Date.now(), { graceMs = GRACE_MS, reStallMs = RE_STALL_MS } = {}) {
   let repoke;
   let lastGate;
+  const epochGateAttempts = new Set();
   const relevant = [];
   for (const evt of events) {
     if (evt.task !== task) continue;
     if (evt.event === "contract_set") {
       repoke = undefined;
       lastGate = undefined;
+      epochGateAttempts.clear();
       relevant.length = 0;
       continue;
     }
     if (evt.event === "repoke_dispatched") repoke = evt;
-    if (evt.event === "gate_finished") lastGate = evt;
+    if (evt.event === "gate_finished") {
+      lastGate = evt;
+      if (Number.isInteger(evt.attempt)) epochGateAttempts.add(evt.attempt);
+    }
     if (PREDICATE_IGNORED.has(evt.event)) continue;
     relevant.push(evt);
   }
-  if (lastGate !== undefined && lastGate.verdict === "red" && lastGate.attempt >= MAX_ATTEMPTS) {
+  if (lastGate !== undefined && lastGate.verdict === "red" && epochGateAttempts.size >= MAX_ATTEMPTS) {
     return { act: "needs-human", reason: "attempt-ceiling", evidence: { attempt: lastGate.attempt, gate: lastGate.seq } };
   }
   const last = relevant.at(-1);
@@ -1471,7 +1476,7 @@ export async function observeTasks(
     let lastSpawn;
     let lastGate;
     let lastRespawn;
-    let maxAttempt = 0;
+    const epochAttempts = new Set();
     let hasGreen = false;
     for (const evt of events) {
       if (evt.task !== entry.task) continue;
@@ -1479,11 +1484,11 @@ export async function observeTasks(
         lastSpawn = undefined;
         lastGate = undefined;
         lastRespawn = undefined;
-        maxAttempt = 0;
+        epochAttempts.clear();
         hasGreen = false;
         continue;
       }
-      if (Number.isInteger(evt.attempt) && evt.attempt > maxAttempt) maxAttempt = evt.attempt;
+      if (Number.isInteger(evt.attempt)) epochAttempts.add(evt.attempt);
       if (evt.event === "spawn_dispatched") lastSpawn = evt;
       else if (evt.event === "gate_finished") {
         lastGate = evt;
@@ -1513,7 +1518,7 @@ export async function observeTasks(
       return;
     }
 
-    if (spentRespawn === undefined && lastSpawn !== undefined && !hasGreen && maxAttempt < MAX_ATTEMPTS) {
+    if (spentRespawn === undefined && lastSpawn !== undefined && !hasGreen && epochAttempts.size < MAX_ATTEMPTS) {
       const diedAgentId = entry.agentId;
       const request = stampDriverRequest({ id: randomId(), kind: "respawn", task: entry.task, provider: entry.provider ?? provider, died_agent: diedAgentId });
       submit(spoolRoot, request);

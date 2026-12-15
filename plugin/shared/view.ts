@@ -700,6 +700,14 @@ export const PanelPeerRowSchema = z.object({
   backgroundWorkCount: z.number().int().nonnegative().optional(),
   /** Live or queued Gate queue entry for this Peer's Task, when present. */
   gateQueue: PanelGateQueueEntrySchema.nullable().optional(),
+  /** True when the Owner manually canceled/paused this Peer's turn (`Pause (user)`). */
+  pausedByOwner: z.boolean().optional(),
+  /** ISO timestamp when Owner paused this Peer, when paused. */
+  pausedAt: z.string().nullable().optional(),
+  /** Whether the Owner can resume this paused Peer directly from the panel. */
+  canResume: z.boolean().optional(),
+  /** Whether the Owner can hand this Peer's worktree + state back to the Lead. */
+  canHandBackToLead: z.boolean().optional(),
 });
 export type PanelPeerRow = z.infer<typeof PanelPeerRowSchema>;
 

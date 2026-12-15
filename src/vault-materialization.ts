@@ -2297,6 +2297,7 @@ export function hydrateVaultProductsFromRuntime(
       writeProjectRegistration(stateDir, candidate.slug, {
         root: candidate.root,
         productSlug: entry.slug,
+        supervisor: null,
       });
     }
 

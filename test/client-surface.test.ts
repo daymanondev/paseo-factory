@@ -1215,3 +1215,22 @@ test("ADR 0080 Wave 6: client presentational boundaries, Wave 6 testIDs, and CON
   }
   assert.match(contextMd, /^### Retired terms/m);
 });
+
+test("A4 (Pause by Owner UI): theme tone, ProjectPanel testIDs, and shell RPC wiring for factory.peer.resume & factory.peer.hand_back", () => {
+  const themeSrc = read("plugin/client/kit/theme.ts");
+  assert.match(themeSrc, /"paused by owner":\s*"wait"/, "paused by owner maps to wait tone");
+
+  const projectPanel = read("plugin/client/factory/project-panel.tsx");
+  assert.ok(!projectPanel.includes("useRpc"), "project-panel.tsx stays free of useRpc");
+  assert.match(projectPanel, /Paused by Owner/);
+  assert.match(projectPanel, /peer-resume-\$\{row\.task\}/);
+  assert.match(projectPanel, /peer-hand-back-\$\{row\.task\}/);
+  assert.match(projectPanel, /Hand back to Lead/);
+
+  const shell = read("plugin/client/factory/shell.tsx");
+  assert.match(shell, /import \{[^}]*\bpeerResume\b[^}]*\bpeerHandBack\b[^}]*\} from "\.\.\/\.\.\/shared\/rpc\.ts"/);
+  assert.match(shell, /useRpc\(peerResume\)/);
+  assert.match(shell, /useRpc\(peerHandBack\)/);
+  assert.match(shell, /peerResumeCall\(\{\s*projectRoot,\s*project,\s*task\s*\}\)/);
+  assert.match(shell, /peerHandBackCall\(\{\s*projectRoot,\s*project,\s*task\s*\}\)/);
+});

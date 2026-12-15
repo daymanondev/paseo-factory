@@ -3410,7 +3410,24 @@ test("rotation_pending holds on an unsettled Task and an errored successor retai
   await leadMail.notifyPeer({ task: "T-OUTAGE", kind: "verdict", text: "T-OUTAGE attempt 1 ended GREEN" });
   assert.equal(readProjectRegistration(stateDir, slug)?.lead, successor1Id);
   const held = readLeadMailbox(join(projectStateDir(stateDir, slug), "mailbox.jsonl"));
-  assert.equal(held.queued.length, 1);
+  // PeerWatchdog Rule D queued a from="system" failure alert on step 2 (requeued when successor1 failed Turn-1),
+  // and step 5 queued the GREEN verdict.
+  assert.equal(held.queued.length, 2);
+  assert.ok(
+    held.queued.some(
+      (item) =>
+        item.from === "system" &&
+        item.kind === "report" &&
+        item.task === "T-OUTAGE" &&
+        /Peer peer-outage turn failed on Task T-OUTAGE/.test(item.text),
+    ),
+    "Rule D failure alert is queued for the Lead alongside the verdict",
+  );
+  assert.ok(
+    held.queued.some(
+      (item) => item.kind === "verdict" && item.task === "T-OUTAGE" && item.text.includes("T-OUTAGE attempt 1 ended GREEN"),
+    ),
+  );
   const replaced = await leadMail.handoff({ slug, seat: "lead", action: "replaceNow" });
   assert.ok(replaced.ok);
   const successor2Id = readProjectRegistration(stateDir, slug)?.lead!;
@@ -3419,6 +3436,7 @@ test("rotation_pending holds on an unsettled Task and an errored successor retai
   assert.equal(successor2Sends.length, 1);
   assert.match(successor2Sends[0]!.text, /\[paseo-factory seat kickoff packet · role=lead/);
   assert.match(successor2Sends[0]!.text, /Plugin-built handover/);
+  assert.match(successor2Sends[0]!.text, /Peer peer-outage turn failed on Task T-OUTAGE/);
   assert.match(successor2Sends[0]!.text, /T-OUTAGE attempt 1 ended GREEN/);
 });
 

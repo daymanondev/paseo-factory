@@ -84,7 +84,8 @@ import { readCorrelations } from "./core/correlations.ts";
 import { MAX_ATTEMPTS } from "./core/events.ts";
 import type { LedgerEvent } from "./core/events.ts";
 import { hasUnansweredPeerAsk, projectTask } from "./core/task-state.ts";
-import { ensureProjectRegistered, listProjectRegistrations, projectStateDir, projectNotebookPath, readProjectRegistration, resolveProject, writeProjectRegistration } from "./core/project.ts";
+import { ensureProjectRegistered, listProjectRegistrations, projectStateDir, projectNotebookPath, readProjectRegistration, resolveProject } from "./core/project.ts";
+import { writeNormalizedProjectRegistration, type ProjectRegistrationPatch } from "./seat-binding.ts";
 import type { LeadRotationState, ProjectRegistration } from "./core/project.ts";
 import {
   findProductByProject,
@@ -146,6 +147,7 @@ import { createSupervisorHandoffRuntime } from "./supervisor-handoff.ts";
 import { refetchTurnTimeline } from "./turn-timeline.ts";
 import { stopAgentViaCli } from "./daemon-cli.ts";
 import { createPeerHandoffRuntime } from "./peer-handoff.ts";
+import { createPeerWatchdog, type PeerWatchdogRuntime, type WatchdogTimings } from "./peer-watchdog.ts";
 import type { DaemonReply } from "./daemon-cli.ts";
 import type { UsagePaths } from "./core/usage-extractor.ts";
 import { readLeadContextTokens } from "./context-tokens.ts";
@@ -246,7 +248,8 @@ export type LeadMailboxStateChangeKind =
   | "mailbox_recovered"
   | "mailbox_rotated"
   | "mailbox_reset"
-  | "registration_written";
+  | "registration_written"
+  | "peer_watchdog";
 
 export interface LeadMailboxStateChange {
   projectSlug: string;
@@ -311,6 +314,10 @@ export interface LeadMailRuntimeDeps {
   settleReleasedSupervisor?: (input: { slug: string; leadAgentId: string }) => Promise<void>;
   /** Optional Multi-Repo Product service for waitFor / Digest / Contract coordination. */
   productService?: ProductService;
+  /** Optional PeerWatchdog timing overrides (tests). */
+  watchdogTimings?: Partial<WatchdogTimings>;
+  /** Optional GateQueue running/queued predicate for PeerWatchdog Rule A exclusion. */
+  isGateActive?: (slug: string, task: string) => boolean;
   /** Optional hook notified when mailbox state or project registration is mutated. */
   onStateChange?: (event: LeadMailboxStateChange) => void;
   onLog?: (message: string) => void;
@@ -410,6 +417,10 @@ export interface LeadMailRuntime {
   markKickoffSent(agentId: string): void;
   /** Whether a seat has already received its initial user/kickoff turn. */
   isSeatStarted(agent: { id: string; lastUserMessageAt?: string | null }): boolean;
+  /** PeerWatchdog instance supervising task-bound Peers. */
+  watchdog: PeerWatchdogRuntime;
+  /** Clears `pausedByOwner` when the Owner opens/resumes a Peer session directly in chat. */
+  onPeerSessionOpen(input: { agentId: string; cwd?: string; purpose?: string; reason?: string }): boolean;
   /**
    * Clears all active handoff extraction timers on shutdown (v0.0.28, ADR 0018 §3).
    */
@@ -463,6 +474,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
   const failedFirstTurnAgentIds = new Set<string>();
   const pendingHandoffByAgentId = new Map<string, string>();
   const inFlightHandoffByAgentId = new Map<string, string>();
+  const inFlightTopologyRevisionByAgentId = new Map<string, number>();
   const clearHandoffTimer = (slug: string): void => {
     const timer = handoffTimers.get(slug);
     if (timer !== undefined) {
@@ -559,8 +571,8 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     if (settled.length > 0) emitStateChange(slug, "mailbox_recovered");
     return settled;
   };
-  const writeRegistration = (slug: string, patch: Parameters<typeof writeProjectRegistration>[2]): void => {
-    writeProjectRegistration(deps.stateDir, slug, patch);
+  const writeRegistration = (slug: string, patch: ProjectRegistrationPatch): void => {
+    writeNormalizedProjectRegistration(deps.stateDir, slug, patch, { onLog: log });
     emitStateChange(slug, "registration_written");
   };
   const peerBlockersQueued = new Set<string>();
@@ -568,6 +580,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     factory: deps.factory, factoryFor: (slug, task) => taskFactoryOf(slug, task), eventsFor: slug => projectOwnAndTaskEventsOf(slug), stateDir: deps.stateDir, home: deps.home, stopAgent: deps.stopAgent,
     daemon: resolveDaemon, timeoutMs: handoffTimeoutMs, ownerTimeoutMs: deps.ownerHandoffTimeoutMs, readTokens: (agent) => readLeadContextTokens(agent, deps.usagePaths), log,
     ...(deps.usage === undefined ? {} : { recordUsage: async (input: { slug: string; task: string; agent: SurfaceAgentSnapshot }) => { await deps.usage!.meterAgentBoundary({ task: input.task, agent: input.agent, slug: input.slug }); } }),
+    isPausedByOwner: (slug, task) => peerWatchdog.isPausedByOwner(slug, task),
     queueNotice: (slug, task, key, text) => {
       queueMail(slug, { requestId: `peer-owner-handoff:${task}:${key}:lead`, to: "lead", from: "peer", kind: "report", task, text });
       peerBlockersQueued.add(slug);
@@ -584,6 +597,28 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
       const project = readProjectRegistration(deps.stateDir, slug);
       if (project) await observePeers(project);
     },
+  });
+  const peerWatchdog = createPeerWatchdog({
+    stateDir: deps.stateDir,
+    ...(deps.home === undefined ? {} : { paseoHome: deps.home, home: deps.home }),
+    factory: deps.factory,
+    registry,
+    eventsFor: (slug, root) => projectEventsOf(slug, root),
+    taskFactoryFor: (slug, task) => taskFactoryOf(slug, task),
+    daemon: resolveDaemon,
+    ...(deps.stopAgent === undefined ? {} : { stopAgent: deps.stopAgent }),
+    ...(deps.usage === undefined ? {} : { usage: deps.usage }),
+    isExtracting: (slug, task) => peerHandoff.isExtracting(slug, task),
+    ...(deps.isGateActive === undefined ? {} : { isGateActive: deps.isGateActive }),
+    isPluginArchived: (agentId) => pluginArchivedAgentIds.has(agentId),
+    queueLeadMail: (slug, mail) => {
+      queueMail(slug, mail);
+    },
+    emitStateChange: (slug, _reason) => {
+      emitStateChange(slug, "peer_watchdog");
+    },
+    ...(deps.watchdogTimings === undefined ? {} : { timings: deps.watchdogTimings }),
+    onLog: log,
   });
 
   // The Project's seat epoch (ADR 0060, S1): Rotate seats bumps it, and every
@@ -974,10 +1009,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     const prompt = await prependKickoffPacketIfFirstTurn("lead", slug, lead, body, daemon);
     await daemon.agents.ref(lead.id).send(prompt);
     if (product !== undefined && product.topologyRevision !== reg?.deliveredTopologyRevision) {
-      writeRegistration(slug, {
-        root: reg?.root ?? lead.cwd ?? "",
-        deliveredTopologyRevision: product.topologyRevision,
-      });
+      inFlightTopologyRevisionByAgentId.set(lead.id, product.topologyRevision);
     }
     if (isFirstTurn) {
       failedFirstTurnAgentIds.delete(lead.id);
@@ -1330,6 +1362,17 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
   const observePeers = async (project: { slug: string; root: string }, input?: LeadTurnEndedInput): Promise<void> => {
     await projectLane(project.slug, async () => {
       try {
+        if (input !== undefined) {
+          const turnRes = await peerWatchdog.onPeerTurnEnded(project, input);
+          if (turnRes.leadMailQueued) {
+            await drainLeadMailbox(project.slug);
+          }
+        } else {
+          const sweepRes = await peerWatchdog.sweepProject(project);
+          if (sweepRes.leadMailQueued) {
+            await drainLeadMailbox(project.slug);
+          }
+        }
         const observed = await peerHandoff.observeProject(project.slug, project.root, input);
         if (
           input !== undefined &&
@@ -1526,6 +1569,8 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
   /** The machine's own body — runs inside the lane. */
   const settleTurnAndRotate = async (slug: string, root: string, input: LeadTurnEndedInput): Promise<void> => {
     const path = mailboxPath(slug);
+    const pendingTopologyRevision = inFlightTopologyRevisionByAgentId.get(input.agentId);
+    inFlightTopologyRevisionByAgentId.delete(input.agentId);
     // (1) Settle the in-flight batch first: `mail_acked` on completed,
     // `mail_requeued` (reason = the outcome kind) otherwise — zero mail lost.
     const state = readLeadMailbox(path);
@@ -1550,6 +1595,16 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
           return;
         }
         retryingFailedLeadBatch = true;
+      }
+    }
+    if (input.outcome.kind === "completed" && pendingTopologyRevision !== undefined) {
+      const latestReg = readProjectRegistration(deps.stateDir, slug);
+      const delivered = latestReg?.deliveredTopologyRevision ?? 0;
+      if (pendingTopologyRevision > delivered) {
+        writeRegistration(slug, {
+          root: latestReg?.root ?? root,
+          deliveredTopologyRevision: pendingTopologyRevision,
+        });
       }
     }
     lastLeadTurnAt.set(input.agentId, new Date().toISOString());
@@ -2035,6 +2090,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     );
     if (view === undefined) return false;
     const task = view.task;
+    if (peerWatchdog.isSuppressed(slug, task)) return false;
     // A Peer context handoff owns this turn boundary (its extraction prompt or successor).
     const peerHandoffState = readHandoffProgress(deps.stateDir, slug, `peer:${task}`)?.state;
     if (peerHandoffState !== undefined && peerHandoffState !== "done" && peerHandoffState !== "failed") return false;
@@ -2685,6 +2741,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
       failedFirstTurnAgentIds.delete(reg.lead);
       pendingHandoffByAgentId.delete(reg.lead);
       inFlightHandoffByAgentId.delete(reg.lead);
+      inFlightTopologyRevisionByAgentId.delete(reg.lead);
     }
     const settled = recoverMailbox(slug, "lead-rotated", "lead");
     for (const event of settled) {
@@ -2750,17 +2807,20 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
       clearPluginArchive(agentId);
       return; // the plugin's own archive — never a lost Lead
     }
+    let handledAsLead = false;
     for (const registration of listProjectRegistrations(deps.stateDir)) {
       if (registration.lead !== agentId) continue;
+      handledAsLead = true;
       await projectLane(registration.slug, async () => {
         try {
           // (1) The binding clears — the mailbox never routes to a dead Lead.
-          writeRegistration(registration.slug, { root: registration.root, lead: null });
+          writeRegistration(registration.slug, { root: registration.root, lead: null, deliveredTopologyRevision: null });
           kickoffSentAgentIds.delete(agentId);
           inFlightKickoffAgentIds.delete(agentId);
           failedFirstTurnAgentIds.delete(agentId);
           pendingHandoffByAgentId.delete(agentId);
           inFlightHandoffByAgentId.delete(agentId);
+          inFlightTopologyRevisionByAgentId.delete(agentId);
           // (2) Delivered-but-unacked mail returns to queued.
           const settled = recoverMailbox(registration.slug, "lead_lost", "lead");
           for (const event of settled) {
@@ -2819,6 +2879,14 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
         }
       });
     }
+    if (!handledAsLead) {
+      const archivedPeer = await peerWatchdog.onAgentArchived(agentId);
+      if (archivedPeer.handled && archivedPeer.slug !== undefined) {
+        await projectLane(archivedPeer.slug, async () => {
+          await drainLeadMailbox(archivedPeer.slug!);
+        });
+      }
+    }
   };
 
   /**
@@ -2849,14 +2917,20 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
       failedFirstTurnAgentIds.delete(reg.lead);
       pendingHandoffByAgentId.delete(reg.lead);
       inFlightHandoffByAgentId.delete(reg.lead);
+      inFlightTopologyRevisionByAgentId.delete(reg.lead);
     }
     if (!inProduct && reg?.supervisor !== undefined) {
       kickoffSentAgentIds.delete(reg.supervisor);
       inFlightKickoffAgentIds.delete(reg.supervisor);
       failedFirstTurnAgentIds.delete(reg.supervisor);
     }
-    if (reg !== undefined && (reg.rotationState !== undefined || reg.handoffRequestedAt !== undefined)) {
-      writeRotationState(slug, reg.root, { rotationState: null, handoffRequestedAt: null });
+    if (reg !== undefined && (reg.rotationState !== undefined || reg.handoffRequestedAt !== undefined || reg.deliveredTopologyRevision !== undefined)) {
+      writeRegistration(slug, {
+        root: reg.root,
+        rotationState: null,
+        handoffRequestedAt: null,
+        deliveredTopologyRevision: null,
+      });
     }
   };
 
@@ -3035,13 +3109,15 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     rotateProductSupervisorMailbox,
     markKickoffSent,
     isSeatStarted: hasSeatReceivedFirstTurn,
+    watchdog: peerWatchdog,
+    onPeerSessionOpen: (input) => peerWatchdog.onSessionOpen(input),
     stop,
   };
   // v0.6.1 review fix: the archive markers run SYNCHRONOUSLY — the surface
   // sets a marker right before its archive call flies and clears it inside a
   // failure path nobody awaits, so both effects must land before control
   // returns (the markKickoffSent precedent).
-  const sync = new Set(["startupRecovery", "settleLeadRotation", "resetProjectMailbox", "rotateProjectMailbox", "rotateProductSupervisorMailbox", "markKickoffSent", "isSeatStarted", "markPluginArchive", "clearPluginArchive", "hasPendingHandoff"]);
+  const sync = new Set(["startupRecovery", "settleLeadRotation", "resetProjectMailbox", "rotateProjectMailbox", "rotateProductSupervisorMailbox", "markKickoffSent", "isSeatStarted", "markPluginArchive", "clearPluginArchive", "hasPendingHandoff", "onPeerSessionOpen"]);
   return new Proxy(runtime, { get(target, key, receiver) {
     const value = Reflect.get(target, key, receiver);
     if (typeof value !== "function" || key === "stop") return value;

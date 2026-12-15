@@ -33,6 +33,16 @@ function last<K extends LedgerEvent["event"]>(events: readonly LedgerEvent[], ki
   return events.findLast((event): event is Extract<LedgerEvent, { event: K }> => event.event === kind);
 }
 
+export function maxTaskAttemptAcrossEpochs(history: readonly LedgerEvent[]): number {
+  let max = 0;
+  for (const evt of history) {
+    if ("attempt" in evt && Number.isInteger(evt.attempt) && evt.attempt > max) {
+      max = evt.attempt;
+    }
+  }
+  return max;
+}
+
 export function projectTask(events: readonly LedgerEvent[], task: string) {
   const history = events.filter((event) => "task" in event && event.task === task);
   const contract: ContractSet | undefined = last(history, "contract_set");

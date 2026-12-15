@@ -9,11 +9,11 @@
  * `<stateDir>/correlations.json`, and exposes strictly role-scoped tools over
  * the single-writer Spool.
  */
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, watch, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 // Self-contained zero-relative-import MCP bridge: per-Project ledger resolution
 // and atomic Supervisor binding updates ride the generated `ledgerProject`
 // closure below so `<stateDir>/bin/bridge.mjs` never depends on sibling `.mjs`
@@ -120,26 +120,28 @@ var PEER_ASK_LAYERS = ["foundation", "dependency", "lifecycle", "API", "ownershi
 var PEER_ASK_SOURCES = ["agent_ask", "agent_claim", "legacy_blocker"];
 var REPOKE_KINDS = ["denial-stall", "ruling"];
 var REPOKE_MESSAGE_MAX_CHARS = 1e3;
-var LEDGER_REFERENCE_KINDS = { denial: "permit_denied", repoke: "repoke_dispatched", gate: "gate_finished", spawn: "spawn_dispatched", respawn: "respawn_dispatched" };
+var LEDGER_REFERENCE_KINDS = { denial: "permit_denied", repoke: "repoke_dispatched", gate: "gate_finished", spawn: "spawn_dispatched", respawn: "respawn_dispatched", contract: "contract_set" };
 function eventAllowsUnboundEpoch(kind) {
   return kind === "spawn_refused" || kind === "respawn_refused" || kind === "repoke_refused";
 }
-var NEEDS_HUMAN_REASONS = ["denied-again", "silent-after-repoke", "attempt-ceiling", "died-after-respawn"];
+var NEEDS_HUMAN_REASONS = ["denied-again", "silent-after-repoke", "attempt-ceiling", "died-after-respawn", "stalled-life-signal"];
 function posInt(value) {
   return typeof value === "number" && Number.isInteger(value) && value >= 1;
 }
 function needsHumanEvidenceIsValid(evidence, reason) {
   if (typeof evidence !== "object" || evidence === null || Array.isArray(evidence)) return false;
   const rec = evidence;
-  if (Object.keys(rec).length !== 2) return false;
-  const isDenialRepoke = posInt(rec.denial) && posInt(rec.repoke);
-  const isAttemptGate = posInt(rec.attempt) && posInt(rec.gate);
-  const isSpawnRespawn = posInt(rec.spawn) && posInt(rec.respawn);
+  const keys = Object.keys(rec);
+  const isDenialRepoke = keys.length === 2 && posInt(rec.denial) && posInt(rec.repoke);
+  const isAttemptGate = keys.length === 2 && posInt(rec.attempt) && posInt(rec.gate);
+  const isSpawnRespawn = keys.length === 2 && posInt(rec.spawn) && posInt(rec.respawn);
+  const isContract = keys.length === 1 && posInt(rec.contract);
   if (reason === "denied-again" || reason === "silent-after-repoke") return isDenialRepoke;
   if (reason === "attempt-ceiling") return isAttemptGate;
   if (reason === "died-after-respawn") return isSpawnRespawn;
+  if (reason === "stalled-life-signal") return isContract;
   if (reason !== void 0) return false;
-  return isDenialRepoke || isAttemptGate || isSpawnRespawn;
+  return isDenialRepoke || isAttemptGate || isSpawnRespawn || isContract;
 }
 var STORE_RELEASE_MODES = ["off", "on-request", "auto-staging"];
 var STORE_RELEASE_ACTIONS = ["probe", "stage", "submit", "resume"];
@@ -172,7 +174,7 @@ function identityMetadataIsValid(event) {
   if (event.event === "contract_set" && event.epoch_id !== event.event_id) return false;
   if (event.references !== void 0) {
     if (event.event !== "needs_human" || typeof event.references !== "object" || event.references === null || Array.isArray(event.references)) return false;
-    for (const [key, target] of Object.entries(event.references)) if (!["denial", "repoke", "gate", "spawn", "respawn"].includes(key) || !nonempty(target)) return false;
+    for (const [key, target] of Object.entries(event.references)) if (!Object.keys(LEDGER_REFERENCE_KINDS).includes(key) || !nonempty(target)) return false;
   }
   if (event.event === "needs_human") {
     if (event.references === void 0) return false;
@@ -1410,26 +1412,28 @@ var PEER_ASK_LAYERS = ["foundation", "dependency", "lifecycle", "API", "ownershi
 var PEER_ASK_SOURCES = ["agent_ask", "agent_claim", "legacy_blocker"];
 var REPOKE_KINDS = ["denial-stall", "ruling"];
 var REPOKE_MESSAGE_MAX_CHARS = 1e3;
-var LEDGER_REFERENCE_KINDS = { denial: "permit_denied", repoke: "repoke_dispatched", gate: "gate_finished", spawn: "spawn_dispatched", respawn: "respawn_dispatched" };
+var LEDGER_REFERENCE_KINDS = { denial: "permit_denied", repoke: "repoke_dispatched", gate: "gate_finished", spawn: "spawn_dispatched", respawn: "respawn_dispatched", contract: "contract_set" };
 function eventAllowsUnboundEpoch(kind) {
   return kind === "spawn_refused" || kind === "respawn_refused" || kind === "repoke_refused";
 }
-var NEEDS_HUMAN_REASONS = ["denied-again", "silent-after-repoke", "attempt-ceiling", "died-after-respawn"];
+var NEEDS_HUMAN_REASONS = ["denied-again", "silent-after-repoke", "attempt-ceiling", "died-after-respawn", "stalled-life-signal"];
 function posInt(value) {
   return typeof value === "number" && Number.isInteger(value) && value >= 1;
 }
 function needsHumanEvidenceIsValid(evidence, reason) {
   if (typeof evidence !== "object" || evidence === null || Array.isArray(evidence)) return false;
   const rec = evidence;
-  if (Object.keys(rec).length !== 2) return false;
-  const isDenialRepoke = posInt(rec.denial) && posInt(rec.repoke);
-  const isAttemptGate = posInt(rec.attempt) && posInt(rec.gate);
-  const isSpawnRespawn = posInt(rec.spawn) && posInt(rec.respawn);
+  const keys = Object.keys(rec);
+  const isDenialRepoke = keys.length === 2 && posInt(rec.denial) && posInt(rec.repoke);
+  const isAttemptGate = keys.length === 2 && posInt(rec.attempt) && posInt(rec.gate);
+  const isSpawnRespawn = keys.length === 2 && posInt(rec.spawn) && posInt(rec.respawn);
+  const isContract = keys.length === 1 && posInt(rec.contract);
   if (reason === "denied-again" || reason === "silent-after-repoke") return isDenialRepoke;
   if (reason === "attempt-ceiling") return isAttemptGate;
   if (reason === "died-after-respawn") return isSpawnRespawn;
+  if (reason === "stalled-life-signal") return isContract;
   if (reason !== void 0) return false;
-  return isDenialRepoke || isAttemptGate || isSpawnRespawn;
+  return isDenialRepoke || isAttemptGate || isSpawnRespawn || isContract;
 }
 var STORE_RELEASE_MODES = ["off", "on-request", "auto-staging"];
 var STORE_RELEASE_ACTIONS = ["probe", "stage", "submit", "resume"];
@@ -1462,7 +1466,7 @@ function identityMetadataIsValid(event) {
   if (event.event === "contract_set" && event.epoch_id !== event.event_id) return false;
   if (event.references !== void 0) {
     if (event.event !== "needs_human" || typeof event.references !== "object" || event.references === null || Array.isArray(event.references)) return false;
-    for (const [key, target] of Object.entries(event.references)) if (!["denial", "repoke", "gate", "spawn", "respawn"].includes(key) || !nonempty(target)) return false;
+    for (const [key, target] of Object.entries(event.references)) if (!Object.keys(LEDGER_REFERENCE_KINDS).includes(key) || !nonempty(target)) return false;
   }
   if (event.event === "needs_human") {
     if (event.references === void 0) return false;
@@ -2294,20 +2298,20 @@ var sharedTools = {
   },
   lead_needs_human: {
     name: "lead_needs_human",
-    description: "Record a terminal `needs_human` escalation for a Task with its corroborating ledger sequence pair.",
+    description: "Record a terminal `needs_human` escalation for a Task with its corroborating ledger sequence evidence.",
     inputSchema: {
       type: "object",
       properties: {
         task: { type: "string", description: "Task ID." },
         reason: {
           type: "string",
-          enum: ["denied-again", "silent-after-repoke", "attempt-ceiling", "died-after-respawn"],
+          enum: ["denied-again", "silent-after-repoke", "attempt-ceiling", "died-after-respawn", "stalled-life-signal"],
           description: "Escalation reason."
         },
         evidenceSeqs: {
           type: "array",
           items: { type: "number" },
-          description: "Optional two ledger event sequence numbers corroborating `reason` (auto-resolved from ledger when omitted)."
+          description: "Optional ledger event sequence number(s) corroborating `reason` (auto-resolved from ledger when omitted)."
         },
         summary: { type: "string", description: "Human-readable escalation summary." },
         workspace: { type: "string", description: "Optional Project root path." }
@@ -5214,86 +5218,9 @@ async function handleToolCall(name, rawArgs) {
       }
     }
 
-    // If a live Paseo daemon socket exists alongside factory.mjs, launch the
-    // detached background Driver after verifying/allocating worktree or wait
-    // for spawn_dispatched. When no daemon socket is present (or when running
-    // in spool-only mode), allocate the Task worktree and submit the spawn
-    // request directly through the Spool.
-    const daemonSockExists = existsSync(join(ctx.home, "endpoint.sock"));
-    let factoryBinCandidate = join(dirname(new URL(import.meta.url).pathname), "factory.mjs");
-    if (!existsSync(factoryBinCandidate)) {
-      const stagedFactory = join(ctx.stateDir, "runtime-bin", "factory.mjs");
-      if (existsSync(stagedFactory)) {
-        factoryBinCandidate = stagedFactory;
-      } else {
-        try {
-          const cfgPath = join(ctx.home, "config.json");
-          if (existsSync(cfgPath)) {
-            const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
-            const pluginPath = cfg?.plugins?.["paseo-factory"]?.path;
-            if (typeof pluginPath === "string" && existsSync(join(pluginPath, "bin", "factory.mjs"))) {
-              factoryBinCandidate = join(pluginPath, "bin", "factory.mjs");
-            }
-          }
-        } catch {
-          // ignore unreadable config.json
-        }
-      }
-    }
-    if (daemonSockExists && existsSync(factoryBinCandidate)) {
-      const ledgerContext = { projectSlug: ctx.projectSlug, workspace: ctx.projectRoot ?? ctx.workspace, tasks };
-      const eventsBefore = readLedgerEventsList(ctx.stateDir, ledgerContext).length;
-      const child = spawn(
-        process.execPath,
-        [
-          factoryBinCandidate,
-          "--home",
-          ctx.home,
-          "run",
-          ...tasks,
-          ...(rawProvider ? ["--provider", provider] : []),
-        ],
-        {
-          cwd: ctx.projectRoot ?? ctx.workspace,
-          env: {
-            ...process.env,
-            ELECTRON_RUN_AS_NODE: "1",
-            PASEO_HOME: ctx.home,
-            PASEO_FACTORY_SEAT: "lead",
-            ...(ctx.correlationId ? { PASEO_FACTORY_CORRELATION: ctx.correlationId } : {}),
-          },
-          detached: true,
-          stdio: "ignore",
-        },
-      );
-      child.unref();
-
-      // Wait briefly (up to 4s) for spawn_dispatched / spawn_refused to record
-      let dispatchedLanes = provider;
-      const deadline = Date.now() + 4_000;
-      while (Date.now() < deadline) {
-        const eventsNow = readLedgerEventsList(ctx.stateDir, ledgerContext).slice(eventsBefore);
-        const spawnEvents = eventsNow.filter(
-          (e) => (e.event === "spawn_dispatched" || e.event === "spawn_refused") && tasks.includes(e.task),
-        );
-        if (spawnEvents.length >= tasks.length) {
-          const refused = spawnEvents.find((e) => e.event === "spawn_refused");
-          if (refused) {
-            const dispatched = spawnEvents.filter((e) => e.event === "spawn_dispatched").map((e) => e.task);
-            const note = dispatched.length > 0 ? ` (dispatched: ${dispatched.join(", ")})` : "";
-            return toolResult(`spawn refused for ${refused.task}: ${refused.rule} — ${refused.reason}${note}`, true);
-          }
-          dispatchedLanes = [...new Set(spawnEvents.map(e => e.provider ?? provider))].join(", ");
-          break;
-        }
-        await new Promise((r) => setTimeout(r, 75));
-      }
-      return toolResult(
-        `Driver launched in background for task(s): ${tasks.join(", ")} under ${dispatchedLanes}. End your turn now and wait for the completion report in your mailbox.`,
-      );
-    }
-
-    // Direct Spool + Task worktree path
+    // Direct Spool + Task worktree path (MCP dispatches always route directly
+    // through Spool regardless of `endpoint.sock`; `driver.mjs` is strictly
+    // for CLI `factory run`).
     const events = readLedgerEventsList(ctx.stateDir, { projectSlug: ctx.projectSlug, workspace: ctx.projectRoot ?? ctx.workspace, tasks });
     const summaries = [];
     for (const task of tasks) {
@@ -5438,8 +5365,15 @@ async function handleToolCall(name, rawArgs) {
     }
     const events = readLedgerEventsList(ctx.stateDir, { projectSlug: ctx.projectSlug, workspace: ctx.workspace, task }).filter((e) => e.task === task);
     const lastContract = events.findLast((e) => e.event === "contract_set");
-    const epochEvents = lastContract ? events.filter((e) => e.seq >= lastContract.seq) : events;
+    const epochEvents = lastContract
+      ? (lastContract.epoch_id !== undefined
+          ? events.filter((e) => e.epoch_id === lastContract.epoch_id)
+          : events.filter((e) => e.seq >= lastContract.seq))
+      : events;
+    const MAX_ATTEMPTS = 3;
+    const epochAttempts = [...new Set(epochEvents.flatMap((e) => ("attempt" in e && Number.isInteger(e.attempt) ? [e.attempt] : [])))].sort((a, b) => a - b);
     const hasValidSeqs = seqs.length >= 2 && Number.isInteger(seqs[0]) && seqs[0] > 0 && Number.isInteger(seqs[1]) && seqs[1] > 0;
+    const hasSingleSeq = seqs.length >= 1 && Number.isInteger(seqs[0]) && seqs[0] > 0;
     let evidence;
     if (reason === "denied-again" || reason === "silent-after-repoke") {
       const denial = epochEvents.findLast((e) => e.event === "permit_denied");
@@ -5451,13 +5385,17 @@ async function handleToolCall(name, rawArgs) {
             ? { denial: seqs[0], repoke: seqs[1] }
             : { denial: 1, repoke: 2 };
     } else if (reason === "attempt-ceiling") {
-      const gate3 = epochEvents.findLast((e) => e.event === "gate_finished" && e.attempt === 3 && e.verdict === "red");
+      const lastEpochAttempt = epochAttempts.at(-1);
+      const gateCeiling =
+        epochAttempts.length === MAX_ATTEMPTS && lastEpochAttempt !== undefined
+          ? epochEvents.findLast((e) => e.event === "gate_finished" && e.attempt === lastEpochAttempt && e.verdict === "red")
+          : undefined;
       evidence =
-        gate3
-          ? { attempt: 3, gate: gate3.seq }
+        gateCeiling
+          ? { attempt: lastEpochAttempt, gate: gateCeiling.seq }
           : hasValidSeqs
             ? { attempt: seqs[0], gate: seqs[1] }
-            : { attempt: 3, gate: 1 };
+            : { attempt: lastEpochAttempt ?? MAX_ATTEMPTS, gate: 1 };
     } else if (reason === "died-after-respawn") {
       const spawnEvt = epochEvents.findLast((e) => e.event === "spawn_dispatched");
       const respawnEvt = epochEvents.findLast((e) => e.event === "respawn_dispatched");
@@ -5467,6 +5405,12 @@ async function handleToolCall(name, rawArgs) {
           : hasValidSeqs
             ? { spawn: seqs[0], respawn: seqs[1] }
             : { spawn: 1, respawn: 2 };
+    } else if (reason === "stalled-life-signal") {
+      evidence = lastContract
+        ? { contract: lastContract.seq }
+        : hasSingleSeq
+          ? { contract: seqs[0] }
+          : { contract: 1 };
     } else {
       return toolResult(`Invalid needs_human reason "${reason}".`, true);
     }

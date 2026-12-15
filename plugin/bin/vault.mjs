@@ -68,26 +68,28 @@ var PEER_ASK_LAYERS = ["foundation", "dependency", "lifecycle", "API", "ownershi
 var PEER_ASK_SOURCES = ["agent_ask", "agent_claim", "legacy_blocker"];
 var REPOKE_KINDS = ["denial-stall", "ruling"];
 var REPOKE_MESSAGE_MAX_CHARS = 1e3;
-var LEDGER_REFERENCE_KINDS = { denial: "permit_denied", repoke: "repoke_dispatched", gate: "gate_finished", spawn: "spawn_dispatched", respawn: "respawn_dispatched" };
+var LEDGER_REFERENCE_KINDS = { denial: "permit_denied", repoke: "repoke_dispatched", gate: "gate_finished", spawn: "spawn_dispatched", respawn: "respawn_dispatched", contract: "contract_set" };
 function eventAllowsUnboundEpoch(kind) {
   return kind === "spawn_refused" || kind === "respawn_refused" || kind === "repoke_refused";
 }
-var NEEDS_HUMAN_REASONS = ["denied-again", "silent-after-repoke", "attempt-ceiling", "died-after-respawn"];
+var NEEDS_HUMAN_REASONS = ["denied-again", "silent-after-repoke", "attempt-ceiling", "died-after-respawn", "stalled-life-signal"];
 function posInt(value) {
   return typeof value === "number" && Number.isInteger(value) && value >= 1;
 }
 function needsHumanEvidenceIsValid(evidence, reason) {
   if (typeof evidence !== "object" || evidence === null || Array.isArray(evidence)) return false;
   const rec = evidence;
-  if (Object.keys(rec).length !== 2) return false;
-  const isDenialRepoke = posInt(rec.denial) && posInt(rec.repoke);
-  const isAttemptGate = posInt(rec.attempt) && posInt(rec.gate);
-  const isSpawnRespawn = posInt(rec.spawn) && posInt(rec.respawn);
+  const keys = Object.keys(rec);
+  const isDenialRepoke = keys.length === 2 && posInt(rec.denial) && posInt(rec.repoke);
+  const isAttemptGate = keys.length === 2 && posInt(rec.attempt) && posInt(rec.gate);
+  const isSpawnRespawn = keys.length === 2 && posInt(rec.spawn) && posInt(rec.respawn);
+  const isContract = keys.length === 1 && posInt(rec.contract);
   if (reason === "denied-again" || reason === "silent-after-repoke") return isDenialRepoke;
   if (reason === "attempt-ceiling") return isAttemptGate;
   if (reason === "died-after-respawn") return isSpawnRespawn;
+  if (reason === "stalled-life-signal") return isContract;
   if (reason !== void 0) return false;
-  return isDenialRepoke || isAttemptGate || isSpawnRespawn;
+  return isDenialRepoke || isAttemptGate || isSpawnRespawn || isContract;
 }
 var STORE_RELEASE_MODES = ["off", "on-request", "auto-staging"];
 var STORE_RELEASE_ACTIONS = ["probe", "stage", "submit", "resume"];
@@ -134,7 +136,7 @@ function identityMetadataIsValid(event) {
   if (event.event === "contract_set" && event.epoch_id !== event.event_id) return false;
   if (event.references !== void 0) {
     if (event.event !== "needs_human" || typeof event.references !== "object" || event.references === null || Array.isArray(event.references)) return false;
-    for (const [key, target] of Object.entries(event.references)) if (!["denial", "repoke", "gate", "spawn", "respawn"].includes(key) || !nonempty(target)) return false;
+    for (const [key, target] of Object.entries(event.references)) if (!Object.keys(LEDGER_REFERENCE_KINDS).includes(key) || !nonempty(target)) return false;
   }
   if (event.event === "needs_human") {
     if (event.references === void 0) return false;
@@ -572,6 +574,15 @@ function inspectArtifact(workspace, artifact) {
 function last(events, kind) {
   return events.findLast((event) => event.event === kind);
 }
+function maxTaskAttemptAcrossEpochs(history) {
+  let max = 0;
+  for (const evt of history) {
+    if ("attempt" in evt && Number.isInteger(evt.attempt) && evt.attempt > max) {
+      max = evt.attempt;
+    }
+  }
+  return max;
+}
 function projectTask(events, task) {
   const history = events.filter((event) => "task" in event && event.task === task);
   const contract = last(history, "contract_set");
@@ -721,6 +732,9 @@ function validateHistoryCausality(events) {
     const reject = (reason) => reasons.push(`seq ${event.seq}: ${reason}`);
     if ("task" in event && typeof event.task === "string") {
       const state = projectTask(prior, event.task);
+      const allMaxAttempt = maxTaskAttemptAcrossEpochs(state.history);
+      const isLegacyEpochStart = state.attempts.length === 0 && "attempt" in event && event.attempt === 1;
+      const isLegacyEpochContinuation = state.attempts.length > 0 && state.attempts[0].attempt === 1 && state.maxAttempt < allMaxAttempt && "attempt" in event && event.attempt === state.maxAttempt + 1;
       const attempt = "attempt" in event ? state.attempts.find((attempt2) => attempt2.attempt === event.attempt) : void 0;
       const claim = attempt?.events.find((item) => item.event === "claim_reported");
       if (event.event !== "contract_set" && !eventAllowsUnboundEpoch(event.event) && state.contract === void 0) reject("Task fact has no prior Contract");
@@ -732,14 +746,14 @@ function validateHistoryCausality(events) {
       if (event.event === "gate_queued") {
         if (!text(event.sha)) reject("Queued Gate SHA is missing");
         if (state.inFlightAttempt !== void 0) reject("Queued Gate arrived before the previous Report");
-        if (event.attempt !== state.maxAttempt + 1 || event.attempt > MAX_ATTEMPTS) reject("Queued Gate does not advance the Contract epoch's Attempt counter");
+        if (state.attempts.length >= MAX_ATTEMPTS || event.attempt !== allMaxAttempt + 1 && !isLegacyEpochStart && !isLegacyEpochContinuation) reject("Queued Gate does not advance the Contract epoch's Attempt counter");
         if (state.acceptance !== void 0) reject("Queued Gate follows Task acceptance");
       }
       if (event.event === "claim_reported") {
         const queuedAttempt = attempt?.events.some((item) => item.event === "gate_queued") && claim === void 0;
         if (!text(event.sha)) reject("Claim SHA is missing");
         if (!queuedAttempt && state.inFlightAttempt !== void 0) reject("Claim arrived before the previous Report");
-        if ((queuedAttempt ? event.attempt !== state.maxAttempt : event.attempt !== state.maxAttempt + 1) || event.attempt > MAX_ATTEMPTS) reject("Claim does not advance the Contract epoch's Attempt counter");
+        if (queuedAttempt ? state.attempts.length > MAX_ATTEMPTS || event.attempt !== state.maxAttempt : state.attempts.length >= MAX_ATTEMPTS || event.attempt !== allMaxAttempt + 1 && !isLegacyEpochStart && !isLegacyEpochContinuation) reject("Claim does not advance the Contract epoch's Attempt counter");
         if (state.acceptance !== void 0) reject("Claim follows Task acceptance");
       }
       if (event.event === "gate_started") {
@@ -768,7 +782,8 @@ function validateHistoryCausality(events) {
         if (state.acceptance !== void 0 && (state.acceptance.landing !== "pending-conflict" || state.acceptance.attempt !== event.attempt)) reject("acceptance contradicts a prior settled acceptance");
       }
       if (event.event === "needs_human") {
-        if ("attempt" in event.evidence && event.evidence.attempt !== MAX_ATTEMPTS) reject("Needs-human ceiling evidence names another Attempt");
+        if ("attempt" in event.evidence && (state.attempts.length !== MAX_ATTEMPTS || event.evidence.attempt !== state.maxAttempt)) reject("Needs-human ceiling evidence names another Attempt");
+        if ("contract" in event.evidence && event.evidence.contract !== state.contract?.seq) reject("stalled-life-signal evidence does not match the active Contract");
         if ("denial" in event.evidence && event.reason === "denied-again" && event.evidence.denial <= event.evidence.repoke) reject("denied-again evidence does not follow the re-poke");
         if ("denial" in event.evidence && event.reason === "silent-after-repoke" && event.evidence.denial >= event.evidence.repoke) reject("silent-after-repoke evidence does not precede the re-poke");
         if ("spawn" in event.evidence && event.evidence.respawn <= event.evidence.spawn) reject("respawn evidence does not follow its spawn");
@@ -6683,7 +6698,8 @@ function hydrateVaultProductsFromRuntime(paseoHome, overwriteConfigs = false) {
       }
       writeProjectRegistration(stateDir, candidate.slug, {
         root: candidate.root,
-        productSlug: entry.slug
+        productSlug: entry.slug,
+        supervisor: null
       });
     }
     if (entry.supervisorLane !== void 0) {

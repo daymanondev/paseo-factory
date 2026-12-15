@@ -72,15 +72,24 @@ export function renderReport(task: string, attempt: number, events: readonly Led
     throw new FactoryError("incomplete-history", `cannot render report for ${task} attempt ${attempt}: missing ${missing}`);
   }
 
-  const totalAttempts = new Set(
-    epochEvents
-      .filter((e): e is LedgerEvent & { task: string; attempt: number } => "attempt" in e)
-      .map((e) => e.attempt),
-  ).size;
+  const epochAttempts = [
+    ...new Set(
+      epochEvents
+        .filter((e): e is LedgerEvent & { task: string; attempt: number } => "attempt" in e)
+        .map((e) => e.attempt),
+    ),
+  ].sort((a, b) => a - b);
+  const totalAttempts = epochAttempts.length;
+  const epochOrdinalIndex = epochAttempts.indexOf(attempt);
+  const epochOrdinal = epochOrdinalIndex === -1 ? 1 : epochOrdinalIndex + 1;
+  const attemptLine =
+    attempt === epochOrdinal
+      ? `- Attempt: ${attempt} of ${totalAttempts}`
+      : `- Attempt: ${attempt} (${epochOrdinal} of ${totalAttempts} in epoch)`;
 
   const lines = [
     `# ${task} — ${formatTimestamp(gate.ts)}`,
-    `- Attempt: ${attempt} of ${totalAttempts}`,
+    attemptLine,
     `- Contract: \`${contract.gate}\` green${contract.artifact.trim() === "" ? "" : ` · file \`${contract.artifact}\` exists`}${
       contract.scope === undefined ? "" : ` · scope: ${contract.scope.map((s) => `\`${s}\``).join(", ")}`
     }`,

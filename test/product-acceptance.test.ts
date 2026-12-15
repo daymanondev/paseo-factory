@@ -557,6 +557,10 @@ test("Acceptance (Seam 2 & 3): Parallel waitFor fan-out, lead_needs_human + repo
     by: "lead",
     seat: "lead",
   });
+  beFactory.ledger.append({ event: "gate_queued", task: "BE-NH-1", attempt: 1, sha: "a".repeat(40) });
+  beFactory.ledger.append({ event: "gate_finished", task: "BE-NH-1", attempt: 1, verdict: "red", exit: 1, note: "fail-1" });
+  beFactory.ledger.append({ event: "gate_queued", task: "BE-NH-1", attempt: 2, sha: "a".repeat(40) });
+  beFactory.ledger.append({ event: "gate_finished", task: "BE-NH-1", attempt: 2, verdict: "red", exit: 1, note: "fail-2" });
   beFactory.ledger.append({ event: "gate_queued", task: "BE-NH-1", attempt: 3, sha: "a".repeat(40) });
   const redGate = beFactory.ledger.append({ event: "gate_finished", task: "BE-NH-1", attempt: 3, verdict: "red", exit: 1, note: "fail" });
 
@@ -651,8 +655,9 @@ test("Acceptance (Seam 3 & 4): non-list_changed Supervisor receives supervisorNe
     message: "Initial web scaffold",
   });
   assert.equal(turn1Res.ok, true);
-  assert.equal(readProjectRegistration(fx.stateDir, fx.regWeb.slug)?.deliveredTopologyRevision, 1);
+  assert.equal(readProjectRegistration(fx.stateDir, fx.regWeb.slug)?.deliveredTopologyRevision ?? null, null);
   await fx.leadMail.onLeadTurnEnded({ agentId: "lead-web-1", outcome: { kind: "completed" } });
+  assert.equal(readProjectRegistration(fx.stateDir, fx.regWeb.slug)?.deliveredTopologyRevision, 1);
 
   const sentBeforeAdd = fx.sent.length;
   const added = await fx.handlers.productAddMember({

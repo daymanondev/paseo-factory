@@ -63,6 +63,8 @@ import { linkedListFiles, linkedReadFile } from "./core/product-contracts.ts";
 import type { ProductService } from "./product-service.ts";
 import { writeProjectNotebook } from "./core/preflight.ts";
 import { releaseProject } from "./release.ts";
+import { peerWatchdogPath, readPeerWatchdogState } from "./peer-watchdog.ts";
+import { atomicJson } from "./core/json-store.ts";
 import { recordStoreNote, storeReleaseProject } from "./store-release.ts";
 import type { StoreReleasePlatformTarget, StoreReleaseRunner } from "./store-release.ts";
 import { importVaultSecrets, readVaultStatus, writeBackAndroidKeystore } from "./core/vault.ts";
@@ -2613,9 +2615,11 @@ export function formatPeerRedWakeupText(input: {
   tail: string;
   priorAttemptSummary?: string;
   reopenConditions?: readonly string[];
+  epochAttemptCount?: number;
 }): string {
   const { task, outcome, tail, priorAttemptSummary, reopenConditions } = input;
-  const remaining = Math.max(0, MAX_ATTEMPTS - outcome.attempt);
+  const epochAttempt = input.epochAttemptCount ?? outcome.attempt;
+  const remaining = Math.max(0, MAX_ATTEMPTS - epochAttempt);
   const rawTail = tail.trim();
   const boundedTail = rawTail.length > 2000 ? rawTail.slice(-2000) : rawTail;
   const safeNote = neutralizeGateTailFence(outcome.gate.note);
@@ -2626,8 +2630,12 @@ export function formatPeerRedWakeupText(input: {
       ? neutralizeGateTailFence(priorAttemptSummary.trim())
       : undefined;
   const reopenBlock = formatReopenIfBlock(reopenConditions);
+  const attemptHeadline =
+    epochAttempt === outcome.attempt
+      ? `Verification FAILED for task ${task} on attempt ${outcome.attempt}/${MAX_ATTEMPTS} (${remaining} attempt${remaining === 1 ? "" : "s"} remaining).`
+      : `Verification FAILED for task ${task} on attempt ${outcome.attempt} (${epochAttempt}/${MAX_ATTEMPTS} in epoch, ${remaining} attempt${remaining === 1 ? "" : "s"} remaining).`;
   const lines = [
-    `Verification FAILED for task ${task} on attempt ${outcome.attempt}/${MAX_ATTEMPTS} (${remaining} attempt${remaining === 1 ? "" : "s"} remaining).`,
+    attemptHeadline,
     ...(outcome.gate.note === "" ? [] : [`Summary: ${safeNote}`]),
     ...(safePrior === undefined ? [] : [safePrior]),
     ...(outcome.gate.outputPath ? [`Verification log: ${outcome.gate.outputPath}`] : []),
@@ -2736,12 +2744,14 @@ async function wakeLivePeerOnRed(input: {
     }
   }
   const tail = gateFailureTail(outcome);
+  const epochAttempts = projectTask(factory.ledger.eventsFor(task), task).attempts;
   const text = formatPeerRedWakeupText({
     task,
     outcome,
     tail,
     priorAttemptSummary,
     reopenConditions: contract?.reopenConditions,
+    epochAttemptCount: epochAttempts.length > 0 ? epochAttempts.length : outcome.attempt,
   });
   try {
     await resolvedDaemon.agents.ref(targetPeer.id).send(text);
@@ -2762,15 +2772,16 @@ function formatLeadVerdictWakeupText(input: {
   workspace?: string;
   fallbackReason?: string;
   autoSettled?: boolean;
+  epochAttemptCount?: number;
 }): string {
-  const { factory, task, outcome, sha, workspace, fallbackReason, autoSettled } = input;
+  const { factory, task, outcome, sha, workspace, fallbackReason, autoSettled, epochAttemptCount } = input;
   const parts = [formatClaimVerdictText({ factory, task, outcome, sha, workspace })];
   if (autoSettled === true) {
     parts.push("Read-only handoff auto-settled (worktree & session retired — no `lead_merge` needed).");
   }
   if (fallbackReason !== undefined) {
     parts.push(`Peer wakeup fallback: peer-unavailable (${fallbackReason}) — Lead intervention required.`);
-  } else if (outcome.verdict === "red" && outcome.attempt >= MAX_ATTEMPTS) {
+  } else if (outcome.verdict === "red" && (epochAttemptCount ?? outcome.attempt) >= MAX_ATTEMPTS) {
     parts.push(`Attempt ceiling (${MAX_ATTEMPTS}/${MAX_ATTEMPTS}) reached — Lead intervention required.`);
   }
   if (outcome.gate.outputPath !== undefined && outcome.gate.outputPath !== "") {
@@ -2796,7 +2807,7 @@ export async function settleClaimOutcome(input: {
 }): Promise<void> {
   const { factory, task, agent, outcome, sha, workspace, projectSlug, home, usageMeter, peerMail, daemon, onPostReply, onLog } = input;
   const resolvedAgentId = resolveClaimingAgentId(factory, agent);
-  if (usageMeter !== undefined) {
+  if (usageMeter !== undefined && outcome.mechanical !== "lead_verify") {
     try {
       await usageMeter({
         task,
@@ -2809,10 +2820,12 @@ export async function settleClaimOutcome(input: {
     }
   }
 
+  const epochAttempts = projectTask(factory.ledger.eventsFor(task), task).attempts;
+  const epochAttemptCount = epochAttempts.length > 0 ? epochAttempts.length : outcome.attempt;
   let fallbackReason: string | undefined;
   const shouldWakePeerDirectly =
     outcome.verdict === "red" &&
-    outcome.attempt < MAX_ATTEMPTS &&
+    epochAttemptCount < MAX_ATTEMPTS &&
     outcome.gate.note !== "cancelled-by-owner" &&
     outcome.mechanical !== "lead_verify";
   if (shouldWakePeerDirectly) {
@@ -2877,6 +2890,7 @@ export async function settleClaimOutcome(input: {
       workspace,
       ...(fallbackReason === undefined ? {} : { fallbackReason }),
       ...(autoSettled ? { autoSettled: true } : {}),
+      epochAttemptCount,
     }),
   });
 }
@@ -3887,14 +3901,29 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
             })());
       let recordedEvent: PeerAsked | undefined;
       const commitPeerAsk = (): PeerAsked => {
-        recordedEvent ??= factory.recordPeerAsk({
-          task: resolvedTask,
-          kind: request.peerAskKind,
-          ...(request.layer === undefined ? {} : { layer: request.layer }),
-          summary: request.summary,
-          source: request.source,
-          ...(resolvedAgent === undefined ? {} : { agent: resolvedAgent }),
-        });
+        if (recordedEvent === undefined) {
+          recordedEvent = factory.recordPeerAsk({
+            task: resolvedTask,
+            kind: request.peerAskKind,
+            ...(request.layer === undefined ? {} : { layer: request.layer }),
+            summary: request.summary,
+            source: request.source,
+            ...(resolvedAgent === undefined ? {} : { agent: resolvedAgent }),
+          });
+          if (resolvedProjectSlug !== undefined) {
+            const wd = readPeerWatchdogState(factory.stateDir, resolvedProjectSlug, resolvedTask);
+            if (wd?.pausedByOwner) {
+              const tsIso = new Date().toISOString();
+              atomicJson(peerWatchdogPath(factory.stateDir, resolvedProjectSlug, resolvedTask), {
+                ...wd,
+                pausedByOwner: false,
+                pausedAt: null,
+                lastGrowthAt: tsIso,
+                updatedAt: tsIso,
+              });
+            }
+          }
+        }
         return recordedEvent;
       };
       const dispatched = await dispatchPeerChallengeMail({
@@ -4513,12 +4542,18 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
           if (currentContract !== undefined) {
             const epochHistory = factory.ledger.eventsFor(request.task).filter((e) => e.seq >= currentContract.seq);
             if (request.reason === "attempt-ceiling") {
-              const gate3 = epochHistory.findLast(
-                (e) => e.event === "gate_finished" && e.attempt === 3 && e.verdict === "red",
-              );
-              if (gate3 !== undefined) {
-                effectiveEvidence = { attempt: 3, gate: gate3.seq };
+              const epochState = projectTask(factory.ledger.eventsFor(request.task), request.task);
+              const lastAttempt = epochState.attempts.at(-1);
+              if (epochState.attempts.length >= MAX_ATTEMPTS && lastAttempt !== undefined) {
+                const redGate = epochHistory.findLast(
+                  (e) => e.event === "gate_finished" && e.attempt === lastAttempt.attempt && e.verdict === "red",
+                );
+                if (redGate !== undefined) {
+                  effectiveEvidence = { attempt: lastAttempt.attempt, gate: redGate.seq };
+                }
               }
+            } else if (request.reason === "stalled-life-signal") {
+              effectiveEvidence = { contract: currentContract.seq };
             } else if (request.reason === "denied-again" || request.reason === "silent-after-repoke") {
               const denial = epochHistory.findLast((e) => e.event === "permit_denied");
               const repoke = epochHistory.findLast((e) => e.event === "repoke_dispatched");
@@ -4547,7 +4582,9 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
           ? `denial seq ${event.evidence.denial}, repoke seq ${event.evidence.repoke}`
           : "attempt" in event.evidence
             ? `attempt ${event.evidence.attempt}, gate seq ${event.evidence.gate}`
-            : `spawn seq ${event.evidence.spawn}, respawn seq ${event.evidence.respawn}`;
+            : "contract" in event.evidence
+              ? `contract seq ${event.evidence.contract}`
+              : `spawn seq ${event.evidence.spawn}, respawn seq ${event.evidence.respawn}`;
       // The peer hook (v0.0.20): a needs-human recording is a terminal Task
       // state the Project's Lead must hear — same lane, same hold law as the
       // verdict hook above. Skip when Lead itself invoked `lead_needs_human`.

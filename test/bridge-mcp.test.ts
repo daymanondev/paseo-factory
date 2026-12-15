@@ -2119,17 +2119,17 @@ test("bridge lead_dispatch_agent resolves real system git and ignores a broken <
   assert.ok(worktree && existsSync(worktree), "Task worktree was allocated using real system git");
 });
 
-test("background MCP spawn reports the dispatched specialist lane", async t => {
+test("MCP lead_dispatch_agent routes directly through Spool even when endpoint.sock and factory.mjs exist", async t => {
   const home = mkdtempSync(join(tmpdir(), "factory-bridge-background-"));
   const stateDir = join(home, "plugin-state", "paseo-factory"), repo = makeGitRepo();
   t.after(() => { rmSync(home, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); });
   const factory = createFactory({ stateDir, eyeCliProbe: () => false });
   const project = ensureProjectRegistered(stateDir, repo);
   assert.ok(project.ok); if (!project.ok) return;
-  // v0.0.92 production parity: the Contract lives in the Project's isolated
-  // ledger and the fake external Driver publishes its dispatch THERE (ADR 0045 §1).
   const registry = createFactoryRegistry({ stateDir, root: factory });
-  registry.factoryForProject(project.slug).setContract({ task: "specialist", workspace: repo, gate: "true" });
+  t.after(() => registry.stop());
+  const projectFactory = registry.factoryForProject(project.slug);
+  projectFactory.setContract({ task: "specialist", workspace: repo, gate: "true" });
   const correlation = new CorrelationRegistry(stateDir).issue({ role: "lead", projectSlug: project.slug, projectRoot: repo, agentId: "lead-fixture" });
   const bin = join(home, "fixture-bin"); mkdirSync(bin);
   copyFileSync(BRIDGE_BIN, join(bin, "bridge.mjs"));
@@ -2137,14 +2137,151 @@ test("background MCP spawn reports the dispatched specialist lane", async t => {
   copyFileSync(resolve(import.meta.dirname, "../plugin/bin/project.mjs"), join(bin, "project.mjs"));
   copyFileSync(resolve(import.meta.dirname, "../plugin/bin/worktree-policy.mjs"), join(bin, "worktree-policy.mjs"));
   writeFileSync(join(home, "endpoint.sock"), "fixture presence marker");
-  // The external Driver boundary publishes its actual dispatch, which differs from the configured SLP worker.
-  const projectLedger = join(stateDir, "projects", project.slug, "ledger.jsonl");
-  writeFileSync(join(bin, "factory.mjs"), `import { appendFileSync, mkdirSync } from 'node:fs';\nmkdirSync(${JSON.stringify(join(stateDir, "projects", project.slug))}, { recursive: true });\nappendFileSync(${JSON.stringify(projectLedger)}, JSON.stringify({ seq: 2, ts: new Date().toISOString(), event: 'spawn_dispatched', task: 'specialist', provider: 'claude/pm-frozen', arity: 1 }) + '\\n');\n`);
-  const responses = await runMcpSession({ script: join(bin, "bridge.mjs"), cwd: repo, args: ["--home", home, "--state-dir", stateDir, "--correlation", correlation.correlationId], requests: [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "lead_dispatch_agent", arguments: { tasks: ["specialist"] } } }] });
+  const driverSentinel = join(home, "driver-was-spawned");
+  writeFileSync(join(bin, "factory.mjs"), `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(driverSentinel)}, 'spawned');\n`);
+
+  const createdAgents: Array<{ provider: string; labels?: Record<string, string>; prompt?: string }> = [];
+  const fakeDaemon = {
+    agents: {
+      list: async () => ({ entries: [] }),
+      create: async (input: { config: { provider: string }; labels?: Record<string, string>; prompt?: string }) => {
+        createdAgents.push({
+          provider: input.config.provider,
+          ...(input.labels ? { labels: input.labels } : {}),
+          ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
+        });
+        return { id: "peer-specialist-1" };
+      },
+      ref: () => ({
+        send: async () => ({ messageId: "m-1" }),
+      }),
+    },
+  };
+  const spool = startSpool(stateDir, factory, { registry, pollMs: 20, daemon: fakeDaemon as never });
+  t.after(() => spool.stop());
+
+  const responses = await runMcpSession({
+    script: join(bin, "bridge.mjs"),
+    cwd: repo,
+    args: ["--home", home, "--state-dir", stateDir, "--correlation", correlation.correlationId],
+    requests: [{
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "lead_dispatch_agent", arguments: { tasks: ["specialist"], provider: "claude/pm-frozen" } },
+    }],
+  });
   assert.ok(responses[0].result, JSON.stringify(responses));
   const result = responses[0].result as { isError?: boolean; content: { text: string }[] };
   assert.notEqual(result.isError, true, result.content[0].text);
-  assert.match(result.content[0].text, /under claude\/pm-frozen/);
+  assert.match(result.content[0].text, /Working Agent spawn dispatched/);
+  assert.equal(existsSync(driverSentinel), false, "MCP lead_dispatch_agent must never spawn driver.mjs even when endpoint.sock exists");
+  assert.equal(createdAgents.length, 1);
+  assert.equal(createdAgents[0]!.provider, "claude/pm-frozen");
+  assert.ok((createdAgents[0]!.prompt ?? "").includes("specialist"));
+  assert.equal(projectFactory.ledger.eventsFor("specialist").some((e) => e.event === "spawn_dispatched" && e.provider === "claude/pm-frozen"), true);
+});
+
+test("MCP lead_needs_human supports stalled-life-signal and epoch-scoped attempt-ceiling (A2)", async t => {
+  const home = mkdtempSync(join(tmpdir(), "factory-bridge-needs-human-"));
+  const stateDir = join(home, "plugin-state", "paseo-factory");
+  const repo = makeGitRepo();
+  t.after(() => { rmSync(home, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); });
+  const factory = createFactory({ stateDir, eyeCliProbe: () => false });
+  const project = ensureProjectRegistered(stateDir, repo);
+  assert.ok(project.ok); if (!project.ok) return;
+  const registry = createFactoryRegistry({ stateDir, root: factory });
+  t.after(() => registry.stop());
+  const projectFactory = registry.factoryForProject(project.slug);
+  const correlation = new CorrelationRegistry(stateDir).issue({ role: "lead", projectSlug: project.slug, projectRoot: repo, agentId: "lead-nh-1" });
+  const spool = startSpool(stateDir, factory, { registry, pollMs: 20 });
+  t.after(() => spool.stop());
+
+  // Task 1: stalled-life-signal resolves { contract: contract.seq }
+  const cStall = projectFactory.setContract({ task: "T-STALL", workspace: repo, gate: "true" });
+
+  // Task 2: Epoch 1 with 3 attempts (1, 2, 3) passes end-to-end through Spool
+  projectFactory.setContract({ task: "T-CEIL-1", workspace: repo, gate: "false" });
+  const redHandoff = { outcome: "complete" as const, scope: "s", verification: "v", unknowns: "n" };
+  let epoch1RedGateSeq = 0;
+  for (let i = 0; i < 3; i += 1) {
+    projectFactory.requestSpawn({ task: "T-CEIL-1", provider: "pi/zai/glm-5.3", arity: 1, worktree: repo });
+    const claim = await projectFactory.claim({ task: "T-CEIL-1", sha: cStall.base!, agent: "peer-c1", handoff: redHandoff });
+    epoch1RedGateSeq = claim.gate.seq;
+  }
+
+  // Task 3: Epoch 1 had 2 attempts (1, 2); Epoch 2 has 3 attempts (3, 4, 5) — bridge emits { attempt: 5, gate: lastRedGateSeq }
+  projectFactory.setContract({ task: "T-EPOCH", workspace: repo, gate: "false" });
+  for (let i = 0; i < 2; i += 1) {
+    projectFactory.requestSpawn({ task: "T-EPOCH", provider: "pi/zai/glm-5.3", arity: 1, worktree: repo });
+    await projectFactory.claim({ task: "T-EPOCH", sha: cStall.base!, agent: "peer-e1", handoff: redHandoff });
+  }
+  projectFactory.setContract({ task: "T-EPOCH", workspace: repo, gate: "false" });
+  let lastRedAttempt = 0;
+  let lastRedGateSeq = 0;
+  for (let i = 0; i < 3; i += 1) {
+    projectFactory.requestSpawn({ task: "T-EPOCH", provider: "pi/zai/glm-5.3", arity: 1, worktree: repo });
+    const claim = await projectFactory.claim({ task: "T-EPOCH", sha: cStall.base!, agent: "peer-e2", handoff: redHandoff });
+    lastRedAttempt = claim.attempt;
+    lastRedGateSeq = claim.gate.seq;
+  }
+  assert.equal(lastRedAttempt, 5, "monotonic attempt across epochs reaches 5 on 3rd epoch-2 attempt");
+
+  const responses = await runMcpSession({
+    cwd: repo,
+    args: ["--home", home, "--state-dir", stateDir, "--correlation", correlation.correlationId],
+    requests: [
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "lead_needs_human",
+          arguments: { task: "T-STALL", reason: "stalled-life-signal", summary: "Peer stalled past 15m" },
+        },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "lead_needs_human",
+          arguments: { task: "T-CEIL-1", reason: "attempt-ceiling", summary: "3 attempts in epoch 1 failed" },
+        },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "lead_needs_human",
+          arguments: { task: "T-EPOCH", reason: "attempt-ceiling", summary: "3 attempts in epoch 2 failed" },
+        },
+      },
+    ],
+  });
+
+  const stallRes = responses[0]!.result as { isError?: boolean; content: { text: string }[] };
+  assert.notEqual(stallRes.isError, true, stallRes.content[0]?.text);
+  const stallEv = projectFactory.ledger.eventsFor("T-STALL").findLast((e) => e.event === "needs_human");
+  assert.ok(stallEv && stallEv.event === "needs_human");
+  assert.equal(stallEv.reason, "stalled-life-signal");
+  assert.deepEqual(stallEv.evidence, { contract: cStall.seq });
+
+  const ceil1Res = responses[1]!.result as { isError?: boolean; content: { text: string }[] };
+  assert.notEqual(ceil1Res.isError, true, ceil1Res.content[0]?.text);
+  const ceil1Ev = projectFactory.ledger.eventsFor("T-CEIL-1").findLast((e) => e.event === "needs_human");
+  assert.ok(ceil1Ev && ceil1Ev.event === "needs_human");
+  assert.equal(ceil1Ev.reason, "attempt-ceiling");
+  assert.deepEqual(ceil1Ev.evidence, { attempt: 3, gate: epoch1RedGateSeq });
+
+  // Verify bridge.mjs submitted epoch-2 attempt-ceiling evidence { attempt: 5, gate: lastRedGateSeq } to Spool
+  const processedDir = join(stateDir, "spool", "processed");
+  const processedPayloads = readdirSync(processedDir)
+    .map((f) => JSON.parse(readFileSync(join(processedDir, f), "utf8")) as { kind?: string; task?: string; evidence?: unknown })
+    .filter((p) => p.kind === "needs_human" && p.task === "T-EPOCH");
+  assert.equal(processedPayloads.length, 1);
+  assert.deepEqual(processedPayloads[0]!.evidence, { attempt: 5, gate: lastRedGateSeq });
 });
 
 test("the MCP catalog is SLP-only: a stale `--mode scrum` argument still serves the SLP schemas and Scrum tools are refused (ADR 0056)", async () => {

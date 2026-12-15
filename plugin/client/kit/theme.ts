@@ -79,6 +79,7 @@ const STATUS_BADGE_TONES: Record<string, StatusBadgeTone> = {
   working: "ok",
   starting: "wait",
   "waiting for permission": "wait",
+  "paused by owner": "wait",
   error: "bad",
   idle: "idle",
   vacant: "idle",

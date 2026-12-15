@@ -59,13 +59,17 @@ export { acceptanceSummary, archiveAcceptedTaskWorkspace } from "./commands.ts";
  * daemon acts the in-process API lacks (a live agent's model sync,
  * cancelling a running agent) ride the CLI bridge in daemon-cli.ts.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { promisify } from "node:util";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { CorrelationRegistry } from "./core/correlations.ts";
 import { FactoryError } from "./core/errors.ts";
 import type { Factory } from "./core/factory.ts";
-import { readLeadMailbox } from "./core/mailbox.ts";
+import { enqueueLeadMail as appendMailQueued, readLeadMailbox, type LeadMailFrom, type LeadMailKind, type MailRecipient } from "./core/mailbox.ts";
+import { atomicJson } from "./core/json-store.ts";
+import { taskWorktreePath } from "./core/workspace.ts";
+import { peerWatchdogPath, readAllPeerWatchdogStates, readPeerWatchdogState, type PeerWatchdogRuntime } from "./peer-watchdog.ts";
 import { buildSeatKickoffPacket } from "./core/preflight.ts";
 import { LANE_NAMES, findCatalogModel, findCatalogProviderEntry, laneError, loadLanes, migrateLegacyZcodeLane, normalizeLaneWithProviders, normalizeLanesWithProviders, parseLane, saveLanes, projectLanesPath, listLaneProfiles, getLaneProfile, readLaneProfilesFile, saveLaneProfile, deleteLaneProfile, applyLaneProfile, saveLanesBatch, resetProjectLanes, validatedProfileLanes } from "./core/lanes.ts";
 import type { LaneProfile } from "./core/lanes.ts";
@@ -106,7 +110,13 @@ import type { DaemonPluginAction, DaemonPluginItem, DaemonPluginSourceStatus, Da
 import { effectiveLanesForReconcile, reconcilePaseoRoleProviders } from "./core/role-providers.ts";
 import { FACTORY_SEAT_PROVIDER_IDS, SEAT_TITLES, inferRoleFromProviderId, isPiSeat, isSupervisorCandidate, resolveEffectiveProviderFamily, resolveEffectiveSupervisorStoreReleaseCapability } from "./roles.ts";
 import type { SeatName } from "./roles.ts";
-import { ensureProjectRegistered, isProjectSeat, registerLaneSlug, resolveTargetProject, seatCannotRegisterMessage, writeProjectRegistration } from "./projects.ts";
+import { ensureProjectRegistered, isProjectSeat, registerLaneSlug, resolveTargetProject, seatCannotRegisterMessage } from "./projects.ts";
+import {
+  clearProductMemberSupervisors,
+  resolveSupervisorBinding,
+  selfHealProjectSupervisorIfStale,
+  writeNormalizedProjectRegistration,
+} from "./seat-binding.ts";
 import type { FactoryRegistry } from "./projects.ts";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { COMPANION_CATALOG, COMPANION_TOOLS_CATALOG, CORE_PLUGIN_ENTRY, MANAGEABLE_PLUGIN_IDS, MANAGEABLE_TOOL_IDS } from "../shared/companions.ts";
@@ -120,6 +130,7 @@ import {
   leadDispatch,
   leadEnsure,
   handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover,
+  peerResume, peerHandBack,
   helperMcpsSyncAndProbe,
   helperMcpsSetEnabled,
   helperMcpsSetToken,
@@ -200,6 +211,7 @@ export interface SurfaceAgentSnapshot {
   archivedAt: string | null;
   requiresAttention: boolean;
   attentionReason: string | null;
+  createdAt?: string | null;
   updatedAt: string;
   cwd: string;
   /**
@@ -468,6 +480,12 @@ export interface SurfaceDeps {
    */
   leadDispatch?: (request: SpoolLeadDispatchRequest, options?: { existingDesignSnapshot: true }) => Promise<SpoolReply>;
   supervisorReport?: (request: SpoolSupervisorReportRequest) => Promise<SpoolReply>;
+  enqueueLeadMail?: (
+    slug: string,
+    mail: { requestId?: string; to?: MailRecipient; from: LeadMailFrom; kind: LeadMailKind; task?: string; storeRelease?: boolean; text: string },
+  ) => Promise<{ mailId: string }>;
+  pumpProjectLead?: (slug: string) => Promise<void>;
+  peerWatchdog?: PeerWatchdogRuntime | (() => PeerWatchdogRuntime | undefined);
   /**
    * The Supervisor-mailbox pump door (v0.6.1, ADR 0057 §5): the Lead-mailbox
    * runtime's `pumpProjectSupervisor` is the implementation — the bind paths
@@ -1458,7 +1476,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       const product = findProductByProject(deps.stateDir, slug);
       if (product !== undefined) {
         const primarySlug = product.primaryProject;
-        const primaryReg = readProjectRegistration(deps.stateDir, primarySlug);
+        const primarySupervisor = resolveSupervisorBinding(deps.stateDir, primarySlug).supervisor;
         const primaryCandidates = seatCandidates(agents, deps.stateDir, "supervisor", primarySlug);
         const productReleased = new Set((product.releasedSupervisors ?? []).map((record) => record.agentId));
         const productBound = product.supervisor;
@@ -1474,7 +1492,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           .sort(
             (a, b) =>
               Number(b.id === productBound) - Number(a.id === productBound) ||
-              Number(b.id === primaryReg?.supervisor) - Number(a.id === primaryReg?.supervisor) ||
+              Number(b.id === primarySupervisor) - Number(a.id === primarySupervisor) ||
               b.updatedAt.localeCompare(a.updatedAt),
           );
       }
@@ -1665,8 +1683,21 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
   const handoffPanelFacts = (slug: string | undefined, tasks: readonly TaskView[], lanes: Lanes) => {
     const handoffs: Record<string, HandoffProgress> = {};
     const handovers: string[] = [];
+    const peerWatchdogs: Record<string, { pausedByOwner: boolean; pausedAt: string | null; handedBackAt: string | null }> = {};
     if (!slug) return { handoffs, handovers };
     const product = findProductByProject(deps.stateDir, slug);
+    const allWatchdogs = readAllPeerWatchdogStates(deps.stateDir, slug);
+    for (const taskView of tasks) {
+      if (taskView.status === "accepted" || taskView.status === "closed") continue;
+      const wd = allWatchdogs[taskView.task];
+      if (wd !== undefined && (wd.pausedByOwner || wd.handedBackAt !== null)) {
+        peerWatchdogs[taskView.task] = {
+          pausedByOwner: wd.pausedByOwner,
+          pausedAt: wd.pausedAt,
+          handedBackAt: wd.handedBackAt,
+        };
+      }
+    }
     const seats = ["supervisor", "lead", ...tasks.filter(t => !["accepted", "closed"].includes(t.status)).map(t => `peer:${t.task}`)];
     for (const seat of seats) {
       const progress = readHandoffProgress(deps.stateDir, slug, seat);
@@ -1686,7 +1717,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       const at = reg.handoffRequestedAt ?? new Date().toISOString();
       handoffs.lead = { seat: "lead", reason: "context-mark", state: reg.rotationState === "rotation_pending" ? "scheduled" : "handing-over", fromLane: laneRef(lanes.lead), toLane: laneRef(lanes.lead), startedAt: at, updatedAt: at, ...(reg.rotationState === "rotation_pending" ? { waitingPeers: tasks.filter(t => t.status === "running").length } : {}) };
     }
-    return { handoffs, handovers };
+    return { handoffs, handovers, ...(Object.keys(peerWatchdogs).length > 0 ? { peerWatchdogs } : {}) };
   };
 
   /** One agent → AgentView. */
@@ -1949,10 +1980,10 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     }
     if (settled.length > 0) {
       const settledIds = new Set(settled);
-      writeProjectRegistration(deps.stateDir, slug, {
+      writeNormalizedProjectRegistration(deps.stateDir, slug, {
         root: reg.root,
         releasedSupervisors: (reg.releasedSupervisors ?? []).filter((record) => !settledIds.has(record.agentId)),
-      });
+      }, { onLog: log });
     }
   };
 
@@ -2126,18 +2157,19 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     } catch (err) {
       log(`supervisor: labelling ${agent.id} as the seat did not land — the binding carries the seat (${messageOf(err)})`);
     }
-    writeProjectRegistration(deps.stateDir, anchor.slug, {
+    writeNormalizedProjectRegistration(deps.stateDir, anchor.slug, {
       root: anchor.root,
       supervisor: product !== undefined ? null : agent.id,
       ...(typeof agent.workspaceId === "string" && agent.workspaceId !== "" ? { workspaceId: agent.workspaceId } : {}),
-    });
+    }, { onLog: log });
     if (product !== undefined) {
-      writeProductRegistration(deps.stateDir, {
+      const writtenProduct = writeProductRegistration(deps.stateDir, {
         ...product,
         supervisor: agent.id,
         ...(typeof agent.workspaceId === "string" && agent.workspaceId !== "" ? { workspaceId: agent.workspaceId } : {}),
         updatedAt: new Date().toISOString(),
       });
+      clearProductMemberSupervisors(deps.stateDir, writtenProduct, { onLog: log });
     }
     log(`supervisor: ${agent.id} bound as ${anchor.slug}'s Supervisor (candidate binding, ADR 0057 §5)`);
     await kickoffSupervisorSeat(daemon, anchor, agent);
@@ -2194,6 +2226,10 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     const agent = await liveAgentById(daemon, agentId);
     if (agent === undefined) return;
     if (!agentInProjectWorkspace(agent, resolved, input.workspaceId)) return;
+    selfHealProjectSupervisorIfStale(deps.stateDir, resolved.slug, { onLog: log });
+    if (anchor.slug !== resolved.slug) {
+      selfHealProjectSupervisorIfStale(deps.stateDir, anchor.slug, { onLog: log });
+    }
     const registration = readProjectRegistration(deps.stateDir, anchor.slug);
     let current: SurfaceAgentSnapshot | undefined;
     try {
@@ -2202,7 +2238,8 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       return; // no daemon answer — never bind blind
     }
     if (current !== undefined && current.id !== agentId) return; // a live Supervisor holds the seat
-    if (current?.id === agentId && (product?.supervisor === agentId || registration?.supervisor === agentId)) {
+    const boundSupervisor = resolveSupervisorBinding(deps.stateDir, registration ?? anchor.slug).supervisor;
+    if (current?.id === agentId && (product?.supervisor === agentId || boundSupervisor === agentId)) {
       // The bound live Supervisor reopening: held mail delivers, nothing rebinds.
       if (product !== undefined && deps.pumpProductSupervisorMailbox !== undefined) {
         await deps.pumpProductSupervisorMailbox(product.slug);
@@ -2227,6 +2264,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
   ): Promise<{ ok: true; agentId: string; created: boolean; projectRoot: string; slug: string } | { ok: false; code: string; error: string }> => {
     const project = projectOrRefusal(input.projectRoot);
     if (!project.ok) return project;
+    selfHealProjectSupervisorIfStale(deps.stateDir, project.slug, { onLog: log });
     const daemon = resolveDaemon(context);
     const supervisorProgress = seat === "supervisor" ? readHandoffProgress(deps.stateDir, project.slug, "supervisor") : null;
     if (supervisorProgress && supervisorProgress.state !== "done") return failure("handoff-in-progress", "The Supervisor is handing off; wait for its successor");
@@ -2476,7 +2514,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       } catch (err) {
         const priorBound = registration?.[seat];
         if (readProjectRegistration(deps.stateDir, project.slug)?.[seat] !== priorBound) {
-          writeProjectRegistration(deps.stateDir, project.slug, { root: project.root, [seat]: priorBound ?? null });
+          writeNormalizedProjectRegistration(deps.stateDir, project.slug, { root: project.root, [seat]: priorBound ?? null }, { onLog: log });
         }
         return failure("create-failed", `creating the ${seat} agent failed: ${messageOf(err)}`);
       }
@@ -2491,7 +2529,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       typeof registration?.workspaceId === "string" &&
       registration.workspaceId !== "" &&
       !isWorkspaceOwnedByProject(registration.workspaceId, project);
-    writeProjectRegistration(deps.stateDir, project.slug, {
+    writeNormalizedProjectRegistration(deps.stateDir, project.slug, {
       root: project.root,
       ...(seat === "supervisor"
         ? { supervisor: supervisorProduct !== undefined ? null : agent.id }
@@ -2502,15 +2540,16 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           ? { workspaceId: null }
           : {}),
       ...(paseoProjectId !== undefined ? { paseoProjectId } : {}),
-    });
+    }, { onLog: log });
     if (seat === "supervisor") {
       if (supervisorProduct !== undefined) {
-        writeProductRegistration(deps.stateDir, {
+        const writtenProduct = writeProductRegistration(deps.stateDir, {
           ...supervisorProduct,
           supervisor: agent.id,
           ...(workspaceId !== undefined ? { workspaceId } : {}),
           updatedAt: new Date().toISOString(),
         });
+        clearProductMemberSupervisors(deps.stateDir, writtenProduct, { onLog: log });
       }
       const keepIds = [workspaceId, agent.workspaceId].filter((id): id is string => typeof id === "string" && id !== "");
       await sweepOrphanedLocalCheckoutWorkspaces(daemon, project, keepIds);
@@ -2631,14 +2670,14 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           // prevents) can release more than one old Supervisor in this loop,
           // and each waits on its own parented Lead.
           const priorReleases = readProjectRegistration(deps.stateDir, effectiveProjectSlug)?.releasedSupervisors ?? [];
-          writeProjectRegistration(deps.stateDir, effectiveProjectSlug, {
+          writeNormalizedProjectRegistration(deps.stateDir, effectiveProjectSlug, {
             root: effectiveProjectRoot,
             supervisor: null,
             releasedSupervisors: [
               ...priorReleases.filter((record) => record.agentId !== agent.id),
               { agentId: agent.id, waitingOnLead: parentedLeadId, releasedAt: new Date().toISOString() },
             ],
-          });
+          }, { onLog: log });
           if (productForRetire !== undefined) {
             const { supervisor: _dropSup, releasedSupervisors: priorProdRel, ...restProd } = readProductRegistration(deps.stateDir, productForRetire.slug) ?? productForRetire;
             writeProductRegistration(deps.stateDir, {
@@ -2667,7 +2706,11 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     }
     if (errors.length > 0) return failure("archive-failed", errors.join("; "));
     if (effectiveProjectSlug !== undefined && effectiveProjectRoot !== undefined && releasedAgentIds.length === 0) {
-      writeProjectRegistration(deps.stateDir, effectiveProjectSlug, { root: effectiveProjectRoot, [seat]: null });
+      writeNormalizedProjectRegistration(deps.stateDir, effectiveProjectSlug, {
+        root: effectiveProjectRoot,
+        [seat]: null,
+        ...(seat === "lead" ? { deliveredTopologyRevision: null } : {}),
+      }, { onLog: log });
       if (productForRetire !== undefined) {
         const latestProd = readProductRegistration(deps.stateDir, productForRetire.slug);
         if (latestProd !== undefined) {
@@ -2750,12 +2793,13 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       if (activeProductSupervisorIds.has(agent.id)) continue;
       const seatLabel = agent.labels.seat;
       const inferredRole = inferRoleFromProviderId(agent.provider);
+      const standaloneRegSupervisor = reg?.productSlug !== undefined && reg.productSlug !== "" ? undefined : reg?.supervisor;
       const isSeatRole =
         seatLabel === "supervisor" ||
         seatLabel === "lead" ||
         inferredRole === "supervisor" ||
         inferredRole === "lead" ||
-        agent.id === reg?.supervisor ||
+        agent.id === standaloneRegSupervisor ||
         agent.id === reg?.lead;
       if (!options.includeSeats && isSeatRole) continue;
       const isLeadRole = seatLabel === "lead" || inferredRole === "lead" || agent.id === reg?.lead;
@@ -2769,7 +2813,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         normCwd.startsWith(`${normRoot}/`);
       const matchesProject = options.includeSeats
         ? agent.labels.project === project.slug ||
-          agent.id === reg?.supervisor ||
+          agent.id === standaloneRegSupervisor ||
           agent.id === reg?.lead ||
           inProjectRoot ||
           inWorktree ||
@@ -3282,6 +3326,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     context?: SurfaceCallContext,
   ): Promise<{ ok: true; slug: string; root: string; name: string; bootstrapped: boolean }> => {
     ensureProjectRegistered(deps.stateDir, resolved);
+    selfHealProjectSupervisorIfStale(deps.stateDir, resolved.slug, { onLog: log });
     const daemon = resolveDaemon(context);
     const existingReg = readProjectRegistration(deps.stateDir, resolved.slug);
     let workspaceId = existingReg?.workspaceId;
@@ -3292,11 +3337,11 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         if (workspaceId === undefined && typeof opened?.id === "string" && opened.id !== "") workspaceId = opened.id;
         if (paseoProjectId === undefined && typeof opened?.projectId === "string" && opened.projectId !== "") paseoProjectId = opened.projectId;
         if (workspaceId !== undefined || paseoProjectId !== undefined) {
-          writeProjectRegistration(deps.stateDir, resolved.slug, {
+          writeNormalizedProjectRegistration(deps.stateDir, resolved.slug, {
             root: resolved.root,
             ...(workspaceId !== undefined ? { workspaceId } : {}),
             ...(paseoProjectId !== undefined ? { paseoProjectId } : {}),
-          });
+          }, { onLog: log });
         }
       } catch (err) {
         log(`onboarding: workspaces.open(${resolved.root}) did not resolve (${messageOf(err)})`);
@@ -3714,6 +3759,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     const emittedProductSupervisors = new Set<string>();
 
     for (const registration of registrations) {
+      selfHealProjectSupervisorIfStale(deps.stateDir, registration.slug, { onLog: log });
       const product = findProductByProject(deps.stateDir, registration.slug);
       const supervisorRaw = seatCandidatesForScope(rawAgents, "supervisor", registration.slug)[0];
       const leadRaw = seatCandidatesForScope(rawAgents, "lead", registration.slug)[0];
@@ -4124,6 +4170,9 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           // answer for and no registration names is simply not a Project yet —
           // onboarding (W7) offers `git init`, the snapshot never does.
         }
+      }
+      if (project !== null) {
+        selfHealProjectSupervisorIfStale(deps.stateDir, project.slug, { onLog: log });
       }
       const panelFolder = input.projectRoot !== undefined && input.projectRoot.trim() !== "" ? input.projectRoot.trim() : null;
       const lanes = loadLanes(deps.stateDir, project?.slug);
@@ -4995,7 +5044,17 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     async leadRotate(input: { projectRoot: string }, context?: SurfaceCallContext) {
       const project = projectOrRefusal(input.projectRoot);
       if (!project.ok) return project;
-      return retireSeat("lead", project.slug, project.root, context);
+      const res = await retireSeat("lead", project.slug, project.root, context);
+      const regAfter = readProjectRegistration(deps.stateDir, project.slug);
+      if (regAfter !== undefined && regAfter.deliveredTopologyRevision !== undefined) {
+        writeNormalizedProjectRegistration(
+          deps.stateDir,
+          project.slug,
+          { root: regAfter.root, deliveredTopologyRevision: null },
+          { onLog: log },
+        );
+      }
+      return res;
     },
 
     /**
@@ -5484,16 +5543,17 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         // best-effort
       }
       const preservedSupervisor = input.keepSeats === true ? undefined : null;
-      writeProjectRegistration(deps.stateDir, project.slug, {
+      writeNormalizedProjectRegistration(deps.stateDir, project.slug, {
         root: project.root,
         ...(preservedSupervisor !== undefined ? { supervisor: preservedSupervisor } : {}),
         ...(input.keepSeats === true ? {} : { lead: null, ...(product === undefined ? { releasedSupervisors: null } : {}) }),
         ...(product !== undefined ? { productSlug: product.slug } : {}),
+        deliveredTopologyRevision: null,
         rotationState: null,
         handoffRequestedAt: null,
         taskWorkspaces: null,
         dispatchers: null,
-      });
+      }, { onLog: log });
       // The usage rollup's reset law (v0.0.87, ADR 0043 §3): a full reset
       // drops `<projectStateDir>/usage.json` with the rest of the Project's
       // history; `--keep-seats` keeps ONLY the surviving Supervisor and Lead
@@ -5502,8 +5562,9 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         if (input.keepSeats === true) {
           const surviving = readProjectRegistration(deps.stateDir, project.slug);
           const survivingSup =
-            surviving?.supervisor ??
-            (product !== undefined && project.slug === product.primaryProject ? product.supervisor : undefined);
+            product !== undefined
+              ? (project.slug === product.primaryProject ? product.supervisor : undefined)
+              : resolveSupervisorBinding(deps.stateDir, surviving ?? project.slug).supervisor ?? undefined;
           deps.usage.pruneForReset(project.slug, [survivingSup, surviving?.lead].filter((id): id is string => typeof id === "string" && id !== ""));
         } else {
           deps.usage.forget(project.slug);
@@ -5688,13 +5749,14 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
 
       // 4. Clear the registration's seat and handoff fields, then sweep again: any Lead or
       // Supervisor that appeared since the first retire (found by label, not by binding) goes too.
-      writeProjectRegistration(deps.stateDir, project.slug, {
+      writeNormalizedProjectRegistration(deps.stateDir, project.slug, {
         root: project.root,
         ...(rotateSupervisor ? { supervisor: null, releasedSupervisors: null } : {}),
         lead: null,
+        deliveredTopologyRevision: null,
         rotationState: null,
         handoffRequestedAt: null,
-      });
+      }, { onLog: log });
       if (product !== undefined && rotateSupervisor) {
         const latestProd = readProductRegistration(deps.stateDir, product.slug);
         if (latestProd !== undefined) {
@@ -7373,6 +7435,219 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       }
     },
 
+    async peerResume(
+      input: { projectRoot?: string; project?: string; task: string; note?: string; message?: string },
+      context?: SurfaceCallContext,
+    ) {
+      const target = resolveActTarget(input, "resume peer");
+      if (!target.ok) return target;
+      const task = typeof input?.task === "string" ? input.task.trim() : "";
+      if (task === "") return failure("invalid-task", "task is required");
+      const ownerFactory = factoryForSlug(target.project.slug);
+      const events = projectOwnAndTaskEventsOf(
+        { factory: ownerFactory, ...(deps.registry === undefined ? {} : { registry: deps.registry }) },
+        deps.stateDir,
+        target.project.slug,
+        target.project.root,
+      );
+      const projected = projectTask(events, task);
+      if (projected.contract === undefined) return failure("unknown-task", `task ${task} has no Contract`);
+      if (projected.acceptance !== undefined && projected.settled) {
+        return failure("already-accepted", `task ${task} is already accepted`);
+      }
+      if (projected.closed !== undefined) return failure("already-closed", `task ${task} is closed`);
+      const daemon = resolveDaemon(context);
+      let live: SurfaceAgentSnapshot[];
+      try {
+        const listed = await daemon.agents.list({ filter: { includeArchived: false, includeBackground: true } });
+        live = listed.entries.map((entry) => entry.agent).filter((agent) => agent.archivedAt === null);
+      } catch (err) {
+        return failure("daemon-unavailable", `cannot inspect live Peers: ${messageOf(err)}`);
+      }
+      const peer = boundTaskPeers({ stateDir: deps.stateDir, slug: target.project.slug, task, events, live })[0];
+      if (peer === undefined) return failure("peer-unavailable", `Task ${task} has no live Peer`);
+      if (peer.status === "error") {
+        return failure("peer-unavailable", `Peer ${peer.id} is in error state and cannot be resumed`);
+      }
+      const watchdog = typeof deps.peerWatchdog === "function" ? deps.peerWatchdog() : deps.peerWatchdog;
+      if (watchdog !== undefined) {
+        watchdog.resumePeer({ slug: target.project.slug, task, agentId: peer.id });
+      } else {
+        const tsIso = new Date().toISOString();
+        const existing = readPeerWatchdogState(deps.stateDir, target.project.slug, task);
+        const epochId = existing?.epochId ?? projected.contract.event_id ?? String(projected.contract.seq);
+        const attempt = projected.currentAttempt?.attempt ?? projected.attempts.at(-1)?.attempt ?? existing?.attempt ?? 0;
+        atomicJson(peerWatchdogPath(deps.stateDir, target.project.slug, task), {
+          version: 1,
+          task,
+          epochId,
+          attempt,
+          agentId: peer.id,
+          nudgeCount: existing?.nudgeCount ?? 0,
+          lastNudgeAt: existing?.lastNudgeAt ?? null,
+          lastTimelineSeq: existing?.lastTimelineSeq ?? null,
+          lastGrowthAt: tsIso,
+          denialNudgeDispatched: existing?.denialNudgeDispatched ?? false,
+          denialNudgeAt: existing?.denialNudgeAt ?? null,
+          watchdogStopping: false,
+          pausedByOwner: false,
+          pausedAt: null,
+          handedBackAt: null,
+          updatedAt: tsIso,
+        });
+      }
+      const custom = (input.message ?? input.note ?? "").trim();
+      const prompt =
+        custom !== ""
+          ? custom
+          : `Owner resumed your session for Task ${task}. Continue working on your Task and call \`agent_claim\` when ready (or \`agent_ask\` if blocked).`;
+      try {
+        await daemon.agents.ref(peer.id).send(prompt);
+      } catch (err) {
+        return failure("peer-send-failed", `could not send resume prompt to Peer ${peer.id}: ${messageOf(err)}`);
+      }
+      return {
+        ok: true as const,
+        project: target.project.slug,
+        task,
+        agentId: peer.id,
+        summary: `Resumed Peer ${peer.id} on Task ${task}`,
+      };
+    },
+
+    async peerHandBack(
+      input: { projectRoot?: string; project?: string; task: string; note?: string; message?: string },
+      context?: SurfaceCallContext,
+    ) {
+      const target = resolveActTarget(input, "hand peer back to Lead");
+      if (!target.ok) return target;
+      const task = typeof input?.task === "string" ? input.task.trim() : "";
+      if (task === "") return failure("invalid-task", "task is required");
+      const ownerFactory = factoryForSlug(target.project.slug);
+      const events = projectOwnAndTaskEventsOf(
+        { factory: ownerFactory, ...(deps.registry === undefined ? {} : { registry: deps.registry }) },
+        deps.stateDir,
+        target.project.slug,
+        target.project.root,
+      );
+      const projected = projectTask(events, task);
+      if (projected.contract === undefined) return failure("unknown-task", `task ${task} has no Contract`);
+      if (projected.acceptance !== undefined && projected.settled) {
+        return failure("already-accepted", `task ${task} is already accepted`);
+      }
+      if (projected.closed !== undefined) return failure("already-closed", `task ${task} is closed`);
+      const fallbackWt = taskWorktreePath(deps.stateDir, target.project.slug, task);
+      const rawWorktree = ownerFactory.worktreeFor(task) ?? (existsSync(fallbackWt) ? fallbackWt : undefined);
+      const worktree = rawWorktree !== undefined && existsSync(rawWorktree) ? rawWorktree : null;
+
+      let branch: string | null = null;
+      let commitsAhead = 0;
+      let dirtyFiles: string[] = [];
+      let statusShort = "(no worktree)";
+      if (worktree !== null) {
+        const execFileAsync = promisify(execFile);
+        const runGit = async (args: string[]): Promise<string | null> => {
+          try {
+            const { stdout } = await execFileAsync("git", args, { cwd: worktree, encoding: "utf8", timeout: 5_000, maxBuffer: 1024 * 1024 });
+            return stdout.trimEnd();
+          } catch {
+            return null;
+          }
+        };
+        const branchOut = await runGit(["branch", "--show-current"]);
+        branch = branchOut !== null && branchOut.trim() !== "" ? branchOut.trim() : null;
+        const statusOut = await runGit(["status", "--short"]);
+        if (statusOut !== null) {
+          dirtyFiles = statusOut.split(/\r?\n/).map((line) => line.trimEnd()).filter(Boolean);
+          statusShort = dirtyFiles.length > 0 ? dirtyFiles.join("\n") : "(clean)";
+        } else {
+          statusShort = "(git status unavailable)";
+        }
+        const base = projected.contract.base?.trim();
+        const countArgs = base ? ["rev-list", "--count", `${base}..HEAD`] : ["rev-list", "--count", "HEAD"];
+        const countOut = await runGit(countArgs);
+        if (countOut !== null) {
+          const parsedCount = Number.parseInt(countOut.trim(), 10);
+          if (Number.isFinite(parsedCount) && parsedCount >= 0) commitsAhead = parsedCount;
+        }
+      }
+
+      let livePeerId: string | undefined;
+      try {
+        const daemon = resolveDaemon(context);
+        const listed = await daemon.agents.list({ filter: { includeArchived: false, includeBackground: true } });
+        const live = listed.entries.map((entry) => entry.agent).filter((agent) => agent.archivedAt === null);
+        livePeerId = boundTaskPeers({ stateDir: deps.stateDir, slug: target.project.slug, task, events, live })[0]?.id;
+      } catch {
+        // best-effort live Peer id lookup for the Lead notice
+      }
+
+      const watchdog = typeof deps.peerWatchdog === "function" ? deps.peerWatchdog() : deps.peerWatchdog;
+      if (watchdog !== undefined) {
+        watchdog.markHandedBack({ slug: target.project.slug, task, ...(livePeerId !== undefined ? { agentId: livePeerId } : {}) });
+      } else {
+        const tsIso = new Date().toISOString();
+        const existing = readPeerWatchdogState(deps.stateDir, target.project.slug, task);
+        const epochId = existing?.epochId ?? projected.contract.event_id ?? String(projected.contract.seq);
+        const attempt = projected.currentAttempt?.attempt ?? projected.attempts.at(-1)?.attempt ?? existing?.attempt ?? 0;
+        atomicJson(peerWatchdogPath(deps.stateDir, target.project.slug, task), {
+          version: 1,
+          task,
+          epochId,
+          attempt,
+          agentId: livePeerId ?? existing?.agentId ?? "",
+          nudgeCount: existing?.nudgeCount ?? 0,
+          lastNudgeAt: existing?.lastNudgeAt ?? null,
+          lastTimelineSeq: existing?.lastTimelineSeq ?? null,
+          lastGrowthAt: existing?.lastGrowthAt ?? tsIso,
+          denialNudgeDispatched: existing?.denialNudgeDispatched ?? false,
+          denialNudgeAt: existing?.denialNudgeAt ?? null,
+          watchdogStopping: false,
+          pausedByOwner: false,
+          pausedAt: null,
+          handedBackAt: tsIso,
+          updatedAt: tsIso,
+        });
+      }
+
+      const note = (input.note ?? input.message ?? "").trim();
+      const mailLines = [
+        `[Owner Hand-Back] Task ${task} was handed back to Lead (Task worktree and live Peer preserved; uncommitted edits untouched).`,
+        `Worktree: ${worktree ?? "(missing)"}`,
+        `Branch: ${branch ?? "(unknown)"}`,
+        `Commits ahead${projected.contract.base ? ` of ${projected.contract.base}` : ""}: ${commitsAhead}`,
+        ...(livePeerId !== undefined ? [`Live Peer: ${livePeerId} (idle/suppressed)`] : []),
+        `git status --short:\n${statusShort}`,
+        ...(note !== "" ? [`Owner note: ${note}`] : []),
+      ];
+      const text = mailLines.join("\n");
+      const mail =
+        deps.enqueueLeadMail !== undefined
+          ? await deps.enqueueLeadMail(target.project.slug, { to: "lead", from: "system", kind: "report", task, text })
+          : appendMailQueued(join(projectStateDir(deps.stateDir, target.project.slug), "mailbox.jsonl"), {
+              to: "lead",
+              from: "system",
+              kind: "report",
+              task,
+              text,
+            });
+      if (deps.pumpProjectLead !== undefined) {
+        await deps.pumpProjectLead(target.project.slug);
+      }
+
+      return {
+        ok: true as const,
+        project: target.project.slug,
+        task,
+        worktree,
+        branch,
+        commitsAhead,
+        dirtyFiles,
+        mailId: mail.mailId,
+        summary: `Handed Task ${task} back to Lead (worktree & live Peer preserved)`,
+      };
+    },
+
     async productList(context?: SurfaceCallContext) {
       if (deps.productService !== undefined) {
         return { ok: true as const, products: await deps.productService.listProducts() };
@@ -7726,6 +8001,8 @@ export function registerSurfaceRpc(
   server.handle(handoffCancel, (input, context) => handlers.handoff(input, "cancel", pass(context)));
   server.handle(handoffRetry, (input, context) => handlers.handoff(input, "retry", pass(context)));
   server.handle(handoffHandover, (input, context) => handlers.handoff(input, "handover", pass(context)));
+  server.handle(peerResume, (input, context) => handlers.peerResume(input, pass(context)));
+  server.handle(peerHandBack, (input, context) => handlers.peerHandBack(input, pass(context)));
   server.handle(onboardingBrowse, (input, context) => { pass(context); return handlers.onboardingBrowse(input); });
   server.handle(onboardingInspect, (input, context) => handlers.onboardingInspect(input, pass(context)));
   server.handle(onboardingCommit, (input, context) => handlers.onboardingCommit(input, pass(context)));

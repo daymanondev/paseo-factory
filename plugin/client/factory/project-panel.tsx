@@ -87,6 +87,8 @@ export interface ProjectPanelActions {
   resetProjectHelperMcps?(): void;
   approveRepoHelperMcp?(name: string, sha256: string): void;
   cancelGateQueueItem?(id: string): void;
+  resumePeer?(task: string): Promise<boolean | { ok: boolean; error?: string }> | void;
+  handBackPeerToLead?(task: string): Promise<boolean | { ok: boolean; error?: string }> | void;
   approveSetupProposal?: (proposalId: string, actionsHash: string) => void;
   declineSetupProposal?: (proposalId: string) => void;
   dismissSetupProposal?: (proposalId: string) => void;
@@ -652,11 +654,69 @@ function PeerRowView({
   cancellingGateQueueIds?: readonly string[];
   gateQueueCancelError?: { queueId?: string; message: string } | null;
 }) {
+  const palette = factoryPalette(theme);
   const handOff = useHandOff(`peer:${row.task}`, actions);
   const canHandOff = row.allowedActions.includes("hand-off-now");
   const entry = row.gateQueue ?? null;
   const entryError =
     entry !== null && gateQueueCancelError?.queueId === entry.id ? gateQueueCancelError.message : null;
+  const [pendingAct, setPendingAct] = useState<"resume" | "hand-back" | null>(null);
+  const [actError, setActError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (row.pausedByOwner !== true) {
+      setPendingAct(null);
+      setActError(null);
+    }
+  }, [row.pausedByOwner]);
+
+  const pausedByOwner = row.pausedByOwner === true;
+  const statusIsPausedByOwner = row.statusLabel.trim().toLowerCase() === "paused by owner";
+  const showResume = pausedByOwner && row.canResume === true;
+  const showHandBack = pausedByOwner && row.canHandBackToLead === true;
+
+  const runPeerAct = (
+    kind: "resume" | "hand-back",
+    fn: ((task: string) => Promise<boolean | { ok: boolean; error?: string }> | void) | undefined,
+  ): void => {
+    if (fn === undefined || actions.busy || pendingAct !== null) return;
+    setActError(null);
+    let result: Promise<boolean | { ok: boolean; error?: string }> | void;
+    try {
+      result = fn(row.task);
+    } catch (error) {
+      if (mountedRef.current) {
+        setActError(error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+    if (result !== undefined && typeof (result as Promise<unknown>).then === "function") {
+      setPendingAct(kind);
+      void Promise.resolve(result)
+        .then((res) => {
+          if (!mountedRef.current) return;
+          if (res === false) {
+            setActError(kind === "resume" ? "Could not resume Peer." : "Could not hand Task back to Lead.");
+          } else if (typeof res === "object" && res !== null && res.ok === false) {
+            setActError(res.error ?? (kind === "resume" ? "Could not resume Peer." : "Could not hand Task back to Lead."));
+          }
+        })
+        .catch((error) => {
+          if (!mountedRef.current) return;
+          setActError(error instanceof Error ? error.message : String(error));
+        })
+        .finally(() => {
+          if (mountedRef.current) setPendingAct(null);
+        });
+    }
+  };
+
   return (
     <View testID={`factory-panel-seat-peer-${row.task}`}><View testID={`factory-seat-peer-${row.task}`} style={seatRowStyle(theme, true)}>
       <SeatLine
@@ -666,7 +726,16 @@ function PeerRowView({
         name={<RoleName theme={theme} role="peer" label={row.title} />}
         status={
           <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1] }}>
-            <ToneBadge theme={theme} label={row.statusLabel} colour={statusBadgeColour(theme, row.statusLabel)} testID={`factory-seat-status-peer-${row.task}`} />
+            {pausedByOwner && statusIsPausedByOwner ? (
+              <ToneBadge theme={theme} label="Paused by Owner" colour={statusBadgeColour(theme, "paused by owner")} testID={`factory-seat-status-peer-${row.task}`} />
+            ) : (
+              <>
+                <ToneBadge theme={theme} label={row.statusLabel} colour={statusBadgeColour(theme, row.statusLabel)} testID={`factory-seat-status-peer-${row.task}`} />
+                {pausedByOwner ? (
+                  <ToneBadge theme={theme} label="Paused by Owner" colour={statusBadgeColour(theme, "paused by owner")} testID={`factory-peer-paused-${row.task}`} />
+                ) : null}
+              </>
+            )}
             <ToneBadge theme={theme} label={row.disposition} colour={dispositionColour(theme, row.disposition)} dot={false} pill={false} testID={`factory-peer-disposition-${row.task}`} />
           </View>
         }
@@ -678,6 +747,42 @@ function PeerRowView({
           {row.allowedActions.includes("view-handover") ? <Btn theme={theme} small variant="ghost" testID={`factory-seat-view-handover-peer-${row.task}`} label="View handover" disabled={actions.busy} onPress={() => actions.viewHandover(`peer:${row.task}`)} /> : null}
         </>}
       />
+      {showResume || showHandBack || actError !== null ? (
+        <View testID={`peer-paused-actions-${row.task}`} style={{ gap: SPACING[1] }}>
+          {showResume || showHandBack ? (
+            <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
+              {showResume ? (
+                <Btn
+                  theme={theme}
+                  small
+                  variant="primary"
+                  accentColour={palette.wait}
+                  testID={`peer-resume-${row.task}`}
+                  label={pendingAct === "resume" ? "Resuming…" : "Resume"}
+                  disabled={actions.busy || actions.resumePeer === undefined || pendingAct !== null}
+                  onPress={() => runPeerAct("resume", actions.resumePeer)}
+                />
+              ) : null}
+              {showHandBack ? (
+                <Btn
+                  theme={theme}
+                  small
+                  variant="secondary"
+                  testID={`peer-hand-back-${row.task}`}
+                  label={pendingAct === "hand-back" ? "Handing back…" : "Hand back to Lead"}
+                  disabled={actions.busy || actions.handBackPeerToLead === undefined || pendingAct !== null}
+                  onPress={() => runPeerAct("hand-back", actions.handBackPeerToLead)}
+                />
+              ) : null}
+            </View>
+          ) : null}
+          {actError !== null ? (
+            <Text testID={`peer-action-error-${row.task}`} style={{ ...text(theme, "label"), color: palette.bad }}>
+              {actError}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
       {entry !== null ? (
         <TeamGateQueuePill
           theme={theme}

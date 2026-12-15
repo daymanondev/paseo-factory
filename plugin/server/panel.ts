@@ -81,6 +81,7 @@ export interface PanelInput {
   supervisorCandidates: readonly AgentView[];
   handoffs?: Record<string, HandoffProgress>;
   handovers?: readonly string[];
+  peerWatchdogs?: Readonly<Record<string, { pausedByOwner: boolean; pausedAt: string | null; handedBackAt: string | null }>>;
   seatLanes?: Record<"supervisor" | "lead" | "worker", ScopedLaneRef>;
   profile?: PanelProfile;
   gateQueue?: readonly PanelGateQueueEntry[];
@@ -261,6 +262,8 @@ function peerRows(input: PanelInput): PanelPeerRow[] {
     if (task !== undefined && (task.status === "accepted" || task.status === "closed")) continue;
     const status = statusOf(agent);
     const matchedQueue = queueByTask.get(agent.task);
+    const watchdog = input.peerWatchdogs?.[agent.task];
+    const pausedByOwner = watchdog?.pausedByOwner === true;
 
     rows.push({
       ...seatFields(agent, input.seatLanes?.worker ?? fallbackLane, input.handoffs?.[`peer:${agent.task}`], input.handovers?.includes(`peer:${agent.task}`)),
@@ -270,11 +273,19 @@ function peerRows(input: PanelInput): PanelPeerRow[] {
       task: agent.task,
       title: `Peer · ${agent.task}`,
       disposition: task?.disposition ?? "engineer",
-      statusLabel: status.label,
-      tone: status.tone,
+      statusLabel: pausedByOwner ? "paused by owner" : status.label,
+      tone: pausedByOwner ? "waiting" : status.tone,
       model: modelOf(agent),
       ...(agent.backgroundWorkCount === undefined ? {} : { backgroundWorkCount: agent.backgroundWorkCount }),
       ...(matchedQueue === undefined ? {} : { gateQueue: matchedQueue }),
+      ...(pausedByOwner
+        ? {
+            pausedByOwner: true,
+            pausedAt: watchdog.pausedAt,
+            canResume: agent.status !== "error",
+            canHandBackToLead: true,
+          }
+        : {}),
     });
   }
   return rows;
@@ -312,6 +323,7 @@ const NEEDS_HUMAN_GLOSS: Readonly<Record<string, string>> = {
   "silent-after-repoke": "The Peer stayed silent after a re-poke.",
   "attempt-ceiling": "The Task reached its attempt ceiling.",
   "died-after-respawn": "The Peer died again after a respawn.",
+  "stalled-life-signal": "The Peer stalled with no timeline progress after a recovery nudge.",
 };
 
 function needsYou(input: PanelInput): PanelNeedsYouItem[] {
@@ -389,13 +401,12 @@ function needsYou(input: PanelInput): PanelNeedsYouItem[] {
     items.push({ key: `needs-human:${task.task}`, kind: "needs-human", title: `${task.task} needs your decision`, detail: task.needsHumanReason === null ? null : (NEEDS_HUMAN_GLOSS[task.needsHumanReason] ?? task.needsHumanReason), action: deciderAction });
   }
   for (const task of input.tasks) {
-    const attempts = task.attempts.length === 0 ? 0 : Math.max(...task.attempts.map((attempt) => attempt.n));
-    if (task.status !== "red" || attempts < MAX_ATTEMPTS) continue;
-    const last = task.attempts.find((attempt) => attempt.n === attempts);
+    if (task.status !== "red" || task.attempts.length < MAX_ATTEMPTS) continue;
+    const last = task.attempts.at(-1);
     items.push({
       key: `attempt-ceiling:${task.task}`,
       kind: "attempt-ceiling",
-      title: `${task.task} stayed red after ${attempts} attempts`,
+      title: `${task.task} stayed red after ${task.attempts.length} attempts`,
       detail: last?.note ?? null,
       action: deciderAction,
     });

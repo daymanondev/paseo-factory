@@ -5,7 +5,8 @@ import { dirname, join } from 'node:path';
 import { atomicJson, readOptionalJson } from './core/json-store.ts';
 import { loadLanes, normalizeLaneWithProviders, parseLane, saveLanes } from './core/lanes.ts';
 import { normalizeLanesWithDaemon, providerCatalogForLane } from './spool.ts';
-import { projectStateDir, projectNotebookPath, readProjectRegistration, writeProjectRegistration } from './core/project.ts';
+import { projectStateDir, projectNotebookPath, readProjectRegistration } from './core/project.ts';
+import { clearProductMemberSupervisors, selfHealProjectSupervisorIfStale, writeNormalizedProjectRegistration } from './seat-binding.ts';
 import {
   findProductByProject,
   productHandoffExtractionPath,
@@ -213,13 +214,19 @@ export function createSupervisorHandoffRuntime(deps: {
     }
     if (scope.product !== undefined) {
       const latestProduct = readProductRegistration(deps.stateDir, scope.product.slug) ?? scope.product;
-      writeProductRegistration(deps.stateDir, {
+      const writtenProduct = writeProductRegistration(deps.stateDir, {
         ...latestProduct,
         supervisor: data.successorId,
         updatedAt: new Date().toISOString(),
       });
+      clearProductMemberSupervisors(deps.stateDir, writtenProduct, { onLog: deps.log });
     } else {
-      writeProjectRegistration(deps.stateDir, scope.projectSlug, { root: scope.root, supervisor: data.successorId });
+      writeNormalizedProjectRegistration(
+        deps.stateDir,
+        scope.projectSlug,
+        { root: scope.root, supervisor: data.successorId },
+        { onLog: deps.log },
+      );
     }
     if (!data.kickoffDelivered) {
       const mailboxPath = scope.mailboxPath;
@@ -267,6 +274,12 @@ export function createSupervisorHandoffRuntime(deps: {
     timers.set(key, timer);
   };
   const pump = async (slug: string) => {
+    const scope = resolveScope(slug);
+    if (scope?.product !== undefined) {
+      clearProductMemberSupervisors(deps.stateDir, scope.product, { onLog: deps.log });
+    } else if (scope !== undefined) {
+      selfHealProjectSupervisorIfStale(deps.stateDir, scope.projectSlug, { onLog: deps.log });
+    }
     if (!active(slug) || progress(slug)?.state === 'failed') return;
     const data = episode(slug); if (!data) return;
     if (data.text) { await complete(slug); return; }
@@ -298,6 +311,11 @@ export function createSupervisorHandoffRuntime(deps: {
       if (input.action === 'handover') return { ok: true, progress: progress(input.slug), text: textOnDisk(input.slug), source: progress(input.slug)?.handover ?? (textOnDisk(input.slug).startsWith('# Plugin-built') ? 'substitute' : 'extracted') };
       const scope = resolveScope(input.slug);
       if (!scope) return { ok: false, code: 'unknown-project', error: 'Project not registered' };
+      if (scope.product !== undefined) {
+        clearProductMemberSupervisors(deps.stateDir, scope.product, { onLog: deps.log });
+      } else {
+        selfHealProjectSupervisorIfStale(deps.stateDir, scope.projectSlug, { onLog: deps.log });
+      }
       const slug = scope.product !== undefined ? scope.product.slug : scope.projectSlug;
       const current = progress(slug);
       if (input.action === 'cancel') {

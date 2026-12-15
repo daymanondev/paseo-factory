@@ -31,7 +31,8 @@ import { join } from "node:path";
 import type { Factory } from "./core/factory.ts";
 import type { MeterUsage } from "./core/events.ts";
 import { CorrelationRegistry } from "./core/correlations.ts";
-import { readProjectRegistration } from "./core/project.ts";
+import { listProjectRegistrations, readProjectRegistration } from "./core/project.ts";
+import { findProductByProject, listProductRegistrations } from "./core/products.ts";
 import { projectTask } from "./core/task-state.ts";
 import { atomicJson } from "./core/json-store.ts";
 import { createUsageExtractor, type NormalizedUsage, type UsageAgentSource } from "./core/usage-extractor.ts";
@@ -96,12 +97,15 @@ function seatOf(labels: Record<string, string> | undefined): SessionUsageRecord[
 function upsertSession(stateDir: string, slug: string, record: SessionUsageRecord): ProjectUsageFile {
   const prior = readProjectUsage(stateDir, slug);
   const existing = prior?.sessions[record.agentId];
+  const existingStartedAt = typeof existing?.startedAt === "string" && existing.startedAt.trim() !== "" ? existing.startedAt : undefined;
+  const recordStartedAt = typeof record.startedAt === "string" && record.startedAt.trim() !== "" ? record.startedAt : undefined;
+  const startedAt = existingStartedAt ?? recordStartedAt ?? record.updatedAt;
   const file: ProjectUsageFile = {
     version: 1,
     projectSlug: slug,
     ...(prior?.backfilledAt !== undefined ? { backfilledAt: prior.backfilledAt } : {}),
     updatedAt: record.updatedAt,
-    sessions: { ...(prior?.sessions ?? {}), [record.agentId]: { ...(existing?.startedAt !== undefined ? { startedAt: existing.startedAt } : { startedAt: record.updatedAt }), ...record } },
+    sessions: { ...(prior?.sessions ?? {}), [record.agentId]: { ...record, startedAt } },
   };
   writeProjectUsage(stateDir, slug, file);
   return file;
@@ -153,7 +157,14 @@ function buildRecordFor(
   const slug = meta?.slug ?? agent.labels?.project ?? projectsWithSeat(stateDir, agent.id)[0];
   if (slug === undefined) return undefined; // not a factory seat — none of the Meter's business
   const task = meta?.task ?? agent.labels?.task;
-  const attempt = meta?.attempt ?? (task !== undefined ? projectTask(factory.ledger.events, task).currentAttempt?.attempt : undefined);
+  const taskState = task !== undefined ? projectTask(factory.ledger.eventsFor(task), task) : undefined;
+  const attempt = meta?.attempt ?? taskState?.currentAttempt?.attempt;
+  const updatedAt = new Date().toISOString();
+  const createdAt = typeof agent.createdAt === "string" && agent.createdAt.trim() !== "" ? agent.createdAt.trim() : undefined;
+  const spawnEventTs = taskState?.epoch.findLast(
+    (evt) => evt.event === "spawn_dispatched" || evt.event === "respawn_dispatched",
+  )?.ts;
+  const startedAt = createdAt ?? spawnEventTs ?? updatedAt;
   return {
     agentId: agent.id,
     projectSlug: slug,
@@ -173,7 +184,8 @@ function buildRecordFor(
     ...(usage.totalCostUsd !== undefined ? { totalCostUsd: usage.totalCostUsd } : {}),
     ...(usage.latestContextWindowTokens !== undefined ? { latestContextWindowTokens: usage.latestContextWindowTokens } : {}),
     ...(usage.nativeSessionRef !== undefined ? { nativeSessionRef: usage.nativeSessionRef } : {}),
-    updatedAt: new Date().toISOString(),
+    startedAt,
+    updatedAt,
   };
 }
 
@@ -213,8 +225,12 @@ export function createUsageRuntime(deps: UsageRuntimeDeps): UsageRuntime {
     return projectsWithSeat(deps.stateDir, agent.id)[0];
   };
 
-  const buildRecord = (agent: UsageAgentSnapshotLike, usage: NormalizedUsage, meta?: { slug?: string; task?: string; attempt?: number }): SessionUsageRecord | undefined =>
-    buildRecordFor(deps.stateDir, deps.factory, agent, usage, meta);
+  const buildRecord = (agent: UsageAgentSnapshotLike, usage: NormalizedUsage, meta?: { slug?: string; task?: string; attempt?: number }): SessionUsageRecord | undefined => {
+    const task = meta?.task ?? agent.labels?.task;
+    const slug = meta?.slug ?? agent.labels?.project;
+    const owner = task !== undefined ? taskFactory(task, slug) : deps.factory;
+    return buildRecordFor(deps.stateDir, owner, agent, usage, meta);
+  };
 
   const flushPendingFor = (slug: string): void => {
     const timer = timers.get(slug);
@@ -287,11 +303,28 @@ export function createUsageRuntime(deps: UsageRuntimeDeps): UsageRuntime {
     const record = buildRecord(agent, usage, { ...(slug === undefined ? {} : { slug }), task, ...(attempt === undefined ? {} : { attempt }) });
     if (record === undefined) return;
     flushSession(record.projectSlug, record);
+    if (seatOf(agent.labels) !== "agent" || isStandingSeatAgentId(deps.stateDir, agent.id, record.projectSlug)) {
+      return; // Lead / Supervisor tokens live only in usage.json, never on a Task's meter_written
+    }
     const owner = taskFactory(task, slug);
-    const implied = lastMeterImpliedTotal(owner, task, agent.id);
-    if (record.totalTokens > implied) {
+    const prior = sumPriorMeterUsage(owner, task, agent.id);
+    const cumulative = meterUsageOf(record);
+    const deltaInput = Math.max(0, (cumulative.inputTokens ?? 0) - prior.inputTokens);
+    const deltaCached = Math.max(0, (cumulative.cachedInputTokens ?? 0) - prior.cachedInputTokens);
+    const deltaOutput = Math.max(0, (cumulative.outputTokens ?? 0) - prior.outputTokens);
+    const deltaCost =
+      cumulative.totalCostUsd !== undefined
+        ? Math.max(0, Math.round((cumulative.totalCostUsd - prior.totalCostUsd) * 1e6) / 1e6)
+        : undefined;
+    if (deltaInput + deltaCached + deltaOutput > 0 || (deltaCost !== undefined && deltaCost > 0)) {
+      const deltaUsage: MeterUsage = {
+        inputTokens: deltaInput,
+        cachedInputTokens: deltaCached,
+        outputTokens: deltaOutput,
+        ...(deltaCost !== undefined && deltaCost > 0 ? { totalCostUsd: deltaCost } : {}),
+      };
       owner.history.runSync(() => {
-        owner.meter({ task, provider: meterProviderOf(usage), usage: meterUsageOf(record), agent: agent.id });
+        owner.meter({ task, provider: meterProviderOf(usage), usage: deltaUsage, agent: agent.id });
       });
     }
   };
@@ -330,11 +363,11 @@ export function createUsageRuntime(deps: UsageRuntimeDeps): UsageRuntime {
       try {
         const owner = taskFactory(input.task, input.slug);
         if (owner.contractFor(input.task) === undefined) return;
-        const rawAgentId = input.agentId ?? lastTaskAgent(owner, input.task);
+        const rawAgentId = input.agentId ?? lastTaskAgent(deps.stateDir, owner, input.task, input.slug);
         if (rawAgentId === undefined) return;
         const agentId = rawAgentId.startsWith("cor_")
           ? new CorrelationRegistry(deps.stateDir).resolve(rawAgentId)?.agentId ??
-            lastTaskAgent(owner, input.task)
+            lastTaskAgent(deps.stateDir, owner, input.task, input.slug)
           : rawAgentId;
         if (agentId === undefined) return;
         const agent = await censusAgent(agentId);
@@ -408,24 +441,56 @@ function projectsWithSeat(stateDir: string, agentId: string): string[] {
   return slugs;
 }
 
-/** The task's most recent Peer agent id — the claim and meter lines' own `agent` stamps. */
-function lastTaskAgent(factory: Factory, task: string): string | undefined {
+/** Whether `agentId` is bound as a Lead or Supervisor seat in a Project or Product registration. */
+function isStandingSeatAgentId(stateDir: string, agentId: string, slug?: string): boolean {
+  if (slug !== undefined) {
+    const reg = readProjectRegistration(stateDir, slug);
+    if (reg?.lead === agentId || reg?.supervisor === agentId) return true;
+    const prod = findProductByProject(stateDir, slug);
+    if (prod?.supervisor === agentId) return true;
+  }
+  for (const reg of listProjectRegistrations(stateDir)) {
+    if (reg.lead === agentId || reg.supervisor === agentId) return true;
+  }
+  for (const prod of listProductRegistrations(stateDir)) {
+    if (prod.supervisor === agentId) return true;
+  }
+  return false;
+}
+
+/** The task's most recent Peer agent id — filtering out registered Lead/Supervisor seats. */
+function lastTaskAgent(stateDir: string, factory: Factory, task: string, slug?: string): string | undefined {
   let agentId: string | undefined;
   for (const evt of factory.ledger.eventsFor(task)) {
     if (evt.event !== "gate_queued" && evt.event !== "claim_reported" && evt.event !== "meter_written") continue;
-    if (typeof evt.agent === "string" && evt.agent.trim() !== "") agentId = evt.agent;
+    if (typeof evt.agent === "string" && evt.agent.trim() !== "") {
+      const candidate = evt.agent.trim();
+      if (!isStandingSeatAgentId(stateDir, candidate, slug)) {
+        agentId = candidate;
+      }
+    }
   }
   return agentId;
 }
 
-/** The token total the last `meter_written` line for this task+agent implies — 0 when none landed. */
-function lastMeterImpliedTotal(factory: Factory, task: string, agentId: string): number {
-  let implied = 0;
+/** Sums all prior `meter_written` deltas landed for `(task, agentId)` across the task's ledger. */
+function sumPriorMeterUsage(
+  factory: Factory,
+  task: string,
+  agentId: string,
+): { inputTokens: number; cachedInputTokens: number; outputTokens: number; totalCostUsd: number } {
+  let inputTokens = 0;
+  let cachedInputTokens = 0;
+  let outputTokens = 0;
+  let totalCostUsd = 0;
   for (const evt of factory.ledger.eventsFor(task)) {
     if (evt.event !== "meter_written" || evt.agent !== agentId) continue;
-    implied = (evt.usage.inputTokens ?? 0) + (evt.usage.cachedInputTokens ?? 0) + (evt.usage.outputTokens ?? 0);
+    inputTokens += typeof evt.usage.inputTokens === "number" && Number.isFinite(evt.usage.inputTokens) ? evt.usage.inputTokens : 0;
+    cachedInputTokens += typeof evt.usage.cachedInputTokens === "number" && Number.isFinite(evt.usage.cachedInputTokens) ? evt.usage.cachedInputTokens : 0;
+    outputTokens += typeof evt.usage.outputTokens === "number" && Number.isFinite(evt.usage.outputTokens) ? evt.usage.outputTokens : 0;
+    totalCostUsd += typeof evt.usage.totalCostUsd === "number" && Number.isFinite(evt.usage.totalCostUsd) ? evt.usage.totalCostUsd : 0;
   }
-  return implied;
+  return { inputTokens, cachedInputTokens, outputTokens, totalCostUsd };
 }
 
 /** Reads one persisted `<paseoHome>/agents/<dir>/<agentId>.json` — damaged files answer undefined. */

@@ -156,17 +156,25 @@ export function foldTasks(events: readonly AnyEvent[]): TaskView[] {
       continue;
     }
     const accepted = state.acceptance;
-    const meter = lastOf(epochSlice, "meter_written");
+    const meters = epochSlice.filter((evt): evt is Extract<AnyEvent, { event: "meter_written" }> => evt.event === "meter_written");
+    const lastMeter = meters.at(-1);
     const spawn = lastOf(epochSlice, "spawn_dispatched");
-    const lane = meter?.provider ?? spawn?.provider ?? null;
-    const dollars = meter !== undefined && typeof meter.usage.totalCostUsd === "number" && Number.isFinite(meter.usage.totalCostUsd) ? meter.usage.totalCostUsd : undefined;
-    const totalTokens =
-      meter !== undefined
-        ? (typeof meter.usage.inputTokens === "number" && Number.isFinite(meter.usage.inputTokens) ? meter.usage.inputTokens : 0) +
-          (typeof meter.usage.cachedInputTokens === "number" && Number.isFinite(meter.usage.cachedInputTokens) ? meter.usage.cachedInputTokens : 0) +
-          (typeof meter.usage.outputTokens === "number" && Number.isFinite(meter.usage.outputTokens) ? meter.usage.outputTokens : 0)
-        : 0;
-    const costState = meter === undefined ? "none" : dollars !== undefined ? "metered" : lane !== null && laneFamily(lane) === "copilot" ? "subscription" : "absent";
+    const lane = lastMeter?.provider ?? spawn?.provider ?? null;
+    let totalTokens = 0;
+    let dollarsSum = 0;
+    let hasDollars = false;
+    for (const m of meters) {
+      totalTokens +=
+        (typeof m.usage.inputTokens === "number" && Number.isFinite(m.usage.inputTokens) ? m.usage.inputTokens : 0) +
+        (typeof m.usage.cachedInputTokens === "number" && Number.isFinite(m.usage.cachedInputTokens) ? m.usage.cachedInputTokens : 0) +
+        (typeof m.usage.outputTokens === "number" && Number.isFinite(m.usage.outputTokens) ? m.usage.outputTokens : 0);
+      if (typeof m.usage.totalCostUsd === "number" && Number.isFinite(m.usage.totalCostUsd)) {
+        dollarsSum += m.usage.totalCostUsd;
+        hasDollars = true;
+      }
+    }
+    const dollars = hasDollars ? Math.round(dollarsSum * 1e6) / 1e6 : undefined;
+    const costState = meters.length === 0 ? "none" : dollars !== undefined ? "metered" : lane !== null && laneFamily(lane) === "copilot" ? "subscription" : "absent";
     const attempts: AttemptView[] = [];
     let previousEndSeq = contract?.seq ?? 0;
     for (let idx = 0; idx < numbers.length; idx += 1) {

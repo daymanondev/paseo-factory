@@ -42,6 +42,7 @@ import { createLeadMailRuntime, type LeadTurnEndedInput } from "./server/lead-ma
 import { createProductService } from "./server/product-service.ts";
 import { syncPeerHelpersBeforeCreate, injectRoleOnCreate, injectSessionEnv, sanitizeAgentCreateHookResult } from "./server/roles.ts";
 import { factoryRegistryFor } from "./server/projects.ts";
+import { selfHealAllProductMembers } from "./server/seat-binding.ts";
 import { listProjectRegistrations } from "./server/core/project.ts";
 import { FACTORY_SETUP_RECOVERED_APPLYING_ERROR, recoverInterruptedSetupProposal } from "./server/core/factory-setup.ts";
 import { migrateLegacyExecutionState } from "./server/core/project-settings.ts";
@@ -53,7 +54,7 @@ import { migrateLegacyRootState } from "./server/core/ledger-migration.ts";
 import { hasActiveStoreReleases, onStoreReleaseActivityChange } from "./server/store-release.ts";
 import { readJsonObject } from "./server/core/store-release-probe.ts";
 
-const SHELL_VERSION = "0.44.1";
+const SHELL_VERSION = "0.45.0";
 
 const log = (message: string) => console.log(`[${PLUGIN_ID}] ${message}`);
 
@@ -373,6 +374,14 @@ export default function contribute(server: PluginServerContext) {
       } catch (error) {
         log(`migration: legacy execution cleanup deferred — ${error instanceof Error ? error.message : String(error)}`);
       }
+      try {
+        const healed = selfHealAllProductMembers(stateDir, { onLog: log });
+        if (healed.length > 0) {
+          log(`seat-binding: boot self-healed ${healed.length} Product member project(s)`);
+        }
+      } catch (error) {
+        log(`seat-binding: boot self-heal deferred — ${error instanceof Error ? error.message : String(error)}`);
+      }
       pluginDir = pluginDirFor(home) ?? pluginDir;
       if (pluginDir === undefined) {
         ensureFactoryBinScripts(stateDir);
@@ -601,6 +610,9 @@ export default function contribute(server: PluginServerContext) {
     gateQueue: () => gateQueue,
     leadDispatch: (request, options) => leadMail.dispatchLead(request, options),
     supervisorReport: (request) => leadMail.reportSupervisor(request),
+    enqueueLeadMail: (slug, mail) => leadMail.enqueueLeadMail(slug, mail),
+    pumpProjectLead: (slug) => leadMail.pumpProjectLead(slug),
+    peerWatchdog: () => leadMail.watchdog,
     // v0.6.1 (ADR 0057 §5): a newly bound Supervisor receives its Seat kickoff
     // packet plus every held report through the mailbox's own drain.
     pumpSupervisorMailbox: (slug) => leadMail.pumpProjectSupervisor(slug),
@@ -637,6 +649,13 @@ export default function contribute(server: PluginServerContext) {
     // door is the implementation.
     settleReleasedSupervisor: (input) => surface.settleReleasedSupervisor(input),
     productService,
+    isGateActive: (slug, task) => {
+      const snap = gateQueue.snapshot();
+      return (
+        snap.running.some((item) => item.task === task && (item.projectSlug === slug || item.useRootFactory === true)) ||
+        snap.queued.some((item) => item.task === task && (item.projectSlug === slug || item.useRootFactory === true))
+      );
+    },
     onStateChange: ({ projectSlug, kind }) => {
       stateHub.emit(`mailbox.${kind}`, { projectSlug });
     },
@@ -1094,6 +1113,12 @@ export default function contribute(server: PluginServerContext) {
       // the session never waits on the bind, and a live Supervisor is never
       // displaced.
       if (request.purpose !== "history") {
+        leadMail.onPeerSessionOpen({
+          agentId: request.agentId,
+          cwd: next.cwd,
+          ...(request.purpose === undefined ? {} : { purpose: request.purpose }),
+          ...(request.reason === undefined ? {} : { reason: request.reason }),
+        });
         const openedWorkspaceId =
           typeof next.workspaceId === "string" && next.workspaceId.trim() !== "" ? next.workspaceId.trim() : undefined;
         void surface.supervisorSessionOpened(

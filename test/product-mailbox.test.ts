@@ -296,10 +296,11 @@ test("Cross-repo waitFor queue, Contract Handoff Digest release, fail-closed blo
     dispatchId: "disp-api-1",
   } as SpoolSupervisorDispatchRequest);
   assert.equal(upstreamReply.ok, true);
-  assert.equal(readProjectRegistration(stateDir, backend.slug)?.deliveredTopologyRevision, 1);
+  assert.equal(readProjectRegistration(stateDir, backend.slug)?.deliveredTopologyRevision ?? null, null);
 
-  // Settle Turn 1 for backend Lead, send Turn 2 with unchanged topology -> 0 bytes of topology delta
+  // Settle Turn 1 for backend Lead -> deliveredTopologyRevision advances post-ack, then Turn 2 with unchanged topology -> 0 bytes of topology delta
   await runtimeRef.onLeadTurnEnded({ agentId: "lead-backend", outcome: { kind: "completed" }, timeline: [] });
+  assert.equal(readProjectRegistration(stateDir, backend.slug)?.deliveredTopologyRevision, 1);
   const sentBeforeTurn2 = sent.length;
   await runtimeRef.dispatchLead({
     id: "lead-up-2",
@@ -327,6 +328,8 @@ test("Cross-repo waitFor queue, Contract Handoff Digest release, fail-closed blo
   const turn3Prompts = sent.slice(sentBeforeTurn3).filter((s) => s.agentId === "lead-backend");
   assert.equal(turn3Prompts.length, 1);
   assert.equal(turn3Prompts[0]!.prompt.includes("[Product Topology Update rev=2]"), true);
+  assert.equal(readProjectRegistration(stateDir, backend.slug)?.deliveredTopologyRevision, 1);
+  await runtimeRef.onLeadTurnEnded({ agentId: "lead-backend", outcome: { kind: "completed" }, timeline: [] });
   assert.equal(readProjectRegistration(stateDir, backend.slug)?.deliveredTopologyRevision, 2);
 
   // 2. Dependent dispatch holds waiting (NOT sent to mobile Lead yet)

@@ -73,6 +73,8 @@ export interface UsageAgentSource {
   provider: string;
   cwd?: string;
   labels?: Record<string, string>;
+  /** ISO timestamp when the daemon created this agent session (ADR 0089). */
+  createdAt?: string | null;
   /** The agent's selected model, when a snapshot carries it at the top level. */
   model?: string | null;
   config?: { model?: unknown } | null;

@@ -225,20 +225,20 @@ export const sharedTools: Record<string, ToolDefinition> = {
   lead_needs_human: {
     name: "lead_needs_human",
     description:
-      "Record a terminal `needs_human` escalation for a Task with its corroborating ledger sequence pair.",
+      "Record a terminal `needs_human` escalation for a Task with its corroborating ledger sequence evidence.",
     inputSchema: {
       type: "object",
       properties: {
         task: { type: "string", description: "Task ID." },
         reason: {
           type: "string",
-          enum: ["denied-again", "silent-after-repoke", "attempt-ceiling", "died-after-respawn"],
+          enum: ["denied-again", "silent-after-repoke", "attempt-ceiling", "died-after-respawn", "stalled-life-signal"],
           description: "Escalation reason.",
         },
         evidenceSeqs: {
           type: "array",
           items: { type: "number" },
-          description: "Optional two ledger event sequence numbers corroborating `reason` (auto-resolved from ledger when omitted).",
+          description: "Optional ledger event sequence number(s) corroborating `reason` (auto-resolved from ledger when omitted).",
         },
         summary: { type: "string", description: "Human-readable escalation summary." },
         workspace: { type: "string", description: "Optional Project root path." },

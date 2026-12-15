@@ -8,10 +8,21 @@ import { foldKpis, foldTasks } from "../plugin/server/view.ts";
 import { taskStatusLines } from "../src/task-status.ts";
 import { projectTask } from "../src/task-state.ts";
 import { createFactory } from "../src/factory.ts";
+import { createFactory as createCoreFactory } from "../plugin/server/core/factory.ts";
 import { CorrelationRegistry } from "../src/correlations.ts";
-import { projectStateDir, resolveProject } from "../src/project.ts";
-import { MAX_ATTEMPTS } from "../src/events.ts";
-import type { NeedsHumanReason } from "../src/events.ts";
+import { projectStateDir, readProjectRegistration, resolveProject, writeProjectRegistration } from "../src/project.ts";
+import { LEDGER_REFERENCE_KINDS, MAX_ATTEMPTS, NEEDS_HUMAN_REASONS, needsHumanEvidenceIsValid } from "../src/events.ts";
+import type { LedgerEvent, NeedsHumanReason } from "../src/events.ts";
+import { parseLedgerJsonl } from "../src/ledger-validation.ts";
+import { Ledger } from "../src/ledger.ts";
+import { planLegacyIdentity, remapLedgerReferences } from "../src/history-identity.ts";
+import { validateHistoryCausality } from "../src/history-import.ts";
+import { renderReport } from "../src/report.ts";
+import { sharedTools } from "../src/mcp/shared.ts";
+import type { UsageAgentSource } from "../src/usage-extractor.ts";
+import { hydrateVaultProductsFromRuntime } from "../src/vault-materialization.ts";
+import { leadDecision, observeTasks } from "../plugin/bin/driver.mjs";
+import { spoolRootFor, startSpool } from "../plugin/server/spool.ts";
 import { FactoryError } from "../src/errors.ts";
 import { disposeDir, factoryErrorCode, gitCommitAll, gitCommitChanges, makeTempDir } from "./helpers.ts";
 
@@ -165,15 +176,15 @@ test("setContract records the workspace with the criteria, allows re-contracting
   factory.ledger.append({ event: "gate_finished", task: "T1", attempt: 1, exit: 1, verdict: "red", note: "failed" });
   factory.ledger.append({ event: "report_written", task: "T1", attempt: 1, path: "report-T1-1.md" });
 
-  // Once the attempt closes, re-contracting T1 starts epoch 3, where the next claim is attempt 1.
+  // Once the attempt closes, re-contracting T1 starts epoch 3, where the next claim continues monotonically at attempt 2.
   const evt3 = factory.setContract({ task: "T1", workspace, gate: "true", artifact });
   assert.equal(evt3.event, "contract_set");
 
   // Once a task is accepted, setContract refuses with already-accepted.
   const claimed = await factory.claim({ task: "T1", sha, handoff: { outcome: "complete", scope: "s", verification: "v", unknowns: "n" } });
-  assert.equal(claimed.attempt, 1);
+  assert.equal(claimed.attempt, 2);
   assert.equal(claimed.verdict, "green");
-  await factory.accept({ task: "T1", attempt: 1 });
+  await factory.accept({ task: "T1", attempt: 2 });
   assert.throws(
     () => factory.setContract({ task: "T1", workspace, gate: "echo easier", artifact }),
     factoryErrorCode("already-accepted"),
@@ -1839,26 +1850,26 @@ test("re-contracting an unaccepted task after MAX_ATTEMPTS and needs_human opens
   assert.equal(factory.activeSpawnOf("T-01"), undefined);
   assert.equal(factory.lastProgressSeq("T-01"), 0);
 
-  // Spawn and claim in the new epoch start fresh at attempt 1, and Lead can accept.
+  // Spawn and claim in the new epoch continue monotonically at attempt 4, and Lead can accept.
   const sp2 = factory.requestSpawn({ task: "T-01", provider: "opencode/nemotron", arity: 1 });
   assert.equal(sp2.outcome, "dispatched");
   assert.equal(factory.activeSpawnOf("T-01")?.seq, sp2.event.seq);
   assert.equal(factory.lastProgressSeq("T-01"), sp2.event.seq);
 
   const epoch2Attempt1 = await factory.claim({ task: "T-01", sha, handoff: { outcome: "complete", scope: "s", verification: "v", unknowns: "n" } });
-  assert.equal(epoch2Attempt1.attempt, 1);
+  assert.equal(epoch2Attempt1.attempt, 4);
   assert.equal(epoch2Attempt1.verdict, "green");
   assert.equal(factory.attemptsOf("T-01").length, 1);
-  assert.equal(factory.attemptsOf("T-01")[0]?.attempt, 1);
+  assert.equal(factory.attemptsOf("T-01")[0]?.attempt, 4);
   assert.equal(factory.attemptsOf("T-01")[0]?.verdict, "green");
 
   const report = readFileSync(epoch2Attempt1.reportPath, "utf8");
-  assert.ok(report.includes("- Attempt: 1 of 1"), "report in epoch 2 counts only epoch 2's attempts");
+  assert.ok(report.includes("- Attempt: 4 (1 of 1 in epoch)"), "report in epoch 2 shows monotonic attempt and epoch ordinal");
   assert.ok(report.includes("- Contract: `true` green"), "report in epoch 2 uses epoch 2's contract");
 
-  const accepted = await factory.accept({ task: "T-01", attempt: 1, accepted_by: "lead" });
+  const accepted = await factory.accept({ task: "T-01", attempt: 4, accepted_by: "lead" });
   assert.equal(accepted.event, "attempt_accepted");
-  assert.equal(accepted.attempt, 1);
+  assert.equal(accepted.attempt, 4);
 
   // All historical events from epoch 1 remain untouched in the append-only ledger.
   const allForTask = factory.ledger.eventsFor("T-01");
@@ -2114,8 +2125,11 @@ test("same-SHA GREEN claims reuse completed evidence within their epoch", async 
   assert.deepEqual(await factory.claim({ task: "retry", sha, handoff: { outcome: "complete", scope: "s", verification: "v", unknowns: "n" } }), first);
   assert.equal(factory.ledger.events.length, count);
   factory.setContract({ task: "retry", workspace, gate: "false", artifact });
-  assert.equal((await factory.claim({ task: "retry", sha, handoff: { outcome: "complete", scope: "s", verification: "v", unknowns: "n" } })).verdict, "red");
-  assert.equal((await factory.claim({ task: "retry", sha, handoff: { outcome: "complete", scope: "s", verification: "v", unknowns: "n" } })).attempt, 2);
+  const epoch2First = await factory.claim({ task: "retry", sha, handoff: { outcome: "complete", scope: "s", verification: "v", unknowns: "n" } });
+  assert.equal(epoch2First.verdict, "red");
+  assert.equal(epoch2First.attempt, 2);
+  const epoch2Second = await factory.claim({ task: "retry", sha, handoff: { outcome: "complete", scope: "s", verification: "v", unknowns: "n" } });
+  assert.equal(epoch2Second.attempt, 3);
 });
 
 test("accept refuses while another attempt is in flight", async (t) => {
@@ -2497,4 +2511,348 @@ test("ADR 0081: read-only accept removes worktree and deletes factory/<task> bra
   });
   await factory.accept({ task: "ENG-BR-1", attempt: 1, accepted_by: "lead", authority: "lead" });
   assert.notEqual(execFileSync("git", ["branch", "--list", "factory/ENG-BR-1"], { cwd: workspace, encoding: "utf8" }).trim(), "", "engineer branch preserved");
+});
+
+// ---- Milestone A1 (v0.45.0): monotonic Attempt, stalled-life-signal, causality & vault materialization ----
+
+test("A1: monotonic Attempt numbering across re-contracts (1, 2 -> contract_set -> 3, 4, 5 -> attempt-ceiling) and report epoch ordinals", async (t) => {
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+  const { workspace, artifact, sha } = makeWorkspace(dir);
+  const factory = createFactory({ stateDir: join(dir, "state") });
+
+  const c1 = factory.setContract({ task: "MONO-1", workspace, gate: "false", artifact });
+  const sp1 = factory.requestSpawn({ task: "MONO-1", provider: "claude", arity: 1 });
+  assert.equal(sp1.outcome, "dispatched");
+
+  const a1 = await factory.claim({ task: "MONO-1", sha, handoff: { outcome: "complete", scope: "s", verification: "v1", unknowns: "n" } });
+  const a2 = await factory.claim({ task: "MONO-1", sha, handoff: { outcome: "complete", scope: "s", verification: "v2", unknowns: "n" } });
+  assert.equal(a1.attempt, 1);
+  assert.equal(a2.attempt, 2);
+
+  // Premature attempt-ceiling with only 2 attempts in Epoch 1 refuses.
+  assert.throws(
+    () => factory.needsHuman({ task: "MONO-1", reason: "attempt-ceiling", evidence: { attempt: 2, gate: a2.gate.seq } }),
+    factoryErrorCode("invalid-needs-human"),
+  );
+
+  // Re-contract into Epoch 2: attempts continue monotonically at 3, 4, 5 (all 3 Epoch-2 attempts permitted).
+  const c2 = factory.setContract({ task: "MONO-1", workspace, gate: "false", artifact, description: "Epoch 2" });
+  assert.ok(c2.seq > c1.seq);
+  const sp2 = factory.requestSpawn({ task: "MONO-1", provider: "claude", arity: 1 });
+  assert.equal(sp2.outcome, "dispatched");
+
+  const a3 = await factory.claim({ task: "MONO-1", sha, handoff: { outcome: "complete", scope: "s", verification: "v3", unknowns: "n" } });
+  assert.equal(a3.attempt, 3);
+  assert.equal(factory.requestSpawn({ task: "MONO-1", provider: "claude", arity: 1 }).outcome, "dispatched");
+
+  const a4 = await factory.claim({ task: "MONO-1", sha, handoff: { outcome: "complete", scope: "s", verification: "v4", unknowns: "n" } });
+  assert.equal(a4.attempt, 4);
+  assert.equal(factory.respawn({ task: "MONO-1", provider: "claude", died_agent: "ag-dead" }).outcome, "dispatched");
+
+  const a5 = await factory.claim({ task: "MONO-1", sha, handoff: { outcome: "complete", scope: "s", verification: "v5", unknowns: "n" } });
+  assert.equal(a5.attempt, 5);
+
+  // 4th attempt in Epoch 2 hits epoch-scoped MAX_ATTEMPTS = 3 across claim, requestSpawn, and respawn.
+  await assert.rejects(
+    factory.claim({ task: "MONO-1", sha, handoff: { outcome: "complete", scope: "s", verification: "v6", unknowns: "n" } }),
+    factoryErrorCode("attempt-ceiling"),
+  );
+  const spawnCeiling = factory.requestSpawn({ task: "MONO-1", provider: "claude", arity: 1 });
+  assert.equal(spawnCeiling.outcome, "refused");
+  if (spawnCeiling.outcome === "refused") assert.equal(spawnCeiling.code, "attempt-ceiling");
+  const respawnCeiling = factory.respawn({ task: "MONO-1", provider: "claude", died_agent: "ag-dead-2" });
+  assert.equal(respawnCeiling.outcome, "refused");
+  if (respawnCeiling.outcome === "refused") assert.equal(respawnCeiling.code, "attempt-ceiling");
+
+  // Wrong attempt number (3 instead of 5) refuses; { attempt: 5, gate: a5.gate.seq } succeeds.
+  assert.throws(
+    () => factory.needsHuman({ task: "MONO-1", reason: "attempt-ceiling", evidence: { attempt: 3, gate: a5.gate.seq } }),
+    factoryErrorCode("invalid-needs-human"),
+  );
+  const nh = factory.needsHuman({ task: "MONO-1", reason: "attempt-ceiling", evidence: { attempt: 5, gate: a5.gate.seq } });
+  assert.deepEqual(nh.evidence, { attempt: 5, gate: a5.gate.seq });
+
+  // Reports remain non-colliding and report.ts formats epoch ordinals accurately.
+  assert.equal(new Set([a1.reportPath, a2.reportPath, a3.reportPath, a4.reportPath, a5.reportPath]).size, 5);
+  assert.ok(renderReport("MONO-1", 1, factory.ledger.events.slice(0, a2.gate.seq + 1)).includes("- Attempt: 1 of 2"));
+  assert.ok(renderReport("MONO-1", 2, factory.ledger.events.slice(0, a2.gate.seq + 1)).includes("- Attempt: 2 of 2"));
+  assert.ok(readFileSync(a3.reportPath, "utf8").includes("- Attempt: 3 (1 of 1 in epoch)"));
+  assert.ok(readFileSync(a5.reportPath, "utf8").includes("- Attempt: 5 (3 of 3 in epoch)"));
+  assert.ok(renderReport("MONO-1", 4, factory.ledger.events).includes("- Attempt: 4 (2 of 3 in epoch)"));
+
+  // driver.mjs leadDecision uses epoch-scoped red gate count, never monotonic attempt >= 3.
+  const afterOneEpoch2Red = factory.ledger.events.slice(0, a3.gate.seq + 1) as unknown as readonly Record<string, unknown>[];
+  assert.equal(leadDecision(afterOneEpoch2Red, "MONO-1").act, "clear");
+  const afterThreeEpoch2Red = factory.ledger.events.slice(0, a5.gate.seq + 1) as unknown as readonly Record<string, unknown>[];
+  assert.deepEqual(leadDecision(afterThreeEpoch2Red, "MONO-1"), {
+    act: "needs-human",
+    reason: "attempt-ceiling",
+    evidence: { attempt: 5, gate: a5.gate.seq },
+  });
+});
+
+test("A1: stalled-life-signal and contract reference kind validate across v1/v2 ledgers, pre-claim, and Epoch 2+ resetPeer: false", (t) => {
+  assert.equal(LEDGER_REFERENCE_KINDS.contract, "contract_set");
+  assert.ok((NEEDS_HUMAN_REASONS as readonly string[]).includes("stalled-life-signal"));
+  assert.ok((sharedTools.lead_needs_human.inputSchema.properties.reason as { enum: string[] }).enum.includes("stalled-life-signal"));
+  assert.equal(needsHumanEvidenceIsValid({ contract: 1 }, "stalled-life-signal"), true);
+  assert.equal(needsHumanEvidenceIsValid({ contract: 1 }), true);
+  assert.equal(needsHumanEvidenceIsValid({ contract: 1, attempt: 1 }, "stalled-life-signal"), false);
+  assert.equal(needsHumanEvidenceIsValid({ spawn: 1, respawn: 2 }, "stalled-life-signal"), false);
+
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+  const { workspace, artifact } = makeWorkspace(dir);
+  const stateDir = join(dir, "state");
+  mkdirSync(stateDir, { recursive: true });
+
+  // Bootstrap a v2 ledger with schema fence + writer identity.
+  const init = planLegacyIdentity("", { writerId: "writer-a1" });
+  assert.equal(init.ok, true);
+  writeFileSync(join(stateDir, "ledger.jsonl"), init.events.map((e) => `${JSON.stringify(e)}\n`).join(""));
+
+  const factory = createFactory({ stateDir, writerId: "writer-a1" });
+  // 1. Pre-claim at 0 Attempts on Epoch 1.
+  const c1 = factory.setContract({ task: "STALL-1", workspace, gate: "true", artifact });
+  const nh1 = factory.needsHuman({ task: "STALL-1", reason: "stalled-life-signal", evidence: { contract: c1.seq } });
+  assert.equal(nh1.reason, "stalled-life-signal");
+  assert.deepEqual(nh1.evidence, { contract: c1.seq });
+  assert.equal(nh1.references?.contract, c1.event_id);
+  assert.equal(nh1.epoch_id, c1.event_id);
+
+  // 2. Epoch 2+ resetPeer: false (no new spawn_dispatched in Epoch 2).
+  const c2 = factory.setContract({ task: "STALL-1", workspace, gate: "true", artifact, resetPeer: false });
+  assert.throws(
+    () => factory.needsHuman({ task: "STALL-1", reason: "stalled-life-signal", evidence: { contract: c1.seq } }),
+    factoryErrorCode("invalid-needs-human"),
+    "stale Epoch 1 contract seq must be rejected in Epoch 2",
+  );
+  const nh2 = factory.needsHuman({ task: "STALL-1", reason: "stalled-life-signal", evidence: { contract: c2.seq } });
+  assert.equal(nh2.references?.contract, c2.event_id);
+  assert.equal(nh2.epoch_id, c2.event_id);
+
+  // 3. v2 ledger parsing and reference remapping pass cleanly.
+  const raw = readFileSync(join(stateDir, "ledger.jsonl"), "utf8");
+  const parsed = parseLedgerJsonl(raw);
+  assert.equal(parsed.corrupt, undefined);
+  assert.deepEqual(validateHistoryCausality(parsed.events!), []);
+  const shifted = parsed.events!.map((e) => ({ ...e, seq: e.seq + 100 }));
+  const remapped = remapLedgerReferences(nh2, parsed.events!, shifted);
+  assert.equal(remapped.ok, true);
+  if (remapped.ok && remapped.event.event === "needs_human") {
+    assert.deepEqual(remapped.event.evidence, { contract: c2.seq + 100 });
+    assert.equal(remapped.event.references?.contract, c2.event_id);
+  }
+  assert.equal(Ledger.open(join(stateDir, "ledger.jsonl")).events.length, parsed.events!.length);
+});
+
+test("A1: validateHistoryCausality validates monotonic multi-epoch histories, rejects non-monotonic forgeries, and preserves legacy duplicate attempt: 1 compatibility (T-27b1)", () => {
+  const ts = "2026-12-01T00:00:00.000Z";
+  const baseContract = { event: "contract_set", task: "T-27b1", workspace: "/tmp/ws", gate: "true", artifact: "out" } as const;
+
+  // 1. Legacy pre-v0.45.0 pos-tax-android T-27b1 pattern: Epoch 1 (attempt 1 red, attempt 2 red) -> peer_asked -> contract_set -> Epoch 2 (attempt 1 green, accepted).
+  const legacyEvents: LedgerEvent[] = [
+    { seq: 1, ts, ...baseContract },
+    { seq: 2, ts, event: "claim_reported", task: "T-27b1", attempt: 1, sha: "aaa" },
+    { seq: 3, ts, event: "gate_finished", task: "T-27b1", attempt: 1, exit: 1, verdict: "red", note: "r1" },
+    { seq: 4, ts, event: "report_written", task: "T-27b1", attempt: 1, path: "/tmp/r1.md" },
+    { seq: 5, ts, event: "claim_reported", task: "T-27b1", attempt: 2, sha: "bbb" },
+    { seq: 6, ts, event: "gate_finished", task: "T-27b1", attempt: 2, exit: 1, verdict: "red", note: "r2" },
+    { seq: 7, ts, event: "report_written", task: "T-27b1", attempt: 2, path: "/tmp/r2.md" },
+    { seq: 8, ts, event: "peer_asked", task: "T-27b1", kind: "clarify", summary: "ask", source: "agent_ask" },
+    { seq: 9, ts, ...baseContract, gate: "npm test" },
+    { seq: 10, ts, event: "claim_reported", task: "T-27b1", attempt: 1, sha: "ccc" },
+    { seq: 11, ts, event: "gate_started", task: "T-27b1", attempt: 1, cmd: "npm test" },
+    { seq: 12, ts, event: "gate_finished", task: "T-27b1", attempt: 1, exit: 0, verdict: "green", note: "ok", sha: "ccc" },
+    { seq: 13, ts, event: "report_written", task: "T-27b1", attempt: 1, path: "/tmp/r3.md" },
+    { seq: 14, ts, event: "attempt_accepted", task: "T-27b1", attempt: 1, accepted_by: "lead" },
+  ];
+  assert.deepEqual(validateHistoryCausality(legacyEvents), []);
+
+  // 2. Monotonic v0.45.0 multi-epoch with gate_queued + attempt-ceiling { attempt: 5, gate } + stalled-life-signal.
+  const monotonicEvents: LedgerEvent[] = [
+    { seq: 1, ts, ...baseContract, task: "T-MONO" },
+    { seq: 2, ts, event: "needs_human", task: "T-MONO", reason: "stalled-life-signal", evidence: { contract: 1 } },
+    { seq: 3, ts, event: "claim_reported", task: "T-MONO", attempt: 1, sha: "aaa" },
+    { seq: 4, ts, event: "gate_finished", task: "T-MONO", attempt: 1, exit: 1, verdict: "red", note: "r1" },
+    { seq: 5, ts, event: "report_written", task: "T-MONO", attempt: 1, path: "/tmp/r1.md" },
+    { seq: 6, ts, event: "claim_reported", task: "T-MONO", attempt: 2, sha: "bbb" },
+    { seq: 7, ts, event: "gate_finished", task: "T-MONO", attempt: 2, exit: 1, verdict: "red", note: "r2" },
+    { seq: 8, ts, event: "report_written", task: "T-MONO", attempt: 2, path: "/tmp/r2.md" },
+    { seq: 9, ts, ...baseContract, task: "T-MONO" },
+    { seq: 10, ts, event: "gate_queued", task: "T-MONO", attempt: 3, sha: "ccc" },
+    { seq: 11, ts, event: "claim_reported", task: "T-MONO", attempt: 3, sha: "ccc" },
+    { seq: 12, ts, event: "gate_finished", task: "T-MONO", attempt: 3, exit: 1, verdict: "red", note: "r3" },
+    { seq: 13, ts, event: "report_written", task: "T-MONO", attempt: 3, path: "/tmp/r3.md" },
+    { seq: 14, ts, event: "claim_reported", task: "T-MONO", attempt: 4, sha: "ddd" },
+    { seq: 15, ts, event: "gate_finished", task: "T-MONO", attempt: 4, exit: 1, verdict: "red", note: "r4" },
+    { seq: 16, ts, event: "report_written", task: "T-MONO", attempt: 4, path: "/tmp/r4.md" },
+    { seq: 17, ts, event: "claim_reported", task: "T-MONO", attempt: 5, sha: "eee" },
+    { seq: 18, ts, event: "gate_finished", task: "T-MONO", attempt: 5, exit: 1, verdict: "red", note: "r5" },
+    { seq: 19, ts, event: "report_written", task: "T-MONO", attempt: 5, path: "/tmp/r5.md" },
+    { seq: 20, ts, event: "needs_human", task: "T-MONO", reason: "attempt-ceiling", evidence: { attempt: 5, gate: 18 } },
+  ];
+  assert.deepEqual(validateHistoryCausality(monotonicEvents), []);
+
+  // 3. Rejects skipped attempt in Epoch 2, 4th attempt in Epoch 2, and stale contract in stalled-life-signal.
+  const skippedEpoch2 = [
+    ...monotonicEvents.slice(0, 9),
+    { seq: 10, ts, event: "claim_reported", task: "T-MONO", attempt: 4, sha: "ccc" } as LedgerEvent,
+  ];
+  assert.ok(validateHistoryCausality(skippedEpoch2).some((r) => r.includes("Attempt counter")));
+
+  const fourthInEpoch2 = [
+    ...monotonicEvents,
+    { seq: 21, ts, event: "claim_reported", task: "T-MONO", attempt: 6, sha: "fff" } as LedgerEvent,
+  ];
+  assert.ok(validateHistoryCausality(fourthInEpoch2).some((r) => r.includes("Attempt counter")));
+
+  const staleContractStall = [
+    ...monotonicEvents.slice(0, 9),
+    { seq: 10, ts, event: "needs_human", task: "T-MONO", reason: "stalled-life-signal", evidence: { contract: 1 } } as LedgerEvent,
+  ];
+  assert.ok(validateHistoryCausality(staleContractStall).some((r) => r.includes("stalled-life-signal")));
+});
+
+test("A1: UsageAgentSource accepts createdAt and hydrateVaultProductsFromRuntime clears stale member project.json.supervisor", (t) => {
+  const source: UsageAgentSource = {
+    id: "peer-1",
+    provider: "claude/sonnet",
+    createdAt: "2026-12-01T00:00:00.000Z",
+  };
+  assert.equal(source.createdAt, "2026-12-01T00:00:00.000Z");
+
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const runtimeConfig = join(paseoHome, "vault-runtime", "config");
+  const repoA = join(dir, "repo-a");
+  const repoB = join(dir, "repo-b");
+  mkdirSync(repoA, { recursive: true });
+  mkdirSync(repoB, { recursive: true });
+  writeFileSync(join(repoA, "README.md"), "a\n");
+  writeFileSync(join(repoB, "README.md"), "b\n");
+  gitCommitAll(repoA);
+  gitCommitAll(repoB);
+  const projA = resolveProject(repoA);
+  const projB = resolveProject(repoB);
+  assert.ok(projA.ok && projB.ok);
+
+  // Pre-seed stale supervisor on member project.json.
+  writeProjectRegistration(stateDir, projA.slug, { root: projA.root, supervisor: "stale-sup-a" });
+  writeProjectRegistration(stateDir, projB.slug, { root: projB.root, supervisor: "stale-sup-b" });
+
+  mkdirSync(runtimeConfig, { recursive: true });
+  writeFileSync(
+    join(runtimeConfig, "products.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      products: [
+        {
+          slug: "prod-a1",
+          name: "Product A1",
+          primarySlugHint: projA.slug,
+          members: [
+            {
+              identity: { repoBasename: "repo-a", slugHint: projA.slug },
+              role: "primary",
+              dependsOnHints: [],
+              contractPaths: [],
+              contractPolicy: "read-only",
+            },
+            {
+              identity: { repoBasename: "repo-b", slugHint: projB.slug },
+              role: "secondary",
+              dependsOnHints: [projA.slug],
+              contractPaths: [],
+              contractPolicy: "read-only",
+            },
+          ],
+        },
+      ],
+    }),
+  );
+
+  const hydrated = hydrateVaultProductsFromRuntime(paseoHome, true);
+  assert.deepEqual(hydrated.hydratedProducts, ["prod-a1"]);
+  assert.equal(readProjectRegistration(stateDir, projA.slug)?.productSlug, "prod-a1");
+  assert.equal(readProjectRegistration(stateDir, projA.slug)?.supervisor, undefined);
+  assert.equal(readProjectRegistration(stateDir, projB.slug)?.productSlug, "prod-a1");
+  assert.equal(readProjectRegistration(stateDir, projB.slug)?.supervisor, undefined);
+});
+
+test("A1: driver.mjs handleSubstrateDeath respawns on Epoch 2+ monotonic attempts >= 3 (e.g. attempt 3) when epoch attempt count < MAX_ATTEMPTS", async (t) => {
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+  const { workspace, artifact, sha } = makeWorkspace(dir);
+  const stateDir = join(dir, "state");
+  const factory = createCoreFactory({ stateDir });
+
+  // Epoch 1: attempts 1 and 2 finish red.
+  factory.setContract({ task: "SUB-E2", workspace, gate: "false", artifact });
+  factory.requestSpawn({ task: "SUB-E2", provider: "claude/sonnet", arity: 1 });
+  await factory.claim({ task: "SUB-E2", sha, handoff: { outcome: "complete", scope: "s", verification: "v1", unknowns: "n" } });
+  await factory.claim({ task: "SUB-E2", sha, handoff: { outcome: "complete", scope: "s", verification: "v2", unknowns: "n" } });
+
+  // Epoch 2: re-contract, spawn, and attempt 3 finishes red (monotonic attempt 3 >= MAX_ATTEMPTS, but epochAttempts.size === 1 < 3).
+  factory.setContract({ task: "SUB-E2", workspace, gate: "true", artifact, description: "Epoch 2" });
+  factory.requestSpawn({ task: "SUB-E2", provider: "claude/sonnet", arity: 1 });
+  factory.ledger.append({ event: "claim_reported", task: "SUB-E2", attempt: 3, sha, agent: "ag-e2-1" });
+  factory.ledger.append({ event: "gate_finished", task: "SUB-E2", attempt: 3, exit: 1, verdict: "red", note: "e2 red", sha });
+  factory.ledger.append({ event: "report_written", task: "SUB-E2", attempt: 3, path: join(stateDir, "report-SUB-E2-3.md") });
+
+  const spoolRoot = spoolRootFor(stateDir);
+  const spool = startSpool(stateDir, factory, { pollMs: 10 });
+  t.after(() => spool.stop());
+
+  let respawnedClaimed = false;
+  const rpc = {
+    connected: true,
+    features: { creationLifecycle: true },
+    async request(message: Record<string, unknown>) {
+      if (message.type === "fetch_agent_request") {
+        if (message.agentId === "ag-e2-1") {
+          return { requestId: "r", agent: { id: "ag-e2-1", status: "error", lastError: "substrate crash" } };
+        }
+        return {
+          requestId: "r",
+          agent: respawnedClaimed
+            ? { id: "ag-e2-2", status: "idle", attentionReason: "finished", pendingPermissions: [] }
+            : { id: "ag-e2-2", status: "running", pendingPermissions: [] },
+        };
+      }
+      if (message.type === "fetch_agent_timeline_request") {
+        return { requestId: "r", entries: [{ seqEnd: 10 }] };
+      }
+      if (message.type === "agent.create.request") {
+        if (!respawnedClaimed) {
+          respawnedClaimed = true;
+          factory.ledger.append({ event: "claim_reported", task: "SUB-E2", attempt: 4, sha, agent: "ag-e2-2" });
+          factory.ledger.append({ event: "gate_finished", task: "SUB-E2", attempt: 4, exit: 0, verdict: "green", note: "ok", sha });
+        }
+        return { requestId: "r", agent: { id: "ag-e2-2" } };
+      }
+      return { requestId: "r" };
+    },
+    close() {},
+  };
+
+  const entry = { task: "SUB-E2", agentId: "ag-e2-1", workspace, provider: "claude/sonnet" };
+  const terminals: { fate?: string; agentId?: string }[] = [];
+  await observeTasks(rpc as never, [entry] as never, {
+    pollMs: 10,
+    stateDir,
+    spoolRoot,
+    provider: "claude/sonnet",
+    log: () => {},
+    onTerminal: (done: { terminal?: { fate?: string }; agentId?: string }) => {
+      terminals.push({ fate: done.terminal?.fate, agentId: done.agentId });
+    },
+  });
+
+  assert.ok(factory.ledger.events.some((e) => e.event === "respawn_dispatched" && e.task === "SUB-E2" && e.died_agent === "ag-e2-1"));
+  assert.equal(entry.agentId, "ag-e2-2");
+  assert.deepEqual(terminals, [{ fate: "finished", agentId: "ag-e2-2" }]);
 });
