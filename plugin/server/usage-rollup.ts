@@ -221,8 +221,13 @@ export function createUsageRuntime(deps: UsageRuntimeDeps): UsageRuntime {
     }
   };
   const flushSession = (slug: string, record: SessionUsageRecord): void => {
-    cachedUsage.delete(slug);
-    upsertSession(deps.stateDir, slug, record);
+    const written = upsertSession(deps.stateDir, slug, record);
+    try {
+      const { mtimeMs, size } = statSync(usageFilePath(deps.stateDir, slug));
+      cachedUsage.set(slug, { mtimeMs, size, file: written });
+    } catch {
+      cachedUsage.delete(slug);
+    }
   };
   const pending = new Map<string, SessionUsageRecord>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -276,6 +281,12 @@ export function createUsageRuntime(deps: UsageRuntimeDeps): UsageRuntime {
         inFlightBackfill.delete(slug);
       }
       if (result.executed && result.file !== undefined) {
+        try {
+          const { mtimeMs, size } = statSync(usageFilePath(deps.stateDir, slug));
+          cachedUsage.set(slug, { mtimeMs, size, file: result.file });
+        } catch {
+          cachedUsage.delete(slug);
+        }
         for (const listener of [...listeners]) {
           try {
             listener(result.file);

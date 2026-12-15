@@ -12,6 +12,10 @@ import {
   createSnapshotCache,
   GIT_READINESS_TTL_MS,
   inspectGitReadinessAsync,
+  OS_SANDBOX_TTL_MS,
+  RESOLVE_PROJECT_TTL_MS,
+  SKILL_HUB_TTL_MS,
+  STORE_RELEASE_TTL_MS,
   VAULT_STATUS_TTL_MS,
 } from "../plugin/server/snapshot-cache.ts";
 import { createStateHub, type StateHubEmitEvent } from "../plugin/server/state-hub.ts";
@@ -591,4 +595,233 @@ test("factory.snapshot: warm p95 latency is well below 250ms", async (t) => {
   const sorted = [...durationsMs].sort((a, b) => a - b);
   const p95 = sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)]!;
   assert.ok(p95 < 250, `expected warm factory.snapshot p95 < 250ms, got ${p95.toFixed(2)}ms (samples: ${sorted.map((n) => n.toFixed(1)).join(", ")})`);
+});
+
+test("snapshot-cache: caches inspectSkillHub (15s), osSandbox (30s), storeRelease (5s), resolveProject (10s), and usage.json reads with StateHub invalidation", async (t) => {
+  assert.equal(SKILL_HUB_TTL_MS, 15_000);
+  assert.equal(OS_SANDBOX_TTL_MS, 30_000);
+  assert.equal(RESOLVE_PROJECT_TTL_MS, 10_000);
+  assert.equal(STORE_RELEASE_TTL_MS, 5_000);
+
+  const dir = makeTempDir("paseo-snap-caches-");
+  disposeDir(t, dir);
+  const userHome = join(dir, "user-home");
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(dir, "state");
+  const root = join(dir, "repo");
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, "README.md"), "cache-test\n");
+  gitCommitAll(root);
+  const resolved = resolveProject(root);
+  assert.ok(resolved.ok);
+  const slug = resolved.slug;
+  writeProjectRegistration(stateDir, slug, { root });
+
+  const nowIso = new Date().toISOString();
+  const usagePath = usageFilePath(stateDir, slug);
+  mkdirSync(projectStateDir(stateDir, slug), { recursive: true });
+  writeFileSync(
+    usagePath,
+    JSON.stringify({
+      version: 1,
+      projectSlug: slug,
+      backfilledAt: nowIso,
+      updatedAt: nowIso,
+      sessions: {
+        "sup-c": {
+          agentId: "sup-c",
+          projectSlug: slug,
+          seat: "supervisor",
+          harness: "pi",
+          provider: "zai",
+          model: "glm-5.3",
+          turns: 1,
+          inputUncachedTokens: 100,
+          cacheReadTokens: 200,
+          cacheWriteTokens: 0,
+          outputTokens: 50,
+          reasoningTokens: 0,
+          totalTokens: 350,
+          startedAt: nowIso,
+          updatedAt: nowIso,
+        },
+      },
+    }),
+  );
+
+  const factory = createFactory({ stateDir });
+  const hub = createStateHub({ stateDir });
+  const daemon = makeFakeDaemon([]);
+  const usage = createUsageRuntime({ factory, stateDir, userHome, paseoHome, daemon: () => daemon });
+  t.after(() => {
+    usage.stop();
+    hub.stop();
+    factory.history.stop();
+  });
+
+  let nowMs = 5_000_000;
+  let skillHubCalls = 0;
+  let storeReleaseCalls = 0;
+  let resolveProjectCalls = 0;
+  let osSandboxBypassCalls = 0;
+
+  const makeCache = (withOsSandboxOverride: boolean) =>
+    createSnapshotCache({
+      factory,
+      stateDir,
+      home: paseoHome,
+      userHome,
+      usage,
+      stateHub: hub,
+      now: () => nowMs,
+      listPlugins: async () => ({ ok: true, plugins: [] }),
+      probeGitReadiness: async () => ({ gitRepo: true, hasCommits: true }),
+      probeResolveProject: async () => {
+        resolveProjectCalls += 1;
+        return resolved;
+      },
+      ...(withOsSandboxOverride
+        ? {
+            probeOsSandbox: () => {
+              osSandboxBypassCalls += 1;
+              return { supported: true, kind: "sandbox-exec" as const };
+            },
+          }
+        : {}),
+      probeVaultStatus: async () => ({
+        configured: false,
+        repo: null,
+        branch: "main",
+        nodeId: "node",
+        hasPassphrase: false,
+        cloneExists: false,
+        lastHydratedAt: null,
+        lastHydrateMode: null,
+        lastPushedAt: null,
+        sharedSecrets: { ascKey: false, ascCredentials: false, gplayServiceAccount: false, eyeConfig: false },
+        hydratedApps: [],
+        ghInstalled: false,
+        ghAuthenticated: false,
+        ghUser: null,
+        suggestedRepo: null,
+        error: null,
+      }),
+      probeSkillHubFn: () => {
+        skillHubCalls += 1;
+        return {
+          totalInstalled: 0,
+          installedCount: 0,
+          installedSkills: [],
+          hostCatalog: [],
+          projectPacks: [],
+          roleMatrix: [],
+          recommendations: [],
+          packs: [],
+        } as unknown as ReturnType<typeof import("../plugin/server/core/companion-tools.ts").inspectSkillHub>;
+      },
+      resolveDaemon: () => daemon,
+      resolveProviders: async () => [],
+      providersLoadingNow: () => false,
+      resolveSurfaceUserHome: () => userHome,
+      buildCompanionToolsView: () => [],
+      getLocalUpdateSnapshot: () => null,
+      factoryForSlug: () => factory,
+      agentTaskIndex: () => new Map(),
+      seatCandidatesForScope: () => [],
+      seatAgentByIdentity: () => undefined,
+      agentViewOf: () => {
+        throw new Error("unused");
+      },
+      agentInProjectWorkspace: () => false,
+      taskInProject: () => true,
+      laneProfilesGather: () => ({ profiles: [], activeProfileId: null, activeProfileModified: false, hasProjectLaneOverride: false }),
+      seatLanesOf: (_slug, lanes) => ({
+        supervisor: { provider: "pi", model: lanes.supervisor, scope: "machine" },
+        lead: { provider: "pi", model: lanes.lead, scope: "machine" },
+        worker: { provider: "pi", model: lanes.worker, scope: "machine" },
+      }),
+      handoffPanelFacts: () => ({ handoffs: {}, handovers: [] }),
+      currentGateQueueSnapshot: () => ({ paused: false, concurrency: 1, running: [], queued: [] }),
+      panelGateQueueEntries: () => [],
+      readReconciledStoreReleaseForProject: () => {
+        storeReleaseCalls += 1;
+        return { lastRun: null, activeHole: null };
+      },
+      readRecoveredSetupProposal: () => null,
+    });
+
+  const cache = makeCache(false);
+  const off = cache.attachStateHub(hub);
+  t.after(off);
+
+  // Spy on fs.readFileSync for usage.json
+  let usageReads = 0;
+  const origReadFileSync = fs.readFileSync;
+  t.mock.method(fs, "readFileSync", (...args: Parameters<typeof fs.readFileSync>) => {
+    if (String(args[0]) === usagePath) usageReads += 1;
+    return Reflect.apply(origReadFileSync, fs, args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  // 1. Cold snapshot populates skillHub, storeRelease, resolveProject, osSandbox, and usage.json stat cache
+  assert.equal((await cache.gatherSnapshot({ projectRoot: root })).ok, true);
+  assert.equal(skillHubCalls, 1);
+  assert.equal(storeReleaseCalls, 1);
+  assert.equal(resolveProjectCalls, 1);
+  assert.equal(usageReads, 1);
+
+  // 2. Warm snapshot within TTLs reuses skillHub, storeRelease, resolveProject, and stat-cached usage.json
+  nowMs += 2_000;
+  assert.equal((await cache.gatherSnapshot({ projectRoot: root })).ok, true);
+  assert.equal(skillHubCalls, 1, "skillHub hits within 15s TTL");
+  assert.equal(storeReleaseCalls, 1, "storeRelease hits within 5s TTL");
+  assert.equal(resolveProjectCalls, 1, "resolveProject hits within 10s TTL");
+  assert.equal(usageReads, 1, "usage.json hits (mtimeMs, size) stat cache without re-reading");
+
+  // 3. Advancing past 5s expires storeRelease (5s) while resolveProject (10s) and skillHub (15s) stay cached
+  nowMs += 4_000; // +6s total
+  assert.equal((await cache.gatherSnapshot({ projectRoot: root })).ok, true);
+  assert.equal(storeReleaseCalls, 2, "storeRelease expires after 5s TTL");
+  assert.equal(resolveProjectCalls, 1, "resolveProject stays cached at 6s < 10s");
+  assert.equal(skillHubCalls, 1, "skillHub stays cached at 6s < 15s");
+
+  // 4. Advancing past 10s expires resolveProject (10s) while skillHub (15s) stays cached
+  nowMs += 4_500; // +10.5s total
+  assert.equal((await cache.gatherSnapshot({ projectRoot: root })).ok, true);
+  assert.equal(resolveProjectCalls, 2, "resolveProject expires after 10s TTL");
+  assert.equal(skillHubCalls, 1, "skillHub stays cached at 10.5s < 15s");
+
+  // 5. StateHub store-release event invalidates storeRelease immediately; ledger.claim invalidates resolveProject
+  hub.emit("store-release.fs", { projectSlug: slug });
+  assert.equal((await cache.gatherSnapshot({ projectRoot: root })).ok, true);
+  assert.equal(storeReleaseCalls, 3, "StateHub store* invalidates storeRelease immediately");
+  assert.equal(skillHubCalls, 1, "store-release event does not blow skillHub cache");
+
+  hub.emit("ledger.claim", { projectSlug: slug });
+  assert.equal((await cache.gatherSnapshot({ projectRoot: root })).ok, true);
+  assert.equal(resolveProjectCalls, 3, "StateHub ledger.claim invalidates resolveProject immediately");
+
+  // 6. StateHub vault* and surface.*/skill* invalidate skillHub immediately
+  hub.emit("vault.sync", { projectSlug: slug });
+  assert.equal((await cache.gatherSnapshot({ projectRoot: root })).ok, true);
+  assert.equal(skillHubCalls, 2, "StateHub vault* invalidates skillHub immediately");
+
+  hub.emit("surface.skillsTogglePack", { projectSlug: slug });
+  assert.equal((await cache.gatherSnapshot({ projectRoot: root })).ok, true);
+  assert.equal(skillHubCalls, 3, "StateHub surface.*/skill* invalidates skillHub immediately");
+
+  // 7. Advancing past 15s expires skillHub naturally
+  nowMs += 15_001;
+  assert.equal((await cache.gatherSnapshot({ projectRoot: root })).ok, true);
+  assert.equal(skillHubCalls, 4, "skillHub expires after 15s TTL");
+
+  // 8. Injected probeOsSandbox bypasses osSandbox 30s TTL cache on every call
+  const bypassCache = makeCache(true);
+  assert.equal((await bypassCache.gatherSnapshot({ projectRoot: root })).ok, true);
+  assert.equal((await bypassCache.gatherSnapshot({ projectRoot: root })).ok, true);
+  assert.equal(osSandboxBypassCalls, 2, "injected probeOsSandbox is never cached stale");
 });

@@ -89,7 +89,11 @@ const SNAPSHOT_AGENT_CAP = 12;
 const GIT_TIMEOUT_MS = 10_000;
 
 export const GIT_READINESS_TTL_MS = 10_000;
+export const RESOLVE_PROJECT_TTL_MS = 10_000;
 export const VAULT_STATUS_TTL_MS = 15_000;
+export const SKILL_HUB_TTL_MS = 15_000;
+export const OS_SANDBOX_TTL_MS = 30_000;
+export const STORE_RELEASE_TTL_MS = 5_000;
 
 export interface GitReadinessResult {
   gitRepo: boolean;
@@ -124,6 +128,7 @@ export interface SnapshotCacheDeps {
   onLog?: (message: string) => void;
   /** Optional probe overrides for deterministic unit/perf testing. */
   probeGitReadiness?: (folder: string | null) => Promise<GitReadinessResult>;
+  probeResolveProject?: (cwd: string) => Promise<ProjectResolution>;
   probeVaultStatus?: () => Promise<VaultStatusView>;
   probeOpenDesignFn?: (stateDir: string, slug: string, root: string) => PanelOpenDesignProbe | Promise<PanelOpenDesignProbe>;
   probeSkillHubFn?: typeof inspectSkillHub;
@@ -355,9 +360,11 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
   const log = deps.onLog ?? (() => {});
   const nowFn = deps.now ?? Date.now;
 
-  // ---- gitReadiness cache (10s TTL) ---------------------------------------------------------
+  // ---- gitReadiness + resolveProject caches (10s TTL) ---------------------------------------
   const gitCache = new Map<string, { value: GitReadinessResult; cachedAt: number }>();
   const gitInFlight = new Map<string, Promise<GitReadinessResult>>();
+  const projectResolveCache = new Map<string, { value: ProjectResolution; cachedAt: number }>();
+  const projectResolveInFlight = new Map<string, Promise<ProjectResolution>>();
   const gitGen = new Map<string, number>();
   let globalGitGen = 0;
 
@@ -380,6 +387,8 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
       globalGitGen += 1;
       gitCache.clear();
       gitInFlight.clear();
+      projectResolveCache.clear();
+      projectResolveInFlight.clear();
       return;
     }
     for (const key of [...gitCache.keys()]) {
@@ -392,10 +401,47 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
         }
       }
     }
+    for (const key of [...projectResolveCache.keys()]) {
+      for (const root of rootCandidates) {
+        if (key === root || key.startsWith(`${root}/`) || root.startsWith(`${key}/`)) {
+          projectResolveCache.delete(key);
+          projectResolveInFlight.delete(key);
+          gitGen.set(key, (gitGen.get(key) ?? 0) + 1);
+          break;
+        }
+      }
+    }
     for (const root of rootCandidates) {
       gitGen.set(root, (gitGen.get(root) ?? 0) + 1);
       gitInFlight.delete(root);
+      projectResolveInFlight.delete(root);
     }
+  };
+
+  const getResolvedProject = async (folder: string): Promise<ProjectResolution> => {
+    const key = gitKeyOf(folder);
+    const cached = projectResolveCache.get(key);
+    const now = nowFn();
+    if (cached !== undefined && now - cached.cachedAt < RESOLVE_PROJECT_TTL_MS) {
+      return cached.value;
+    }
+    const existing = projectResolveInFlight.get(key);
+    if (existing !== undefined) return existing;
+
+    const startGlobalGen = globalGitGen;
+    const startKeyGen = gitGen.get(key) ?? 0;
+    const job = (deps.probeResolveProject ?? resolveProjectAsync)(folder)
+      .then((value) => {
+        if (globalGitGen === startGlobalGen && (gitGen.get(key) ?? 0) === startKeyGen) {
+          projectResolveCache.set(key, { value, cachedAt: nowFn() });
+        }
+        return value;
+      })
+      .finally(() => {
+        if (projectResolveInFlight.get(key) === job) projectResolveInFlight.delete(key);
+      });
+    projectResolveInFlight.set(key, job);
+    return job;
   };
 
   const getGitReadiness = async (folder: string | null): Promise<GitReadinessResult> => {
@@ -525,9 +571,93 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
   const getLatestDirectiveForProject = (slug: string): MailboxDirectiveSummary | null =>
     getMailboxSummary(join(projectStateDir(deps.stateDir, slug), "mailbox.jsonl")).latestDirective;
 
+  // ---- skillHub cache (15s TTL) -------------------------------------------------------------
+  const skillHubCache = new Map<string, { value: ReturnType<typeof inspectSkillHub>; cachedAt: number }>();
+
+  const invalidateSkillHub = (): void => {
+    skillHubCache.clear();
+  };
+
+  const getSkillHub = (input: {
+    userHome: string;
+    projectRoot?: string;
+    configuredPacks?: string[];
+    lanes: Lanes;
+  }): ReturnType<typeof inspectSkillHub> => {
+    const packsKey = input.configuredPacks === undefined ? "__undef__" : [...input.configuredPacks].sort().join(",");
+    const lanesKey = `${input.lanes.supervisor}\0${input.lanes.lead}\0${input.lanes.worker}\0${input.lanes.watch}\0${input.lanes.freshEyes}`;
+    const key = `${input.projectRoot ?? ""}\0${input.userHome}\0${packsKey}\0${lanesKey}`;
+    const now = nowFn();
+    const cached = skillHubCache.get(key);
+    if (cached !== undefined && now - cached.cachedAt < SKILL_HUB_TTL_MS) {
+      return cached.value;
+    }
+    const value = (deps.probeSkillHubFn ?? inspectSkillHub)({
+      stateDir: deps.stateDir,
+      paseoHome: deps.home,
+      slpLanes: input.lanes,
+      userHome: input.userHome,
+      projectRoot: input.projectRoot,
+      configuredPacks: input.configuredPacks,
+    });
+    skillHubCache.set(key, { value, cachedAt: nowFn() });
+    return value;
+  };
+
+  // ---- osSandbox cache (30s TTL when probeOsSandbox is not injected) ------------------------
+  let osSandboxCache: { value: OsSandboxStatus; cachedAt: number } | undefined;
+
+  const invalidateOsSandbox = (): void => {
+    osSandboxCache = undefined;
+  };
+
+  const getOsSandboxStatus = (): OsSandboxStatus => {
+    if (deps.probeOsSandbox !== undefined) {
+      return toPublicOsSandboxStatus(deps.probeOsSandbox());
+    }
+    const now = nowFn();
+    if (osSandboxCache !== undefined && now - osSandboxCache.cachedAt < OS_SANDBOX_TTL_MS) {
+      return osSandboxCache.value;
+    }
+    const value = toPublicOsSandboxStatus(probeOsNetworkSandbox());
+    osSandboxCache = { value, cachedAt: nowFn() };
+    return value;
+  };
+
+  // ---- storeRelease cache (5s TTL per slug + events.length) ---------------------------------
+  const storeReleaseCache = new Map<
+    string,
+    { eventsLength: number; value: { lastRun: StoreReleaseRunInfo | null; activeHole: StoreReleaseHoleInfo | null }; cachedAt: number }
+  >();
+
+  const invalidateStoreRelease = (slug?: string): void => {
+    if (slug !== undefined && slug.trim() !== "") {
+      storeReleaseCache.delete(slug.trim());
+      return;
+    }
+    storeReleaseCache.clear();
+  };
+
+  const getReconciledStoreRelease = (
+    project: { slug: string; root: string },
+    events: readonly LedgerEvent[],
+    panelNow: number,
+  ): { lastRun: StoreReleaseRunInfo | null; activeHole: StoreReleaseHoleInfo | null } => {
+    const cached = storeReleaseCache.get(project.slug);
+    if (cached !== undefined && cached.eventsLength === events.length && panelNow - cached.cachedAt < STORE_RELEASE_TTL_MS) {
+      return cached.value;
+    }
+    const value = deps.readReconciledStoreReleaseForProject(project, events, panelNow);
+    storeReleaseCache.set(project.slug, { eventsLength: events.length, value, cachedAt: panelNow });
+    return value;
+  };
+
   const invalidateAll = (): void => {
     invalidateGitReadiness();
     invalidateVaultStatus();
+    invalidateSkillHub();
+    invalidateOsSandbox();
+    invalidateStoreRelease();
     mailboxCache.clear();
   };
 
@@ -547,6 +677,12 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
     }
     if (event.productSlug !== undefined || /(?:vault|product|history)/i.test(reason)) {
       invalidateVaultStatus();
+    }
+    if (reason.startsWith("surface.") || /(?:lane|setup|skill|profile|vault)/i.test(reason)) {
+      invalidateSkillHub();
+    }
+    if (reason.startsWith("store") || reason.startsWith("ledger.") || reason.startsWith("surface.")) {
+      invalidateStoreRelease(event.projectSlug);
     }
   };
 
@@ -568,7 +704,7 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
     // Kick off daemon & folder-independent I/O immediately while resolving project identity.
     const projectResolvePromise = (async (): Promise<import("../shared/view.ts").ProjectView | null> => {
       if (panelFolder === null) return null;
-      const resolved = await resolveProjectAsync(panelFolder);
+      const resolved = await getResolvedProject(panelFolder);
       if (resolved.ok) {
         return {
           slug: resolved.slug,
@@ -680,10 +816,8 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
         : (deps.probeOpenDesignFn ?? probeOpenDesign)(deps.stateDir, project.slug, project.root),
     );
     const skillHubPromise = Promise.resolve().then(() =>
-      (deps.probeSkillHubFn ?? inspectSkillHub)({
-        stateDir: deps.stateDir,
-        paseoHome: deps.home,
-        slpLanes: lanes.lanes,
+      getSkillHub({
+        lanes: lanes.lanes,
         userHome,
         projectRoot: project?.root,
         configuredPacks,
@@ -715,9 +849,7 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
         return [];
       }
     });
-    const osSandboxPromise = Promise.resolve().then(() =>
-      toPublicOsSandboxStatus(deps.probeOsSandbox?.() ?? probeOsNetworkSandbox()),
-    );
+    const osSandboxPromise = Promise.resolve().then(() => getOsSandboxStatus());
 
     const [
       agentsResult,
@@ -769,6 +901,16 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
       project !== null ? (allProductsView.find((p) => p.members.some((m) => m.slug === project.slug)) ?? null) : null;
     const panelProduct = project !== null ? buildProductPanelContext(deps.stateDir, project.slug) : null;
 
+    const taskInProjectMemo = new Map<string, boolean>();
+    const isTaskInProject = (task: string, root: string, slug?: string): boolean => {
+      let hit = taskInProjectMemo.get(task);
+      if (hit === undefined) {
+        hit = deps.taskInProject(task, root, slug);
+        taskInProjectMemo.set(task, hit);
+      }
+      return hit;
+    };
+
     const inScope = (agent: SurfaceAgentSnapshot): boolean => {
       if (project === null) {
         return (
@@ -790,7 +932,7 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
       }
       if (agent.labels.seat !== undefined) return agent.labels.project === project.slug;
       const task = bound.get(agent.id);
-      return task !== undefined && deps.taskInProject(task, project.root, project.slug);
+      return task !== undefined && isTaskInProject(task, project.root, project.slug);
     };
 
     const relevant = rawAgents.filter(inScope).slice(0, SNAPSHOT_AGENT_CAP);
@@ -822,7 +964,7 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
       project === null
         ? allEvents
         : allEvents.filter(
-            (evt) => !("task" in evt) || (typeof evt.task === "string" && deps.taskInProject(evt.task, project.root, project.slug)),
+            (evt) => !("task" in evt) || (typeof evt.task === "string" && isTaskInProject(evt.task, project.root, project.slug)),
           );
 
     const enrichProjectView = (entry: import("../shared/view.ts").ProjectView): import("../shared/view.ts").ProjectView => {
@@ -896,7 +1038,7 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
     const panelNow = nowFn();
     const panelStoreRelease =
       enrichedProject !== null && panelRegistration !== undefined
-        ? deps.readReconciledStoreReleaseForProject({ slug: enrichedProject.slug, root: enrichedProject.root }, events, panelNow)
+        ? getReconciledStoreRelease({ slug: enrichedProject.slug, root: enrichedProject.root }, events, panelNow)
         : null;
     const panelLatestDirective =
       enrichedProject !== null && panelRegistration !== undefined
@@ -979,6 +1121,10 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
     invalidateVaultStatus,
     getMailboxSummary,
     getLatestDirectiveForProject,
+    invalidateSkillHub,
+    invalidateStoreRelease,
+    invalidateOsSandbox,
+    handleStateHubEmit,
     invalidateAll,
     attachStateHub,
     gatherSnapshot,

@@ -5917,6 +5917,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           ...(input.overwriteConfigs === undefined ? {} : { overwriteConfigs: input.overwriteConfigs }),
           ...vaultRunnerOptions(),
         });
+        snapshotCache.invalidateSkillHub();
         const vault = await vaultStatusOf({ refresh: true });
         const summary = `Direct hydrate unpacked ${result.hydratedFiles.length} file(s) from ${vault.repo ?? input.repo ?? "vault"}${result.historyImports?.length ? `; history ${result.historyImports.map((item) => item.status).join(", ")}` : ""}; materialization ${result.materialization?.status ?? "applied"}.`;
         log(`vault: direct hydrate wrote ${result.hydratedFiles.length} files from the gh api tarball stream (no clone left behind)`);
@@ -5935,6 +5936,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           ...(input.mergeLedgers === undefined ? {} : { mergeLedgers: input.mergeLedgers }),
           ...vaultRunnerOptions(),
         });
+        snapshotCache.invalidateSkillHub();
         const vault = await vaultStatusOf({ refresh: true });
         const summary = `Pulled and hydrated ${result.hydratedFiles.length} file(s) from ${vault.repo ?? "vault"}${result.historyImports?.length ? `; history ${result.historyImports.map((item) => item.status).join(", ")}` : ""}; materialization ${result.materialization?.status ?? "applied"}.`;
         log(`vault: sync pull hydrated ${result.hydratedFiles.length} files from the cached checkout${input.mergeLedgers === true ? " and staged node history" : ""}`);
@@ -5976,6 +5978,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           ...input,
           ...vaultRunnerOptions(),
         });
+        snapshotCache.invalidateSkillHub();
         const vault = await vaultStatusOf({ refresh: true });
         log(`vault: ${result.summary}`);
         return {
@@ -7521,9 +7524,13 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           !lane.history.maintenanceActive && (key === "projectReset" || key === "projectDelete")
             ? cancelGatesBeforeProjectMaintenance(key, args[0], args[1]).then(execute)
             : execute();
-        if (deps.onStateChange === undefined) return pending;
         return pending.then((result) => {
-          deps.onStateChange?.({ handler: key, ...surfaceChangeTarget(args[0], result, registerSlug) });
+          const targetMeta = surfaceChangeTarget(args[0], result, registerSlug);
+          snapshotCache.handleStateHubEmit({
+            reason: key.includes(".") ? key : `surface.${key}`,
+            ...targetMeta,
+          });
+          deps.onStateChange?.({ handler: key, ...targetMeta });
           return result;
         });
       });

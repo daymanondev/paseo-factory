@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.1] - 2026-12-15
+
+**Cache slow warm `factory.snapshot` probes (`inspectSkillHub`, `probeOsNetworkSandbox`, `resolveProjectAsync`, `readReconciledStoreReleaseForProject`, `usage.json` stat cache) with `StateHub` invalidation so live `pos-tax-android` `factory.snapshot` p95 stays well under `250ms`.**
+
 ## [0.46.0] - 2026-12-15
 
 **De-bloat & Decomposition (tightened prompt byte budgets, Store Release skill offloading, ADR 0089, pooled daemon WS client, `snapshot-cache` extraction with concurrent probes / TTL & StateHub invalidation / async background usage backfill, and wire perf tests).**
