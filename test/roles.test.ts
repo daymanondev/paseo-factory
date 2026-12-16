@@ -2260,9 +2260,14 @@ test("Lead and Supervisor role contracts gate Store release laws and commands by
   };
   const leadInputBase = { ...supInputBase, seat: "lead" as const };
 
-  // 1. Trimmed Store Release laws (ADR 0089) & single-sentence off-hint
+  // 1. Trimmed Store Release laws (ADR 0089, ADR 0091) & single-sentence off-hint
   assert.ok(Buffer.byteLength(LEAD_STORE_RELEASE_LAW, "utf8") <= 450, `LEAD_STORE_RELEASE_LAW ${Buffer.byteLength(LEAD_STORE_RELEASE_LAW, "utf8")} B > 450 B`);
   assert.ok(Buffer.byteLength(SUPERVISOR_STORE_RELEASE_BOUNDARY, "utf8") <= 350, `SUPERVISOR_STORE_RELEASE_BOUNDARY ${Buffer.byteLength(SUPERVISOR_STORE_RELEASE_BOUNDARY, "utf8")} B > 350 B`);
+  assert.ok(!SUPERVISOR_STORE_RELEASE_BOUNDARY.includes("\n"), "SUPERVISOR_STORE_RELEASE_BOUNDARY must stay single-line");
+  assert.ok(SUPERVISOR_STORE_RELEASE_BOUNDARY.startsWith("Store Release Boundary:"));
+  const supFirstClause = SUPERVISOR_STORE_RELEASE_BOUNDARY.split(";")[0] ?? "";
+  assert.match(supFirstClause, /^Store Release Boundary:.*Console handoff guide/);
+  assert.match(supFirstClause, /`Hole`\/`day0`\/`account-policy`/);
   assert.match(SUPERVISOR_STORE_RELEASE_BOUNDARY, /supervisor_dispatch_lead/);
   assert.match(SUPERVISOR_STORE_RELEASE_BOUNDARY, /"production" only on Owner sign-off/i);
   assert.match(SUPERVISOR_STORE_RELEASE_BOUNDARY, /never `lead_store_release`/);
@@ -2272,6 +2277,9 @@ test("Lead and Supervisor role contracts gate Store release laws and commands by
 
   assert.ok(!LEAD_STORE_RELEASE_LAW.includes("\n"), "LEAD_STORE_RELEASE_LAW must stay single-line");
   assert.ok(LEAD_STORE_RELEASE_LAW.startsWith("Store Release Discipline:"));
+  const leadFirstClause = LEAD_STORE_RELEASE_LAW.split(";")[0] ?? "";
+  assert.match(leadFirstClause, /^Store Release Discipline:.*Console handoff guide/);
+  assert.match(leadFirstClause, /`Hole`\/`day0`\/`account-policy`/);
   assert.match(LEAD_STORE_RELEASE_LAW, /lead_store_release/);
   assert.match(LEAD_STORE_RELEASE_LAW, /lead_record_store_note/);
   assert.match(LEAD_STORE_RELEASE_LAW, /Never `submit`\/promote to production without explicit Owner sign-off/i);

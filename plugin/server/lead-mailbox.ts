@@ -221,19 +221,19 @@ const LEAD_COMPACTION_SAFE_STORE_RELEASE_REMINDER = [
   "- Never run `release-lab` or ad-hoc store upload scripts in a shell or Peer; use `lead_store_release({ action: \"probe\" | \"stage\" | \"submit\" | \"resume\" })` (then immediately end your turn for async runs) and `lead_record_store_note({ target: \"lessons\" | \"app\", content, appKey? })` (without dirtying `<project-root>`).",
   "- Before `submit`, if `probe` / `Review preflight` flags UI/behavioral App Review compliance (3.1.1 Restore Purchases before login, 5.1.1(v) in-app Account Deletion) or `antiRejectionWarnings`, verify real app behavior via a read-only `reviewer` Peer (`file:line`) or E2E test before attesting in `.store-release/manifest.json`.",
   "- Two-route failure policy: `app-repo` -> bounded Peer repair wave (<= 2 attempts) through Gate; `tool-bug` / `account-policy` -> halt immediately, never work around the runner, confirm `Upstream issue`, and report via `lead_report_to_supervisor`.",
-  "- On a `Hole` pause, relay `runId`, `phase`, `holeKind`, options, and any `Review preflight` summary / **Console handoff guide** (numbered steps, URLs, copy values, questionnaire answers, `Done by API`, anti-rejection warnings, `CONSOLE_GUIDE.md` path) verbatim via `lead_report_to_supervisor` and end your turn.",
+  "- On a `Hole`, `day0`, or `account-policy` blocker (from `probe` `consoleGuideDigest` or a paused run), present `runId`, `phase`, `holeKind`, options, and the full **Console handoff guide** / `Review preflight` summary (numbered steps, Console URLs, non-secret `serviceAccountEmail`, legal URLs, signed `.aab` path, copy values, questionnaire answers, `Done by API`, anti-rejection warnings, `CONSOLE_GUIDE.md` path) verbatim via `lead_report_to_supervisor` and end your turn.",
 ].join("\n");
 
 const SUPERVISOR_COMPACTION_SAFE_HOLE_REMINDER = [
   "Store Release Hole relay reminder (compaction-safe):",
-  "- Relay any `Review preflight` summary, **Console handoff guide** (numbered steps, deep-links/URLs, pre-filled copy values and questionnaire answers, `Done by API` items, `CONSOLE_GUIDE.md` path), and anti-rejection warnings verbatim to the Owner in chat (never paraphrasing away exact URLs, values, answers, or warnings) and tell the Owner how to confirm in chat once done.",
+  "- Present any `Review preflight` summary, **Console handoff guide** (numbered steps, deep-links/URLs, non-secret `serviceAccountEmail`, legal URLs, signed `.aab` path, pre-filled copy values and questionnaire answers, `Done by API` items, `CONSOLE_GUIDE.md` path), and anti-rejection warnings from `Hole`/`day0`/`account-policy` verbatim to the Owner in chat (preserving exact URLs, values, answers, and warnings) and tell the Owner how to confirm in chat once done.",
   "- When the Owner confirms resolution (or approves production), resume via `supervisor_dispatch_lead({ message, storeRelease: { target, resumeRunId, resolution } })` (using `target: \"production\"` only with explicit Owner approval). Record any store rejections in the Store notebook via `supervisor_record_store_note`.",
 ].join("\n");
 
 const SUPERVISOR_COMPACTION_SAFE_STORE_RELEASE_REMINDER = [
   "Store Release capability reminder (compaction-safe):",
   "- Use `supervisor_dispatch_lead({ message, storeRelease: { target, platforms?, resumeRunId?, resolution? } })` (`target: \"staging\"` by default, `target: \"production\"` only with explicit Owner approval) and `supervisor_record_store_note({ target: \"lessons\" | \"app\", content, appKey? })` (never modifying `<project-root>`).",
-  "- Relay any `Hole` `Review preflight` summary, **Console handoff guide**, and anti-rejection warnings verbatim to the Owner in chat and pass their confirmation back via `resumeRunId` + `resolution`.",
+  "- Present any `Hole`/`day0`/`account-policy` `Review preflight` summary, **Console handoff guide**, and anti-rejection warnings verbatim to the Owner in chat and pass their confirmation back via `resumeRunId` + `resolution`.",
 ].join("\n");
 
 function isStoreReleaseRunnerWakeupText(text: string): boolean {
@@ -241,7 +241,7 @@ function isStoreReleaseRunnerWakeupText(text: string): boolean {
 }
 
 function isStoreReleaseHoleReportText(text: string): boolean {
-  return /Console handoff guide|CONSOLE_GUIDE\.md|Review preflight|antiRejectionWarnings|Anti-rejection warnings|day0-store-init|price-conflict|store-assets-approval|final-release-approval|holeKind|Store release paused|\bHole\b/i.test(text);
+  return /Console handoff guide|consoleGuideDigest|CONSOLE_GUIDE\.md|Review preflight|antiRejectionWarnings|Anti-rejection warnings|day0-store-init|\bday0\b|account-policy|price-conflict|store-assets-approval|final-release-approval|holeKind|Store release paused|\bHole\b/i.test(text);
 }
 
 export function isBlockedByAttention(agent: SurfaceAgentSnapshot): boolean {

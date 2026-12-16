@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.48.1] - 2026-12-16
+
+**Vault Skill-Symlink Containment, Root-Level `keystore.properties` Discovery, and Day-0 `Console handoff guide` Digest & Role Contracts (ADR 0091).**
+
+### Fixed / Changed
+
+- **Vault Skill-Symlink Containment & Root-Labeled Errors (`src/vault-containment.ts`, `src/vault-materialization.ts`):** Preserved valid Owner-installed top-level `<userHome>/.agents/skills/<skill>` directory symlinks during `materializeVaultSkillsFromRuntime` (still invoking `ensureProviderSkillSymlinks` even when all skills are Owner-linked) while strictly validating `<userHome>/.agents`, `<userHome>/.agents/skills`, and `vault-runtime/**`, failing closed on broken or non-directory skill symlinks, checking internal skill-tree symlinks (`realpathSync`, containment, and cycle detection) in `collectVaultSkillsIntoRuntime`, and adding explicit root labels to `vault-invalid-path` error messages.
+- **Root-Level `keystore.properties` & `storeFile` Discovery (`src/vault-materialization.ts`):** Extended `parseKeystoreProperties` to extract `storeFile` alongside `keyAlias`, and updated `inspectProjectVaultSecrets` to check both `android/keystore.properties` and `<projectRoot>/keystore.properties` and resolve `storeFile` relative to `dirname(propsPath)` before falling back to `android/app/release.keystore` without exposing secrets.
+- **Day-0 `Console handoff guide` `probe` Digest & Tier 2 Role Contracts (`plugin/server/store-release.ts`, `plugin/server/spool.ts`, `src/roles-contract.ts`, `plugin/server/lead-mailbox.ts`):** Surfaced `consoleGuideDigest` (including non-secret `serviceAccountEmail`) from `formatConsoleHandoffGuideDigest` on `runStoreReleaseProbe` and Spool `store-release` `probe` replies, sharpened `LEAD_STORE_RELEASE_LAW`, `SUPERVISOR_STORE_RELEASE_BOUNDARY`, and compaction-safe mailbox reminders to lead with `Console handoff guide` for `Hole` / `day0` / `account-policy` blockers within existing prompt byte budgets, and documented the boundaries in `CONTEXT.md` and ADR 0091.
+
 ## [0.48.0] - 2026-12-16
 
 **Outside Archive vs. Plugin Archive: Lossless Seat Revive, `Closed · Revivable` Controls, Revived Session Meter Lineage & Directive-Preserving Substitute Handover (ADR 0090).**

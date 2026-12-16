@@ -3,7 +3,7 @@ import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { cpSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
@@ -60,10 +60,12 @@ import {
   applyVaultHydration,
   buildVaultRuntimeEnv,
   collectLocalStateIntoRuntime,
+  collectVaultSkillsIntoRuntime,
   matchManifestAppKey,
   materializeConfigsFromRuntime,
   materializeVaultAppFiles,
   materializeVaultSkillsFromRuntime,
+  parseKeystoreProperties,
   readVaultManifestAt,
   storeAppNotebookPath,
   writeRuntimeFile,
@@ -4776,4 +4778,222 @@ test("v0.34.1 Q5: pushVault prunes stale config/apps/<app>/project-settings.json
   runGit(["clone", bare, verifyClone]);
   assert.equal(existsSync(join(verifyClone, "config", "apps", "local-app", "project-settings.json")), false);
   assert.equal(existsSync(join(verifyClone, "config", "apps", "other-machine-app", "project-settings.json")), true);
+});
+
+test("ADR 0091: materializeVaultSkillsFromRuntime preserves valid Owner-linked skill symlinks, invokes ensureProviderSkillSymlinks, and rejects broken/non-dir/ancestor symlinks with root labels", (t) => {
+  const base = makeTempDir("vault-skill-symlink-mat-");
+  disposeDir(t, base);
+
+  // 1. All skills Owner-linked at <userHome>/.agents/skills/<skill>: preserved without overwrite + ensureProviderSkillSymlinks still runs
+  {
+    const userHome = join(base, "owner-linked", "home");
+    const home = join(userHome, ".paseo");
+    const externalSkill = join(base, "owner-linked", "factory-release-lab", "skill", "mobile-store-release");
+    mkdirSync(join(externalSkill, "references"), { recursive: true });
+    writeFileSync(join(externalSkill, "SKILL.md"), "# Owner Live Skill\n");
+    writeFileSync(join(externalSkill, "references", "console-handoff.md"), "# Owner Reference\n");
+
+    mkdirSync(join(userHome, ".agents", "skills"), { recursive: true });
+    const destSkillLink = join(userHome, ".agents", "skills", "mobile-store-release");
+    symlinkSync(externalSkill, destSkillLink, "dir");
+
+    mkdirSync(join(home, "vault-runtime", "config", "skills", "mobile-store-release", "references"), { recursive: true });
+    writeFileSync(join(home, "vault-runtime", "config", "skills", "mobile-store-release", "SKILL.md"), "# Stale Vault Copy\n");
+    writeFileSync(join(home, "vault-runtime", "config", "skills", "mobile-store-release", "references", "console-handoff.md"), "# Stale Vault Ref\n");
+    writeFileSync(join(home, "vault-runtime", "config", "skills", "mobile-store-release", "extra-vault-only.md"), "# Must Not Overwrite\n");
+
+    const materialized = materializeVaultSkillsFromRuntime(home, true, userHome);
+    assert.deepEqual(materialized, ["mobile-store-release"]);
+    assert.equal(lstatSync(destSkillLink).isSymbolicLink(), true, "Owner skill symlink must remain a symlink");
+    assert.equal(realpathSync(destSkillLink), realpathSync(externalSkill));
+    assert.equal(readFileSync(join(externalSkill, "SKILL.md"), "utf8"), "# Owner Live Skill\n", "must not overwrite through Owner symlink");
+    assert.equal(readFileSync(join(externalSkill, "references", "console-handoff.md"), "utf8"), "# Owner Reference\n");
+    assert.equal(existsSync(join(externalSkill, "extra-vault-only.md")), false, "must not copy extra runtime files into Owner skill dir");
+
+    // ensureProviderSkillSymlinks still ran even when all skills were Owner-linked
+    for (const relProviderDir of [".pi/agent/skills", ".claude/skills", ".gemini/config/skills"]) {
+      const providerSkill = join(userHome, relProviderDir, "mobile-store-release");
+      assert.equal(lstatSync(providerSkill).isSymbolicLink(), true, `${relProviderDir} symlink must be created`);
+      assert.equal(realpathSync(providerSkill), realpathSync(externalSkill));
+    }
+  }
+
+  // 2. Broken and non-directory symlinks at <userHome>/.agents/skills/<skill> fail closed with (root: <userHome>)
+  for (const kind of ["broken", "non-dir"] as const) {
+    const userHome = join(base, `bad-skill-${kind}`, "home");
+    const home = join(userHome, ".paseo");
+    mkdirSync(join(home, "vault-runtime", "config", "skills", "mobile-store-release"), { recursive: true });
+    writeFileSync(join(home, "vault-runtime", "config", "skills", "mobile-store-release", "SKILL.md"), "# Skill\n");
+    mkdirSync(join(userHome, ".agents", "skills"), { recursive: true });
+    const linkPath = join(userHome, ".agents", "skills", "mobile-store-release");
+    if (kind === "broken") {
+      symlinkSync(join(base, "does-not-exist"), linkPath);
+    } else {
+      const regularFile = join(base, `file-target-${kind}.md`);
+      writeFileSync(regularFile, "not a directory\n");
+      symlinkSync(regularFile, linkPath);
+    }
+    assert.throws(
+      () => materializeVaultSkillsFromRuntime(home, true, userHome),
+      (err: unknown) =>
+        factoryErrorCode("vault-invalid-path")(err) &&
+        err.message.includes(".agents/skills/mobile-store-release") &&
+        err.message.includes(`(root: ${userHome})`),
+    );
+  }
+
+  // 3. Symlinked <userHome>/.agents or <userHome>/.agents/skills ancestors fail closed with (root: <userHome>)
+  for (const ancestor of [".agents", ".agents/skills"] as const) {
+    const userHome = join(base, `ancestor-${ancestor.replace("/", "-")}`, "home");
+    const home = join(userHome, ".paseo");
+    mkdirSync(join(home, "vault-runtime", "config", "skills", "demo-skill"), { recursive: true });
+    writeFileSync(join(home, "vault-runtime", "config", "skills", "demo-skill", "SKILL.md"), "# Demo\n");
+
+    const extTarget = join(base, `ext-${ancestor.replace("/", "-")}`);
+    mkdirSync(extTarget, { recursive: true });
+    if (ancestor === ".agents") {
+      mkdirSync(userHome, { recursive: true });
+      symlinkSync(extTarget, join(userHome, ".agents"), "dir");
+    } else {
+      mkdirSync(join(userHome, ".agents"), { recursive: true });
+      symlinkSync(extTarget, join(userHome, ".agents", "skills"), "dir");
+    }
+
+    assert.throws(
+      () => materializeVaultSkillsFromRuntime(home, true, userHome),
+      (err: unknown) =>
+        factoryErrorCode("vault-invalid-path")(err) &&
+        err.message.includes(`"${ancestor}"`) &&
+        err.message.includes(`(root: ${userHome})`),
+    );
+  }
+
+  // 4. vault-runtime/ nested skill file symlink refusal stays intact with (root: vault-runtime)
+  {
+    const userHome = join(base, "runtime-file-symlink", "home");
+    const home = join(userHome, ".paseo");
+    mkdirSync(join(home, "vault-runtime", "config", "skills", "demo-skill"), { recursive: true });
+    const outsideFile = join(base, "outside-secret.md");
+    writeFileSync(outsideFile, "secret\n");
+    symlinkSync(outsideFile, join(home, "vault-runtime", "config", "skills", "demo-skill", "SKILL.md"));
+    assert.throws(
+      () => materializeVaultSkillsFromRuntime(home, true, userHome),
+      (err: unknown) =>
+        factoryErrorCode("vault-invalid-path")(err) &&
+        err.message.includes("refusing symlink") &&
+        err.message.includes("(root: vault-runtime)"),
+    );
+  }
+});
+
+test("ADR 0091: collectVaultSkillsIntoRuntime collects valid Owner-linked skill symlinks and rejects broken, escaping, or cyclic internal child symlinks", (t) => {
+  const base = makeTempDir("vault-skill-symlink-collect-");
+  disposeDir(t, base);
+
+  // 1. Valid Owner-linked top-level symlink with internal files + subdirectory collects cleanly
+  {
+    const userHome = join(base, "collect-valid", "home");
+    const home = join(userHome, ".paseo");
+    const externalSkill = join(base, "collect-valid", "repo", "skill", "mobile-store-release");
+    mkdirSync(join(externalSkill, "references"), { recursive: true });
+    writeFileSync(join(externalSkill, "SKILL.md"), "# Mobile Store Release\n");
+    writeFileSync(join(externalSkill, "references", "console-handoff.md"), "# Console Handoff\n");
+    mkdirSync(join(userHome, ".agents", "skills"), { recursive: true });
+    symlinkSync(externalSkill, join(userHome, ".agents", "skills", "mobile-store-release"), "dir");
+
+    const collected = collectVaultSkillsIntoRuntime(home, userHome);
+    assert.deepEqual(collected, ["mobile-store-release"]);
+    assert.equal(
+      readFileSync(join(home, "vault-runtime", "config", "skills", "mobile-store-release", "SKILL.md"), "utf8"),
+      "# Mobile Store Release\n",
+    );
+    assert.equal(
+      readFileSync(join(home, "vault-runtime", "config", "skills", "mobile-store-release", "references", "console-handoff.md"), "utf8"),
+      "# Console Handoff\n",
+    );
+  }
+
+  // 2. Reject broken, escaping, or cyclic internal child symlinks inside skillRealRoot
+  for (const mode of ["broken-child", "escaping-child", "cyclic-child"] as const) {
+    const userHome = join(base, `collect-${mode}`, "home");
+    const home = join(userHome, ".paseo");
+    const externalSkill = join(base, `collect-${mode}`, "repo", "skill", "mobile-store-release");
+    mkdirSync(join(externalSkill, "sub"), { recursive: true });
+    writeFileSync(join(externalSkill, "SKILL.md"), "# Skill\n");
+
+    if (mode === "broken-child") {
+      symlinkSync(join(base, "missing-target.md"), join(externalSkill, "sub", "broken.md"));
+    } else if (mode === "escaping-child") {
+      const outside = join(base, `outside-${mode}.md`);
+      writeFileSync(outside, "outside secret\n");
+      symlinkSync(outside, join(externalSkill, "sub", "escape.md"));
+    } else {
+      symlinkSync(externalSkill, join(externalSkill, "sub", "loop"), "dir");
+    }
+
+    mkdirSync(join(userHome, ".agents", "skills"), { recursive: true });
+    symlinkSync(externalSkill, join(userHome, ".agents", "skills", "mobile-store-release"), "dir");
+    const skillRealRoot = realpathSync(externalSkill);
+
+    assert.throws(
+      () => collectVaultSkillsIntoRuntime(home, userHome),
+      (err: unknown) =>
+        factoryErrorCode("vault-invalid-path")(err) &&
+        err.message.includes(".agents/skills/mobile-store-release/sub/") &&
+        err.message.includes(`(root: ${skillRealRoot})`),
+    );
+  }
+});
+
+test("ADR 0091: parseKeystoreProperties and inspectProjectVaultSecrets resolve root-level keystore.properties storeFile before android/app/release.keystore without exposing passwords", (t) => {
+  const base = makeTempDir("vault-root-keystore-props-");
+  disposeDir(t, base);
+  const home = join(base, "paseo-home");
+  const stateDir = join(home, "plugin-state", "paseo-factory");
+  const projectRoot = join(base, "pos-tax-android");
+  mkdirSync(join(projectRoot, "app"), { recursive: true });
+  mkdirSync(join(projectRoot, "android", "app"), { recursive: true });
+  mkdirSync(join(projectRoot, ".store-release"), { recursive: true });
+  writeFileSync(join(projectRoot, ".store-release", "manifest.json"), JSON.stringify({ appKey: "pos-tax-android", packageName: "eu.bdpos.pos" }));
+  writeFileSync(join(projectRoot, "bdpos-release.jks"), randomBytes(64));
+  // Also place fallback android/app/release.keystore to prove root keystore.properties storeFile wins first
+  writeFileSync(join(projectRoot, "android", "app", "release.keystore"), randomBytes(64));
+
+  const rootPropsPath = join(projectRoot, "keystore.properties");
+  const synthStorePass = "SYNTH_STORE_PASS_DO_NOT_LEAK";
+  const synthKeyPass = "SYNTH_KEY_PASS_DO_NOT_LEAK";
+  writeFileSync(
+    rootPropsPath,
+    [
+      "# Root Android keystore config",
+      "storeFile=bdpos-release.jks",
+      "keyAlias=bdpos-release",
+      `storePassword=${synthStorePass}`,
+      `keyPassword=${synthKeyPass}`,
+    ].join("\n"),
+  );
+  gitCommitAll(projectRoot);
+
+  const parsed = parseKeystoreProperties(rootPropsPath);
+  assert.deepEqual(parsed, {
+    storeFile: "bdpos-release.jks",
+    keyAlias: "bdpos-release",
+    storePassword: synthStorePass,
+    keyPassword: synthKeyPass,
+  });
+
+  const resolved = resolveProject(projectRoot);
+  assert.ok(resolved.ok);
+  writeProjectRegistration(stateDir, resolved.slug, { root: projectRoot });
+
+  const inspected = inspectProjectVaultSecrets(home, projectRoot, resolved.slug);
+  assert.equal(inspected.appKey, "pos-tax-android");
+  assert.equal(inspected.keystorePath, join(resolved.root, "bdpos-release.jks"));
+  assert.equal(inspected.keystorePropertiesPath, join(resolved.root, "keystore.properties"));
+  assert.equal(inspected.hasKeystorePassword, true);
+  assert.equal(inspected.androidKeystoreState, "local_only");
+
+  const serialized = JSON.stringify(inspected);
+  assert.equal(serialized.includes(synthStorePass), false, "storePassword must never appear in inspection output");
+  assert.equal(serialized.includes(synthKeyPass), false, "keyPassword must never appear in inspection output");
 });

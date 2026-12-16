@@ -151,6 +151,10 @@ test("UTF-8 byte budgets and 5-section front-loaded order hold across minimal, O
   assertOrderedSections(neutralAppend, "peer:append-system");
   assert.equal(neutralAppend, ROLE_PROMPTS.agent);
   assert.deepEqual(ROLE_PROMPT_BYTE_BUDGETS, { supervisor: 4096, lead: 8192, agent: 3584 });
+  assert.ok(LEAD_STORE_RELEASE_LAW.startsWith("Store Release Discipline:"));
+  assert.ok(SUPERVISOR_STORE_RELEASE_BOUNDARY.startsWith("Store Release Boundary:"));
+  assert.match(LEAD_STORE_RELEASE_LAW.split(";")[0] ?? "", /Console handoff guide.*Hole.*day0.*account-policy/);
+  assert.match(SUPERVISOR_STORE_RELEASE_BOUNDARY.split(";")[0] ?? "", /Console handoff guide.*Hole.*day0.*account-policy/);
   assert.ok(utf8Bytes(LEAD_STORE_RELEASE_LAW) <= 450, `LEAD_STORE_RELEASE_LAW is ${utf8Bytes(LEAD_STORE_RELEASE_LAW)} B (limit 450 B)`);
   assert.ok(utf8Bytes(SUPERVISOR_STORE_RELEASE_BOUNDARY) <= 350, `SUPERVISOR_STORE_RELEASE_BOUNDARY is ${utf8Bytes(SUPERVISOR_STORE_RELEASE_BOUNDARY)} B (limit 350 B)`);
   assert.ok(utf8Bytes(neutralAppend) <= Math.floor(4096 * 0.95) && utf8Bytes(neutralAppend) <= Math.floor(3584 * 0.95), `peer:append-system is ${utf8Bytes(neutralAppend)} B (limit 3584 B, >=5% headroom)`);
@@ -168,7 +172,15 @@ test("UTF-8 byte budgets and 5-section front-loaded order hold across minimal, O
       assert.doesNotMatch(contract, /\bDriver\b/i, `${name}:supervisor:${supervisorTier} has zero Driver mentions`);
       const bytes = utf8Bytes(contract);
       assert.ok(bytes <= 4096, `${name}:supervisor:${supervisorTier} is ${bytes} B (limit 4096 B)`);
-      assert.ok(bytes <= Math.floor(4096 * 0.95), `${name}:supervisor:${supervisorTier} is ${bytes} B (needs >=5% headroom under 4096 B)`);
+      assert.ok(bytes <= 3891 && bytes <= Math.floor(4096 * 0.95), `${name}:supervisor:${supervisorTier} is ${bytes} B (needs <= 3891 B / >=5% headroom under 4096 B)`);
+      if (supervisorTier === "hidden") {
+        assert.doesNotMatch(contract, /Store Release|Console handoff guide|SUPERVISOR_STORE_RELEASE/);
+      } else if (supervisorTier === "off-hint") {
+        assert.ok(contract.includes(SUPERVISOR_STORE_RELEASE_OFF_HINT));
+        assert.doesNotMatch(contract, /Console handoff guide/);
+      } else {
+        assert.ok(contract.includes(SUPERVISOR_STORE_RELEASE_BOUNDARY));
+      }
     }
 
     const supAppendFull = renderRoleAppendSystem("supervisor", {

@@ -643,10 +643,16 @@ export function collectVaultSkillsIntoRuntime(paseoHome: string, explicitUserHom
   if (!existsSync(agentsSkillsDir)) return [];
 
   const collectedSkills: string[] = [];
-  const visitSkillTree = (skillDir: string, skillName: string, relDir: string): void => {
+  const visitSkillTree = (
+    dirReal: string,
+    skillName: string,
+    relDir: string,
+    skillRealRoot: string,
+    visitedDirs: Set<string>,
+  ): void => {
     let entries;
     try {
-      entries = readdirSync(skillDir, { withFileTypes: true });
+      entries = readdirSync(dirReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     } catch {
       return;
     }
@@ -654,18 +660,48 @@ export function collectVaultSkillsIntoRuntime(paseoHome: string, explicitUserHom
       if (entry.name === ".git" || entry.name === "node_modules" || entry.name === ".DS_Store" || entry.name === "__pycache__" || entry.name === ".venv") {
         continue;
       }
-      const fullPath = join(skillDir, entry.name);
+      const fullPath = join(dirReal, entry.name);
       const childRel = relDir === "" ? entry.name : `${relDir}/${entry.name}`;
+      const entryLabel = `.agents/skills/${skillName}/${childRel}`;
+      const entryLstat = lstatSync(fullPath, { throwIfNoEntry: false });
+      if (entryLstat === undefined) continue;
+
+      let entryReal: string;
+      try {
+        entryReal = realpathSync(fullPath);
+      } catch {
+        throw new FactoryError(
+          "vault-invalid-path",
+          `refusing unresolvable symlink at "${entryLabel}" (root: ${skillRealRoot})`,
+        );
+      }
+      if (!isPathStrictlyInside(skillRealRoot, entryReal)) {
+        throw new FactoryError(
+          "vault-invalid-path",
+          `refusing escaping symlink at "${entryLabel}" (root: ${skillRealRoot})`,
+        );
+      }
       let st;
       try {
-        st = statSync(fullPath);
+        st = statSync(entryReal);
       } catch {
-        continue;
+        throw new FactoryError(
+          "vault-invalid-path",
+          `refusing unreadable entry at "${entryLabel}" (root: ${skillRealRoot})`,
+        );
       }
       if (st.isDirectory()) {
-        visitSkillTree(fullPath, skillName, childRel);
+        if (visitedDirs.has(entryReal)) {
+          throw new FactoryError(
+            "vault-invalid-path",
+            `refusing cyclic symlink at "${entryLabel}" (root: ${skillRealRoot})`,
+          );
+        }
+        const nextVisited = new Set(visitedDirs);
+        nextVisited.add(entryReal);
+        visitSkillTree(entryReal, skillName, childRel, skillRealRoot, nextVisited);
       } else if (st.isFile() && st.size <= 512 * 1024) {
-        writeRuntimeFile(paseoHome, `config/skills/${skillName}/${childRel}`, readFileSync(fullPath));
+        writeRuntimeFile(paseoHome, `config/skills/${skillName}/${childRel}`, readFileSync(entryReal));
       }
     }
   };
@@ -679,13 +715,49 @@ export function collectVaultSkillsIntoRuntime(paseoHome: string, explicitUserHom
   for (const name of skillEntries) {
     if (name.startsWith(".") || /^impeccable/i.test(name)) continue;
     const skillDir = join(agentsSkillsDir, name);
-    try {
-      if (!statSync(skillDir).isDirectory()) continue;
-      if (!existsSync(join(skillDir, "SKILL.md"))) continue;
-    } catch {
-      continue;
+    const skillLabel = `.agents/skills/${name}`;
+    const topLstat = lstatSync(skillDir, { throwIfNoEntry: false });
+    if (topLstat === undefined) continue;
+
+    let skillRealRoot: string;
+    if (topLstat.isSymbolicLink()) {
+      try {
+        skillRealRoot = realpathSync(skillDir);
+      } catch {
+        throw new FactoryError(
+          "vault-invalid-path",
+          `refusing broken symlink at "${skillLabel}" (root: ${userHome})`,
+        );
+      }
+      let targetSt;
+      try {
+        targetSt = statSync(skillRealRoot);
+      } catch {
+        throw new FactoryError(
+          "vault-invalid-path",
+          `refusing unreadable symlink target at "${skillLabel}" (root: ${userHome})`,
+        );
+      }
+      if (!targetSt.isDirectory()) {
+        throw new FactoryError(
+          "vault-invalid-path",
+          `refusing non-directory symlink at "${skillLabel}" (root: ${userHome})`,
+        );
+      }
+    } else {
+      if (!topLstat.isDirectory()) continue;
+      try {
+        skillRealRoot = realpathSync(skillDir);
+      } catch {
+        throw new FactoryError(
+          "vault-invalid-path",
+          `refusing unresolvable directory at "${skillLabel}" (root: ${userHome})`,
+        );
+      }
     }
-    visitSkillTree(skillDir, name, "");
+
+    if (lstatSync(join(skillRealRoot, "SKILL.md"), { throwIfNoEntry: false }) === undefined) continue;
+    visitSkillTree(skillRealRoot, name, "", skillRealRoot, new Set([skillRealRoot]));
     collectedSkills.push(name);
   }
 
@@ -725,7 +797,12 @@ export function materializeVaultSkillsFromRuntime(
   const lockCopy: { src: string; dest: string } | null =
     runtimeLockReal !== null
       ? (() => {
-          const destLockPath = assertContainedStateWritableTarget(userHome, ".agents/.skill-lock.json", ".agents/.skill-lock.json");
+          const destLockPath = assertContainedStateWritableTarget(
+            userHome,
+            ".agents/.skill-lock.json",
+            ".agents/.skill-lock.json",
+            { rootLabel: userHome },
+          );
           return overwriteConfigs || !existsSync(destLockPath) ? { src: runtimeLockReal, dest: destLockPath } : null;
         })()
       : null;
@@ -733,7 +810,19 @@ export function materializeVaultSkillsFromRuntime(
   const materializedSkills: string[] = [];
   const skillCopies: Array<{ src: string; dest: string }> = [];
   if (runtimeSkillsReal !== null) {
-    const collectContainedSkillFiles = (parentReal: string, skillName: string, relDir: string): void => {
+    // Validate ancestor directories <userHome>/.agents and <userHome>/.agents/skills strictly
+    // before inspecting per-skill entries (which may preserve valid Owner-installed skill symlinks).
+    assertContainedStateWritableTarget(userHome, ".agents/skills", ".agents/skills", {
+      expectedKind: "dir",
+      rootLabel: userHome,
+    });
+
+    const collectContainedSkillFiles = (
+      parentReal: string,
+      skillName: string,
+      relDir: string,
+      collectDestinationWrites: boolean,
+    ): void => {
       for (const entry of readdirSync(parentReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
         const childRel = relDir === "" ? entry.name : `${relDir}/${entry.name}`;
         const label = `config/skills/${skillName}/${childRel}`;
@@ -741,21 +830,27 @@ export function materializeVaultSkillsFromRuntime(
         const st = lstatSync(fullPath, { throwIfNoEntry: false });
         if (st === undefined) continue;
         if (st.isSymbolicLink()) {
-          throw new FactoryError("vault-invalid-path", `refusing symlink at "${label}"`);
+          throw new FactoryError("vault-invalid-path", `refusing symlink at "${label}" (root: vault-runtime)`);
         }
         if (st.isDirectory()) {
           if (entry.name === ".git") continue;
-          const dirReal = assertContainedNonSymlinkEntry(parentReal, fullPath, "dir", label);
-          if (dirReal !== null) collectContainedSkillFiles(dirReal, skillName, childRel);
+          const dirReal = assertContainedNonSymlinkEntry(parentReal, fullPath, "dir", label, "vault-runtime");
+          if (dirReal !== null) collectContainedSkillFiles(dirReal, skillName, childRel, collectDestinationWrites);
         } else if (st.isFile()) {
-          const fileReal = assertContainedNonSymlinkEntry(parentReal, fullPath, "file", label);
+          const fileReal = assertContainedNonSymlinkEntry(parentReal, fullPath, "file", label, "vault-runtime");
           if (fileReal === null) continue;
-          const destPath = assertContainedStateWritableTarget(userHome, `.agents/skills/${skillName}/${childRel}`, `.agents/skills/${skillName}/${childRel}`);
+          if (!collectDestinationWrites) continue;
+          const destPath = assertContainedStateWritableTarget(
+            userHome,
+            `.agents/skills/${skillName}/${childRel}`,
+            `.agents/skills/${skillName}/${childRel}`,
+            { rootLabel: userHome },
+          );
           if (overwriteConfigs || !existsSync(destPath)) {
             skillCopies.push({ src: fileReal, dest: destPath });
           }
         } else {
-          throw new FactoryError("vault-invalid-path", `refusing non-regular entry at "${label}"`);
+          throw new FactoryError("vault-invalid-path", `refusing non-regular entry at "${label}" (root: vault-runtime)`);
         }
       }
     };
@@ -768,9 +863,44 @@ export function materializeVaultSkillsFromRuntime(
         join(runtimeSkillsReal, skillName),
         "dir",
         `config/skills/${skillName}`,
+        "vault-runtime",
       );
       if (srcSkillReal === null) continue;
-      collectContainedSkillFiles(srcSkillReal, skillName, "");
+
+      const destSkillDir = join(userHome, ".agents", "skills", skillName);
+      const destSkillLabel = `.agents/skills/${skillName}`;
+      const destSkillStat = lstatSync(destSkillDir, { throwIfNoEntry: false });
+      let preserveLinkedSkill = false;
+      if (destSkillStat !== undefined && destSkillStat.isSymbolicLink()) {
+        let targetReal: string;
+        try {
+          targetReal = realpathSync(destSkillDir);
+        } catch {
+          throw new FactoryError(
+            "vault-invalid-path",
+            `refusing broken symlink at "${destSkillLabel}" (root: ${userHome})`,
+          );
+        }
+        let targetStat;
+        try {
+          targetStat = statSync(targetReal);
+        } catch {
+          throw new FactoryError(
+            "vault-invalid-path",
+            `refusing unreadable symlink target at "${destSkillLabel}" (root: ${userHome})`,
+          );
+        }
+        if (!targetStat.isDirectory()) {
+          throw new FactoryError(
+            "vault-invalid-path",
+            `refusing non-directory symlink at "${destSkillLabel}" (root: ${userHome})`,
+          );
+        }
+        preserveLinkedSkill = true;
+      }
+
+      // Always strictly validate vault-runtime skill tree, but never overwrite into a valid Owner-linked skill symlink.
+      collectContainedSkillFiles(srcSkillReal, skillName, "", !preserveLinkedSkill);
       materializedSkills.push(skillName);
     }
   }
@@ -1340,8 +1470,13 @@ export interface VaultProjectInspect {
   androidKeystoreState: "vault" | "local_only" | "day0_auto";
 }
 
-export function parseKeystoreProperties(propsPath: string): { storePassword?: string; keyPassword?: string; keyAlias?: string } {
-  const out: { storePassword?: string; keyPassword?: string; keyAlias?: string } = {};
+export function parseKeystoreProperties(propsPath: string): {
+  storePassword?: string;
+  keyPassword?: string;
+  keyAlias?: string;
+  storeFile?: string;
+} {
+  const out: { storePassword?: string; keyPassword?: string; keyAlias?: string; storeFile?: string } = {};
   for (const rawLine of readFileSync(propsPath, "utf8").split(/\r?\n/)) {
     const line = rawLine.trim();
     if (line === "" || line.startsWith("#") || line.startsWith("!")) continue;
@@ -1350,7 +1485,7 @@ export function parseKeystoreProperties(propsPath: string): { storePassword?: st
     const key = line.slice(0, eq).trim();
     const val = line.slice(eq + 1).trim();
     if (val === "") continue;
-    if (key === "storePassword" || key === "keyPassword" || key === "keyAlias") {
+    if (key === "storePassword" || key === "keyPassword" || key === "keyAlias" || key === "storeFile") {
       out[key] = val;
     }
   }
@@ -1425,14 +1560,34 @@ export function inspectProjectVaultSecrets(
         ? manifestKeystoreRaw
         : resolvePath(effectiveRoot, manifestKeystoreRaw);
 
+  const initialPropsPath = firstExistingFile([
+    manifestKeystore !== null ? join(dirname(manifestKeystore), "keystore.properties") : null,
+    join(effectiveRoot, "android", "keystore.properties"),
+    join(effectiveRoot, "keystore.properties"),
+  ]);
+  let propsStoreFile: string | null = null;
+  if (initialPropsPath !== null) {
+    try {
+      const parsedProps = parseKeystoreProperties(initialPropsPath);
+      if (typeof parsedProps.storeFile === "string" && parsedProps.storeFile.trim() !== "") {
+        const sf = parsedProps.storeFile.trim();
+        propsStoreFile = isAbsolute(sf) ? sf : resolvePath(dirname(initialPropsPath), sf);
+      }
+    } catch {
+      propsStoreFile = null;
+    }
+  }
+
   const keystorePath = firstExistingFile([
     manifestKeystore,
+    propsStoreFile,
     join(effectiveRoot, "android", "app", "release.keystore"),
     join(effectiveRoot, "android", "release.keystore"),
     join(effectiveRoot, "release.keystore"),
   ]);
   const keystorePropertiesPath = firstExistingFile([
     keystorePath !== null ? join(dirname(keystorePath), "keystore.properties") : null,
+    initialPropsPath,
     join(effectiveRoot, "android", "keystore.properties"),
     join(effectiveRoot, "keystore.properties"),
   ]);

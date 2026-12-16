@@ -4874,8 +4874,9 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         return {
           id: request.id,
           ok: true,
-          summary: `Store release probe (${res.mode}) — platforms=${res.detectedPlatforms.join(",") || "none"}`,
+          summary: `Store release probe (${res.mode}) — platforms=${res.detectedPlatforms.join(",") || "none"}${res.consoleGuideDigest !== undefined ? " · Console handoff guide ready" : ""}`,
           action: "probe",
+          ...(res.consoleGuideDigest !== undefined ? { consoleGuideDigest: res.consoleGuideDigest } : {}),
           data: res,
         };
       }

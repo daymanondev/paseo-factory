@@ -2190,21 +2190,22 @@ function isPathStrictlyInside(parentReal, childReal) {
   const rel = relative2(parentReal, childReal);
   return rel !== "" && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !isAbsolute4(rel);
 }
-function assertContainedNonSymlinkEntry(parentReal, targetPath, expectedKind, vaultLabel) {
+function assertContainedNonSymlinkEntry(parentReal, targetPath, expectedKind, vaultLabel, rootLabel) {
   const st = lstatSync(targetPath, { throwIfNoEntry: false });
   if (st === void 0) return null;
+  const rootSuffix = rootLabel !== void 0 && rootLabel !== "" ? ` (root: ${rootLabel})` : "";
   if (st.isSymbolicLink()) {
-    throw new FactoryError("vault-invalid-path", `refusing symlink at "${vaultLabel}"`);
+    throw new FactoryError("vault-invalid-path", `refusing symlink at "${vaultLabel}"${rootSuffix}`);
   }
   if (expectedKind === "dir" && !st.isDirectory()) {
-    throw new FactoryError("vault-invalid-path", `refusing non-directory at "${vaultLabel}"`);
+    throw new FactoryError("vault-invalid-path", `refusing non-directory at "${vaultLabel}"${rootSuffix}`);
   }
   if (expectedKind === "file" && !st.isFile()) {
-    throw new FactoryError("vault-invalid-path", `refusing non-regular file at "${vaultLabel}"`);
+    throw new FactoryError("vault-invalid-path", `refusing non-regular file at "${vaultLabel}"${rootSuffix}`);
   }
   const targetReal = realpathSync5(targetPath);
   if (!isPathStrictlyInside(parentReal, targetReal)) {
-    throw new FactoryError("vault-invalid-path", `refusing path escaping containment at "${vaultLabel}"`);
+    throw new FactoryError("vault-invalid-path", `refusing path escaping containment at "${vaultLabel}"${rootSuffix}`);
   }
   return targetReal;
 }
@@ -2229,12 +2230,12 @@ function assertContainedSubpathEntry(rootPath, rootLabel, relPath, expectedKind)
   for (let i = 0; i < segments.length - 1; i += 1) {
     currentPath = join6(currentPath, segments[i]);
     const segLabel = segments.slice(0, i + 1).join("/");
-    const segReal = assertContainedNonSymlinkEntry(currentParentReal, currentPath, "dir", segLabel);
+    const segReal = assertContainedNonSymlinkEntry(currentParentReal, currentPath, "dir", segLabel, rootLabel);
     if (segReal === null) return null;
     currentParentReal = segReal;
   }
   const leafPath = join6(currentPath, segments[segments.length - 1]);
-  return assertContainedNonSymlinkEntry(currentParentReal, leafPath, expectedKind, relPath);
+  return assertContainedNonSymlinkEntry(currentParentReal, leafPath, expectedKind, relPath, rootLabel);
 }
 function assertContainedRuntimeRoot(paseoHome) {
   return assertContainedDirectoryRoot(join6(paseoHome, "vault-runtime"), "vault-runtime");
@@ -2261,7 +2262,7 @@ function assertContainedProjectFile(projectRoot, targetPath, label) {
   }
   return true;
 }
-function assertContainedWritableTargetFromResolvedRoot(rootReal, relPath, label = relPath) {
+function assertContainedWritableTargetFromResolvedRoot(rootReal, relPath, label = relPath, rootLabel = rootReal, expectedKind = "file") {
   assertSafeVaultPath(relPath);
   const segments = relPath.split("/");
   let currentParentReal = rootReal;
@@ -2269,14 +2270,14 @@ function assertContainedWritableTargetFromResolvedRoot(rootReal, relPath, label 
   for (let i = 0; i < segments.length - 1; i += 1) {
     currentPath = join6(currentPath, segments[i]);
     const segLabel = segments.slice(0, i + 1).join("/");
-    const segReal = assertContainedNonSymlinkEntry(currentParentReal, currentPath, "dir", segLabel);
+    const segReal = assertContainedNonSymlinkEntry(currentParentReal, currentPath, "dir", segLabel, rootLabel);
     if (segReal === null) {
       return join6(rootReal, relPath);
     }
     currentParentReal = segReal;
   }
   const leafPath = join6(currentPath, segments[segments.length - 1]);
-  assertContainedNonSymlinkEntry(currentParentReal, leafPath, "file", label);
+  assertContainedNonSymlinkEntry(currentParentReal, leafPath, expectedKind, label, rootLabel);
   return leafPath;
 }
 function assertContainedProjectWritableTarget(projectRoot, projectRel, label = projectRel) {
@@ -2285,15 +2286,17 @@ function assertContainedProjectWritableTarget(projectRoot, projectRel, label = p
   try {
     rootReal = realpathSync5(projectRoot);
   } catch {
-    throw new FactoryError("vault-invalid-path", `refusing unresolvable root for "${label}"`);
+    throw new FactoryError("vault-invalid-path", `refusing unresolvable root for "${label}" (root: ${projectRoot})`);
   }
   if (!statSync4(rootReal).isDirectory()) {
-    throw new FactoryError("vault-invalid-path", `refusing non-directory root for "${label}"`);
+    throw new FactoryError("vault-invalid-path", `refusing non-directory root for "${label}" (root: ${projectRoot})`);
   }
-  return assertContainedWritableTargetFromResolvedRoot(rootReal, projectRel, label);
+  return assertContainedWritableTargetFromResolvedRoot(rootReal, projectRel, label, projectRoot);
 }
-function assertContainedStateWritableTarget(rootDir, relPath, label = relPath) {
+function assertContainedStateWritableTarget(rootDir, relPath, label = relPath, options) {
   assertSafeVaultPath(relPath);
+  const rootLabel = options?.rootLabel ?? rootDir;
+  const expectedKind = options?.expectedKind ?? "file";
   const st = lstatSync(rootDir, { throwIfNoEntry: false });
   if (st === void 0) {
     return join6(rootDir, relPath);
@@ -2302,12 +2305,12 @@ function assertContainedStateWritableTarget(rootDir, relPath, label = relPath) {
   try {
     rootReal = realpathSync5(rootDir);
   } catch {
-    throw new FactoryError("vault-invalid-path", `refusing unresolvable directory for "${label}"`);
+    throw new FactoryError("vault-invalid-path", `refusing unresolvable directory for "${label}" (root: ${rootLabel})`);
   }
   if (!statSync4(rootReal).isDirectory()) {
-    throw new FactoryError("vault-invalid-path", `refusing non-directory root for "${label}"`);
+    throw new FactoryError("vault-invalid-path", `refusing non-directory root for "${label}" (root: ${rootLabel})`);
   }
-  return assertContainedWritableTargetFromResolvedRoot(rootReal, relPath, label);
+  return assertContainedWritableTargetFromResolvedRoot(rootReal, relPath, label, rootLabel, expectedKind);
 }
 function assertContainedRuntimeWritableTarget(runtimeRoot, rootLabel, relPath) {
   assertSafeVaultPath(relPath);
@@ -2315,7 +2318,7 @@ function assertContainedRuntimeWritableTarget(runtimeRoot, rootLabel, relPath) {
   if (rootReal === null) {
     return join6(runtimeRoot, relPath);
   }
-  return assertContainedWritableTargetFromResolvedRoot(rootReal, relPath, relPath);
+  return assertContainedWritableTargetFromResolvedRoot(rootReal, relPath, relPath, rootLabel);
 }
 function prepareContainedRuntimeWritableFile(runtimeRoot, rootLabel, relPath, dirMode) {
   assertSafeVaultPath(relPath);
@@ -2330,19 +2333,22 @@ function prepareContainedRuntimeWritableFile(runtimeRoot, rootLabel, relPath, di
   for (let i = 0; i < segments.length - 1; i += 1) {
     currentPath = join6(currentPath, segments[i]);
     const segLabel = segments.slice(0, i + 1).join("/");
-    let segReal = assertContainedNonSymlinkEntry(currentParentReal, currentPath, "dir", segLabel);
+    let segReal = assertContainedNonSymlinkEntry(currentParentReal, currentPath, "dir", segLabel, rootLabel);
     if (segReal === null) {
       mkdirSync4(currentPath, { recursive: true, ...dirMode !== void 0 ? { mode: dirMode } : {} });
       segReal = realpathSync5(currentPath);
       if (!isPathStrictlyInside(currentParentReal, segReal)) {
-        throw new FactoryError("vault-invalid-path", `refusing path escaping containment at "${segLabel}"`);
+        throw new FactoryError(
+          "vault-invalid-path",
+          `refusing path escaping containment at "${segLabel}" (root: ${rootLabel})`
+        );
       }
     }
     if (dirMode !== void 0) chmodSync(segReal, dirMode);
     currentParentReal = segReal;
   }
   const leafPath = join6(currentPath, segments[segments.length - 1]);
-  assertContainedNonSymlinkEntry(currentParentReal, leafPath, "file", relPath);
+  assertContainedNonSymlinkEntry(currentParentReal, leafPath, "file", relPath, rootLabel);
   return leafPath;
 }
 
@@ -3697,7 +3703,7 @@ var LEAD_WAVE_LAWS = [
   "Project Notebook & Recurrence Guard: `<projectStateDir>/notebook.md` (<= 80 lines/4 KB; `## 1. Verification & Run Recipe` + `## 2. Recurrence Guard` <= 12 rows). Record strictly project-owned verification/run facts \u2014 never record Factory MCP tool names, CLI commands/flags, or SLP workflow laws. Writer: `lead_update_notebook` (`factory notebook`), never `.scratch/notebook.md` or `AGENTS.md`/`CONTEXT.md`. >= 2 `Task (seq N)`s -> <= 1 hardening/Checkpoint (mechanical first; 4-Line Ratification Card); retire `verified`/3w, expire `1x`/5w.",
   "Release Discipline: Own `lead_release` (`off`|`on-request`|`auto`, after final wave with product changes). Prep `engineer` wave for manifests/`CHANGELOG.md` (`## [Unreleased]` -> `## [x.y.z]`; never auto-bump major incl. `0.x -> 1.0`). Clean HEAD, no Gate running."
 ];
-var LEAD_STORE_RELEASE_LAW = "Store Release Discipline: Own `lead_store_release` (`probe|assets|stage|submit|resume`; `probe` read-only if `mode!=='off'`) & `lead_record_store_note` (never shell `release-lab`). Modes: `off` | `on-request` | `auto-staging` (`stage` post-`lead_release`). Never `submit`/promote to production without explicit Owner sign-off. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md` for preflight, assets, and `Hole` routing.";
+var LEAD_STORE_RELEASE_LAW = "Store Release Discipline: Present `Console handoff guide` from `Hole`/`day0`/`account-policy` verbatim via `lead_report_to_supervisor`; use `lead_store_release` (`probe|assets|stage|submit|resume`; `auto-staging` post-`lead_release`) & `lead_record_store_note` (no shell `release-lab`). Never `submit`/promote to production without explicit Owner sign-off. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`.";
 var SUPERVISOR_FACTORY_OPERATOR_BOUNDARY = "Factory Operator: `supervisor_inspect_factory` for setup/vault; `supervisor_setup_factory` local (`set_skill_pack`, `set_project_helper_mcp`, `sync_open_design`, `vault_hydrate`) or `Needs you` (`factory-release-lab`, `set_release_mode`, `set_store_release_mode`, `set_helper_mcp`, `approve_repo_mcp`).";
 var SUPERVISOR_OUTCOME_BOUNDARY = [
   "Outcome & Architecture Boundary (neutral intent \u2014 framing is the Lead's): Not a second project Lead; keep multi-file architecture unless Owner confirms single-file `index.html`.",
@@ -3709,7 +3715,7 @@ var SUPERVISOR_OUTCOME_BOUNDARY = [
   "Product: Read sibling contracts (`linked_list_files`/`linked_read_file`), dispatch (`project`/`waitFor`), propose (`set_product_member_contract`).",
   SUPERVISOR_FACTORY_OPERATOR_BOUNDARY
 ].join(" ");
-var SUPERVISOR_STORE_RELEASE_BOUNDARY = 'Store Release Boundary: Modes (`off`|`on-request`|`auto-staging`); `supervisor_dispatch_lead({ storeRelease })` ("production" only on Owner sign-off; never `lead_store_release`), `supervisor_record_store_note`, verbatim `Hole` relay. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`.';
+var SUPERVISOR_STORE_RELEASE_BOUNDARY = 'Store Release Boundary: Present `Console handoff guide` from `Hole`/`day0`/`account-policy` verbatim (values/URLs); `supervisor_dispatch_lead({ storeRelease })` ("production" only on Owner sign-off; never `lead_store_release`), `supervisor_record_store_note`. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`.';
 var SUPERVISOR_STORE_RELEASE_OFF_HINT = "Store Release Hint: Store Release is off \u2014 on upload asks, run `supervisor_inspect_factory` and propose `factory-release-lab` + `set_store_release_mode` via `supervisor_setup_factory` or point Owner to Store Release / Private vault.";
 function renderRoleContract(role, options = {}) {
   const linkedDesign = linkedDesignSpecification(options.project?.root, void 0, role);
@@ -5384,10 +5390,10 @@ function collectVaultSkillsIntoRuntime(paseoHome, explicitUserHome) {
   const agentsSkillsDir = join20(userHome, ".agents", "skills");
   if (!existsSync13(agentsSkillsDir)) return [];
   const collectedSkills = [];
-  const visitSkillTree = (skillDir, skillName, relDir) => {
+  const visitSkillTree = (dirReal, skillName, relDir, skillRealRoot, visitedDirs) => {
     let entries;
     try {
-      entries = readdirSync9(skillDir, { withFileTypes: true });
+      entries = readdirSync9(dirReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     } catch {
       return;
     }
@@ -5395,18 +5401,47 @@ function collectVaultSkillsIntoRuntime(paseoHome, explicitUserHome) {
       if (entry.name === ".git" || entry.name === "node_modules" || entry.name === ".DS_Store" || entry.name === "__pycache__" || entry.name === ".venv") {
         continue;
       }
-      const fullPath = join20(skillDir, entry.name);
+      const fullPath = join20(dirReal, entry.name);
       const childRel = relDir === "" ? entry.name : `${relDir}/${entry.name}`;
+      const entryLabel = `.agents/skills/${skillName}/${childRel}`;
+      const entryLstat = lstatSync5(fullPath, { throwIfNoEntry: false });
+      if (entryLstat === void 0) continue;
+      let entryReal;
+      try {
+        entryReal = realpathSync9(fullPath);
+      } catch {
+        throw new FactoryError(
+          "vault-invalid-path",
+          `refusing unresolvable symlink at "${entryLabel}" (root: ${skillRealRoot})`
+        );
+      }
+      if (!isPathStrictlyInside(skillRealRoot, entryReal)) {
+        throw new FactoryError(
+          "vault-invalid-path",
+          `refusing escaping symlink at "${entryLabel}" (root: ${skillRealRoot})`
+        );
+      }
       let st;
       try {
-        st = statSync6(fullPath);
+        st = statSync6(entryReal);
       } catch {
-        continue;
+        throw new FactoryError(
+          "vault-invalid-path",
+          `refusing unreadable entry at "${entryLabel}" (root: ${skillRealRoot})`
+        );
       }
       if (st.isDirectory()) {
-        visitSkillTree(fullPath, skillName, childRel);
+        if (visitedDirs.has(entryReal)) {
+          throw new FactoryError(
+            "vault-invalid-path",
+            `refusing cyclic symlink at "${entryLabel}" (root: ${skillRealRoot})`
+          );
+        }
+        const nextVisited = new Set(visitedDirs);
+        nextVisited.add(entryReal);
+        visitSkillTree(entryReal, skillName, childRel, skillRealRoot, nextVisited);
       } else if (st.isFile() && st.size <= 512 * 1024) {
-        writeRuntimeFile(paseoHome, `config/skills/${skillName}/${childRel}`, readFileSync16(fullPath));
+        writeRuntimeFile(paseoHome, `config/skills/${skillName}/${childRel}`, readFileSync16(entryReal));
       }
     }
   };
@@ -5419,13 +5454,47 @@ function collectVaultSkillsIntoRuntime(paseoHome, explicitUserHome) {
   for (const name of skillEntries) {
     if (name.startsWith(".") || /^impeccable/i.test(name)) continue;
     const skillDir = join20(agentsSkillsDir, name);
-    try {
-      if (!statSync6(skillDir).isDirectory()) continue;
-      if (!existsSync13(join20(skillDir, "SKILL.md"))) continue;
-    } catch {
-      continue;
+    const skillLabel = `.agents/skills/${name}`;
+    const topLstat = lstatSync5(skillDir, { throwIfNoEntry: false });
+    if (topLstat === void 0) continue;
+    let skillRealRoot;
+    if (topLstat.isSymbolicLink()) {
+      try {
+        skillRealRoot = realpathSync9(skillDir);
+      } catch {
+        throw new FactoryError(
+          "vault-invalid-path",
+          `refusing broken symlink at "${skillLabel}" (root: ${userHome})`
+        );
+      }
+      let targetSt;
+      try {
+        targetSt = statSync6(skillRealRoot);
+      } catch {
+        throw new FactoryError(
+          "vault-invalid-path",
+          `refusing unreadable symlink target at "${skillLabel}" (root: ${userHome})`
+        );
+      }
+      if (!targetSt.isDirectory()) {
+        throw new FactoryError(
+          "vault-invalid-path",
+          `refusing non-directory symlink at "${skillLabel}" (root: ${userHome})`
+        );
+      }
+    } else {
+      if (!topLstat.isDirectory()) continue;
+      try {
+        skillRealRoot = realpathSync9(skillDir);
+      } catch {
+        throw new FactoryError(
+          "vault-invalid-path",
+          `refusing unresolvable directory at "${skillLabel}" (root: ${userHome})`
+        );
+      }
     }
-    visitSkillTree(skillDir, name, "");
+    if (lstatSync5(join20(skillRealRoot, "SKILL.md"), { throwIfNoEntry: false }) === void 0) continue;
+    visitSkillTree(skillRealRoot, name, "", skillRealRoot, /* @__PURE__ */ new Set([skillRealRoot]));
     collectedSkills.push(name);
   }
   if (collectedSkills.length > 0) {
@@ -5452,13 +5521,22 @@ function materializeVaultSkillsFromRuntime(paseoHome, overwriteConfigs = false, 
   const runtimeLockReal = assertContainedRuntimeEntry(paseoHome, "config/skill-lock.json", "file");
   const runtimeSkillsReal = assertContainedRuntimeEntry(paseoHome, "config/skills", "dir");
   const lockCopy = runtimeLockReal !== null ? (() => {
-    const destLockPath = assertContainedStateWritableTarget(userHome, ".agents/.skill-lock.json", ".agents/.skill-lock.json");
+    const destLockPath = assertContainedStateWritableTarget(
+      userHome,
+      ".agents/.skill-lock.json",
+      ".agents/.skill-lock.json",
+      { rootLabel: userHome }
+    );
     return overwriteConfigs || !existsSync13(destLockPath) ? { src: runtimeLockReal, dest: destLockPath } : null;
   })() : null;
   const materializedSkills = [];
   const skillCopies = [];
   if (runtimeSkillsReal !== null) {
-    const collectContainedSkillFiles = (parentReal, skillName, relDir) => {
+    assertContainedStateWritableTarget(userHome, ".agents/skills", ".agents/skills", {
+      expectedKind: "dir",
+      rootLabel: userHome
+    });
+    const collectContainedSkillFiles = (parentReal, skillName, relDir, collectDestinationWrites) => {
       for (const entry of readdirSync9(parentReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
         const childRel = relDir === "" ? entry.name : `${relDir}/${entry.name}`;
         const label = `config/skills/${skillName}/${childRel}`;
@@ -5466,21 +5544,27 @@ function materializeVaultSkillsFromRuntime(paseoHome, overwriteConfigs = false, 
         const st = lstatSync5(fullPath, { throwIfNoEntry: false });
         if (st === void 0) continue;
         if (st.isSymbolicLink()) {
-          throw new FactoryError("vault-invalid-path", `refusing symlink at "${label}"`);
+          throw new FactoryError("vault-invalid-path", `refusing symlink at "${label}" (root: vault-runtime)`);
         }
         if (st.isDirectory()) {
           if (entry.name === ".git") continue;
-          const dirReal = assertContainedNonSymlinkEntry(parentReal, fullPath, "dir", label);
-          if (dirReal !== null) collectContainedSkillFiles(dirReal, skillName, childRel);
+          const dirReal = assertContainedNonSymlinkEntry(parentReal, fullPath, "dir", label, "vault-runtime");
+          if (dirReal !== null) collectContainedSkillFiles(dirReal, skillName, childRel, collectDestinationWrites);
         } else if (st.isFile()) {
-          const fileReal = assertContainedNonSymlinkEntry(parentReal, fullPath, "file", label);
+          const fileReal = assertContainedNonSymlinkEntry(parentReal, fullPath, "file", label, "vault-runtime");
           if (fileReal === null) continue;
-          const destPath = assertContainedStateWritableTarget(userHome, `.agents/skills/${skillName}/${childRel}`, `.agents/skills/${skillName}/${childRel}`);
+          if (!collectDestinationWrites) continue;
+          const destPath = assertContainedStateWritableTarget(
+            userHome,
+            `.agents/skills/${skillName}/${childRel}`,
+            `.agents/skills/${skillName}/${childRel}`,
+            { rootLabel: userHome }
+          );
           if (overwriteConfigs || !existsSync13(destPath)) {
             skillCopies.push({ src: fileReal, dest: destPath });
           }
         } else {
-          throw new FactoryError("vault-invalid-path", `refusing non-regular entry at "${label}"`);
+          throw new FactoryError("vault-invalid-path", `refusing non-regular entry at "${label}" (root: vault-runtime)`);
         }
       }
     };
@@ -5491,10 +5575,42 @@ function materializeVaultSkillsFromRuntime(paseoHome, overwriteConfigs = false, 
         runtimeSkillsReal,
         join20(runtimeSkillsReal, skillName),
         "dir",
-        `config/skills/${skillName}`
+        `config/skills/${skillName}`,
+        "vault-runtime"
       );
       if (srcSkillReal === null) continue;
-      collectContainedSkillFiles(srcSkillReal, skillName, "");
+      const destSkillDir = join20(userHome, ".agents", "skills", skillName);
+      const destSkillLabel = `.agents/skills/${skillName}`;
+      const destSkillStat = lstatSync5(destSkillDir, { throwIfNoEntry: false });
+      let preserveLinkedSkill = false;
+      if (destSkillStat !== void 0 && destSkillStat.isSymbolicLink()) {
+        let targetReal;
+        try {
+          targetReal = realpathSync9(destSkillDir);
+        } catch {
+          throw new FactoryError(
+            "vault-invalid-path",
+            `refusing broken symlink at "${destSkillLabel}" (root: ${userHome})`
+          );
+        }
+        let targetStat;
+        try {
+          targetStat = statSync6(targetReal);
+        } catch {
+          throw new FactoryError(
+            "vault-invalid-path",
+            `refusing unreadable symlink target at "${destSkillLabel}" (root: ${userHome})`
+          );
+        }
+        if (!targetStat.isDirectory()) {
+          throw new FactoryError(
+            "vault-invalid-path",
+            `refusing non-directory symlink at "${destSkillLabel}" (root: ${userHome})`
+          );
+        }
+        preserveLinkedSkill = true;
+      }
+      collectContainedSkillFiles(srcSkillReal, skillName, "", !preserveLinkedSkill);
       materializedSkills.push(skillName);
     }
   }
@@ -5920,7 +6036,7 @@ function parseKeystoreProperties(propsPath) {
     const key = line.slice(0, eq).trim();
     const val = line.slice(eq + 1).trim();
     if (val === "") continue;
-    if (key === "storePassword" || key === "keyPassword" || key === "keyAlias") {
+    if (key === "storePassword" || key === "keyPassword" || key === "keyAlias" || key === "storeFile") {
       out[key] = val;
     }
   }
@@ -5974,14 +6090,33 @@ function inspectProjectVaultSecrets(paseoHome, projectRoot, projectSlug) {
   assertSafeVaultAppKey(appKey);
   const manifestKeystoreRaw = jsonStringField(storeManifest, "keystorePath");
   const manifestKeystore = manifestKeystoreRaw === null ? null : isAbsolute9(manifestKeystoreRaw) ? manifestKeystoreRaw : resolvePath(effectiveRoot, manifestKeystoreRaw);
+  const initialPropsPath = firstExistingFile([
+    manifestKeystore !== null ? join20(dirname14(manifestKeystore), "keystore.properties") : null,
+    join20(effectiveRoot, "android", "keystore.properties"),
+    join20(effectiveRoot, "keystore.properties")
+  ]);
+  let propsStoreFile = null;
+  if (initialPropsPath !== null) {
+    try {
+      const parsedProps = parseKeystoreProperties(initialPropsPath);
+      if (typeof parsedProps.storeFile === "string" && parsedProps.storeFile.trim() !== "") {
+        const sf = parsedProps.storeFile.trim();
+        propsStoreFile = isAbsolute9(sf) ? sf : resolvePath(dirname14(initialPropsPath), sf);
+      }
+    } catch {
+      propsStoreFile = null;
+    }
+  }
   const keystorePath = firstExistingFile([
     manifestKeystore,
+    propsStoreFile,
     join20(effectiveRoot, "android", "app", "release.keystore"),
     join20(effectiveRoot, "android", "release.keystore"),
     join20(effectiveRoot, "release.keystore")
   ]);
   const keystorePropertiesPath = firstExistingFile([
     keystorePath !== null ? join20(dirname14(keystorePath), "keystore.properties") : null,
+    initialPropsPath,
     join20(effectiveRoot, "android", "keystore.properties"),
     join20(effectiveRoot, "keystore.properties")
   ]);

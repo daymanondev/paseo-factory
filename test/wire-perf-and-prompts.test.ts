@@ -194,6 +194,10 @@ test("wire R4 prompts: real renderRoleContract, renderSeatBootstrapPrompt & inje
 
   // Law constants strictly within caps + SKILL.md pointer
   assert.deepEqual(ROLE_PROMPT_BYTE_BUDGETS, { supervisor: 4096, lead: 8192, agent: 3584 });
+  assert.ok(LEAD_STORE_RELEASE_LAW.startsWith("Store Release Discipline:"));
+  assert.ok(SUPERVISOR_STORE_RELEASE_BOUNDARY.startsWith("Store Release Boundary:"));
+  assert.match(LEAD_STORE_RELEASE_LAW.split(";")[0] ?? "", /Console handoff guide.*Hole.*day0.*account-policy/);
+  assert.match(SUPERVISOR_STORE_RELEASE_BOUNDARY.split(";")[0] ?? "", /Console handoff guide.*Hole.*day0.*account-policy/);
   assert.ok(
     utf8Bytes(LEAD_STORE_RELEASE_LAW) <= 450,
     `LEAD_STORE_RELEASE_LAW ${utf8Bytes(LEAD_STORE_RELEASE_LAW)} B exceeds 450 B`,
@@ -353,6 +357,12 @@ test("wire R4 prompts: real renderRoleContract, renderSeatBootstrapPrompt & inje
             if (sr.gate.leadEnabled) {
               assert.ok(contract.includes(STORE_RELEASE_SKILL_PATH), `${comboSlug} ${seat} contract includes SKILL.md pointer`);
               assert.ok(bootstrap.includes(STORE_RELEASE_SKILL_PATH), `${comboSlug} ${seat} bootstrap includes SKILL.md pointer`);
+              assert.ok(contract.includes("Console handoff guide"), `${comboSlug} ${seat} contract includes Console handoff guide`);
+            } else if (sr.gate.supervisorTier === "hidden") {
+              assert.doesNotMatch(contract, /Store Release|Console handoff guide/, `${comboSlug} ${seat} hidden omits Store Release`);
+            } else if (seat === "supervisor" && sr.gate.supervisorTier === "off-hint") {
+              assert.ok(contract.includes("Store Release Hint:"), `${comboSlug} supervisor off-hint includes hint`);
+              assert.doesNotMatch(contract, /Console handoff guide/, `${comboSlug} supervisor off-hint omits Console handoff guide`);
             }
 
             // Legacy / Pi injectRoleOnCreate embeds systemPrompt directly

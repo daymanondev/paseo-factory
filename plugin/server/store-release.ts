@@ -114,6 +114,7 @@ export type StoreReleaseResult =
       platforms: StoreReleasePlatformTarget[];
       runner: { binPath: string };
       probe: unknown;
+      consoleGuideDigest?: string;
     }
   | {
       ok: true;
@@ -849,6 +850,8 @@ async function runStoreReleaseProbe(
     return failStoreRelease(parsedErr?.code ?? "probe-failed", detail);
   }
   const probeJson = parseJsonObject(out.stdout) ?? { raw: out.stdout.trim() };
+  const extractedGuide = extractConsoleGuidePayload(probeJson);
+  const consoleGuideDigest = extractedGuide !== null ? formatConsoleHandoffGuideDigest(extractedGuide) : undefined;
   return {
     ok: true,
     action: "probe",
@@ -858,6 +861,7 @@ async function runStoreReleaseProbe(
     platforms: ctx.effectivePlatforms,
     runner: { binPath: ctx.runnerBin.binPath },
     probe: probeJson,
+    ...(consoleGuideDigest !== undefined ? { consoleGuideDigest } : {}),
   };
 }
 
@@ -999,6 +1003,7 @@ interface ParsedConsoleGuide {
   version: string;
   appName?: string;
   slug?: string;
+  serviceAccountEmail?: string;
   platforms: string[];
   completedByApi: ParsedConsoleCompletedByApiItem[];
   antiRejectionWarnings: ParsedConsoleGuideWarning[];
@@ -1124,6 +1129,8 @@ function parseAntiRejectionWarnings(raw: unknown): ParsedConsoleGuideWarning[] {
 function parseConsoleGuide(raw: Record<string, unknown>): ParsedConsoleGuide {
   const appName = nonEmptyString(raw.appName);
   const slug = nonEmptyString(raw.slug);
+  const rawEmail = nonEmptyString(raw.serviceAccountEmail);
+  const serviceAccountEmail = rawEmail !== undefined && rawEmail.includes("@") ? rawEmail : undefined;
   const completedByApi = Array.isArray(raw.completedByApi)
     ? raw.completedByApi.filter(isPlainRecord).map((item) => {
         const detail = nonEmptyString(item.detail);
@@ -1153,6 +1160,7 @@ function parseConsoleGuide(raw: Record<string, unknown>): ParsedConsoleGuide {
     version: nonEmptyString(raw.consoleGuideVersion) ?? nonEmptyString(raw.version) ?? "unknown",
     ...(appName !== undefined ? { appName } : {}),
     ...(slug !== undefined ? { slug } : {}),
+    ...(serviceAccountEmail !== undefined ? { serviceAccountEmail } : {}),
     platforms: nonEmptyStrings(raw.platforms),
     completedByApi,
     antiRejectionWarnings,
@@ -1267,6 +1275,9 @@ function formatConsoleHandoffGuideDigest(extracted: ExtractedConsoleGuide): stri
   if (bundleId !== undefined) meta.push(`Bundle ID: ${bundleId}`);
   if (packageName !== undefined) meta.push(`Package name: ${packageName}`);
   if (meta.length > 0) lines.push(meta.join(" | "));
+  if (guide.serviceAccountEmail !== undefined) {
+    lines.push(`- Service Account Email (Grant Admin): ${guide.serviceAccountEmail}`);
+  }
   if (guidePath !== undefined) lines.push(`- CONSOLE_GUIDE.md: ${guidePath}`);
   if (day0KitPath !== undefined) lines.push(`- Day-0 kit: ${day0KitPath}`);
 

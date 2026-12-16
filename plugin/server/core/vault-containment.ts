@@ -20,21 +20,23 @@ export function assertContainedNonSymlinkEntry(
   targetPath: string,
   expectedKind: "dir" | "file",
   vaultLabel: string,
+  rootLabel?: string,
 ): string | null {
   const st = lstatSync(targetPath, { throwIfNoEntry: false });
   if (st === undefined) return null;
+  const rootSuffix = rootLabel !== undefined && rootLabel !== "" ? ` (root: ${rootLabel})` : "";
   if (st.isSymbolicLink()) {
-    throw new FactoryError("vault-invalid-path", `refusing symlink at "${vaultLabel}"`);
+    throw new FactoryError("vault-invalid-path", `refusing symlink at "${vaultLabel}"${rootSuffix}`);
   }
   if (expectedKind === "dir" && !st.isDirectory()) {
-    throw new FactoryError("vault-invalid-path", `refusing non-directory at "${vaultLabel}"`);
+    throw new FactoryError("vault-invalid-path", `refusing non-directory at "${vaultLabel}"${rootSuffix}`);
   }
   if (expectedKind === "file" && !st.isFile()) {
-    throw new FactoryError("vault-invalid-path", `refusing non-regular file at "${vaultLabel}"`);
+    throw new FactoryError("vault-invalid-path", `refusing non-regular file at "${vaultLabel}"${rootSuffix}`);
   }
   const targetReal = realpathSync(targetPath);
   if (!isPathStrictlyInside(parentReal, targetReal)) {
-    throw new FactoryError("vault-invalid-path", `refusing path escaping containment at "${vaultLabel}"`);
+    throw new FactoryError("vault-invalid-path", `refusing path escaping containment at "${vaultLabel}"${rootSuffix}`);
   }
   return targetReal;
 }
@@ -66,12 +68,12 @@ export function assertContainedSubpathEntry(
   for (let i = 0; i < segments.length - 1; i += 1) {
     currentPath = join(currentPath, segments[i]!);
     const segLabel = segments.slice(0, i + 1).join("/");
-    const segReal = assertContainedNonSymlinkEntry(currentParentReal, currentPath, "dir", segLabel);
+    const segReal = assertContainedNonSymlinkEntry(currentParentReal, currentPath, "dir", segLabel, rootLabel);
     if (segReal === null) return null;
     currentParentReal = segReal;
   }
   const leafPath = join(currentPath, segments[segments.length - 1]!);
-  return assertContainedNonSymlinkEntry(currentParentReal, leafPath, expectedKind, relPath);
+  return assertContainedNonSymlinkEntry(currentParentReal, leafPath, expectedKind, relPath, rootLabel);
 }
 
 export function assertContainedRuntimeRoot(paseoHome: string): string | null {
@@ -106,7 +108,13 @@ export function assertContainedProjectFile(projectRoot: string, targetPath: stri
   return true;
 }
 
-function assertContainedWritableTargetFromResolvedRoot(rootReal: string, relPath: string, label = relPath): string {
+function assertContainedWritableTargetFromResolvedRoot(
+  rootReal: string,
+  relPath: string,
+  label = relPath,
+  rootLabel = rootReal,
+  expectedKind: "file" | "dir" = "file",
+): string {
   assertSafeVaultPath(relPath);
   const segments = relPath.split("/");
   let currentParentReal = rootReal;
@@ -114,14 +122,14 @@ function assertContainedWritableTargetFromResolvedRoot(rootReal: string, relPath
   for (let i = 0; i < segments.length - 1; i += 1) {
     currentPath = join(currentPath, segments[i]!);
     const segLabel = segments.slice(0, i + 1).join("/");
-    const segReal = assertContainedNonSymlinkEntry(currentParentReal, currentPath, "dir", segLabel);
+    const segReal = assertContainedNonSymlinkEntry(currentParentReal, currentPath, "dir", segLabel, rootLabel);
     if (segReal === null) {
       return join(rootReal, relPath);
     }
     currentParentReal = segReal;
   }
   const leafPath = join(currentPath, segments[segments.length - 1]!);
-  assertContainedNonSymlinkEntry(currentParentReal, leafPath, "file", label);
+  assertContainedNonSymlinkEntry(currentParentReal, leafPath, expectedKind, label, rootLabel);
   return leafPath;
 }
 
@@ -135,12 +143,12 @@ export function assertContainedProjectWritableTarget(
   try {
     rootReal = realpathSync(projectRoot);
   } catch {
-    throw new FactoryError("vault-invalid-path", `refusing unresolvable root for "${label}"`);
+    throw new FactoryError("vault-invalid-path", `refusing unresolvable root for "${label}" (root: ${projectRoot})`);
   }
   if (!statSync(rootReal).isDirectory()) {
-    throw new FactoryError("vault-invalid-path", `refusing non-directory root for "${label}"`);
+    throw new FactoryError("vault-invalid-path", `refusing non-directory root for "${label}" (root: ${projectRoot})`);
   }
-  return assertContainedWritableTargetFromResolvedRoot(rootReal, projectRel, label);
+  return assertContainedWritableTargetFromResolvedRoot(rootReal, projectRel, label, projectRoot);
 }
 
 /**
@@ -151,8 +159,11 @@ export function assertContainedStateWritableTarget(
   rootDir: string,
   relPath: string,
   label = relPath,
+  options?: { expectedKind?: "file" | "dir"; rootLabel?: string },
 ): string {
   assertSafeVaultPath(relPath);
+  const rootLabel = options?.rootLabel ?? rootDir;
+  const expectedKind = options?.expectedKind ?? "file";
   const st = lstatSync(rootDir, { throwIfNoEntry: false });
   if (st === undefined) {
     return join(rootDir, relPath);
@@ -161,12 +172,12 @@ export function assertContainedStateWritableTarget(
   try {
     rootReal = realpathSync(rootDir);
   } catch {
-    throw new FactoryError("vault-invalid-path", `refusing unresolvable directory for "${label}"`);
+    throw new FactoryError("vault-invalid-path", `refusing unresolvable directory for "${label}" (root: ${rootLabel})`);
   }
   if (!statSync(rootReal).isDirectory()) {
-    throw new FactoryError("vault-invalid-path", `refusing non-directory root for "${label}"`);
+    throw new FactoryError("vault-invalid-path", `refusing non-directory root for "${label}" (root: ${rootLabel})`);
   }
-  return assertContainedWritableTargetFromResolvedRoot(rootReal, relPath, label);
+  return assertContainedWritableTargetFromResolvedRoot(rootReal, relPath, label, rootLabel, expectedKind);
 }
 
 export function assertContainedRuntimeWritableTarget(
@@ -179,7 +190,7 @@ export function assertContainedRuntimeWritableTarget(
   if (rootReal === null) {
     return join(runtimeRoot, relPath);
   }
-  return assertContainedWritableTargetFromResolvedRoot(rootReal, relPath, relPath);
+  return assertContainedWritableTargetFromResolvedRoot(rootReal, relPath, relPath, rootLabel);
 }
 
 export function prepareContainedRuntimeWritableFile(
@@ -200,18 +211,21 @@ export function prepareContainedRuntimeWritableFile(
   for (let i = 0; i < segments.length - 1; i += 1) {
     currentPath = join(currentPath, segments[i]!);
     const segLabel = segments.slice(0, i + 1).join("/");
-    let segReal = assertContainedNonSymlinkEntry(currentParentReal, currentPath, "dir", segLabel);
+    let segReal = assertContainedNonSymlinkEntry(currentParentReal, currentPath, "dir", segLabel, rootLabel);
     if (segReal === null) {
       mkdirSync(currentPath, { recursive: true, ...(dirMode !== undefined ? { mode: dirMode } : {}) });
       segReal = realpathSync(currentPath);
       if (!isPathStrictlyInside(currentParentReal, segReal)) {
-        throw new FactoryError("vault-invalid-path", `refusing path escaping containment at "${segLabel}"`);
+        throw new FactoryError(
+          "vault-invalid-path",
+          `refusing path escaping containment at "${segLabel}" (root: ${rootLabel})`,
+        );
       }
     }
     if (dirMode !== undefined) chmodSync(segReal, dirMode);
     currentParentReal = segReal;
   }
   const leafPath = join(currentPath, segments[segments.length - 1]!);
-  assertContainedNonSymlinkEntry(currentParentReal, leafPath, "file", relPath);
+  assertContainedNonSymlinkEntry(currentParentReal, leafPath, "file", relPath, rootLabel);
   return leafPath;
 }

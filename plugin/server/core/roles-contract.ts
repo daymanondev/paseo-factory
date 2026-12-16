@@ -104,9 +104,9 @@ export const LEAD_WAVE_LAWS: readonly string[] = [
   "Release Discipline: Own `lead_release` (`off`|`on-request`|`auto`, after final wave with product changes). Prep `engineer` wave for manifests/`CHANGELOG.md` (`## [Unreleased]` -> `## [x.y.z]`; never auto-bump major incl. `0.x -> 1.0`). Clean HEAD, no Gate running.",
 ];
 
-/** Capability-gated Lead Store Release law (included only when mobile + active Store release mode, ADR 0071, trimmed ADR 0089). */
+/** Capability-gated Lead Store Release law (included only when mobile + active Store release mode, ADR 0071, trimmed ADR 0089, sharpened ADR 0091). */
 export const LEAD_STORE_RELEASE_LAW =
-  "Store Release Discipline: Own `lead_store_release` (`probe|assets|stage|submit|resume`; `probe` read-only if `mode!=='off'`) & `lead_record_store_note` (never shell `release-lab`). Modes: `off` | `on-request` | `auto-staging` (`stage` post-`lead_release`). Never `submit`/promote to production without explicit Owner sign-off. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md` for preflight, assets, and `Hole` routing.";
+  "Store Release Discipline: Present `Console handoff guide` from `Hole`/`day0`/`account-policy` verbatim via `lead_report_to_supervisor`; use `lead_store_release` (`probe|assets|stage|submit|resume`; `auto-staging` post-`lead_release`) & `lead_record_store_note` (no shell `release-lab`). Never `submit`/promote to production without explicit Owner sign-off. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`.";
 
 /** Context-triggered Factory Operator rules for Supervisor (ADR 0073, trimmed ADR 0089). */
 export const SUPERVISOR_FACTORY_OPERATOR_BOUNDARY =
@@ -123,9 +123,9 @@ export const SUPERVISOR_OUTCOME_BOUNDARY = [
   SUPERVISOR_FACTORY_OPERATOR_BOUNDARY,
 ].join(" ");
 
-/** Capability-gated Supervisor Store Release boundary (`"full"` tier, ADR 0071, trimmed ADR 0089). */
+/** Capability-gated Supervisor Store Release boundary (`"full"` tier, ADR 0071, trimmed ADR 0089, sharpened ADR 0091). */
 export const SUPERVISOR_STORE_RELEASE_BOUNDARY =
-  'Store Release Boundary: Modes (`off`|`on-request`|`auto-staging`); `supervisor_dispatch_lead({ storeRelease })` ("production" only on Owner sign-off; never `lead_store_release`), `supervisor_record_store_note`, verbatim `Hole` relay. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`.';
+  'Store Release Boundary: Present `Console handoff guide` from `Hole`/`day0`/`account-policy` verbatim (values/URLs); `supervisor_dispatch_lead({ storeRelease })` ("production" only on Owner sign-off; never `lead_store_release`), `supervisor_record_store_note`. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`.';
 
 /** Capability-gated Supervisor Store Release hint (`"off-hint"` tier: mobile Project with `mode: "off"`, ADR 0071, trimmed ADR 0089). */
 export const SUPERVISOR_STORE_RELEASE_OFF_HINT =

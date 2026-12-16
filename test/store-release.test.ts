@@ -3872,3 +3872,187 @@ test("surface-rpc storeReleaseAssetsPrep dispatches vacant and live Supervisors 
   assert.equal(createdCount, 1);
   assert.match(sentMessages[1]?.text ?? "", /target: "assets"/);
 });
+
+test("ADR 0091: runStoreReleaseProbe and Spool store-release probe attach consoleGuideDigest surfacing non-secret serviceAccountEmail, legal URLs, signed .aab path, and copy fields without secrets", async (t) => {
+  const dir = makeTempDir("store-probe-console-guide-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const repoDir = makeMobileRepo(dir, ["android"]);
+  const project = ensureProjectRegistered(stateDir, repoDir);
+  assert.ok(project.ok);
+
+  installFakeRunnerPlugin(paseoHome);
+  const pluginDir = join(paseoHome, "plugins", "factory-release-lab", "ver-001", "plugin");
+  const listPlugins = async () => ({
+    ok: true as const,
+    plugins: [{ id: "factory-release-lab", path: pluginDir, enabled: true, status: "running" as const }],
+  });
+
+  const synthServiceAccountEmail = "release-bot@example.iam.gserviceaccount.com";
+  const synthPrivateKey = "-----BEGIN PRIVATE KEY-----\nSYNTH_PRIVATE_KEY_NEVER_SURFACE\n-----END PRIVATE KEY-----";
+  const synthKeyId = "synth-private-key-id-999";
+  const synthStorePass = "SYNTH_KEYSTORE_PASS_NEVER_SURFACE";
+  mkdirSync(join(paseoHome, "vault-runtime", "secrets", "shared"), { recursive: true });
+  writeFileSync(
+    join(paseoHome, "vault-runtime", "secrets", "shared", "gplay-service-account.json"),
+    JSON.stringify({
+      type: "service_account",
+      client_email: synthServiceAccountEmail,
+      private_key: synthPrivateKey,
+      private_key_id: synthKeyId,
+    }),
+  );
+  writeFileSync(
+    join(paseoHome, "vault-runtime", "env.json"),
+    JSON.stringify({
+      GPLAY_KEY_PATH: join(paseoHome, "vault-runtime", "secrets", "shared", "gplay-service-account.json"),
+      RELEASE_LAB_KEYSTORE_STOREPASS: synthStorePass,
+    }),
+  );
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "on-request" });
+
+  const signedAabPath = join(repoDir, "app", "build", "outputs", "bundle", "prodRelease", "app-prod-release.aab");
+  const privacyUrl = "https://daymanondev.github.io/privacy/pos-tax-android/";
+  const supportUrl = "https://daymanondev.github.io/privacy/pos-tax-android/support/";
+  const probeWithGuidePayload = {
+    ok: true,
+    platforms: ["android"],
+    stores: { android: { status: "day0", appExists: false } },
+    packageName: "eu.bdpos.pos",
+    consoleGuide: {
+      consoleGuideVersion: "1.0",
+      appName: "BD POS Tax",
+      slug: "pos-tax-android",
+      serviceAccountEmail: synthServiceAccountEmail,
+      platforms: ["android"],
+      completedByApi: [],
+      antiRejectionWarnings: [
+        {
+          id: "w-1",
+          platform: "android",
+          title: "First manual .aab upload",
+          lesson: "Upload signed prodRelease .aab once manually to Internal testing.",
+          matchedTraits: ["day0"],
+        },
+      ],
+      sections: [
+        {
+          platform: "android",
+          title: "Google Play Console",
+          steps: [
+            {
+              order: 1,
+              title: "Create app & grant Service Account Admin",
+              menuPath: "All apps > Create app",
+              url: "https://play.google.com/console",
+              instructions: [
+                `Invite ${synthServiceAccountEmail} with Account-level Admin permissions.`,
+                `Upload signed AAB from ${signedAabPath} to Testing > Internal testing.`,
+              ],
+              copyFields: [
+                { id: "gplay-app-name", label: "App Name", value: "BD POS Tax" },
+                { id: "gplay-package", label: "Package Name", value: "eu.bdpos.pos" },
+                { id: "gplay-service-account-email", label: "Service Account Email (Grant Admin)", value: synthServiceAccountEmail },
+                { id: "gplay-privacy-url", label: "Privacy Policy URL", value: privacyUrl },
+                { id: "gplay-support-url", label: "Support URL", value: supportUrl },
+                { id: "gplay-aab-path", label: "Signed AAB Path", value: signedAabPath },
+              ],
+              answers: [
+                { question: "Free or paid?", answer: "Free", reason: "No upfront purchase price" },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  };
+
+  // 1. storeReleaseProject(action: "probe") with consoleGuide attaches consoleGuideDigest
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+
+  const directProbe = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "probe",
+    listPlugins,
+    runner: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify(probeWithGuidePayload),
+      stderr: "",
+    }),
+  });
+  assert.equal(directProbe.ok, true);
+  if (directProbe.ok && directProbe.action === "probe") {
+    assert.ok(directProbe.consoleGuideDigest !== undefined, "consoleGuideDigest attached when probe.consoleGuide is present");
+    const digest = directProbe.consoleGuideDigest;
+    assert.match(digest, /## Console handoff guide \(version 1\.0\)/);
+    assert.match(digest, new RegExp(`Service Account Email \\(Grant Admin\\): ${synthServiceAccountEmail}`));
+    assert.match(digest, /Privacy Policy URL: https:\/\/daymanondev\.github\.io\/privacy\/pos-tax-android\//);
+    assert.match(digest, /Support URL: https:\/\/daymanondev\.github\.io\/privacy\/pos-tax-android\/support\//);
+    assert.match(digest, /Signed AAB Path: .*app-prod-release\.aab/);
+    assert.match(digest, /App Name: BD POS Tax/);
+    assert.match(digest, /Package Name: eu\.bdpos\.pos/);
+    assert.match(digest, /Free or paid\? -> Free/);
+    assert.equal(digest.includes("SYNTH_PRIVATE_KEY_NEVER_SURFACE"), false);
+    assert.equal(digest.includes(synthKeyId), false);
+    assert.equal(digest.includes(synthStorePass), false);
+  }
+
+  // 2. Spool store-release probe attaches consoleGuideDigest + summary marker, and omits when probe.consoleGuide is absent
+  factory.history.stop();
+  const registry = createFactoryRegistry({ stateDir });
+  t.after(() => registry.stop());
+
+  const spoolWithGuide = await handleSpoolRequest(
+    registry.root,
+    { id: "sr-probe-guide", kind: "store-release", action: "probe", workspace: repoDir, projectSlug: project.slug, seat: "lead" },
+    {
+      home: paseoHome,
+      listPlugins,
+      storeReleaseRunner: async () => ({
+        exitCode: 0,
+        stdout: JSON.stringify(probeWithGuidePayload),
+        stderr: "",
+      }),
+    },
+    registry,
+  );
+  assert.equal(spoolWithGuide.ok, true);
+  if (spoolWithGuide.ok) {
+    assert.match(String(spoolWithGuide.summary), /Console handoff guide ready/);
+    const digest = (spoolWithGuide as { consoleGuideDigest?: string }).consoleGuideDigest ?? "";
+    assert.match(digest, /## Console handoff guide \(version 1\.0\)/);
+    assert.ok(digest.includes(synthServiceAccountEmail));
+    assert.ok(digest.includes(privacyUrl));
+    assert.ok(digest.includes(supportUrl));
+    assert.ok(digest.includes(signedAabPath));
+    assert.equal(digest.includes("SYNTH_PRIVATE_KEY_NEVER_SURFACE"), false);
+    assert.equal(digest.includes(synthKeyId), false);
+    assert.equal(digest.includes(synthStorePass), false);
+  }
+
+  const spoolWithoutGuide = await handleSpoolRequest(
+    registry.root,
+    { id: "sr-probe-no-guide", kind: "store-release", action: "probe", workspace: repoDir, projectSlug: project.slug, seat: "lead" },
+    {
+      home: paseoHome,
+      listPlugins,
+      storeReleaseRunner: async () => ({
+        exitCode: 0,
+        stdout: JSON.stringify({ ok: true, platforms: ["android"], stores: { android: { status: "ready", appExists: true } } }),
+        stderr: "",
+      }),
+    },
+    registry,
+  );
+  assert.equal(spoolWithoutGuide.ok, true);
+  if (spoolWithoutGuide.ok) {
+    assert.equal("consoleGuideDigest" in spoolWithoutGuide, false);
+    assert.doesNotMatch(String(spoolWithoutGuide.summary), /Console handoff guide ready/);
+  }
+});
