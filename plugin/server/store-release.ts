@@ -1001,11 +1001,14 @@ interface ParsedConsoleGuideSection {
 
 interface ParsedConsoleGuide {
   version: string;
+  scope?: string;
   appName?: string;
   slug?: string;
   serviceAccountEmail?: string;
+  serviceAccountStatus?: string;
   platforms: string[];
   completedByApi: ParsedConsoleCompletedByApiItem[];
+  automatedByApi?: ParsedConsoleCompletedByApiItem[];
   antiRejectionWarnings: ParsedConsoleGuideWarning[];
   sections: ParsedConsoleGuideSection[];
 }
@@ -1127,16 +1130,28 @@ function parseAntiRejectionWarnings(raw: unknown): ParsedConsoleGuideWarning[] {
 }
 
 function parseConsoleGuide(raw: Record<string, unknown>): ParsedConsoleGuide {
+  const scope = nonEmptyString(raw.scope);
   const appName = nonEmptyString(raw.appName);
   const slug = nonEmptyString(raw.slug);
   const rawEmail = nonEmptyString(raw.serviceAccountEmail);
   const serviceAccountEmail = rawEmail !== undefined && rawEmail.includes("@") ? rawEmail : undefined;
+  const serviceAccountStatus = nonEmptyString(raw.serviceAccountStatus);
   const completedByApi = Array.isArray(raw.completedByApi)
     ? raw.completedByApi.filter(isPlainRecord).map((item) => {
         const detail = nonEmptyString(item.detail);
         return {
           platform: nonEmptyString(item.platform) ?? "shared",
           label: nonEmptyString(item.label) ?? "Completed",
+          ...(detail !== undefined ? { detail } : {}),
+        };
+      })
+    : [];
+  const automatedByApi = Array.isArray(raw.automatedByApi)
+    ? raw.automatedByApi.filter(isPlainRecord).map((item) => {
+        const detail = nonEmptyString(item.detail);
+        return {
+          platform: nonEmptyString(item.platform) ?? "shared",
+          label: nonEmptyString(item.label) ?? "Automated",
           ...(detail !== undefined ? { detail } : {}),
         };
       })
@@ -1158,11 +1173,14 @@ function parseConsoleGuide(raw: Record<string, unknown>): ParsedConsoleGuide {
     : [];
   return {
     version: nonEmptyString(raw.consoleGuideVersion) ?? nonEmptyString(raw.version) ?? "unknown",
+    ...(scope !== undefined ? { scope } : {}),
     ...(appName !== undefined ? { appName } : {}),
     ...(slug !== undefined ? { slug } : {}),
     ...(serviceAccountEmail !== undefined ? { serviceAccountEmail } : {}),
+    ...(serviceAccountStatus !== undefined ? { serviceAccountStatus } : {}),
     platforms: nonEmptyStrings(raw.platforms),
     completedByApi,
+    ...(automatedByApi.length > 0 ? { automatedByApi } : {}),
     antiRejectionWarnings,
     sections,
   };
@@ -1270,13 +1288,20 @@ function formatConsoleHandoffGuideDigest(extracted: ExtractedConsoleGuide): stri
   const { guide, guidePath, day0KitPath, bundleId, packageName } = extracted;
   const lines: string[] = [`## Console handoff guide (version ${guide.version})`];
   const meta: string[] = [];
+  if (guide.scope !== undefined) meta.push(`Scope: ${guide.scope}`);
   if (guide.appName !== undefined) meta.push(`App: ${guide.appName}${guide.slug !== undefined ? ` (${guide.slug})` : ""}`);
   if (guide.platforms.length > 0) meta.push(`Platforms: ${guide.platforms.join(", ")}`);
   if (bundleId !== undefined) meta.push(`Bundle ID: ${bundleId}`);
   if (packageName !== undefined) meta.push(`Package name: ${packageName}`);
   if (meta.length > 0) lines.push(meta.join(" | "));
   if (guide.serviceAccountEmail !== undefined) {
-    lines.push(`- Service Account Email (Grant Admin): ${guide.serviceAccountEmail}`);
+    const saLabel =
+      guide.serviceAccountStatus === "account-admin"
+        ? "Service Account Email (Account Admin)"
+        : guide.serviceAccountStatus === "active-on-account"
+          ? "Service Account Email (Active on Account)"
+          : "Service Account Email (Grant Admin)";
+    lines.push(`- ${saLabel}: ${guide.serviceAccountEmail}`);
   }
   if (guidePath !== undefined) lines.push(`- CONSOLE_GUIDE.md: ${guidePath}`);
   if (day0KitPath !== undefined) lines.push(`- Day-0 kit: ${day0KitPath}`);
@@ -1293,6 +1318,13 @@ function formatConsoleHandoffGuideDigest(extracted: ExtractedConsoleGuide): stri
     lines.push("", "### Done by API");
     for (const item of guide.completedByApi) {
       lines.push(`- [x] [${item.platform}] ${item.label}${item.detail !== undefined ? ` — ${item.detail}` : ""}`);
+    }
+  }
+
+  if (guide.automatedByApi !== undefined && guide.automatedByApi.length > 0) {
+    lines.push("", "### Automated by API right after unlock");
+    for (const item of guide.automatedByApi) {
+      lines.push(`- [${item.platform}] ${item.label}${item.detail !== undefined ? ` — ${item.detail}` : ""}`);
     }
   }
 
@@ -2004,9 +2036,9 @@ async function settleStoreReleaseRun(params: {
           ? `Next: Relay this Store Asset Studio summary${extractedAssetStudio.studioUrl ? ` (${extractedAssetStudio.studioUrl})` : ""} to Supervisor so the Owner can approve assets in Store Asset Studio on Paseo Desktop, commit and push .store-release/asset-studio.json and generated native icons, and confirm in chat to dispatch resume (runId=${settledRunId}).`
           : `Next: Relay this Store Asset Studio summary${extractedAssetStudio.studioUrl ? ` (${extractedAssetStudio.studioUrl})` : ""} to Supervisor so the Owner can approve assets in Store Asset Studio on Paseo Desktop and confirm in chat to dispatch resume (runId=${settledRunId}).`
         : extractedGuide !== null && (extractedPreflight !== null || remainingWarnings.length > 0)
-        ? `Next: Relay this Console handoff guide, Review preflight summary, and anti-rejection warnings verbatim to Supervisor (preserving exact URLs, values, answers, and CONSOLE_GUIDE.md path) so the Owner can complete the Console steps and confirm in chat to dispatch resume (runId=${settledRunId}).`
+        ? `Next: Relay the full Console handoff guide facts, Review preflight summary, and anti-rejection warnings to Supervisor so Supervisor guides the Owner in the Owner's language (3 concise blocks: automated/API-synced, minimal browser clicks with exact backticked values/URLs/.aab path, 1-line resume reply; no raw JSON or raw English CONSOLE_GUIDE.md dump) and confirm to resume (runId=${settledRunId}).`
         : extractedGuide !== null
-          ? `Next: Relay this Console handoff guide verbatim to Supervisor (preserving exact URLs, values, answers, anti-rejection warnings, and CONSOLE_GUIDE.md path) so the Owner can complete the Console steps and confirm in chat to dispatch resume (runId=${settledRunId}).`
+          ? `Next: Relay the full Console handoff guide facts (including exact URLs, values, service account status, automatedByApi, and .aab path) to Supervisor so Supervisor guides the Owner in the Owner's language (3 concise blocks: automated/API-synced, minimal browser clicks with exact backticked values, 1-line resume reply; no raw JSON or raw English CONSOLE_GUIDE.md dump) and confirm to resume (runId=${settledRunId}).`
           : extractedPreflight !== null || remainingWarnings.length > 0
             ? `Next: Relay this Review preflight summary and any anti-rejection warnings verbatim to Supervisor so the Owner can review/approve it (in Supervisor chat or Release Lab UI) and dispatch resume (runId=${settledRunId}).`
             : `Next: Report this Hole summary to Supervisor so the Owner can approve/resolve it (in Supervisor chat or Release Lab UI) and dispatch resume.`;
@@ -2025,7 +2057,9 @@ async function settleStoreReleaseRun(params: {
         : !hasStructuredDigest && legacySanitizedPayload !== undefined
           ? [`Payload: ${JSON.stringify(legacySanitizedPayload)}`]
           : []),
-      ...(pausedHole?.resolutionSpec !== undefined ? [`Resolution spec: ${JSON.stringify(pausedHole.resolutionSpec)}`] : []),
+      ...(extractedGuide === null && pausedHole?.resolutionSpec !== undefined
+        ? [`Resolution spec: ${JSON.stringify(pausedHole.resolutionSpec)}`]
+        : []),
       ...(keystoreWriteBackNote ? [`Vault write-back: ${keystoreWriteBackNote}`] : []),
       nextGuidance,
     ];

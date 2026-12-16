@@ -51,6 +51,7 @@ export interface VaultStoreDefaults {
   legalHostingRepo?: string;
   copyright?: string;
   contactPhone?: string;
+  googlePlayDeveloperId?: string;
   reviewContact?: VaultStoreReviewContact;
   [key: string]: unknown;
 }

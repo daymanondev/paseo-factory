@@ -4056,3 +4056,93 @@ test("ADR 0091: runStoreReleaseProbe and Spool store-release probe attach consol
     assert.doesNotMatch(String(spoolWithoutGuide.summary), /Console handoff guide ready/);
   }
 });
+
+test("Q1+Q4: formatConsoleHandoffGuideDigest surfaces scope, serviceAccountStatus, and automatedByApi, and paused-hole omits Resolution spec JSON", async (t) => {
+  const dir = makeTempDir("store-release-q4-digest-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const repoDir = makeMobileRepo(dir, ["android"]);
+  const project = ensureProjectRegistered(stateDir, repoDir);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+
+  acceptCommitOnRepo(factory, repoDir, "T-Q4-DIGEST");
+  await factory.accept({ task: "T-Q4-DIGEST", attempt: 1, accepted_by: "lead" });
+  installFakeRunnerPlugin(paseoHome);
+  writeVaultStoreEnv(paseoHome, { GPLAY_KEY_PATH: "/tmp/synth-gplay.json" });
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "auto-staging" });
+
+  const notifications: Array<{ slug: string; text: string }> = [];
+  const res = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    listPlugins: async () => ({ ok: false as const, reason: "offline" }),
+    notifyLead: (n) => { notifications.push(n); },
+    runner: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        id: "run-q4-1",
+        playbook: "stage-release",
+        status: "paused-hole",
+        phases: [{ id: "phase-2-day0-and-signing", state: "paused-hole", hole: "day0-store-init" }],
+        pausedAtHole: {
+          phase: "phase-2-day0-and-signing",
+          kind: "day0-store-init",
+          resolutionSpec: { kind: "day0-store-init", type: "object", properties: { appShellsCreated: "boolean" } },
+          payload: {
+            packageName: "eu.bdpos.pos",
+            consoleGuide: {
+              consoleGuideVersion: "2026-11",
+              scope: "staging-unlock",
+              appName: "BDPOS Mobile",
+              slug: "pos-tax-android",
+              platforms: ["android"],
+              serviceAccountEmail: "gplay@example.iam.gserviceaccount.com",
+              serviceAccountStatus: "active-on-account",
+              completedByApi: [],
+              automatedByApi: [
+                { platform: "android", label: "Google Play Data Safety CSV", detail: "Synced automatically after unlock" },
+              ],
+              antiRejectionWarnings: [],
+              sections: [
+                {
+                  id: "android",
+                  platform: "android",
+                  title: "Google Play Console",
+                  steps: [
+                    {
+                      id: "gplay-create-app",
+                      order: 1,
+                      title: "Create App Shell",
+                      menuPath: "Google Play Console > All apps > Create app",
+                      instructions: ["Google Play binds eu.bdpos.pos from Step 2 .aab."],
+                      copyFields: [{ id: "app-name", label: "App Name", value: "BDPOS Mobile" }],
+                      answers: [],
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      }),
+      stderr: "",
+    }),
+  });
+  assert.equal(res.ok, true);
+  if (res.ok && "settled" in res) await res.settled;
+
+  const text = notifications[0]?.text ?? "";
+  assert.match(text, /Scope: staging-unlock/);
+  assert.match(text, /Service Account Email \(Active on Account\): gplay@example\.iam\.gserviceaccount\.com/);
+  assert.match(text, /^### Automated by API right after unlock$/m);
+  assert.match(text, /Google Play Data Safety CSV — Synced automatically after unlock/);
+  assert.doesNotMatch(text, /^Resolution spec:/m, "must omit raw Resolution spec JSON when consoleGuide is formatted");
+  assert.match(text, /Owner's language.*3 concise blocks.*no raw JSON/i);
+});

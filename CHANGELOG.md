@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.48.2] - 2026-12-16
+
+**Two-Phase `Console handoff guide` Digest & Guided Owner-Language Supervisor Handoff (ADR 0092, companion to `factory-release-lab` v0.4.2).**
+
+### Added / Changed
+
+- **Google Play Developer ID Vault Config (`src/vault-config.ts`, `plugin/server/core/vault-config.ts`):** Added optional `googlePlayDeveloperId` to `VaultStoreDefaults` for Tier-A Play Developer API account-level Service Account permission inspection.
+- **Two-Phase `Console handoff guide` Digest & Clean Pause Relay (`plugin/server/store-release.ts`):** Extended `parseConsoleGuide` and `formatConsoleHandoffGuideDigest` to surface `scope`, `serviceAccountStatus` (`account-admin` | `active-on-account` | `unknown`), and `automatedByApi` steps, and omitted raw `Resolution spec:` JSON from `settleStoreReleaseRun` whenever a structured `Console handoff guide` is attached.
+- **Owner-Language Guided Role Prompts (`src/roles-contract.ts`, `plugin/server/store-release.ts`, `CONTEXT.md`, `docs/adr/0092-*`):** Updated capability-gated `LEAD_STORE_RELEASE_LAW` (`<= 450 B`), `SUPERVISOR_STORE_RELEASE_BOUNDARY` (`<= 350 B`), and `settleStoreReleaseRun` guidance so `Lead` reports complete `Console handoff guide` facts and `Supervisor` delivers concise 3-block Owner-language guidance (API-automated items, minimal browser clicks with exact copy values/URLs/`.aab` path, and 1-line resume reply) with zero raw JSON or unedited English dumps and `0` bytes added to non-mobile Projects.
+
 ## [0.48.1] - 2026-12-16
 
 **Vault Skill-Symlink Containment, Root-Level `keystore.properties` Discovery, and Day-0 `Console handoff guide` Digest & Role Contracts (ADR 0091).**
