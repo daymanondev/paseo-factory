@@ -22,10 +22,11 @@
  * - Rule E (`onAgentArchived`): resolve Peer via `includeArchived: true` /
  *   correlations / watchdog state, flush Meter immediately, notify Lead mailbox.
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CorrelationRegistry, readCorrelations } from "./core/correlations.ts";
-import type { ContractSet, LedgerEvent, NeedsHumanEvidence, NeedsHumanReason, PermitDenied, RepokeDispatched } from "./core/events.ts";
+import { isReadOnlyPeerDisposition, type ContractSet, type LedgerEvent, type NeedsHumanEvidence, type NeedsHumanReason, type PermitDenied, type RepokeDispatched } from "./core/events.ts";
 
 const PREDICATE_IGNORED = new Set([
   "meter_written",
@@ -37,17 +38,40 @@ const PREDICATE_IGNORED = new Set([
 ]);
 import type { Factory } from "./core/factory.ts";
 import { atomicJson, readOptionalJson } from "./core/json-store.ts";
+import { DEFAULT_LANE, loadLanes, parseLane } from "./core/lanes.ts";
 import { formatDenialStallCitation, repokeCompletionFooter, formatActiveContractDelta } from "./core/disposition-prompt.ts";
+import { buildPeerContinuationPrompt } from "./core/peer-prompt.ts";
+import { buildLinkedSiblingManifest } from "./core/product-contracts.ts";
+import { listProductRegistrations } from "./core/products.ts";
 import { listProjectRegistrations, projectStateDir, readProjectRegistration } from "./core/project.ts";
+import {
+  beginInFlightRevive,
+  clearPluginArchiveMarker,
+  clearRevivablePeer,
+  consumePluginArchiveMarker,
+  endInFlightRevive,
+  readRevivablePeer,
+  writeRevivablePeer,
+  type RevivableFetchedAgent,
+  type RevivablePersistenceHandle,
+  type ReviveAgentOutcome,
+  type ReviveDaemonBridge,
+} from "./core/revivable-seats.ts";
+import { safeId } from "./core/safe-id.ts";
 import { hasUnansweredPeerAsk, projectTask, repokeContextFromLedger } from "./core/task-state.ts";
-import { stopAgentViaCli, type DaemonReply } from "./daemon-cli.ts";
+import { taskWorktreeBranch } from "./core/workspace.ts";
+import { setAgentModelViaCli, setAgentThinkingViaCli, stopAgentViaCli, type DaemonReply } from "./daemon-cli.ts";
+import { capHandoffText } from "./handoff-text.ts";
 import { projectEventsOf as sharedProjectEventsOf, taskFactoryOf as sharedTaskFactoryOf, tasksWithOpenGate } from "./peer-in-flight.ts";
 import type { FactoryRegistry } from "./projects.ts";
-import { inferRoleFromProviderId } from "./roles.ts";
+import { inferRoleFromProviderId, resolveEffectiveProviderFamily } from "./roles.ts";
+import { associateTaskPeer, createTaskPeer, resolvePeerDispatchLane, resolveSpawnWorkspaceAndParent } from "./spool.ts";
+import { buildSubstituteHandover, extractCleanTimelineText, readHandoverGit, readPriorHandoverExcerpt, renderOpenTaskEvidence } from "./substitute-handover.ts";
 import type { SurfaceAgentSnapshot, SurfaceDaemonApi } from "./surface-rpc.ts";
 import { boundTaskPeers, peerIsRunning } from "./task-peers.ts";
 import type { TurnTimelineEntry } from "./turn-timeline.ts";
 import type { UsageAgentSnapshotLike, UsageRuntime } from "./usage-rollup.ts";
+import { foldTasks, renderLedgerLine } from "./view.ts";
 
 export interface PeerWatchdogTaskState {
   version: 1;
@@ -100,11 +124,16 @@ export interface PeerWatchdogDeps {
   eventsFor?: (slug: string, root: string) => readonly LedgerEvent[];
   taskFactoryFor?: (slug: string, task: string) => Factory;
   daemon: () => SurfaceDaemonApi | undefined;
+  reviveBridge?: ReviveDaemonBridge;
   stopAgent?: (agentId: string, home?: string) => Promise<DaemonReply>;
+  setAgentModel?: (agentId: string, model: string, home?: string) => Promise<DaemonReply>;
+  setAgentThinking?: (agentId: string, thinkingOptionId: string, home?: string) => Promise<DaemonReply>;
   usage?: UsageRuntime;
   isExtracting?: (slug: string, task: string) => boolean;
   isGateActive?: (slug: string, task: string) => boolean;
   isPluginArchived?: (agentId: string) => boolean;
+  markPluginArchive?: (agentId: string) => void;
+  clearPluginArchive?: (agentId: string) => void;
   queueLeadMail: (
     slug: string,
     mail: {
@@ -123,6 +152,122 @@ export interface PeerWatchdogDeps {
 
 const WATCHDOG_FILE_PREFIX = "peer-watchdog-";
 const WATCHDOG_FILE_SUFFIX = ".json";
+const PEER_HANDOFF_MAX_BYTES = 12 * 1024;
+const INTERRUPTED_ARCHIVE_SUMMARY =
+  "Peer session was closed outside the plugin. Rely on the machine-verified worktree state, prior handover, and recent timeline below before continuing.";
+
+function assertPathSafeTask(task: string): string {
+  if (!safeId(task) || task.includes("..")) {
+    throw new Error(`Invalid task identifier "${task}"`);
+  }
+  return task;
+}
+
+function normalizePersistenceHandle(
+  raw: { nativeHandle?: unknown; sessionId?: unknown; provider?: unknown; metadata?: unknown } | RevivablePersistenceHandle | null | undefined,
+  fallbackProvider: string,
+  runtimeInfo?: { provider?: unknown; sessionId?: unknown } | null,
+): RevivablePersistenceHandle | null {
+  const sessionId =
+    typeof raw?.sessionId === "string" && raw.sessionId.trim() !== ""
+      ? raw.sessionId.trim()
+      : typeof runtimeInfo?.sessionId === "string" && runtimeInfo.sessionId.trim() !== ""
+        ? runtimeInfo.sessionId.trim()
+        : "";
+  if (sessionId === "") return null;
+  const provider =
+    typeof raw?.provider === "string" && raw.provider.trim() !== ""
+      ? raw.provider.trim()
+      : typeof runtimeInfo?.provider === "string" && runtimeInfo.provider.trim() !== ""
+        ? runtimeInfo.provider.trim()
+        : fallbackProvider.trim() || "unknown";
+  const nativeHandle =
+    typeof raw?.nativeHandle === "string" && raw.nativeHandle.trim() !== "" ? raw.nativeHandle.trim() : undefined;
+  const metadata =
+    raw?.metadata !== null && raw?.metadata !== undefined && typeof raw.metadata === "object" && !Array.isArray(raw.metadata)
+      ? { ...(raw.metadata as Record<string, unknown>) }
+      : undefined;
+  return {
+    provider,
+    sessionId,
+    ...(nativeHandle !== undefined ? { nativeHandle } : {}),
+    ...(metadata !== undefined ? { metadata } : {}),
+  };
+}
+
+function formatPeerSeatLane(provider: string, model: string | null, thinkingOptionId: string | null): string {
+  const base = provider.replace(/:[^/]+$/, "").trim();
+  const withModel = model && !base.includes("/") ? `${base}/${model}` : base;
+  const thinking = thinkingOptionId ?? provider.match(/:([^/]+)$/)?.[1];
+  return thinking ? `${withModel}:${thinking}` : withModel;
+}
+
+function readPeerWorktreeGitForHandover(worktree: string): string {
+  const base = readHandoverGit(worktree);
+  try {
+    const diffStat = spawnSync("git", ["diff", "--stat"], { cwd: worktree, encoding: "utf8", timeout: 5_000, maxBuffer: 256 * 1024 });
+    const diffBody = spawnSync("git", ["diff"], { cwd: worktree, encoding: "utf8", timeout: 5_000, maxBuffer: 256 * 1024 });
+    const parts = [base];
+    const statText = diffStat.status === 0 ? diffStat.stdout.trim() : "";
+    if (statText !== "") parts.push(`Diff stat:\n${statText}`);
+    const bodyText = diffBody.status === 0 ? diffBody.stdout.trim() : "";
+    if (bodyText !== "") {
+      parts.push(`Diff excerpt:\n${bodyText.length > 2048 ? `${bodyText.slice(0, 2048)}\n… (truncated)` : bodyText}`);
+    }
+    return parts.join("\n\n");
+  } catch {
+    return base;
+  }
+}
+
+function readWorktreeStatusShort(cwd: string): string {
+  try {
+    const result = spawnSync("git", ["status", "--short"], {
+      cwd,
+      encoding: "utf8",
+      timeout: 5_000,
+      maxBuffer: 256 * 1024,
+    });
+    if (result.status !== 0) return "(clean working tree)";
+    const trimmed = result.stdout.trimEnd();
+    if (trimmed === "") return "(clean working tree)";
+    return trimmed.length > 4096 ? `${trimmed.slice(0, 4096)}\n… (truncated)` : trimmed;
+  } catch {
+    return "(clean working tree)";
+  }
+}
+
+function buildInterruptedTurnResumeNote(worktree: string): string {
+  const statusOutput = readWorktreeStatusShort(worktree);
+  return [
+    "[Session reopened after UI close]",
+    "Your previous session closed mid-turn while this Task was running. Verify any partial edits or interrupted commands in your Task worktree before continuing.",
+    "",
+    "Worktree git status --short:",
+    statusOutput,
+  ].join("\n");
+}
+
+function buildPeerWorktreeDigest(cwd: string, contract: ContractSet): string {
+  const git = (args: string[]) => {
+    try {
+      const result = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 5_000, maxBuffer: 1024 * 1024 });
+      if (result.status !== 0) return "(unavailable)";
+      return result.stdout.trim() || "(none)";
+    } catch {
+      return "(unavailable)";
+    }
+  };
+  const branch = git(["branch", "--show-current"]);
+  const effectiveBranch = branch === "(unavailable)" || branch === "(none)" ? taskWorktreeBranch(contract.task) : branch;
+  return [
+    `Worktree: ${cwd}`,
+    `Branch: ${effectiveBranch}`,
+    `HEAD: ${git(["rev-parse", "HEAD"])}`,
+    `git status --short:\n${git(["status", "--short"])}`,
+    `git log --oneline ${contract.base ?? "HEAD"}..HEAD:\n${git(["log", "--oneline", `${contract.base ?? "HEAD"}..HEAD`])}`,
+  ].join("\n\n");
+}
 
 export function peerWatchdogPath(stateDir: string, slug: string, task: string): string {
   return join(projectStateDir(stateDir, slug), `${WATCHDOG_FILE_PREFIX}${task}${WATCHDOG_FILE_SUFFIX}`);
@@ -271,11 +416,15 @@ export function createPeerWatchdog(deps: PeerWatchdogDeps) {
     }
   };
 
-  const fetchTimelineTail = async (daemon: SurfaceDaemonApi, agentId: string): Promise<TurnTimelineEntry[] | undefined> => {
+  const fetchTimelineTail = async (
+    daemon: SurfaceDaemonApi,
+    agentId: string,
+    limit = 6,
+  ): Promise<TurnTimelineEntry[] | undefined> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const page = await Promise.race([
-        daemon.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 6 }),
+        daemon.agents.ref(agentId).timeline.refetch({ direction: "tail", limit }),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error("timeline refetch timed out")), timings.timelineTimeoutMs);
           timer.unref?.();
@@ -400,7 +549,7 @@ export function createPeerWatchdog(deps: PeerWatchdogDeps) {
     slug: string,
     task: string,
     agentId: string,
-    known?: SurfaceAgentSnapshot,
+    known?: UsageAgentSnapshotLike,
   ): Promise<UsageAgentSnapshotLike> => {
     if (known !== undefined) return known;
     if (daemon !== undefined) {
@@ -432,16 +581,25 @@ export function createPeerWatchdog(deps: PeerWatchdogDeps) {
     task: string,
     agentId: string,
     attempt: number,
-    known?: SurfaceAgentSnapshot,
+    known?: UsageAgentSnapshotLike,
   ): Promise<void> => {
     if (deps.usage === undefined) return;
     const snapshot = await resolveAgentForMeter(daemon, slug, task, agentId, known);
-    await deps.usage.meterAgentBoundary({
-      task,
-      agent: snapshot,
-      slug,
-      ...(attempt > 0 ? { attempt } : {}),
-    });
+    if (typeof deps.usage.flushAgent === "function") {
+      await deps.usage.flushAgent(snapshot, {
+        slug,
+        task,
+        ...(attempt > 0 ? { attempt } : {}),
+      });
+    }
+    if (typeof deps.usage.meterAgentBoundary === "function") {
+      await deps.usage.meterAgentBoundary({
+        task,
+        agent: snapshot,
+        slug,
+        ...(attempt > 0 ? { attempt } : {}),
+      });
+    }
   };
 
   const recordNeedsHumanAndNotify = async (input: {
@@ -903,12 +1061,36 @@ export function createPeerWatchdog(deps: PeerWatchdogDeps) {
     return { handled: true, leadMailQueued: false };
   };
 
-  const onAgentArchived = async (agentId: string): Promise<{ handled: boolean; slug?: string }> => {
+  const onAgentArchived = async (
+    agentId: string,
+    options?: { wasRunningAtArchive?: boolean },
+  ): Promise<{
+    handled: boolean;
+    slug?: string;
+    task?: string;
+    revivable?: boolean;
+    leadMailQueued?: boolean;
+  }> => {
     const trimmed = typeof agentId === "string" ? agentId.trim() : "";
-    if (!trimmed) return { handled: false };
-    if (deps.isPluginArchived?.(trimmed)) return { handled: false };
+    if (!trimmed) return { handled: false, leadMailQueued: false };
+
+    const markedByCallback = deps.isPluginArchived?.(trimmed) === true;
+    const markedOnDisk = consumePluginArchiveMarker(deps.stateDir, trimmed);
+    if (markedByCallback || markedOnDisk) {
+      if (markedByCallback) deps.clearPluginArchive?.(trimmed);
+      return { handled: false, leadMailQueued: false };
+    }
 
     const daemon = deps.daemon();
+    let fetchedAgent: RevivableFetchedAgent | null = null;
+    if (deps.reviveBridge?.fetchAgent !== undefined) {
+      try {
+        fetchedAgent = await deps.reviveBridge.fetchAgent(trimmed);
+      } catch {
+        fetchedAgent = null;
+      }
+    }
+
     let allAgents: SurfaceAgentSnapshot[] = [];
     if (daemon !== undefined) {
       try {
@@ -919,79 +1101,582 @@ export function createPeerWatchdog(deps: PeerWatchdogDeps) {
       }
     }
     const archivedSnapshot = allAgents.find((a) => a.id === trimmed);
-    if (archivedSnapshot !== undefined) {
-      const seat = archivedSnapshot.labels?.seat ?? inferRoleFromProviderId(archivedSnapshot.provider);
-      if (seat === "lead" || seat === "supervisor") return { handled: false };
+    const persistedFallback = readPersistedAgentFallback(deps.paseoHome ?? deps.home, trimmed);
+
+    const lookupAgents: SurfaceAgentSnapshot[] =
+      archivedSnapshot === undefined && fetchedAgent !== null
+        ? [
+            ...allAgents,
+            {
+              id: fetchedAgent.id,
+              provider: fetchedAgent.provider,
+              title: fetchedAgent.title,
+              status: fetchedAgent.status,
+              model: fetchedAgent.model,
+              ...(fetchedAgent.thinkingOptionId !== undefined ? { thinkingOptionId: fetchedAgent.thinkingOptionId } : {}),
+              labels: fetchedAgent.labels ?? {},
+              archivedAt: fetchedAgent.archivedAt,
+              requiresAttention: false,
+              attentionReason: null,
+              updatedAt: nowIso(),
+              cwd: fetchedAgent.cwd,
+              ...(fetchedAgent.workspaceId !== undefined ? { workspaceId: fetchedAgent.workspaceId } : {}),
+              ...(fetchedAgent.persistence !== undefined ? { persistence: fetchedAgent.persistence } : {}),
+            },
+          ]
+        : allAgents;
+
+    const resolvedSeat =
+      fetchedAgent?.labels?.seat ??
+      archivedSnapshot?.labels?.seat ??
+      persistedFallback?.labels?.seat ??
+      inferRoleFromProviderId(fetchedAgent?.provider ?? archivedSnapshot?.provider ?? persistedFallback?.provider ?? "");
+    if (resolvedSeat === "lead" || resolvedSeat === "supervisor") {
+      return { handled: false, leadMailQueued: false };
     }
 
     const projects = listProjectRegistrations(deps.stateDir);
     if (projects.some((reg) => reg.lead === trimmed || reg.supervisor === trimmed)) {
-      return { handled: false };
+      return { handled: false, leadMailQueued: false };
     }
+    if (listProductRegistrations(deps.stateDir).some((prod) => prod.supervisor === trimmed)) {
+      return { handled: false, leadMailQueued: false };
+    }
+
+    let candidate:
+      | {
+          slug: string;
+          root: string;
+          task: string;
+          projected: ReturnType<typeof projectTask>;
+          events: readonly LedgerEvent[];
+          snapshot?: SurfaceAgentSnapshot;
+        }
+      | undefined;
 
     for (const project of projects) {
-      const matched = resolveTaskForAgentInProject(project, trimmed, allAgents);
+      const matched = resolveTaskForAgentInProject(project, trimmed, lookupAgents);
       if (matched === undefined) continue;
-      const { task, projected, snapshot } = matched;
-
-      // Ignore if PeerHandoff intentionally retired this outgoing Peer.
-      const handoffFile = readOptionalJson(join(projectStateDir(deps.stateDir, project.slug), `peer-handoff-${task}.json`)) as
-        | { outgoingId?: string; phase?: string }
-        | undefined;
-      if (handoffFile?.outgoingId === trimmed && handoffFile.phase !== "idle") {
-        return { handled: false };
-      }
-
-      const attempt = projected.currentAttempt?.attempt ?? projected.attempts.at(-1)?.attempt ?? 0;
-      await flushPeerMeter(daemon, project.slug, task, trimmed, attempt, snapshot ?? archivedSnapshot);
-
-      const existing = readPeerWatchdogState(deps.stateDir, project.slug, task);
-      if (existing !== undefined && existing.agentId === trimmed) {
-        writePeerWatchdogState(deps.stateDir, project.slug, {
-          ...existing,
-          watchdogStopping: false,
-          pausedByOwner: false,
-          pausedAt: null,
-          updatedAt: nowIso(),
-        });
-      }
-
-      deps.queueLeadMail(project.slug, {
-        requestId: `watchdog-peer-archived:${task}:${trimmed}`,
-        to: "lead",
-        from: "system",
-        kind: "report",
-        task,
-        text: `Peer ${trimmed} for Task ${task} was archived/vanished outside the plugin. Meter has been flushed; inspect Task state and respawn or close.`,
-      });
-      deps.emitStateChange?.(project.slug, "peer.archived");
-      return { handled: true, slug: project.slug };
+      candidate = {
+        slug: project.slug,
+        root: project.root,
+        task: matched.task,
+        projected: matched.projected,
+        events: eventsOf(project.slug, project.root),
+        snapshot: matched.snapshot,
+      };
+      break;
     }
 
-    const cor = new CorrelationRegistry(deps.stateDir).resolve(trimmed);
-    if (cor !== undefined && cor.role === "agent" && cor.projectSlug && cor.task) {
-      const reg = readProjectRegistration(deps.stateDir, cor.projectSlug);
-      if (reg !== undefined) {
-        const events = eventsOf(reg.slug, reg.root);
-        const projected = projectTask(events, cor.task);
-        if (isTaskOpenForWatchdog(projected)) {
-          const attempt = projected.currentAttempt?.attempt ?? projected.attempts.at(-1)?.attempt ?? 0;
-          await flushPeerMeter(daemon, reg.slug, cor.task, trimmed, attempt, archivedSnapshot);
-          deps.queueLeadMail(reg.slug, {
-            requestId: `watchdog-peer-archived:${cor.task}:${trimmed}`,
-            to: "lead",
-            from: "system",
-            kind: "report",
+    if (candidate === undefined) {
+      const cor = new CorrelationRegistry(deps.stateDir).resolve(trimmed);
+      if (cor !== undefined && cor.role === "agent" && cor.projectSlug && cor.task) {
+        const reg = readProjectRegistration(deps.stateDir, cor.projectSlug);
+        if (reg !== undefined) {
+          const events = eventsOf(reg.slug, reg.root);
+          const projected = projectTask(events, cor.task);
+          candidate = {
+            slug: reg.slug,
+            root: reg.root,
             task: cor.task,
-            text: `Peer ${trimmed} for Task ${cor.task} was archived/vanished outside the plugin. Meter has been flushed; inspect Task state and respawn or close.`,
-          });
-          deps.emitStateChange?.(reg.slug, "peer.archived");
-          return { handled: true, slug: reg.slug };
+            projected,
+            events,
+            snapshot: lookupAgents.find((a) => a.id === trimmed),
+          };
         }
       }
     }
 
-    return { handled: false };
+    if (candidate === undefined) {
+      return { handled: false, leadMailQueued: false };
+    }
+
+    const { slug, root, task, projected, events, snapshot } = candidate;
+    const contract = projected.contract;
+    if (contract === undefined) return { handled: false, leadMailQueued: false };
+    if (projected.acceptance !== undefined || projected.closed !== undefined) {
+      return { handled: false, leadMailQueued: false };
+    }
+    if (projected.status === "needs-human" || projected.verdict === "green") {
+      return { handled: false, leadMailQueued: false };
+    }
+
+    // Ignore if PeerHandoff intentionally retired this outgoing Peer.
+    const handoffFile = readOptionalJson(join(projectStateDir(deps.stateDir, slug), `peer-handoff-${task}.json`)) as
+      | { outgoingId?: string; phase?: string }
+      | undefined;
+    if (handoffFile?.outgoingId === trimmed && handoffFile.phase !== "idle") {
+      return { handled: false, leadMailQueued: false };
+    }
+
+    // Exclusions (SPEC §3.4.1): read-only auto-settling or active/completed complete Claim in Gate queue
+    // for the current Peer run (ignore prior red-attempt claims superseded by respawn_dispatched / repoke_dispatched).
+    let lastDispatchIdx = -1;
+    let lastClaimIdx = -1;
+    for (let i = 0; i < projected.epoch.length; i += 1) {
+      const evt = projected.epoch[i]!;
+      if (evt.event === "spawn_dispatched" || evt.event === "respawn_dispatched" || evt.event === "repoke_dispatched") {
+        lastDispatchIdx = i;
+      } else if (evt.event === "claim_reported") {
+        lastClaimIdx = i;
+      }
+    }
+    const hasClaimReported = lastClaimIdx > lastDispatchIdx;
+    if (isReadOnlyPeerDisposition(contract.disposition) && hasClaimReported) {
+      return { handled: false, leadMailQueued: false };
+    }
+    if (
+      deps.isGateActive?.(slug, task) === true ||
+      tasksWithOpenGate(events).has(task) ||
+      projected.attempts.some((a) => a.gateOpen) ||
+      hasClaimReported
+    ) {
+      return { handled: false, leadMailQueued: false };
+    }
+
+    const safeTask = assertPathSafeTask(task);
+    const attempt = projected.currentAttempt?.attempt ?? projected.attempts.at(-1)?.attempt ?? 0;
+    const reg = readProjectRegistration(deps.stateDir, slug);
+    const owner = taskFactoryOf(slug, task);
+    const spawnEvt = projected.epoch.findLast(
+      (evt): evt is Extract<LedgerEvent, { event: "spawn_dispatched" }> => evt.event === "spawn_dispatched",
+    );
+
+    const provider =
+      fetchedAgent?.provider ??
+      snapshot?.provider ??
+      archivedSnapshot?.provider ??
+      persistedFallback?.provider ??
+      spawnEvt?.provider ??
+      "unknown/unknown";
+    const model =
+      fetchedAgent?.model ??
+      snapshot?.model ??
+      archivedSnapshot?.model ??
+      (typeof persistedFallback?.model === "string" ? persistedFallback.model : null);
+    const thinkingOptionId =
+      fetchedAgent?.thinkingOptionId ??
+      snapshot?.thinkingOptionId ??
+      archivedSnapshot?.thinkingOptionId ??
+      null;
+    const worktree =
+      fetchedAgent?.cwd ||
+      snapshot?.cwd ||
+      archivedSnapshot?.cwd ||
+      persistedFallback?.cwd ||
+      owner.worktreeFor(task) ||
+      spawnEvt?.worktree ||
+      root;
+    const workspaceId =
+      fetchedAgent?.workspaceId ??
+      snapshot?.workspaceId ??
+      archivedSnapshot?.workspaceId ??
+      reg?.taskWorkspaces?.[task] ??
+      null;
+    const title = fetchedAgent?.title ?? snapshot?.title ?? archivedSnapshot?.title ?? null;
+    const mergedLabels: Record<string, string> = {
+      ...(persistedFallback?.labels ?? {}),
+      ...(archivedSnapshot?.labels ?? {}),
+      ...(snapshot?.labels ?? {}),
+      ...(fetchedAgent?.labels ?? {}),
+      seat: "agent",
+      project: slug,
+      task,
+    };
+    const persistence = normalizePersistenceHandle(
+      fetchedAgent?.persistence ?? snapshot?.persistence ?? archivedSnapshot?.persistence ?? persistedFallback?.persistence,
+      provider,
+      snapshot?.runtimeInfo ?? archivedSnapshot?.runtimeInfo ?? persistedFallback?.runtimeInfo,
+    );
+    const wasRunningAtArchive =
+      options?.wasRunningAtArchive ??
+      (fetchedAgent?.status === "running" ||
+        fetchedAgent?.status === "initializing" ||
+        snapshot?.status === "running" ||
+        snapshot?.status === "initializing" ||
+        archivedSnapshot?.status === "running" ||
+        archivedSnapshot?.status === "initializing");
+
+    const meterSnapshot: UsageAgentSnapshotLike = {
+      id: trimmed,
+      provider,
+      ...(model !== null ? { model } : {}),
+      cwd: worktree,
+      labels: mergedLabels,
+      ...(persistence !== null
+        ? { persistence }
+        : (snapshot?.persistence ?? archivedSnapshot?.persistence ?? persistedFallback?.persistence)
+          ? { persistence: (snapshot?.persistence ?? archivedSnapshot?.persistence ?? persistedFallback?.persistence)! }
+          : {}),
+      ...(snapshot?.runtimeInfo ?? archivedSnapshot?.runtimeInfo ?? persistedFallback?.runtimeInfo
+        ? { runtimeInfo: snapshot?.runtimeInfo ?? archivedSnapshot?.runtimeInfo ?? persistedFallback?.runtimeInfo }
+        : {}),
+      ...(snapshot?.lastUsage ?? archivedSnapshot?.lastUsage ?? persistedFallback?.lastUsage
+        ? { lastUsage: snapshot?.lastUsage ?? archivedSnapshot?.lastUsage ?? persistedFallback?.lastUsage }
+        : {}),
+      ...(snapshot?.createdAt ?? archivedSnapshot?.createdAt ?? persistedFallback?.createdAt
+        ? { createdAt: snapshot?.createdAt ?? archivedSnapshot?.createdAt ?? persistedFallback?.createdAt }
+        : {}),
+    };
+
+    await flushPeerMeter(daemon, slug, task, trimmed, attempt, meterSnapshot);
+
+    const projectDir = projectStateDir(deps.stateDir, slug);
+    mkdirSync(projectDir, { recursive: true });
+    const handoverFilename = `peer-handoff-${safeTask}.md`;
+    const handoverFullPath = join(projectDir, handoverFilename);
+    const priorHandover = readPriorHandoverExcerpt([handoverFullPath]);
+
+    let cleanTimeline = "";
+    if (daemon !== undefined) {
+      const entries = await fetchTimelineTail(daemon, trimmed, 50);
+      if (entries !== undefined) {
+        cleanTimeline = extractCleanTimelineText(entries, { maxEntries: 20 });
+      }
+    }
+    const timeline = cleanTimeline !== "" ? `${INTERRUPTED_ARCHIVE_SUMMARY}\n\n${cleanTimeline}` : INTERRUPTED_ARCHIVE_SUMMARY;
+    const taskEvents = events.filter((evt) => "task" in evt && evt.task === task);
+    const digestEvents = taskEvents.filter((evt) => !(evt.event === "git_blocked" && (!("task" in evt) || typeof evt.task !== "string")));
+    const digest = digestEvents.slice(-20).map(renderLedgerLine).join("\n");
+    const git = readPeerWorktreeGitForHandover(worktree);
+    const handoverBody = buildSubstituteHandover({
+      digest,
+      git,
+      tasks: renderOpenTaskEvidence(foldTasks(events)),
+      timeline,
+      maxBytes: PEER_HANDOFF_MAX_BYTES,
+      ...(priorHandover !== undefined ? { priorHandover } : {}),
+    });
+    writeFileSync(handoverFullPath, capHandoffText(handoverBody, PEER_HANDOFF_MAX_BYTES));
+
+    const providerFamily = resolveEffectiveProviderFamily(provider, "agent", deps.stateDir, slug);
+    const lane = formatPeerSeatLane(provider, model, thinkingOptionId);
+    writeRevivablePeer(deps.stateDir, {
+      version: 1,
+      seatKind: "peer",
+      agentId: trimmed,
+      projectSlug: slug,
+      task,
+      provider,
+      providerFamily,
+      model,
+      thinkingOptionId,
+      lane,
+      cwd: worktree,
+      workspaceId,
+      title,
+      labels: mergedLabels,
+      persistence,
+      wasRunningAtArchive,
+      archivedAt: nowIso(),
+      reason: "outside-archive",
+      handoverPath: handoverFilename,
+    });
+
+    const existing = readPeerWatchdogState(deps.stateDir, slug, task);
+    if (existing !== undefined && existing.agentId === trimmed) {
+      writePeerWatchdogState(deps.stateDir, slug, {
+        ...existing,
+        watchdogStopping: false,
+        pausedByOwner: false,
+        pausedAt: null,
+        updatedAt: nowIso(),
+      });
+    }
+
+    deps.emitStateChange?.(slug, "peer_outside_archive");
+    return { handled: true, slug, task, revivable: true, leadMailQueued: false };
+  };
+
+  const reopenRevivablePeer = async (input: {
+    slug: string;
+    task: string;
+    message?: string;
+  }): Promise<
+    | { ok: true; task: string; agentId: string; reopened: true; fallbackReplaced: boolean; summary: string }
+    | { ok: false; code: string; error: string }
+  > => {
+    let safeTask: string;
+    try {
+      safeTask = assertPathSafeTask(input.task);
+    } catch {
+      return { ok: false, code: "invalid-task", error: `Invalid task "${input.task}"` };
+    }
+    const record = readRevivablePeer(deps.stateDir, input.slug, safeTask);
+    if (record === undefined) {
+      return { ok: false, code: "not-revivable", error: `Task ${input.task} has no revivable Peer session` };
+    }
+    const reg = readProjectRegistration(deps.stateDir, input.slug);
+    if (reg === undefined) {
+      return { ok: false, code: "unknown-project", error: `Unknown Project "${input.slug}"` };
+    }
+    const events = eventsOf(input.slug, reg.root);
+    const projected = projectTask(events, input.task);
+    const contract = projected.contract;
+    if (contract === undefined) {
+      clearRevivablePeer(deps.stateDir, input.slug, safeTask);
+      return { ok: false, code: "unknown-task", error: `task ${input.task} has no Contract` };
+    }
+    if (projected.acceptance !== undefined && projected.settled) {
+      clearRevivablePeer(deps.stateDir, input.slug, safeTask);
+      return { ok: false, code: "already-accepted", error: `task ${input.task} is already accepted` };
+    }
+    if (projected.closed !== undefined) {
+      clearRevivablePeer(deps.stateDir, input.slug, safeTask);
+      return { ok: false, code: "already-closed", error: `task ${input.task} is closed` };
+    }
+    const daemon = deps.daemon();
+    if (daemon === undefined) {
+      return { ok: false, code: "daemon-unavailable", error: "Daemon is unavailable" };
+    }
+
+    const owner = taskFactoryOf(input.slug, input.task);
+    const worktree =
+      record.cwd && existsSync(record.cwd)
+        ? record.cwd
+        : (owner.worktreeFor(input.task) ?? reg.root);
+    const loadedLanes = loadLanes(deps.stateDir, input.slug);
+    const effectiveWorkerLane = loadedLanes.ok ? loadedLanes.lanes.worker : DEFAULT_LANE;
+    const parsedWorker = parseLane(effectiveWorkerLane);
+    const effectiveFamily =
+      parsedWorker !== undefined
+        ? resolveEffectiveProviderFamily(parsedWorker.provider, "agent", deps.stateDir, input.slug)
+        : resolveEffectiveProviderFamily(effectiveWorkerLane, "agent", deps.stateDir, input.slug);
+    const sameProviderFamily = effectiveFamily === record.providerFamily;
+
+    const peerLabels: Record<string, string> = {
+      ...record.labels,
+      seat: "agent",
+      project: input.slug,
+      task: input.task,
+      epoch: String(contract.seq),
+    };
+
+    let revivedAgent: RevivableFetchedAgent | undefined;
+    if (sameProviderFamily && deps.reviveBridge !== undefined) {
+      const lockToken = beginInFlightRevive({
+        stateDir: deps.stateDir,
+        seat: "agent",
+        projectSlug: input.slug,
+        task: input.task,
+        agentId: record.agentId,
+        ...(record.persistence?.sessionId !== undefined ? { sessionId: record.persistence.sessionId } : {}),
+      });
+      try {
+        let outcome: ReviveAgentOutcome | undefined;
+        if (record.persistence !== null && deps.reviveBridge.resumeAgent !== undefined) {
+          outcome = await deps.reviveBridge.resumeAgent({
+            handle: record.persistence,
+            overrides: {
+              ...(parsedWorker !== undefined ? { provider: `${parsedWorker.provider}/${parsedWorker.model}` } : {}),
+              cwd: worktree,
+              ...(parsedWorker?.model !== undefined ? { model: parsedWorker.model } : {}),
+              ...(parsedWorker?.thinking !== undefined ? { thinkingOptionId: parsedWorker.thinking } : {}),
+              ...(record.title !== null ? { title: record.title } : {}),
+            },
+          });
+        }
+        if (
+          (outcome === undefined || !outcome.ok) &&
+          record.persistence?.sessionId !== undefined &&
+          record.persistence.sessionId !== "" &&
+          deps.reviveBridge.importAgent !== undefined
+        ) {
+          outcome = await deps.reviveBridge.importAgent({
+            provider: record.provider,
+            providerId: record.provider,
+            sessionId: record.persistence.sessionId,
+            ...(record.persistence.nativeHandle !== undefined ? { providerHandleId: record.persistence.nativeHandle } : {}),
+            cwd: worktree,
+            ...(record.workspaceId !== null ? { workspaceId: record.workspaceId } : {}),
+            labels: peerLabels,
+          });
+        }
+
+        if (outcome !== undefined && outcome.ok) {
+          revivedAgent = outcome.agent;
+          const revivedAgentId = revivedAgent.id;
+
+          if (parsedWorker !== undefined) {
+            const currentModel =
+              revivedAgent.model ??
+              (revivedAgent.provider.startsWith(`${parsedWorker.provider}/`)
+                ? revivedAgent.provider.slice(parsedWorker.provider.length + 1)
+                : null);
+            if (
+              currentModel !== parsedWorker.model &&
+              currentModel !== `${parsedWorker.provider}/${parsedWorker.model}`
+            ) {
+              try {
+                await (deps.setAgentModel ?? setAgentModelViaCli)(revivedAgentId, parsedWorker.model, deps.home);
+              } catch (error) {
+                log(`peer-watchdog: setAgentModel(${revivedAgentId}) deferred — ${error instanceof Error ? error.message : String(error)}`);
+              }
+            }
+            const targetThinking = parsedWorker.thinking ?? "";
+            const currentThinking = revivedAgent.thinkingOptionId ?? "";
+            if (currentThinking !== targetThinking && (targetThinking !== "" || currentThinking !== "")) {
+              try {
+                await (deps.setAgentThinking ?? setAgentThinkingViaCli)(revivedAgentId, targetThinking, deps.home);
+              } catch (error) {
+                log(`peer-watchdog: setAgentThinking(${revivedAgentId}) deferred — ${error instanceof Error ? error.message : String(error)}`);
+              }
+            }
+          }
+
+          try {
+            await daemon.agents.ref(revivedAgentId).update?.({ labels: peerLabels });
+          } catch {
+            // best-effort label update
+          }
+
+          associateTaskPeer(owner, input.task, revivedAgentId);
+
+          const sessionId = revivedAgent.persistence?.sessionId ?? record.persistence?.sessionId;
+          const usageWithRevive = deps.usage as
+            | (UsageRuntime & {
+                registerRevivedSession?: (input: {
+                  slug: string;
+                  seat: "supervisor" | "lead" | "agent";
+                  task?: string;
+                  priorAgentId: string;
+                  revivedAgentId: string;
+                  sessionId: string;
+                  cwd?: string;
+                  title?: string | null;
+                  provider?: string;
+                  model?: string | null;
+                  agentSnapshot?: UsageAgentSnapshotLike;
+                }) => Promise<unknown> | unknown;
+              })
+            | undefined;
+          if (sessionId !== undefined && sessionId !== "" && typeof usageWithRevive?.registerRevivedSession === "function") {
+            try {
+              await usageWithRevive.registerRevivedSession({
+                slug: input.slug,
+                seat: "agent",
+                task: input.task,
+                priorAgentId: record.agentId,
+                revivedAgentId,
+                sessionId,
+                cwd: worktree,
+                title: revivedAgent.title ?? record.title,
+                provider: revivedAgent.provider,
+                model: revivedAgent.model,
+                agentSnapshot: {
+                  id: revivedAgent.id,
+                  provider: revivedAgent.provider,
+                  ...(revivedAgent.model !== null ? { model: revivedAgent.model } : {}),
+                  cwd: revivedAgent.cwd || worktree,
+                  labels: peerLabels,
+                  ...(revivedAgent.persistence !== null ? { persistence: revivedAgent.persistence } : {}),
+                },
+              });
+            } catch (error) {
+              log(`peer-watchdog: registerRevivedSession(${revivedAgentId}) deferred — ${error instanceof Error ? error.message : String(error)}`);
+            }
+          }
+
+          clearRevivablePeer(deps.stateDir, input.slug, safeTask);
+          resumePeer({ slug: input.slug, task: input.task, agentId: revivedAgentId });
+
+          const customMsg = (input.message ?? "").trim();
+          const resumePrompt =
+            record.wasRunningAtArchive
+              ? [buildInterruptedTurnResumeNote(worktree), ...(customMsg !== "" ? [customMsg] : [])].join("\n\n")
+              : customMsg;
+          if (resumePrompt !== "") {
+            try {
+              await daemon.agents.ref(revivedAgentId).send(resumePrompt);
+            } catch (error) {
+              log(`peer-watchdog: reopen send(${revivedAgentId}) failed — ${error instanceof Error ? error.message : String(error)}`);
+            }
+          }
+
+          return {
+            ok: true,
+            task: input.task,
+            agentId: revivedAgentId,
+            reopened: true,
+            fallbackReplaced: false,
+            summary: `Reopened Peer ${revivedAgentId} on Task ${input.task}`,
+          };
+        }
+      } catch (error) {
+        log(`peer-watchdog: revivePeer(${input.slug}/${input.task}) failed — falling back to fresh successor (${error instanceof Error ? error.message : String(error)})`);
+      } finally {
+        endInFlightRevive(lockToken);
+      }
+    }
+
+    // Cross-provider OR Seat revive failed -> handover-seeded fresh replacement Peer (never wiping dirty Task worktree).
+    const spawnMeta = await resolveSpawnWorkspaceAndParent(owner, daemon, input.task, worktree, deps.home);
+    const dispatchThinking = projected.history.findLast(
+      (event): event is Extract<LedgerEvent, { event: "spawn_dispatched" }> => event.event === "spawn_dispatched",
+    )?.thinking;
+    const provider = await resolvePeerDispatchLane({
+      factory: owner,
+      daemon,
+      requestedProvider: "worker",
+      projectSlug: input.slug,
+      ...(dispatchThinking === undefined ? {} : { thinking: dispatchThinking }),
+    });
+    const handoffFilePath = join(projectStateDir(deps.stateDir, input.slug), record.handoverPath ?? `peer-handoff-${safeTask}.md`);
+    let handoffBody = "";
+    try {
+      handoffBody = readFileSync(handoffFilePath, "utf8");
+    } catch {
+      handoffBody = "(no prior handover available)";
+    }
+    const digest = buildPeerWorktreeDigest(worktree, contract);
+    const linkedProjects = buildLinkedSiblingManifest(deps.stateDir, input.slug);
+    let prompt = buildPeerContinuationPrompt({
+      task: input.task,
+      contract,
+      digest,
+      handoffPath: handoffFilePath,
+      handoffBody,
+      ...(linkedProjects.length > 0 ? { linkedProjects } : {}),
+    });
+    if (record.wasRunningAtArchive) {
+      prompt = `${prompt}\n\n${buildInterruptedTurnResumeNote(worktree)}`;
+    }
+    const customMsg = (input.message ?? "").trim();
+    if (customMsg !== "") {
+      prompt = `${prompt}\n\n${customMsg}`;
+    }
+
+    const replacedId = await createTaskPeer({
+      factory: owner,
+      daemon,
+      task: input.task,
+      worktree,
+      provider,
+      prompt,
+      home: deps.home,
+      spawnMeta,
+      extraLabels: {
+        seat: "agent",
+        project: input.slug,
+        task: input.task,
+        epoch: String(contract.seq),
+      },
+    });
+    if (replacedId === undefined) {
+      return { ok: false, code: "peer-reopen-failed", error: `Failed to create replacement Peer for Task ${input.task}` };
+    }
+    associateTaskPeer(owner, input.task, replacedId);
+    clearRevivablePeer(deps.stateDir, input.slug, safeTask);
+    resumePeer({ slug: input.slug, task: input.task, agentId: replacedId });
+
+    return {
+      ok: true,
+      task: input.task,
+      agentId: replacedId,
+      reopened: true,
+      fallbackReplaced: true,
+      summary: `Reopened Task ${input.task} via fresh replacement Peer ${replacedId} (handover-seeded)`,
+    };
   };
 
   const onSessionOpen = (input: {
@@ -1043,6 +1728,11 @@ export function createPeerWatchdog(deps: PeerWatchdogDeps) {
       updatedAt: tsIso,
     };
     writePeerWatchdogState(deps.stateDir, input.slug, next);
+    try {
+      clearRevivablePeer(deps.stateDir, input.slug, input.task);
+    } catch {
+      // ignore invalid task ids
+    }
     deps.emitStateChange?.(input.slug, "peer.resumed");
     return next;
   };
@@ -1050,15 +1740,21 @@ export function createPeerWatchdog(deps: PeerWatchdogDeps) {
   const markHandedBack = (input: { slug: string; task: string; agentId?: string }): PeerWatchdogTaskState => {
     const tsIso = nowIso();
     const existing = readPeerWatchdogState(deps.stateDir, input.slug, input.task);
+    let revivable: ReturnType<typeof readRevivablePeer>;
+    try {
+      revivable = readRevivablePeer(deps.stateDir, input.slug, input.task);
+    } catch {
+      revivable = undefined;
+    }
     const reg = readProjectRegistration(deps.stateDir, input.slug);
     const events = reg ? eventsOf(input.slug, reg.root) : [];
     const projected = projectTask(events, input.task);
     const epochId = existing?.epochId ?? projected.contract?.event_id ?? String(projected.contract?.seq ?? "");
     const attempt = projected.currentAttempt?.attempt ?? projected.attempts.at(-1)?.attempt ?? existing?.attempt ?? 0;
-    const agentId = input.agentId ?? existing?.agentId ?? "";
+    const agentId = input.agentId ?? existing?.agentId ?? revivable?.agentId ?? "";
     const next: PeerWatchdogTaskState = {
       ...(existing ?? freshState(input.task, epochId, attempt, agentId, tsIso)),
-      ...(input.agentId !== undefined ? { agentId: input.agentId } : {}),
+      ...(input.agentId !== undefined ? { agentId: input.agentId } : existing?.agentId ? {} : agentId !== "" ? { agentId } : {}),
       pausedByOwner: false,
       pausedAt: null,
       handedBackAt: tsIso,
@@ -1066,6 +1762,11 @@ export function createPeerWatchdog(deps: PeerWatchdogDeps) {
       updatedAt: tsIso,
     };
     writePeerWatchdogState(deps.stateDir, input.slug, next);
+    try {
+      clearRevivablePeer(deps.stateDir, input.slug, input.task);
+    } catch {
+      // ignore invalid task ids
+    }
     deps.emitStateChange?.(input.slug, "peer.handed_back");
     return next;
   };
@@ -1088,6 +1789,7 @@ export function createPeerWatchdog(deps: PeerWatchdogDeps) {
     sweepProject,
     onPeerTurnEnded,
     onAgentArchived,
+    reopenRevivablePeer,
     onSessionOpen,
     clearPausedOnPeerAsk,
     resumePeer,

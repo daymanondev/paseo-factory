@@ -17,6 +17,7 @@ import {
   type ProductRegistration,
 } from './core/products.ts';
 import { buildKickoffProductTopology } from './core/product-contracts.ts';
+import { clearRevivableSeat } from './core/revivable-seats.ts';
 import { readLeadMailbox, requeueLeadMail, deliverLeadMail } from './core/mailbox.ts';
 import { buildSeatKickoffPacket } from './core/preflight.ts';
 import { isPiSeat, resolveEffectiveSupervisorStoreReleaseCapability } from './roles.ts';
@@ -28,13 +29,75 @@ import {
   validHandoffText,
 } from './handoff-text.ts';
 import { laneRef, laneValue, readHandoffProgress, writeHandoffProgress } from './handoff-progress.ts';
-import { buildSubstituteHandover, extractCleanTimelineText, readHandoverGit, readNotebook } from './substitute-handover.ts';
+import {
+  buildSubstituteHandover,
+  DEFAULT_TIMELINE_ENTRIES,
+  extractCleanTimelineText,
+  readHandoverGit,
+  readNotebook,
+  readPriorHandoverExcerpt,
+} from './substitute-handover.ts';
 import type { HandoffProgress, HandoffRequest, HandoffReply } from '../shared/handoff.ts';
 import type { SurfaceAgentSnapshot, SurfaceDaemonApi } from './surface-rpc.ts';
 import type { LeadMailItem } from './core/mailbox.ts';
 import { refetchTurnTimeline } from './turn-timeline.ts';
 
 export const SUPERVISOR_HANDOFF_MAX_BYTES = 4 * 1024;
+
+export interface SnapshotSupervisorSubstituteInput {
+  stateDir: string;
+  projectSlug: string;
+  root: string;
+  productSlug?: string;
+  digest: string;
+  tasks: string;
+  notebook?: string;
+  timelineEntries?: readonly unknown[];
+  timelineFallback?: string;
+  normalizeRoots?: readonly string[];
+  maxBytes?: number;
+  write?: boolean;
+}
+
+/**
+ * Builds (and by default persists) a prior-preserving Supervisor `Substitute handover`
+ * for standalone `supervisor-handoff.md` or Product `productHandoffPath`, bounded to
+ * `SUPERVISOR_HANDOFF_MAX_BYTES` (4 KB) with up to `DEFAULT_TIMELINE_ENTRIES` (20) clean entries.
+ */
+export function snapshotSupervisorSubstituteHandover(
+  input: SnapshotSupervisorSubstituteInput,
+): { handoffPath: string; text: string } {
+  const handoffPath =
+    input.productSlug !== undefined
+      ? productHandoffPath(input.stateDir, input.productSlug)
+      : join(projectStateDir(input.stateDir, input.projectSlug), 'supervisor-handoff.md');
+  const extractionPath =
+    input.productSlug !== undefined
+      ? productHandoffExtractionPath(input.stateDir, input.productSlug)
+      : join(projectStateDir(input.stateDir, input.projectSlug), 'supervisor-handoff-extraction.json');
+  const rawPrior = readPriorHandoverExcerpt([handoffPath, extractionPath]);
+  const normalizeRoots = input.normalizeRoots ?? [input.root];
+  const priorHandover = rawPrior !== undefined ? normalizeHandoffPaths(rawPrior, normalizeRoots) : undefined;
+  const timeline =
+    extractCleanTimelineText(input.timelineEntries ?? [], { maxEntries: DEFAULT_TIMELINE_ENTRIES }) ||
+    input.timelineFallback ||
+    '(outgoing Supervisor unavailable)';
+  const text = buildSubstituteHandover({
+    digest: input.digest,
+    ...(input.notebook !== undefined ? { notebook: input.notebook } : {}),
+    git: readHandoverGit(input.root),
+    tasks: input.tasks,
+    timeline,
+    priorHandover,
+    maxBytes: input.maxBytes ?? SUPERVISOR_HANDOFF_MAX_BYTES,
+    omitKickoffDuplicates: true,
+  });
+  if (input.write !== false) {
+    mkdirSync(dirname(handoffPath), { recursive: true });
+    writeFileSync(handoffPath, text);
+  }
+  return { handoffPath, text };
+}
 
 export function renderSupervisorHandoffExtractionPrompt(maxBytes = SUPERVISOR_HANDOFF_MAX_BYTES): string {
   return [
@@ -182,10 +245,14 @@ export function createSupervisorHandoffRuntime(deps: {
       }
       const source = validHandoffText(extracted, { role: 'supervisor' }) ? 'extracted' : 'substitute';
       const timeline = source === 'substitute'
-        ? extractCleanTimelineText(tail ?? await timelineTail(data.outgoingId, turnId)) || '(outgoing Supervisor unavailable)'
+        ? extractCleanTimelineText(tail ?? await timelineTail(data.outgoingId, turnId), { maxEntries: DEFAULT_TIMELINE_ENTRIES }) || '(outgoing Supervisor unavailable)'
         : '';
+      const rawPrior = source === 'substitute' ? readPriorHandoverExcerpt([scope.handoffPath, scope.extractionPath]) : undefined;
+      const priorHandover = rawPrior !== undefined ? normalizeHandoffPaths(rawPrior, normalizeRoots) : undefined;
       if (source === 'substitute') update(slug, { state: 'substitute' });
-      data.text = source === 'extracted' ? capHandoffText(normalizeHandoffPaths(extracted!, normalizeRoots), SUPERVISOR_HANDOFF_MAX_BYTES) : buildSubstituteHandover({ ...evidence, notebook: readNotebook(projectNotebookPath(deps.stateDir, scope.projectSlug)), git: readHandoverGit(scope.root), timeline, maxBytes: SUPERVISOR_HANDOFF_MAX_BYTES, omitKickoffDuplicates: true });
+      data.text = source === 'extracted'
+        ? capHandoffText(normalizeHandoffPaths(extracted!, normalizeRoots), SUPERVISOR_HANDOFF_MAX_BYTES)
+        : buildSubstituteHandover({ ...evidence, notebook: readNotebook(projectNotebookPath(deps.stateDir, scope.projectSlug)), git: readHandoverGit(scope.root), timeline, priorHandover, maxBytes: SUPERVISOR_HANDOFF_MAX_BYTES, omitKickoffDuplicates: true });
       mkdirSync(dirname(scope.handoffPath), { recursive: true });
       writeFileSync(scope.handoffPath, data.text);
       save(slug, data); update(slug, { state: 'creating-successor', handover: source });
@@ -220,6 +287,7 @@ export function createSupervisorHandoffRuntime(deps: {
         updatedAt: new Date().toISOString(),
       });
       clearProductMemberSupervisors(deps.stateDir, writtenProduct, { onLog: deps.log });
+      clearRevivableSeat(deps.stateDir, { seatKind: 'product-supervisor', productSlug: scope.product.slug });
     } else {
       writeNormalizedProjectRegistration(
         deps.stateDir,
@@ -227,6 +295,7 @@ export function createSupervisorHandoffRuntime(deps: {
         { root: scope.root, supervisor: data.successorId },
         { onLog: deps.log },
       );
+      clearRevivableSeat(deps.stateDir, { seatKind: 'supervisor', projectSlug: scope.projectSlug });
     }
     if (!data.kickoffDelivered) {
       const mailboxPath = scope.mailboxPath;

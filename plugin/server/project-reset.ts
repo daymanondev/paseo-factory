@@ -3,10 +3,64 @@ import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { realpathSync } from "node:fs";
 import { findProductByProject, productMailboxPath } from "./core/products.ts";
-import { readProjectRegistration } from "./core/project.ts";
+import { projectStateDir, readProjectRegistration } from "./core/project.ts";
 import { withProductIngressLock } from "./core/product-ingress-lock.ts";
+import { clearLeadAutoReviveGuard, clearRevivableSeat } from "./core/revivable-seats.ts";
+import { safeId } from "./core/safe-id.ts";
 import { enqueueLeadMail as appendLeadMail } from "./core/mailbox.ts";
 import type { ProductService } from "./product-service.ts";
+
+/**
+ * Purges revivable seat and Peer state files inside `<stateDir>/projects/<slug>/`:
+ * `revivable-peer-*.json`, `lead-revive-guard.json`, and (unless `keepSeats === true`)
+ * `revivable-lead.json` and `revivable-supervisor.json`. Never touches sibling Projects
+ * or shared `<productDir>/revivable-supervisor.json`.
+ */
+export function purgeRevivableProjectState(
+  stateDir: string,
+  slug: string,
+  options?: { keepSeats?: boolean; keepPeers?: boolean },
+): string[] {
+  if (!safeId(slug) || slug.includes("..")) return [];
+  const projectDir = projectStateDir(stateDir, slug);
+  if (!existsSync(projectDir)) return [];
+  const removed: string[] = [];
+  if (options?.keepPeers !== true) {
+    try {
+      for (const name of readdirSync(projectDir)) {
+        if (name.startsWith("revivable-peer-") && name.endsWith(".json")) {
+          const target = join(projectDir, name);
+          rmSync(target, { force: true });
+          removed.push(target);
+        }
+      }
+    } catch {
+      // best-effort revivable-peer sweep
+    }
+  }
+  try {
+    if (clearLeadAutoReviveGuard(stateDir, slug)) {
+      removed.push(join(projectDir, "lead-revive-guard.json"));
+    }
+  } catch {
+    rmSync(join(projectDir, "lead-revive-guard.json"), { force: true });
+  }
+  if (options?.keepSeats !== true) {
+    for (const [seatKind, filename] of [
+      ["lead", "revivable-lead.json"],
+      ["supervisor", "revivable-supervisor.json"],
+    ] as const) {
+      try {
+        if (clearRevivableSeat(stateDir, { seatKind, projectSlug: slug })) {
+          removed.push(join(projectDir, filename));
+        }
+      } catch {
+        rmSync(join(projectDir, filename), { force: true });
+      }
+    }
+  }
+  return removed;
+}
 
 /**
  * The one directory a Project reset/delete may touch (v0.0.89, ADR 0045 §1.3):
@@ -22,6 +76,7 @@ export function removeProjectStateDirectory(stateDir: string, slug: string): boo
   if (typeof slug !== "string" || slug === "" || slug === "." || slug === ".." || slug.includes("/")) return false;
   const projectDir = join(stateDir, "projects", slug);
   if (!existsSync(projectDir)) return false;
+  purgeRevivableProjectState(stateDir, slug);
   rmSync(projectDir, { recursive: true, force: true });
   return true;
 }
@@ -148,6 +203,7 @@ export async function handleProjectResetProductCoordination(
   canceledIds: string[];
 }> {
   const product = findProductByProject(deps.stateDir, projectSlug);
+  purgeRevivableProjectState(deps.stateDir, projectSlug);
   if (product === undefined) {
     const reg = readProjectRegistration(deps.stateDir, projectSlug);
     return {
@@ -196,6 +252,7 @@ export async function handleProjectDeleteProductCoordination(
   | { inProduct: true; productSlug: string; dissolved: boolean; promotedPrimary?: string }
 > {
   const product = findProductByProject(deps.stateDir, projectSlug);
+  purgeRevivableProjectState(deps.stateDir, projectSlug);
   if (product === undefined) {
     return { inProduct: false };
   }

@@ -35,6 +35,7 @@ import {
   productRemoveMember,
   productSetMemberContract,
   productSetPrimary,
+  seatReopen,
   stateUpdates,
 } from "../../shared/rpc.ts";
 import { useGateQueueCancel } from "./gate-queue-cancel.ts";
@@ -68,6 +69,16 @@ import {
 
 export const OVERVIEW_SCREEN_ID = "paseo-factory-overview";
 const FACTORY_ONBOARD_SCREEN_ID = "paseo-factory-onboard";
+
+export type OverviewReopenTarget =
+  | { kind: "project"; projectSlug: string; seat: "supervisor" | "lead" }
+  | { kind: "product"; productSlug: string; seat: "supervisor" };
+
+function reopenTargetKey(target: OverviewReopenTarget): string {
+  return target.kind === "product"
+    ? `product:${target.productSlug}:${target.seat}`
+    : `project:${target.projectSlug}:${target.seat}`;
+}
 
 /** Formats elapsed or queued wait milliseconds cleanly for Gate queue rows. */
 export function formatQueueDuration(ms: number): string {
@@ -236,17 +247,23 @@ function OverviewProjectRow({
   project,
   now,
   onOpenProject,
+  onReopenSeat,
+  reopeningSeatKeys = [],
 }: {
   theme: PluginTheme;
   project: OverviewProjectEntry;
   now: number;
   onOpenProject?: (project: OverviewProjectEntry) => void;
+  onReopenSeat?: (target: OverviewReopenTarget) => void;
+  reopeningSeatKeys?: readonly string[];
 }) {
   const palette = factoryPalette(theme);
   const peers = project.peers;
   const latest =
     project.latestGate === null ? null : latestGatePillProps(theme, project.latestGate, project.gateQueuePosition, now);
   const canOpen = project.workspaceId !== null && onOpenProject !== undefined;
+  const reopeningSup = reopeningSeatKeys.includes(reopenTargetKey({ kind: "project", projectSlug: project.slug, seat: "supervisor" }));
+  const reopeningLead = reopeningSeatKeys.includes(reopenTargetKey({ kind: "project", projectSlug: project.slug, seat: "lead" }));
 
   const content = (
     <View style={{ gap: SPACING[1.5] }}>
@@ -303,6 +320,21 @@ function OverviewProjectRow({
             label={project.supervisor.statusLabel}
             colour={statusBadgeColour(theme, project.supervisor.statusLabel)}
           />
+          {project.supervisor.revivable === true ? (
+            <Btn
+              theme={theme}
+              small
+              variant="primary"
+              accentColour={palette.wait}
+              testID={`factory-overview-reopen-${project.slug}-supervisor`}
+              label={reopeningSup ? "Reopening…" : "Reopen"}
+              disabled={reopeningSup}
+              onPress={((e?: { stopPropagation?: () => void }) => {
+                e?.stopPropagation?.();
+                onReopenSeat?.({ kind: "project", projectSlug: project.slug, seat: "supervisor" });
+              }) as () => void}
+            />
+          ) : null}
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: SPACING[1] }}>
           <RoleName theme={theme} role="lead" label="Lead" />
@@ -311,6 +343,21 @@ function OverviewProjectRow({
             label={project.lead.statusLabel}
             colour={statusBadgeColour(theme, project.lead.statusLabel)}
           />
+          {project.lead.revivable === true ? (
+            <Btn
+              theme={theme}
+              small
+              variant="primary"
+              accentColour={palette.wait}
+              testID={`factory-overview-reopen-${project.slug}-lead`}
+              label={reopeningLead ? "Reopening…" : "Reopen"}
+              disabled={reopeningLead}
+              onPress={((e?: { stopPropagation?: () => void }) => {
+                e?.stopPropagation?.();
+                onReopenSeat?.({ kind: "project", projectSlug: project.slug, seat: "lead" });
+              }) as () => void}
+            />
+          ) : null}
         </View>
         {peers.length > 0 ? (
           peers.map((peer) => (
@@ -428,6 +475,8 @@ function OverviewProductMemberRow({
   projectEntry,
   now,
   onOpenProject,
+  onReopenSeat,
+  reopeningSeatKeys = [],
 }: {
   theme: PluginTheme;
   product: ProductSummaryView;
@@ -435,6 +484,8 @@ function OverviewProductMemberRow({
   projectEntry: OverviewProjectEntry | undefined;
   now: number;
   onOpenProject?: (project: OverviewProjectEntry) => void;
+  onReopenSeat?: (target: OverviewReopenTarget) => void;
+  reopeningSeatKeys?: readonly string[];
 }) {
   const palette = factoryPalette(theme);
   const workspaceId = projectEntry?.workspaceId ?? member.workspaceId;
@@ -445,6 +496,7 @@ function OverviewProductMemberRow({
     vacant: true,
     agentId: null,
   };
+  const reopeningLead = reopeningSeatKeys.includes(reopenTargetKey({ kind: "project", projectSlug: member.slug, seat: "lead" }));
   const peers = projectEntry?.peers ?? [];
   const peerCount = peers.length > 0 ? peers.length : (member.peerCount ?? 0);
   const latest =
@@ -548,6 +600,21 @@ function OverviewProductMemberRow({
             label={lead.statusLabel}
             colour={statusBadgeColour(theme, lead.statusLabel)}
           />
+          {lead.revivable === true ? (
+            <Btn
+              theme={theme}
+              small
+              variant="primary"
+              accentColour={palette.wait}
+              testID={`factory-overview-reopen-${member.slug}-lead`}
+              label={reopeningLead ? "Reopening…" : "Reopen"}
+              disabled={reopeningLead}
+              onPress={((e?: { stopPropagation?: () => void }) => {
+                e?.stopPropagation?.();
+                onReopenSeat?.({ kind: "project", projectSlug: member.slug, seat: "lead" });
+              }) as () => void}
+            />
+          ) : null}
         </View>
         {peers.length > 0 ? (
           peers.map((peer) => (
@@ -646,6 +713,8 @@ function OverviewProductGroup({
   now,
   onOpenProject,
   onManage,
+  onReopenSeat,
+  reopeningSeatKeys = [],
 }: {
   theme: PluginTheme;
   product: ProductSummaryView;
@@ -653,8 +722,11 @@ function OverviewProductGroup({
   now: number;
   onOpenProject?: (project: OverviewProjectEntry) => void;
   onManage?: () => void;
+  onReopenSeat?: (target: OverviewReopenTarget) => void;
+  reopeningSeatKeys?: readonly string[];
 }) {
   const palette = factoryPalette(theme);
+  const reopeningSup = reopeningSeatKeys.includes(reopenTargetKey({ kind: "product", productSlug: product.slug, seat: "supervisor" }));
 
   return (
     <View
@@ -693,6 +765,21 @@ function OverviewProductGroup({
               label={product.supervisor.statusLabel}
               colour={statusBadgeColour(theme, product.supervisor.statusLabel)}
             />
+            {product.supervisor.revivable === true ? (
+              <Btn
+                theme={theme}
+                small
+                variant="primary"
+                accentColour={palette.wait}
+                testID={`factory-overview-reopen-product-${product.slug}-supervisor`}
+                label={reopeningSup ? "Reopening…" : "Reopen"}
+                disabled={reopeningSup}
+                onPress={((e?: { stopPropagation?: () => void }) => {
+                  e?.stopPropagation?.();
+                  onReopenSeat?.({ kind: "product", productSlug: product.slug, seat: "supervisor" });
+                }) as () => void}
+              />
+            ) : null}
           </View>
           {onManage !== undefined ? (
             <Btn
@@ -718,6 +805,8 @@ function OverviewProductGroup({
             projectEntry={projectBySlug.get(member.slug)}
             now={now}
             {...(onOpenProject === undefined ? {} : { onOpenProject })}
+            {...(onReopenSeat === undefined ? {} : { onReopenSeat })}
+            reopeningSeatKeys={reopeningSeatKeys}
           />
         ))}
       </View>
@@ -754,6 +843,8 @@ export function FactoryOverviewView({
   onManageProduct,
   productHandoffNotice = null,
   onDismissProductHandoffNotice,
+  onReopenSeat,
+  reopeningSeatKeys = [],
 }: {
   theme: PluginTheme;
   view: FactoryOverviewView | null;
@@ -779,6 +870,8 @@ export function FactoryOverviewView({
   onManageProduct?: (product: ProductSummaryView) => void;
   productHandoffNotice?: string | null;
   onDismissProductHandoffNotice?: () => void;
+  onReopenSeat?: (target: OverviewReopenTarget) => void;
+  reopeningSeatKeys?: readonly string[];
 }) {
   const isMobile = mobile || Platform.OS === "ios" || Platform.OS === "android";
   const palette = factoryPalette(theme);
@@ -1142,6 +1235,8 @@ export function FactoryOverviewView({
                       now={now}
                       {...(onOpenProject === undefined ? {} : { onOpenProject })}
                       {...(!isMobile && onManageProduct !== undefined ? { onManage: () => onManageProduct(product) } : {})}
+                      {...(onReopenSeat === undefined ? {} : { onReopenSeat })}
+                      reopeningSeatKeys={reopeningSeatKeys}
                     />
                   ))}
                   {standaloneProjects.map((project) => (
@@ -1151,6 +1246,8 @@ export function FactoryOverviewView({
                       project={project}
                       now={now}
                       {...(onOpenProject === undefined ? {} : { onOpenProject })}
+                      {...(onReopenSeat === undefined ? {} : { onReopenSeat })}
+                      reopeningSeatKeys={reopeningSeatKeys}
                     />
                   ))}
                 </View>
@@ -1267,12 +1364,15 @@ export function OverviewScreen({
   const productSetMemberContractCall = useRpc(productSetMemberContract);
   const productSetPrimaryCall = useRpc(productSetPrimary);
   const productDeleteCall = useRpc(productDelete);
+  const seatReopenCall = useRpc(seatReopen);
   const refreshRef = useRef<() => void>(() => {});
   const lastViewRef = useRef<FactoryOverviewView | null>(null);
   const pollValueRef = useRef<FactoryOverviewView | null>(null);
   const pauseInFlightRef = useRef(false);
+  const reopeningRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
   const [pausePending, setPausePending] = useState(false);
+  const [reopeningSeatKeys, setReopeningSeatKeys] = useState<readonly string[]>([]);
   const [queueActionError, setQueueActionError] = useState<string | null>(null);
   const [gateQueueOverride, setGateQueueOverride] = useState<{
     gateQueue: GateQueueView;
@@ -1446,6 +1546,42 @@ export function OverviewScreen({
     });
   };
 
+  const handleReopenSeat = async (target: OverviewReopenTarget): Promise<void> => {
+    const key = reopenTargetKey(target);
+    if (reopeningRef.current.has(key)) return;
+    reopeningRef.current.add(key);
+    setReopeningSeatKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
+    try {
+      const reply = await seatReopenCall(
+        target.kind === "product"
+          ? { product: target.productSlug, seat: target.seat }
+          : { project: target.projectSlug, seat: target.seat },
+      );
+      if (!mountedRef.current) return;
+      if (!reply.ok) {
+        toast.error(`Reopen ${target.seat}: ${reply.error}`);
+        return;
+      }
+      if (reply.summary.trim() !== "") {
+        toast.show(reply.summary, { variant: "success" });
+      }
+      navigation?.openAgent?.({
+        agentId: reply.agentId,
+        ...(host?.id ? { serverId: host.id } : {}),
+        ...focusHostOption,
+      });
+      poll.refresh();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      toast.error(`Reopen ${target.seat}: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      reopeningRef.current.delete(key);
+      if (mountedRef.current) {
+        setReopeningSeatKeys((prev) => prev.filter((item) => item !== key));
+      }
+    }
+  };
+
   const activeModalProduct =
     productModalState?.mode === "manage"
       ? (view?.products ?? []).find((p) => p.slug === productModalState.productSlug) ??
@@ -1498,6 +1634,10 @@ export function OverviewScreen({
             ...focusHostOption,
           });
         }}
+        onReopenSeat={(target) => {
+          void handleReopenSeat(target);
+        }}
+        reopeningSeatKeys={reopeningSeatKeys}
         onOpenWorkspace={openWorkspacePanel}
         onOpenUrl={(url) => { void openExternalUrl(url); }}
       />

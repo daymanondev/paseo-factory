@@ -7,6 +7,7 @@ import { readLeadMailbox } from "../plugin/server/core/mailbox.ts";
 import { ensureProjectRegistered, projectStateDir, resolveProject, writeProjectRegistration } from "../plugin/server/core/project.ts";
 import { readProjectUsage } from "../plugin/server/core/usage-status.ts";
 import { prepareTaskWorktree } from "../plugin/server/core/workspace.ts";
+import { readRevivablePeer } from "../plugin/server/core/revivable-seats.ts";
 import { createLeadMailRuntime } from "../plugin/server/lead-mailbox.ts";
 import { foldPanel } from "../plugin/server/panel.ts";
 import { createPeerHandoffRuntime } from "../plugin/server/peer-handoff.ts";
@@ -513,7 +514,7 @@ test("Rule C: Pause(user) flushes Meter, skips peer-handoff, projects Paused by 
   assert.ok(leadPrompts.some((m) => m.text.includes("dirty.txt") && /Commits ahead.*: 1/.test(m.text) && m.text.includes("Take over from here")));
 });
 
-test("Rules D & E: outcome === failed and outside onAgentArchived flush Meter and notify Lead mailbox without marking pausedByOwner", async (t) => {
+test("Rules D & E: outcome === failed notifies Lead mailbox, while outside onAgentArchived flushes Meter and parks Peer as Closed · Revivable without Lead escalation", async (t) => {
   const nowRef = { current: Date.parse("2026-10-01T13:00:00.000Z") };
   const harness = makeHarness(t, { nowRef });
   harness.factory.setContract({ task: "F-1", workspace: harness.root, gate: "true", artifact: "README.md" });
@@ -553,13 +554,26 @@ test("Rules D & E: outcome === failed and outside onAgentArchived flush Meter an
   // Settle Lead's in-flight batch so Rule E's notice delivers immediately
   await harness.leadMail.onLeadTurnEnded({ agentId: "lead-1", outcome: { kind: "completed" }, timeline: [] });
 
-  // Rule E: outside archive
+  // Rule E: outside archive -> flushes Meter, writes peer-handoff & revivable-peer, stays Closed · Revivable without archived/vanished Lead escalation
   appendLineForTest(peerSession, piAssistant(200, 300, 20, 0.02));
   harness.agents.find((a) => a.id === "peer-f1")!.archivedAt = "2026-10-01T13:05:00.000Z";
   await harness.leadMail.onAgentArchived({ agentId: "peer-f1" });
   assert.equal(readPeerWatchdogState(harness.stateDir, harness.slug, "F-1")?.pausedByOwner, false);
   assert.equal(readProjectUsage(harness.stateDir, harness.slug)?.sessions["peer-f1"]?.totalTokens, 2_100);
-  assert.ok(harness.sent.some((m) => m.id === "lead-1" && m.text.includes("archived/vanished")));
+  assert.equal(harness.sent.some((m) => m.id === "lead-1" && m.text.includes("archived/vanished")), false);
+  const revivable = readRevivablePeer(harness.stateDir, harness.slug, "F-1");
+  assert.ok(revivable);
+  assert.equal(revivable.agentId, "peer-f1");
+  assert.equal(revivable.wasRunningAtArchive, false);
+  assert.ok(existsSync(join(projectStateDir(harness.stateDir, harness.slug), "peer-handoff-F-1.md")));
+  const snapAfter = await harness.handlers.snapshot({ projectRoot: harness.root });
+  assert.equal(snapAfter.ok, true);
+  if (snapAfter.ok) {
+    const peerRow = snapAfter.view.panel.seats?.peers.find((p) => p.task === "F-1");
+    assert.ok(peerRow);
+    assert.equal(peerRow.statusLabel, "Closed · Revivable");
+    assert.equal(peerRow.revivable, true);
+  }
 });
 
 test("panel fold: NEEDS_HUMAN_GLOSS handles stalled-life-signal and attempt-ceiling uses epoch attempt count", () => {

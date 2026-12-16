@@ -69,6 +69,8 @@ export interface ProjectPanelActions {
   viewHandover(seat: string): void;
   /** Start the Supervisor on a vacant seat and open its conversation directly (desktop only). */
   startSupervisor(): void;
+  /** Reopen a Closed · Revivable Supervisor or Lead seat and open its conversation (desktop & mobile). */
+  reopenSeat?(seat: "supervisor" | "lead"): Promise<void> | void;
   /** Sync the linked Open Design project again from the host — a broken link's primary action (desktop only). */
   syncOpenDesign(): void;
   /** "Use this chat as Supervisor" (v0.6.1, ADR 0057 §5) — adopt a candidate chat; available on mobile (ADR 0057 §10). */
@@ -301,6 +303,7 @@ function NeedsYouRow({ theme, item, mobile, wide, actions, onOpenAssetStudio, on
         : primary(() => actions.openAgent(action.agentId), false)
     )
     : action.kind === "handoff-supervisor" ? primary(() => actions.handoffStart("supervisor"))
+    : action.kind === "reopen-seat" ? primary(() => { void actions.reopenSeat?.(action.seat); })
     : action.kind === "retry-handoff" ? (mobile ? <Text style={text(theme, "meta")}>Try again on Paseo Desktop, or use Replace now below.</Text> : primary(() => actions.handoffRetry(action.seat)))
     : action.kind === "setup-proposal" ? null
     : mobile ? <Text testID={`factory-panel-needs-you-hint-${item.key}`} style={text(theme, "meta")}>{DESKTOP_ONLY_HINT[action.kind]}</Text>
@@ -538,7 +541,8 @@ function SeatRow({
 }) {
   const colour = toneColour(row.tone);
   const isSupervisor = row.role === "supervisor";
-  const live = seatIsLive(row);
+  const revivable = row.revivable === true;
+  const live = !revivable && seatIsLive(row);
   const agentId = row.agentId;
   const handOff = useHandOff(row.role, actions);
   const canHandOff = live && row.allowedActions.includes("hand-off-now");
@@ -554,6 +558,7 @@ function SeatRow({
         context={<ContextBar theme={theme} context={row.context} />}
         actions={<>
           {live && agentId !== null ? <Btn theme={theme} small variant="secondary" testID={`factory-panel-open-${row.role}`} label="Open" onPress={() => actions.openAgent(agentId)} /> : null}
+          {revivable ? <Btn theme={theme} small variant="primary" accentColour={factoryPalette(theme).wait} testID={`factory-panel-reopen-${row.role}`} label="Reopen" disabled={actions.busy} onPress={() => { void actions.reopenSeat?.(row.role); }} /> : null}
           {canHandOff ? <Btn theme={theme} small variant="secondary" testID={`factory-seat-hand-off-now-${row.role}`} label="Hand off…" disabled={actions.busy} onPress={handOff} /> : null}
           {row.allowedActions.includes("view-handover") ? <Btn theme={theme} small variant="ghost" testID={`factory-seat-view-handover-${row.role}`} label="View handover" disabled={actions.busy} onPress={() => actions.viewHandover(row.role)} /> : null}
         </>}
@@ -561,7 +566,7 @@ function SeatRow({
       <IdleBackgroundWork theme={theme} seatKey={row.role} row={row} />
       {row.hint !== null ? <Text style={text(theme, "meta", colour)}>{row.hint}</Text> : null}
       {row.handoff !== null && row.handoff.state !== "failed" ? <Text style={{ ...text(theme, "meta"), color: row.handoff.state === "done" ? factoryPalette(theme).ok : factoryPalette(theme).move }}>Handoff: {row.handoff.state === "scheduled" ? `Scheduled · waiting for ${row.handoff.waitingPeers ?? 0} Peers` : row.handoff.state}</Text> : null}
-      {isSupervisor && row.vacant && !mobile ? (
+      {isSupervisor && row.vacant && !revivable && !mobile ? (
         <Btn
           theme={theme}
           small
@@ -670,16 +675,20 @@ function PeerRowView({
     };
   }, []);
   useEffect(() => {
-    if (row.pausedByOwner !== true) {
+    if (row.pausedByOwner !== true && row.revivable !== true) {
       setPendingAct(null);
       setActError(null);
     }
-  }, [row.pausedByOwner]);
+  }, [row.pausedByOwner, row.revivable]);
 
+  const revivable = row.revivable === true;
   const pausedByOwner = row.pausedByOwner === true;
   const statusIsPausedByOwner = row.statusLabel.trim().toLowerCase() === "paused by owner";
-  const showResume = pausedByOwner && row.canResume === true;
-  const showHandBack = pausedByOwner && row.canHandBackToLead === true;
+  const showResume = !revivable && pausedByOwner && row.canResume === true;
+  const showReopenPeer = revivable && row.canReopen !== false;
+  const showHandBack =
+    (pausedByOwner && row.canHandBackToLead === true) ||
+    (revivable && row.canHandBackToLead !== false);
 
   const runPeerAct = (
     kind: "resume" | "hand-back",
@@ -701,10 +710,13 @@ function PeerRowView({
       void Promise.resolve(result)
         .then((res) => {
           if (!mountedRef.current) return;
+          const failMsg = kind === "resume"
+            ? (revivable ? "Could not reopen Peer." : "Could not resume Peer.")
+            : "Could not hand Task back to Lead.";
           if (res === false) {
-            setActError(kind === "resume" ? "Could not resume Peer." : "Could not hand Task back to Lead.");
+            setActError(failMsg);
           } else if (typeof res === "object" && res !== null && res.ok === false) {
-            setActError(res.error ?? (kind === "resume" ? "Could not resume Peer." : "Could not hand Task back to Lead."));
+            setActError(res.error ?? failMsg);
           }
         })
         .catch((error) => {
@@ -742,16 +754,27 @@ function PeerRowView({
         chip={<SeatModelChip theme={theme} seat={`peer-${row.task}`} target={`peer:${row.task}`} lane={row.lane} pendingLane={row.pendingLane} viewHandover={row.allowedActions.includes("view-handover")} editable={row.allowedActions.includes("switch-model") || canHandOff} />}
         context={<ContextBar theme={theme} context={row.context} />}
         actions={<>
-          <Btn theme={theme} small variant="secondary" testID={`factory-panel-open-peer-${row.task}`} label="Open" onPress={() => actions.openAgent(row.agentId)} />
+          {!revivable ? <Btn theme={theme} small variant="secondary" testID={`factory-panel-open-peer-${row.task}`} label="Open" onPress={() => actions.openAgent(row.agentId)} /> : null}
           {canHandOff ? <Btn theme={theme} small variant="secondary" testID={`factory-seat-hand-off-now-peer-${row.task}`} label="Hand off…" disabled={actions.busy} onPress={handOff} /> : null}
           {row.allowedActions.includes("view-handover") ? <Btn theme={theme} small variant="ghost" testID={`factory-seat-view-handover-peer-${row.task}`} label="View handover" disabled={actions.busy} onPress={() => actions.viewHandover(`peer:${row.task}`)} /> : null}
         </>}
       />
-      {showResume || showHandBack || actError !== null ? (
-        <View testID={`peer-paused-actions-${row.task}`} style={{ gap: SPACING[1] }}>
-          {showResume || showHandBack ? (
+      {showResume || showReopenPeer || showHandBack || actError !== null ? (
+        <View testID={revivable && !pausedByOwner ? `peer-revivable-actions-${row.task}` : `peer-paused-actions-${row.task}`} style={{ gap: SPACING[1] }}>
+          {showResume || showReopenPeer || showHandBack ? (
             <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
-              {showResume ? (
+              {showReopenPeer ? (
+                <Btn
+                  theme={theme}
+                  small
+                  variant="primary"
+                  accentColour={palette.wait}
+                  testID={`peer-reopen-${row.task}`}
+                  label={pendingAct === "resume" ? "Reopening…" : "Reopen Peer"}
+                  disabled={actions.busy || pendingAct !== null}
+                  onPress={() => runPeerAct("resume", actions.resumePeer)}
+                />
+              ) : showResume ? (
                 <Btn
                   theme={theme}
                   small
@@ -770,7 +793,7 @@ function PeerRowView({
                   variant="secondary"
                   testID={`peer-hand-back-${row.task}`}
                   label={pendingAct === "hand-back" ? "Handing back…" : "Hand back to Lead"}
-                  disabled={actions.busy || actions.handBackPeerToLead === undefined || pendingAct !== null}
+                  disabled={actions.busy || (!revivable && actions.handBackPeerToLead === undefined) || pendingAct !== null}
                   onPress={() => runPeerAct("hand-back", actions.handBackPeerToLead)}
                 />
               ) : null}
@@ -829,8 +852,11 @@ function SupervisorCandidateRow({ theme, row, actions }: { theme: PluginTheme; r
   );
 }
 
-/** A closed Peer is history, not work: hidden behind a toggle so the live ones read at a glance. */
-const isClosedPeer = (peer: PanelPeerRow): boolean => /^(closed|archived)$/i.test(peer.statusLabel.trim());
+/** A closed Peer is history, not work: hidden behind a toggle so the live ones read at a glance. Revivable Peers stay visible. */
+const isClosedPeer = (peer: PanelPeerRow): boolean =>
+  peer.revivable !== true &&
+  peer.statusLabel.trim().toLowerCase() !== "closed · revivable" &&
+  /^(closed|archived)$/i.test(peer.statusLabel.trim());
 
 /** Sub-heading above the seat group it names (Supervisor and Lead need none). */
 function GroupHeading({ theme, label }: { theme: PluginTheme; label: string }) {

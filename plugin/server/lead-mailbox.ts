@@ -77,15 +77,15 @@ import { commitSeatMemoryOnRoot } from "./core/workspace.ts";
  *     handover plus a staleness line.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import type { Factory } from "./core/factory.ts";
 import { readCorrelations } from "./core/correlations.ts";
 import { MAX_ATTEMPTS } from "./core/events.ts";
 import type { LedgerEvent } from "./core/events.ts";
 import { hasUnansweredPeerAsk, projectTask } from "./core/task-state.ts";
 import { ensureProjectRegistered, listProjectRegistrations, projectStateDir, projectNotebookPath, readProjectRegistration, resolveProject } from "./core/project.ts";
-import { writeNormalizedProjectRegistration, type ProjectRegistrationPatch } from "./seat-binding.ts";
+import { clearProductMemberSupervisors, writeNormalizedProjectRegistration, type ProjectRegistrationPatch } from "./seat-binding.ts";
 import type { LeadRotationState, ProjectRegistration } from "./core/project.ts";
 import {
   findProductByProject,
@@ -94,6 +94,7 @@ import {
   productHandoffPath,
   productMailboxPath,
   readProductRegistration,
+  resolveProductRegistration,
   writeProductRegistration,
 } from "./core/products.ts";
 import type { ProductRegistration } from "./core/products.ts";
@@ -101,14 +102,36 @@ import { withProductIngressLock } from "./core/product-ingress-lock.ts";
 import { buildKickoffProductTopology, buildLinkedSiblingManifest } from "./core/product-contracts.ts";
 import { attachDispatchMailId, readDispatchDeps, type ContractHandoffDigest } from "./core/product-dispatch-deps.ts";
 import { FactoryError } from "./core/errors.ts";
-import { loadLanes, saveLanes } from "./core/lanes.ts";
+import { loadLanes, normalizeLanesWithProviders, parseLane, saveLanes } from "./core/lanes.ts";
 import { buildSeatKickoffPacket, summarizeActiveStoreRelease } from "./core/preflight.ts";
 import { resolveStoreReleaseCapability } from "./core/store-release-capability.ts";
 import { taskWorktreeBranch, taskWorktreePath } from "./core/workspace.ts";
-import { inferRoleFromProviderId, isPiSeat, resolveEffectiveSupervisorStoreReleaseCapability } from "./roles.ts";
+import {
+  beginInFlightRevive,
+  clearLeadAutoReviveGuard,
+  clearPluginArchiveMarker,
+  clearRevivableSeat,
+  consumePluginArchiveMarker,
+  endInFlightRevive,
+  hasPluginArchiveMarker,
+  markPluginArchiveMarker,
+  readLeadAutoReviveGuard,
+  readPluginArchiveMarkers,
+  readRevivableSeat,
+  writeLeadAutoReviveGuard,
+  writeRevivableSeat,
+  type ReviveAgentOverrides,
+  type ReviveDaemonBridge,
+  type RevivableFetchedAgent,
+  type RevivablePersistenceHandle,
+  type RevivableSeatRecord,
+} from "./core/revivable-seats.ts";
+import type { ReviveLineageRecord, SessionUsageRecord } from "./core/usage-status.ts";
+import { FACTORY_SEAT_PROVIDER_IDS, SEAT_TITLES, inferRoleFromProviderId, isPiSeat, resolveEffectiveProviderFamily, resolveEffectiveSupervisorStoreReleaseCapability } from "./roles.ts";
 import type { ProductService } from "./product-service.ts";
 import {
   ackLeadMail as appendMailAcked,
+  aggregateActiveDirective,
   deliverLeadMail as appendMailDelivered,
   enqueueLeadMail as appendMailQueued,
   readLeadMailbox,
@@ -128,7 +151,7 @@ import type {
   SpoolSupervisorDispatchRequest,
   SpoolSupervisorReportRequest,
 } from "./spool.ts";
-import type { SurfaceAgentSnapshot, SurfaceDaemonApi } from "./surface-rpc.ts";
+import type { ProviderEntry, SurfaceAgentSnapshot, SurfaceDaemonApi } from "./surface-rpc.ts";
 import {
   capHandoffText,
   EXTRACTION_LEAD_CLAUSES,
@@ -141,17 +164,23 @@ import {
 } from "./handoff-text.ts";
 import type { HandoffFileMetadata } from "./handoff-text.ts";
 import { readHandoffProgress, writeHandoffProgress, laneRef, laneValue } from "./handoff-progress.ts";
-import { buildSubstituteHandover, extractCleanTimelineText, readNotebook, readHandoverGit, renderOpenTaskEvidence } from "./substitute-handover.ts";
+import { buildSubstituteHandover, DEFAULT_TIMELINE_ENTRIES, extractCleanTimelineText, readNotebook, readHandoverGit, readPriorHandoverExcerpt, renderOpenTaskEvidence } from "./substitute-handover.ts";
 import type { HandoffProgress, HandoffRequest, HandoffReply } from "../shared/handoff.ts";
-import { createSupervisorHandoffRuntime } from "./supervisor-handoff.ts";
+import { createSupervisorHandoffRuntime, snapshotSupervisorSubstituteHandover, SUPERVISOR_HANDOFF_MAX_BYTES } from "./supervisor-handoff.ts";
 import { refetchTurnTimeline } from "./turn-timeline.ts";
-import { stopAgentViaCli } from "./daemon-cli.ts";
+import {
+  isPaseoWorkspaceArchivedOnDisk,
+  restoreDaemonWorkspaceViaWs,
+  setAgentModelViaCli,
+  setAgentThinkingViaCli,
+  stopAgentViaCli,
+} from "./daemon-cli.ts";
 import { createPeerHandoffRuntime } from "./peer-handoff.ts";
-import { createPeerWatchdog, type PeerWatchdogRuntime, type WatchdogTimings } from "./peer-watchdog.ts";
+import { createPeerWatchdog, readAllPeerWatchdogStates, type PeerWatchdogRuntime, type WatchdogTimings } from "./peer-watchdog.ts";
 import type { DaemonReply } from "./daemon-cli.ts";
 import type { UsagePaths } from "./core/usage-extractor.ts";
 import { readLeadContextTokens } from "./context-tokens.ts";
-import type { UsageRuntime } from "./usage-rollup.ts";
+import type { UsageAgentSnapshotLike, UsageRuntime } from "./usage-rollup.ts";
 import { factoryRegistryFor } from "./projects.ts";
 import type { FactoryRegistry } from "./projects.ts";
 export { PEER_HANDOFF_TOKENS } from "./peer-handoff.ts";
@@ -312,6 +341,11 @@ export interface LeadMailRuntimeDeps {
    * settlement path even when the Lead never hands off through the plugin.
    */
   settleReleasedSupervisor?: (input: { slug: string; leadAgentId: string }) => Promise<void>;
+  /** Optional daemon WS revive/fetch bridge for lossless seat revive (ADR 0090). */
+  reviveBridge?: ReviveDaemonBridge;
+  /** Optional model/thinking sync overrides (tests). */
+  setAgentModel?: (agentId: string, model: string, home?: string) => Promise<DaemonReply>;
+  setAgentThinking?: (agentId: string, thinkingOptionId: string, home?: string) => Promise<DaemonReply>;
   /** Optional Multi-Repo Product service for waitFor / Digest / Contract coordination. */
   productService?: ProductService;
   /** Optional PeerWatchdog timing overrides (tests). */
@@ -380,7 +414,7 @@ export interface LeadMailRuntime {
    * normal succession path creates the successor with the handover plus a
    * staleness line. Never rejects; every failure logs and holds.
    */
-  onAgentArchived(input: { agentId: string }): Promise<void>;
+  onAgentArchived(input: { agentId: string; wasRunningAtArchive?: boolean }): Promise<void>;
   /**
    * Records that the plugin itself is about to archive `agentId` (v0.6.1,
    * ADR 0057 §4) — the surface fires this BEFORE its own archive calls, so
@@ -398,6 +432,31 @@ export interface LeadMailRuntime {
    * id must not be swallowed by a stale marker.
    */
   clearPluginArchive(agentId: string): void;
+  /** Checks whether `agentId` is currently marked as a plugin-initiated archive. */
+  isPluginArchived(agentId: string): boolean;
+  /**
+   * Lazy Lead revive check for `dispatchLead` and `surface.leadEnsure`:
+   * evaluates `revivable-lead.json`, `lead-revive-guard.json`, `rotationState`,
+   * and provider family before creating a fresh `0%`-context Lead.
+   */
+  reopenOrReviveLeadIfNeeded(slug: string): Promise<
+    | { ok: true; agentId: string; revived: boolean; created: boolean }
+    | { ok: false; code: string; error: string }
+    | undefined
+  >;
+  /**
+   * Explicit Owner-triggered `Reopen` for a `Closed · Revivable` Supervisor
+   * (standalone or Product) or Lead seat (`factory.seat.reopen`).
+   */
+  reopenSeat(input: {
+    projectRoot?: string;
+    project?: string;
+    product?: string;
+    seat: "supervisor" | "lead";
+  }): Promise<
+    | { ok: true; seat: "supervisor" | "lead"; agentId: string; revived: boolean; summary: string }
+    | { ok: false; code: string; error: string }
+  >;
   /**
    * Clears in-memory retry and handoff state for one Project (`slug`), used
    * by `Project reset` (`v0.0.24`, ADR 0015 §5).
@@ -579,6 +638,8 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
   const peerHandoff = createPeerHandoffRuntime({
     factory: deps.factory, factoryFor: (slug, task) => taskFactoryOf(slug, task), eventsFor: slug => projectOwnAndTaskEventsOf(slug), stateDir: deps.stateDir, home: deps.home, stopAgent: deps.stopAgent,
     daemon: resolveDaemon, timeoutMs: handoffTimeoutMs, ownerTimeoutMs: deps.ownerHandoffTimeoutMs, readTokens: (agent) => readLeadContextTokens(agent, deps.usagePaths), log,
+    markPluginArchive: (agentId) => markPluginArchive(agentId),
+    clearPluginArchive: (agentId) => clearPluginArchive(agentId),
     ...(deps.usage === undefined ? {} : { recordUsage: async (input: { slug: string; task: string; agent: SurfaceAgentSnapshot }) => { await deps.usage!.meterAgentBoundary({ task: input.task, agent: input.agent, slug: input.slug }); } }),
     isPausedByOwner: (slug, task) => peerWatchdog.isPausedByOwner(slug, task),
     queueNotice: (slug, task, key, text) => {
@@ -607,10 +668,15 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     taskFactoryFor: (slug, task) => taskFactoryOf(slug, task),
     daemon: resolveDaemon,
     ...(deps.stopAgent === undefined ? {} : { stopAgent: deps.stopAgent }),
+    ...(deps.reviveBridge === undefined ? {} : { reviveBridge: deps.reviveBridge }),
+    ...(deps.setAgentModel === undefined ? {} : { setAgentModel: deps.setAgentModel }),
+    ...(deps.setAgentThinking === undefined ? {} : { setAgentThinking: deps.setAgentThinking }),
     ...(deps.usage === undefined ? {} : { usage: deps.usage }),
     isExtracting: (slug, task) => peerHandoff.isExtracting(slug, task),
     ...(deps.isGateActive === undefined ? {} : { isGateActive: deps.isGateActive }),
-    isPluginArchived: (agentId) => pluginArchivedAgentIds.has(agentId),
+    isPluginArchived: (agentId) => isPluginArchived(agentId),
+    markPluginArchive: (agentId) => markPluginArchive(agentId),
+    clearPluginArchive: (agentId) => clearPluginArchive(agentId),
     queueLeadMail: (slug, mail) => {
       queueMail(slug, mail);
     },
@@ -826,6 +892,333 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     return (await liveSeatCandidates(daemon, deps.stateDir, "supervisor", product.primaryProject))[0];
   };
 
+  const computeActiveDirectiveForProject = (slug: string): string | undefined => {
+    const projectEvents = readMailboxEvents(mailboxPath(slug));
+    const product = supervisorProductOf(slug);
+    const productMailboxEvents =
+      product !== undefined ? readMailboxEvents(productMailboxPath(deps.stateDir, product.slug)) : undefined;
+    const directive = aggregateActiveDirective(projectEvents, {
+      ...(productMailboxEvents !== undefined ? { productMailboxEvents } : {}),
+      projectSlug: slug,
+    });
+    return directive ?? undefined;
+  };
+
+  const readPriorHandoverForLead = (slug: string, root: string, explicitPrior?: string): string | undefined => {
+    const raw =
+      (typeof explicitPrior === "string" && explicitPrior.trim() !== "" ? explicitPrior : undefined) ??
+      readPriorHandoverExcerpt([
+        join(projectStateDir(deps.stateDir, slug), "lead-handoff.md"),
+        extractionPath(slug),
+      ]);
+    return raw !== undefined && raw.trim() !== "" ? normalizeHandoffPaths(raw, [root]) : undefined;
+  };
+
+  const fetchArchivedAgentSnapshot = async (agentId: string): Promise<RevivableFetchedAgent | undefined> => {
+    if (deps.reviveBridge?.fetchAgent !== undefined) {
+      try {
+        const fetched = await deps.reviveBridge.fetchAgent(agentId);
+        if (fetched !== null && fetched !== undefined) return fetched;
+      } catch (err) {
+        log(`lead-mailbox: fetchAgent(${agentId}) failed (${messageOf(err)}) — falling back to daemon list`);
+      }
+    }
+    try {
+      const page = await resolveDaemon().agents.list({ filter: { includeArchived: true, includeBackground: true } });
+      const found = page.entries.find((e) => e.agent.id === agentId)?.agent;
+      if (found === undefined) return undefined;
+      const raw = found as SurfaceAgentSnapshot & {
+        thinkingOptionId?: string | null;
+        workspaceId?: string | null;
+        persistence?: RevivablePersistenceHandle | null;
+      };
+      return {
+        id: found.id,
+        provider: found.provider,
+        model: found.model ?? null,
+        thinkingOptionId: raw.thinkingOptionId ?? null,
+        status: found.status,
+        title: found.title ?? null,
+        cwd: found.cwd ?? "",
+        workspaceId: raw.workspaceId ?? null,
+        labels: found.labels ?? {},
+        archivedAt: found.archivedAt,
+        persistence: raw.persistence ?? null,
+      };
+    } catch (err) {
+      log(`lead-mailbox: daemon agents.list fallback for ${agentId} failed (${messageOf(err)})`);
+      return undefined;
+    }
+  };
+
+  const resolveTargetLane = async (slug: string, seat: "lead" | "supervisor") => {
+    const loaded = loadLanes(deps.stateDir, slug);
+    let lane = loaded.ok ? loaded.lanes[seat] : "pi/zcode/glm-5.3";
+    if (loaded.ok) {
+      try {
+        const normalized = await normalizeLanesWithDaemon(resolveDaemon(), loaded.lanes);
+        lane = normalized[seat];
+      } catch {
+        // fallback to raw configured lane
+      }
+    }
+    const parsed = parseLane(lane);
+    const provider = parsed?.provider ?? lane;
+    const model = parsed?.model ?? null;
+    const thinkingOptionId = parsed?.thinking ?? null;
+    const providerFamily = resolveEffectiveProviderFamily(provider, seat, deps.stateDir, slug);
+    return { lane, provider, model, thinkingOptionId, providerFamily };
+  };
+
+  const buildRevivableRecordFromSnapshot = (input: {
+    seatKind: "lead" | "supervisor" | "product-supervisor";
+    projectSlug: string;
+    productSlug?: string;
+    root: string;
+    agentId: string;
+    snap: RevivableFetchedAgent | SurfaceAgentSnapshot | undefined;
+    wasRunningAtArchive: boolean;
+    handoverPath: string;
+    workspaceIdFallback?: string | null;
+    extraLabels?: Record<string, string>;
+  }): RevivableSeatRecord => {
+    const seatRole = input.seatKind === "product-supervisor" ? "supervisor" : input.seatKind;
+    const loaded = loadLanes(deps.stateDir, input.projectSlug);
+    const configuredLane = loaded.ok ? loaded.lanes[seatRole] : "pi/zcode/glm-5.3";
+    const parsedConfigured = parseLane(configuredLane);
+    const rawProvider = input.snap?.provider ?? parsedConfigured?.provider ?? "pi";
+    const rawModel = input.snap?.model ?? parsedConfigured?.model ?? null;
+    const rawThinking = (input.snap as { thinkingOptionId?: string | null } | undefined)?.thinkingOptionId ?? parsedConfigured?.thinking ?? null;
+    const baseLane = rawModel && !rawProvider.includes("/") ? `${rawProvider}/${rawModel}` : rawProvider;
+    const lane = rawThinking ? `${baseLane}:${rawThinking}` : baseLane;
+    const providerFamily = resolveEffectiveProviderFamily(rawProvider, seatRole, deps.stateDir, input.projectSlug);
+    const rawWorkspaceId = (input.snap as { workspaceId?: string | null } | undefined)?.workspaceId ?? input.workspaceIdFallback ?? null;
+    const rawPersistence = (input.snap as { persistence?: RevivablePersistenceHandle | null } | undefined)?.persistence ?? null;
+    return {
+      version: 1,
+      seatKind: input.seatKind,
+      agentId: input.agentId,
+      projectSlug: input.projectSlug,
+      ...(input.productSlug !== undefined ? { productSlug: input.productSlug } : {}),
+      provider: rawProvider,
+      providerFamily,
+      model: rawModel,
+      thinkingOptionId: rawThinking,
+      lane,
+      cwd: input.snap?.cwd || input.root,
+      workspaceId: rawWorkspaceId,
+      title: input.snap?.title ?? null,
+      labels: {
+        ...(input.snap?.labels ?? {}),
+        ...(input.extraLabels ?? {}),
+        seat: seatRole,
+        project: input.projectSlug,
+        ...(input.productSlug !== undefined ? { product: input.productSlug } : {}),
+      },
+      persistence: rawPersistence,
+      wasRunningAtArchive: input.wasRunningAtArchive,
+      archivedAt: (input.snap as { archivedAt?: string | null } | undefined)?.archivedAt ?? new Date().toISOString(),
+      reason: "outside-archive",
+      handoverPath: input.handoverPath,
+    };
+  };
+
+  const applySameProviderModelSwitch = async (
+    agent: RevivableFetchedAgent,
+    target: { model: string | null; thinkingOptionId: string | null },
+  ): Promise<void> => {
+    if (target.model !== null && target.model !== "" && agent.model !== target.model) {
+      try {
+        await (deps.setAgentModel ?? setAgentModelViaCli)(agent.id, target.model, deps.home);
+      } catch (err) {
+        log(`lead-mailbox: post-revive model switch failed for ${agent.id} (${messageOf(err)})`);
+      }
+    }
+    if (target.thinkingOptionId !== null && (agent.thinkingOptionId ?? null) !== target.thinkingOptionId) {
+      try {
+        await (deps.setAgentThinking ?? setAgentThinkingViaCli)(agent.id, target.thinkingOptionId, deps.home);
+      } catch (err) {
+        log(`lead-mailbox: post-revive thinking switch failed for ${agent.id} (${messageOf(err)})`);
+      }
+    }
+  };
+
+  const attemptReviveRecord = async (input: {
+    record: RevivableSeatRecord;
+    projectSlug: string;
+    productSlug?: string;
+    seatKind: "lead" | "supervisor" | "product-supervisor";
+    root: string;
+    target: { lane: string; provider: string; model: string | null; thinkingOptionId: string | null; providerFamily: string };
+    labels: Record<string, string>;
+    afterRevive?: (revived: RevivableFetchedAgent) => Promise<void> | void;
+  }): Promise<{ ok: true; agent: RevivableFetchedAgent } | { ok: false; reason: string }> => {
+    const bridge = deps.reviveBridge;
+    if (bridge === undefined) return { ok: false, reason: "revive-bridge-unavailable" };
+    const seatRole = input.seatKind === "product-supervisor" ? "supervisor" : input.seatKind;
+    const lockToken = beginInFlightRevive({
+      stateDir: deps.stateDir,
+      seat: input.seatKind,
+      projectSlug: input.projectSlug,
+      ...(input.productSlug !== undefined ? { productSlug: input.productSlug } : {}),
+      agentId: input.record.agentId,
+      ...(input.record.persistence?.sessionId ? { sessionId: input.record.persistence.sessionId } : {}),
+    });
+    try {
+      const overrides: ReviveAgentOverrides = {
+        cwd: input.record.cwd || input.root,
+        ...(input.target.model ? { model: input.target.model } : input.record.model ? { model: input.record.model } : {}),
+        ...(input.target.thinkingOptionId ? { thinkingOptionId: input.target.thinkingOptionId } : input.record.thinkingOptionId ? { thinkingOptionId: input.record.thinkingOptionId } : {}),
+        ...(input.record.title ? { title: input.record.title } : {}),
+      };
+      let outcome: Awaited<ReturnType<NonNullable<ReviveDaemonBridge["resumeAgent"]>>> | undefined;
+      if (bridge.resumeAgent !== undefined && input.record.persistence !== null) {
+        outcome = await bridge.resumeAgent({ handle: input.record.persistence, overrides }).catch((err) => ({ ok: false as const, error: messageOf(err) }));
+      }
+      if ((outcome === undefined || !outcome.ok) && bridge.importAgent !== undefined && input.record.persistence?.sessionId) {
+        const importOutcome = await bridge.importAgent({
+          provider: input.target.provider,
+          providerId: input.record.provider,
+          sessionId: input.record.persistence.sessionId,
+          ...(input.record.persistence.nativeHandle ? { providerHandleId: input.record.persistence.nativeHandle } : {}),
+          cwd: overrides.cwd ?? input.record.cwd,
+          ...(input.record.workspaceId ? { workspaceId: input.record.workspaceId } : {}),
+          labels: input.labels,
+        }).catch((err) => ({ ok: false as const, error: messageOf(err) }));
+        if (importOutcome.ok || outcome === undefined) outcome = importOutcome;
+      }
+      if (outcome === undefined || !outcome.ok) {
+        return { ok: false, reason: outcome?.error ?? "no-persistence-handle" };
+      }
+      const revived = outcome.agent;
+      await applySameProviderModelSwitch(revived, input.target);
+      const ref = resolveDaemon().agents.ref(revived.id) as { update?: (patch: { labels?: Record<string, string> }) => Promise<unknown> };
+      if (typeof ref.update === "function") {
+        try {
+          await ref.update({ labels: input.labels });
+        } catch (err) {
+          log(`lead-mailbox: post-revive label update failed for ${revived.id} (${messageOf(err)})`);
+        }
+      }
+      const usageWithRevive = deps.usage as (UsageRuntime & {
+        registerRevivedSession?: (payload: {
+          slug: string;
+          seat: SessionUsageRecord["seat"];
+          priorAgentId: string;
+          revivedAgentId: string;
+          sessionId: string;
+          cwd?: string;
+          title?: string | null;
+          provider?: string;
+          model?: string | null;
+          agentSnapshot?: UsageAgentSnapshotLike;
+        }) => Promise<ReviveLineageRecord | undefined>;
+      }) | undefined;
+      if (usageWithRevive?.registerRevivedSession !== undefined) {
+        try {
+          await usageWithRevive.registerRevivedSession({
+            slug: input.projectSlug,
+            seat: seatRole,
+            priorAgentId: input.record.agentId,
+            revivedAgentId: revived.id,
+            sessionId: revived.persistence?.sessionId ?? input.record.persistence?.sessionId ?? revived.id,
+            cwd: revived.cwd,
+            title: revived.title,
+            provider: revived.provider,
+            model: revived.model,
+            agentSnapshot: revived,
+          });
+        } catch (err) {
+          log(`lead-mailbox: registerRevivedSession failed for ${revived.id} (${messageOf(err)})`);
+        }
+      }
+      kickoffSentAgentIds.add(revived.id);
+      inFlightKickoffAgentIds.delete(revived.id);
+      failedFirstTurnAgentIds.delete(revived.id);
+      if (input.afterRevive !== undefined) {
+        await input.afterRevive(revived);
+      }
+      return { ok: true, agent: revived };
+    } finally {
+      endInFlightRevive(lockToken);
+    }
+  };
+
+  const reopenOrReviveLeadIfNeededUnlocked = async (
+    slug: string,
+    options?: { bypassGuard?: boolean },
+  ): Promise<{ ok: true; agentId: string; revived: boolean; created: boolean } | undefined> => {
+    const reg = readProjectRegistration(deps.stateDir, slug);
+    if (reg === undefined) return undefined;
+    const live = await liveLeadAgent(resolveDaemon(), slug).catch(() => undefined);
+    if (live !== undefined && live.status !== "error") {
+      clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: slug });
+      return { ok: true, agentId: live.id, revived: false, created: false };
+    }
+    const revivable = readRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: slug });
+    if (revivable === undefined) return undefined;
+    const rotation = readRotationState(slug);
+    if (rotation !== "normal") {
+      clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: slug });
+      if (rotation === "rotation_pending") {
+        writeRotationState(slug, reg.root, { rotationState: "normal", handoffRequestedAt: null });
+      }
+      return undefined;
+    }
+    const guard = readLeadAutoReviveGuard(deps.stateDir, slug);
+    if (options?.bypassGuard !== true && (guard?.countSinceCompletedTurn ?? 0) >= 1) {
+      log(`lead-mailbox: ${slug} anti-zombie guard blocked automatic Lead revive (countSinceCompletedTurn=${guard?.countSinceCompletedTurn}) — falling back to fresh 0% Lead`);
+      clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: slug });
+      return undefined;
+    }
+    const target = await resolveTargetLane(slug, "lead");
+    if (target.providerFamily !== revivable.providerFamily) {
+      log(`lead-mailbox: ${slug} Lead provider drifted (${revivable.providerFamily} -> ${target.providerFamily}) — clearing revivable-lead.json and falling back to fresh 0% Lead`);
+      clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: slug });
+      return undefined;
+    }
+    if (deps.reviveBridge === undefined || revivable.persistence === null) {
+      clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: slug });
+      return undefined;
+    }
+    if (options?.bypassGuard !== true) {
+      writeLeadAutoReviveGuard(deps.stateDir, slug, {
+        version: 1,
+        countSinceCompletedTurn: (guard?.countSinceCompletedTurn ?? 0) + 1,
+        lastAutoRevivedAt: new Date().toISOString(),
+        lastRevivedAgentId: revivable.agentId,
+        lastCompletedTurnAt: guard?.lastCompletedTurnAt ?? null,
+      });
+    }
+    const labels: Record<string, string> = {
+      ...revivable.labels,
+      seat: "lead",
+      project: slug,
+    };
+    const revived = await attemptReviveRecord({
+      record: revivable,
+      projectSlug: slug,
+      seatKind: "lead",
+      root: reg.root,
+      target,
+      labels,
+      afterRevive: (agent) => {
+        writeRegistration(slug, { root: reg.root, lead: agent.id });
+        clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: slug });
+      },
+    });
+    if (!revived.ok) {
+      log(`lead-mailbox: Lead Seat revive failed for ${slug} (${revived.reason}) — clearing revivable-lead.json and falling back to fresh 0% Lead`);
+      clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: slug });
+      return undefined;
+    }
+    log(`lead-mailbox: revived Lead ${revived.agent.id} for ${slug} (prior=${revivable.agentId})`);
+    return { ok: true, agentId: revived.agent.id, revived: true, created: false };
+  };
+
+  const reopenOrReviveLeadIfNeeded = async (slug: string): Promise<{ ok: true; agentId: string; revived: boolean; created: boolean } | undefined> =>
+    projectLane(slug, () => reopenOrReviveLeadIfNeededUnlocked(slug));
+
   /**
    * The drain (ADR 0013 Decision 3's delivery rule): deliver the queued batch
    * only when the Lead is idle with no pending permissions, the mailbox is
@@ -892,28 +1285,41 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     if (!stillCurrent(slug, "mail drain")) return;
     if (lead === undefined || lead.status === "error") {
       const registration = readProjectRegistration(deps.stateDir, slug);
-      if (deps.ensureLead !== undefined && registration?.root !== undefined) {
+      if (registration?.root !== undefined) {
         const carriedHandoff =
           lead !== undefined ? (pendingHandoffByAgentId.get(lead.id) ?? inFlightHandoffByAgentId.get(lead.id)) : undefined;
-        const ensured = await deps.ensureLead({ projectRoot: registration.root });
-        if (!stillCurrent(slug, "mail drain")) {
-          if (ensured.ok) await abandonSupersededLead(slug, registration.root);
-          return;
+        let ensuredAgentId: string | undefined;
+        if (lead === undefined) {
+          const revivedLead = await reopenOrReviveLeadIfNeededUnlocked(slug);
+          if (!stillCurrent(slug, "mail drain")) return;
+          if (revivedLead !== undefined) {
+            ensuredAgentId = revivedLead.agentId;
+          }
         }
-        if (!ensured.ok) {
-          log(`lead-mailbox: cannot ensure lead for ${slug} (${ensured.code}: ${ensured.error}) — holding ${state.queued.length} item(s)`);
-          return;
+        if (ensuredAgentId === undefined && deps.ensureLead !== undefined) {
+          const ensured = await deps.ensureLead({ projectRoot: registration.root });
+          if (!stillCurrent(slug, "mail drain")) {
+            if (ensured.ok) await abandonSupersededLead(slug, registration.root);
+            return;
+          }
+          if (!ensured.ok) {
+            log(`lead-mailbox: cannot ensure lead for ${slug} (${ensured.code}: ${ensured.error}) — holding ${state.queued.length} item(s)`);
+            return;
+          }
+          ensuredAgentId = ensured.agentId;
         }
-        if (carriedHandoff !== undefined) {
-          pendingHandoffByAgentId.set(ensured.agentId, carriedHandoff);
+        if (ensuredAgentId !== undefined && carriedHandoff !== undefined) {
+          pendingHandoffByAgentId.set(ensuredAgentId, carriedHandoff);
         }
-        try {
-          lead = await liveLeadAgent(daemon, slug);
-        } catch (err) {
-          log(`lead-mailbox: cannot read the daemon's agents for ${slug} — holding ${state.queued.length} item(s) queued (${messageOf(err)})`);
-          return;
+        if (ensuredAgentId !== undefined) {
+          try {
+            lead = await liveLeadAgent(daemon, slug);
+          } catch (err) {
+            log(`lead-mailbox: cannot read the daemon's agents for ${slug} — holding ${state.queued.length} item(s) queued (${messageOf(err)})`);
+            return;
+          }
+          if (!stillCurrent(slug, "mail drain")) return;
         }
-        if (!stillCurrent(slug, "mail drain")) return;
       }
     }
     if (lead === undefined) return; // no live Lead — the next dispatch ensures one and pumps again
@@ -962,6 +1368,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
         roster,
         digest,
         handoffText: diskHandoffText,
+        activeDirective: computeActiveDirectiveForProject(slug),
         stale: !pluginBuilt && (undated || datedOld || extractionStale),
         ...(datedOld
           ? { staleSource: "dated" as const }
@@ -1631,6 +2038,16 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
       inFlightHandoffByAgentId.delete(input.agentId);
       inFlightKickoffAgentIds.delete(input.agentId);
       failedFirstTurnAgentIds.delete(input.agentId);
+      if (readProjectRegistration(deps.stateDir, slug)?.lead === input.agentId) {
+        const existingGuard = readLeadAutoReviveGuard(deps.stateDir, slug);
+        writeLeadAutoReviveGuard(deps.stateDir, slug, {
+          version: 1,
+          countSinceCompletedTurn: 0,
+          lastAutoRevivedAt: existingGuard?.lastAutoRevivedAt ?? null,
+          lastRevivedAgentId: existingGuard?.lastRevivedAgentId ?? null,
+          lastCompletedTurnAt: new Date().toISOString(),
+        });
+      }
     } else {
       const failedHandoff = inFlightHandoffByAgentId.get(input.agentId);
       if (failedHandoff !== undefined) {
@@ -1803,17 +2220,29 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     }
     const substitute = !validHandoffText(handoffText, { role: "lead" });
     const stale = false;
+    const activeDirective = computeActiveDirectiveForProject(slug);
     if (substitute) {
       updateProgress(slug, { state: "substitute", handover: "substitute" });
-      let timeline = extractCleanTimelineText(input.timeline ?? [], { maxEntries: 6 });
+      let timeline = extractCleanTimelineText(input.timeline ?? [], { maxEntries: DEFAULT_TIMELINE_ENTRIES });
       if (!timeline && input.agentId) try {
         const entries = await refetchTurnTimeline(resolveDaemon().agents.ref(input.agentId).timeline, input.turnId ?? null);
-        timeline = extractCleanTimelineText(entries, { maxEntries: 6 });
+        timeline = extractCleanTimelineText(entries, { maxEntries: DEFAULT_TIMELINE_ENTRIES });
       } catch { /* timeline is best effort */ }
       if (!stillCurrent(slug, "handoff completion")) return;
       const events = projectOwnAndTaskEventsOf(slug, root);
       const digestEvents = events.filter(evt => !(evt.event === "git_blocked" && (!("task" in evt) || typeof evt.task !== "string")));
-      handoffText = buildSubstituteHandover({ digest: renderLedgerDigest(digestEvents), notebook: readNotebook(projectNotebookPath(deps.stateDir, slug)), git: readHandoverGit(root), tasks: renderOpenTaskEvidence(foldTasks(events)), timeline, maxBytes: LEAD_HANDOFF_MAX_BYTES, omitKickoffDuplicates: true });
+      const priorHandover = readPriorHandoverForLead(slug, root, prior);
+      handoffText = buildSubstituteHandover({
+        digest: renderLedgerDigest(digestEvents),
+        notebook: readNotebook(projectNotebookPath(deps.stateDir, slug)),
+        git: readHandoverGit(root),
+        tasks: renderOpenTaskEvidence(foldTasks(events)),
+        timeline,
+        ...(activeDirective !== undefined ? { activeDirective } : {}),
+        ...(priorHandover !== undefined ? { priorHandover } : {}),
+        maxBytes: LEAD_HANDOFF_MAX_BYTES,
+        omitKickoffDuplicates: true,
+      });
     } else handoffText = capHandoffText(normalizeHandoffPaths(handoffText!, [root]), LEAD_HANDOFF_MAX_BYTES);
     updateProgress(slug, { handover: substitute ? "substitute" : "extracted" });
     atomicJson(extractionPath(slug), { requestedAt, prior, stale, ...(snapshot?.sends === undefined ? {} : { sends: snapshot.sends }) });
@@ -1840,7 +2269,15 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
       events,
     });
     const digest = renderLedgerDigest(events);
-    const handoffBundle = renderSuccessorKickoff({ slug, roster, digest, handoffText, stale, reason: progressOf(slug)?.reason });
+    const handoffBundle = renderSuccessorKickoff({
+      slug,
+      roster,
+      digest,
+      handoffText,
+      ...(substitute && activeDirective !== undefined ? { activeDirective } : {}),
+      stale,
+      reason: progressOf(slug)?.reason,
+    });
     atomicJson(extractionPath(slug), { ...readExtraction(slug), kickoff: handoffBundle });
     // The outgoing Lead's final cumulative usage is flushed BEFORE the seat
     // archives (ADR 0043 §3) — the rotated session's tokens land in the
@@ -1860,6 +2297,8 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     if (!retired.ok && retired.code === "no-lead") {
       settleLeadRotation(slug);
     }
+    clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: slug });
+    clearLeadAutoReviveGuard(deps.stateDir, slug);
     updateProgress(slug, { state: "creating-successor", failure: undefined });
     let ensured: EnsureLeadResult;
     try { ensured = await deps.ensureLead({ projectRoot: root }); } catch (error) { ensured = { ok: false, code: "successor-create-failed", error: messageOf(error) }; }
@@ -2254,10 +2693,20 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
         const blockerTask =
           request.task ??
           readCorrelations(deps.stateDir).find((r) => r.correlationId === request.submitter || r.agentId === request.submitter)?.task;
-        const ensured = await deps.ensureLead({ projectRoot: root });
+        let ensured: EnsureLeadResult;
+        const revived = await reopenOrReviveLeadIfNeededUnlocked(slug);
         if (!stillCurrent(slug, "lead dispatch")) {
-          if (ensured.ok) await abandonSupersededLead(slug, root);
+          if (revived !== undefined) await abandonSupersededLead(slug, root);
           return { ok: false, code: "project-rotated", error: "the Project's seats were rotated while this dispatch was in flight — send it again" };
+        }
+        if (revived !== undefined) {
+          ensured = { ok: true, agentId: revived.agentId, created: false, projectRoot: root, slug };
+        } else {
+          ensured = await deps.ensureLead({ projectRoot: root });
+          if (!stillCurrent(slug, "lead dispatch")) {
+            if (ensured.ok) await abandonSupersededLead(slug, root);
+            return { ok: false, code: "project-rotated", error: "the Project's seats were rotated while this dispatch was in flight — send it again" };
+          }
         }
         if (!ensured.ok) return ensured;
         if (beforePump !== undefined) {
@@ -2758,130 +3207,377 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
    * call FAILS is cleared (`clearPluginArchive`), so it can never swallow a
    * later genuine outside archive of the same id.
    */
-  const pluginArchivedAgentIdsPath = join(deps.stateDir, "plugin-archive-markers.json");
-  const readPluginArchivedAgentIds = (): Set<string> => {
-    try {
-      const parsed = readOptionalJson(pluginArchivedAgentIdsPath);
-      return new Set(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string" && id.trim() !== "") : []);
-    } catch {
-      return new Set(); // an unreadable marker file reads as empty — recovery, never a crash
-    }
-  };
-  const persistPluginArchivedAgentIds = (ids: Set<string>): void => {
-    try {
-      atomicJson(pluginArchivedAgentIdsPath, [...ids]);
-    } catch (err) {
-      log(`lead-mailbox: persisting archive markers failed (${messageOf(err)}) — the in-memory set stands for this lifetime`);
-    }
-  };
-  const pluginArchivedAgentIds = readPluginArchivedAgentIds();
+  const pluginArchivedAgentIds = readPluginArchiveMarkers(deps.stateDir);
   const markPluginArchive = (agentId: string): void => {
-    if (typeof agentId === "string" && agentId.trim() !== "") {
-      pluginArchivedAgentIds.add(agentId.trim());
-      persistPluginArchivedAgentIds(pluginArchivedAgentIds);
+    const trimmed = typeof agentId === "string" ? agentId.trim() : "";
+    if (trimmed === "") return;
+    pluginArchivedAgentIds.add(trimmed);
+    try {
+      markPluginArchiveMarker(deps.stateDir, trimmed);
+    } catch (err) {
+      log(`lead-mailbox: persisting archive marker failed (${messageOf(err)}) — the in-memory set stands for this lifetime`);
     }
   };
   const clearPluginArchive = (agentId: string): void => {
     const trimmed = typeof agentId === "string" ? agentId.trim() : "";
-    if (trimmed !== "" && pluginArchivedAgentIds.delete(trimmed)) {
-      persistPluginArchivedAgentIds(pluginArchivedAgentIds);
+    if (trimmed === "") return;
+    pluginArchivedAgentIds.delete(trimmed);
+    try {
+      clearPluginArchiveMarker(deps.stateDir, trimmed);
+    } catch (err) {
+      log(`lead-mailbox: clearing archive marker failed (${messageOf(err)})`);
+    }
+  };
+  const isPluginArchived = (agentId: string): boolean => {
+    const trimmed = typeof agentId === "string" ? agentId.trim() : "";
+    if (trimmed === "") return false;
+    return pluginArchivedAgentIds.has(trimmed) || hasPluginArchiveMarker(deps.stateDir, trimmed);
+  };
+  const consumePluginArchive = (agentId: string): boolean => {
+    const trimmed = typeof agentId === "string" ? agentId.trim() : "";
+    if (trimmed === "") return false;
+    const inMemory = pluginArchivedAgentIds.delete(trimmed);
+    let onDisk = false;
+    try {
+      onDisk = consumePluginArchiveMarker(deps.stateDir, trimmed);
+    } catch (err) {
+      log(`lead-mailbox: consuming archive marker failed (${messageOf(err)})`);
+    }
+    return inMemory || onDisk;
+  };
+
+  const refetchBoundedTimeline = async (agentId: string, limit = DEFAULT_TIMELINE_ENTRIES): Promise<readonly unknown[]> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const page = await Promise.race([
+        resolveDaemon().agents.ref(agentId).timeline.refetch({ direction: "tail", limit }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Archived seat timeline timed out")), 1000);
+        }),
+      ]);
+      return page.entries ?? [];
+    } catch {
+      return [];
+    } finally {
+      clearTimeout(timer);
     }
   };
 
   /**
-   * The lost-Lead door (v0.6.1, ADR 0057 §4) — the body behind the shell's
-   * `agent.archive.after` registration. An outside archive of a registered
-   * Lead: (1) clears the binding so nothing routes to a dead seat, (2)
-   * requeues the delivered-but-unacked batch (`mail_requeued`,
-   * `reason: "lead_lost"`), (3) marks the on-disk handover stale-unknown so
-   * the successor's kickoff carries the staleness line, (3b) settles every
-   * released Supervisor waiting on this Lead (the cascade risk died with it),
-   * and (4) pumps — the
-   * normal succession path (`drainLeadMailbox`'s ensure arm) creates the
-   * successor. A plugin archive (marked beforehand) is consumed and skipped.
+   * The lost-Seat door (v0.6.1, ADR 0057 §4; extended ADR 0090):
+   * the body behind the shell's `agent.archive.after` registration.
+   * Plugin archives (marked beforehand via memory + `plugin-archive-markers.json`)
+   * are consumed and skipped. Outside archives classify and snapshot each
+   * seat (`product-supervisor`, `lead`, standalone `supervisor`, or `peer`)
+   * without auto-popping Supervisors.
    */
-  const onAgentArchived = async (input: { agentId: string }): Promise<void> => {
+  const onAgentArchived = async (input: { agentId: string; wasRunningAtArchive?: boolean }): Promise<void> => {
     const agentId = typeof input.agentId === "string" ? input.agentId.trim() : "";
     if (agentId === "") return;
-    if (pluginArchivedAgentIds.has(agentId)) {
-      clearPluginArchive(agentId);
-      return; // the plugin's own archive — never a lost Lead
+    if (consumePluginArchive(agentId)) {
+      return; // the plugin's own archive — never an Outside archive
     }
-    let handledAsLead = false;
+    let handledAsSeat = false;
+
+    // 1. Product Supervisor Outside archive
+    for (const product of listProductRegistrations(deps.stateDir)) {
+      if (product.supervisor !== agentId) continue;
+      handledAsSeat = true;
+      await productLane(product.slug, async () => {
+        try {
+          const currentProduct = readProductRegistration(deps.stateDir, product.slug);
+          if (currentProduct?.supervisor !== agentId) return;
+          kickoffSentAgentIds.delete(agentId);
+          inFlightKickoffAgentIds.delete(agentId);
+          failedFirstTurnAgentIds.delete(agentId);
+
+          const pMailboxPath = productMailboxPath(deps.stateDir, currentProduct.slug);
+          const settled = recoverLeadMailbox(pMailboxPath, "supervisor_lost", "supervisor");
+          if (settled.length > 0) {
+            emitStateChange(currentProduct.primaryProject, "mailbox_recovered");
+            for (const evt of settled) {
+              log(`lead-mailbox: Product ${currentProduct.slug}'s supervisor ${agentId} was archived outside the plugin — requeued ${evt.mailIds.length} item(s) (supervisor_lost)`);
+            }
+          }
+
+          const snap = await fetchArchivedAgentSnapshot(agentId);
+          if (deps.usage !== undefined && snap !== undefined) {
+            try {
+              await deps.usage.flushAgent(snap, { slug: currentProduct.primaryProject });
+            } catch (err) {
+              log(`lead-mailbox: Product Supervisor usage flush for ${currentProduct.slug} failed (${messageOf(err)})`);
+            }
+          }
+
+          const timelineEntries = await refetchBoundedTimeline(agentId, DEFAULT_TIMELINE_ENTRIES);
+          const primaryReg = readProjectRegistration(deps.stateDir, currentProduct.primaryProject);
+          const primaryRoot = primaryReg?.root ?? snap?.cwd ?? "";
+          const memberRoots = currentProduct.members
+            .map((m) => readProjectRegistration(deps.stateDir, m.slug)?.root)
+            .filter((r): r is string => typeof r === "string" && r !== "");
+          const productEvents = currentProduct.members.flatMap((m) => {
+            const mReg = readProjectRegistration(deps.stateDir, m.slug);
+            return projectOwnAndTaskEventsOf(m.slug, mReg?.root);
+          });
+          const digestEvents = productEvents.filter((evt) => !(evt.event === "git_blocked" && (!("task" in evt) || typeof evt.task !== "string")));
+          snapshotSupervisorSubstituteHandover({
+            stateDir: deps.stateDir,
+            projectSlug: currentProduct.primaryProject,
+            root: primaryRoot,
+            productSlug: currentProduct.slug,
+            digest: renderLedgerDigest(digestEvents),
+            tasks: renderOpenTaskEvidence(foldTasks(productEvents)),
+            ...(primaryReg !== undefined ? { notebook: readNotebook(projectNotebookPath(deps.stateDir, primaryReg.slug)) } : {}),
+            timelineEntries,
+            timelineFallback: "(outgoing Product Supervisor was archived)",
+            normalizeRoots: memberRoots.length > 0 ? memberRoots : primaryRoot ? [primaryRoot] : [],
+            maxBytes: SUPERVISOR_HANDOFF_MAX_BYTES,
+          });
+
+          const wasRunning = input.wasRunningAtArchive === true || snap?.status === "running" || snap?.status === "initializing" || settled.length > 0;
+          const record = buildRevivableRecordFromSnapshot({
+            seatKind: "product-supervisor",
+            projectSlug: currentProduct.primaryProject,
+            productSlug: currentProduct.slug,
+            root: primaryRoot,
+            agentId,
+            snap,
+            wasRunningAtArchive: wasRunning,
+            handoverPath: "supervisor-handoff.md",
+            workspaceIdFallback: currentProduct.workspaceId ?? primaryReg?.workspaceId ?? null,
+          });
+          writeRevivableSeat(deps.stateDir, record);
+
+          const { supervisor: _cleared, ...withoutSupervisor } = currentProduct;
+          const clearedProduct = writeProductRegistration(deps.stateDir, {
+            ...withoutSupervisor,
+            updatedAt: new Date().toISOString(),
+          });
+          clearProductMemberSupervisors(deps.stateDir, clearedProduct, { onLog: log });
+          emitStateChange(currentProduct.primaryProject, "registration_written");
+        } catch (err) {
+          log(`lead-mailbox: Product Supervisor outside-archive recovery of ${product.slug} failed (${messageOf(err)})`);
+        }
+      });
+    }
+
+    // 2. Project Lead Outside archive
     for (const registration of listProjectRegistrations(deps.stateDir)) {
       if (registration.lead !== agentId) continue;
-      handledAsLead = true;
+      handledAsSeat = true;
       await projectLane(registration.slug, async () => {
         try {
-          // (1) The binding clears — the mailbox never routes to a dead Lead.
-          writeRegistration(registration.slug, { root: registration.root, lead: null, deliveredTopologyRevision: null });
+          const currentReg = readProjectRegistration(deps.stateDir, registration.slug);
+          if (currentReg?.lead !== agentId) return;
+          const rotation = readRotationState(currentReg.slug);
+
           kickoffSentAgentIds.delete(agentId);
           inFlightKickoffAgentIds.delete(agentId);
           failedFirstTurnAgentIds.delete(agentId);
           pendingHandoffByAgentId.delete(agentId);
           inFlightHandoffByAgentId.delete(agentId);
           inFlightTopologyRevisionByAgentId.delete(agentId);
-          // (2) Delivered-but-unacked mail returns to queued.
-          const settled = recoverMailbox(registration.slug, "lead_lost", "lead");
+
+          const snap = await fetchArchivedAgentSnapshot(agentId);
+          if (deps.usage !== undefined && snap !== undefined) {
+            try {
+              await deps.usage.flushAgent(snap, { slug: currentReg.slug });
+            } catch (err) {
+              log(`lead-mailbox: Lead usage flush for ${currentReg.slug} failed (${messageOf(err)})`);
+            }
+          }
+          if (!stillCurrent(currentReg.slug, "lost-Lead recovery")) return;
+
+          // (1) Clear binding immediately so mailbox never routes to dead Lead.
+          writeRegistration(currentReg.slug, { root: currentReg.root, lead: null, deliveredTopologyRevision: null });
+          // (2) Requeue delivered-but-unacked mail immediately.
+          const settled = recoverMailbox(currentReg.slug, "lead_lost", "lead");
           for (const event of settled) {
             log(
-              `lead-mailbox: ${registration.slug}'s lead ${agentId} was archived outside the plugin — requeued ${event.mailIds.length} item(s) (lead_lost), the next pump raises a successor`,
+              `lead-mailbox: ${currentReg.slug}'s lead ${agentId} was archived outside the plugin — requeued ${event.mailIds.length} item(s) (lead_lost)`,
             );
           }
-          // (3) v0.6.1 (ADR 0057 §11 hygiene, spec story 8): the loss stamps
-          // `leadLostAt` — the anchor the successor kickoff dates the on-disk
-          // handover's metadata against (older-than-loss ⇒ the dated staleness
-          // line; no metadata ⇒ stale-unknown). No blanket `stale: true`
-          // anymore: the file's own written-at decides.
-          const disk = readDiskHandoffFile(registration.slug);
+
+          if (rotation === "handing_over") {
+            clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: currentReg.slug });
+            clearLeadAutoReviveGuard(deps.stateDir, currentReg.slug);
+            try {
+              await deps.settleReleasedSupervisor?.({ slug: currentReg.slug, leadAgentId: agentId });
+            } catch (err) {
+              log(`lead-mailbox: released-supervisor settle of ${currentReg.slug} deferred (${messageOf(err)}) — the record stands`);
+            }
+            if (!stillCurrent(currentReg.slug, "lost-Lead handoff completion")) return;
+            await completeHandoff(currentReg.slug, currentReg.root, {
+              agentId,
+              outcome: { kind: "failed" },
+              timeline: [],
+              fuseReason: "extraction-send-failed",
+            });
+            return;
+          }
+
+          // ("normal" or "rotation_pending")
+          const disk = readDiskHandoffFile(currentReg.slug);
           const lastTurnAt = lastLeadTurnAt.get(agentId);
           const fresh = disk?.meta !== undefined && lastTurnAt !== undefined && Date.parse(disk.meta.writtenAt) >= Date.parse(lastTurnAt);
           if (!fresh) {
-            const events = projectOwnAndTaskEventsOf(registration.slug, registration.root);
-            const digestEvents = events.filter(evt => !(evt.event === "git_blocked" && (!("task" in evt) || typeof evt.task !== "string")));
-            let timeline = "(outgoing Lead was archived)";
-            let evidenceTimer: ReturnType<typeof setTimeout> | undefined;
-            try {
-              // An archived agent may retain its timeline. Optional evidence gets
-              // one second, so a dead daemon response cannot block succession.
-              const page = await Promise.race([
-                resolveDaemon().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 6 }),
-                new Promise<never>((_, reject) => { evidenceTimer = setTimeout(() => reject(new Error("Archived Lead timeline timed out")), 1000); }),
-              ]);
-              timeline = extractCleanTimelineText(page.entries ?? []) || timeline;
-            } catch { /* Lost-Lead recovery remains useful without optional evidence. */ }
-            finally { clearTimeout(evidenceTimer); }
-            if (!stillCurrent(registration.slug, "lost-Lead recovery")) return;
-            const body = buildSubstituteHandover({ digest: renderLedgerDigest(digestEvents), notebook: readNotebook(projectNotebookPath(deps.stateDir, registration.slug)), git: readHandoverGit(registration.root), tasks: renderOpenTaskEvidence(foldTasks(events)), timeline, maxBytes: LEAD_HANDOFF_MAX_BYTES, omitKickoffDuplicates: true });
-            mkdirSync(projectStateDir(deps.stateDir, registration.slug), { recursive: true });
-            writeFileSync(join(projectStateDir(deps.stateDir, registration.slug), "lead-handoff.md"), renderHandoffFile(body, { leadId: agentId, writtenAt: new Date().toISOString() }));
+            const events = projectOwnAndTaskEventsOf(currentReg.slug, currentReg.root);
+            const digestEvents = events.filter((evt) => !(evt.event === "git_blocked" && (!("task" in evt) || typeof evt.task !== "string")));
+            const entries = await refetchBoundedTimeline(agentId, DEFAULT_TIMELINE_ENTRIES);
+            const timeline = extractCleanTimelineText(entries, { maxEntries: DEFAULT_TIMELINE_ENTRIES }) || "(outgoing Lead was archived)";
+            if (!stillCurrent(currentReg.slug, "lost-Lead recovery")) return;
+            const activeDirective = computeActiveDirectiveForProject(currentReg.slug);
+            const priorHandover = readPriorHandoverForLead(currentReg.slug, currentReg.root);
+            const body = buildSubstituteHandover({
+              digest: renderLedgerDigest(digestEvents),
+              notebook: readNotebook(projectNotebookPath(deps.stateDir, currentReg.slug)),
+              git: readHandoverGit(currentReg.root),
+              tasks: renderOpenTaskEvidence(foldTasks(events)),
+              timeline,
+              ...(activeDirective !== undefined ? { activeDirective } : {}),
+              ...(priorHandover !== undefined ? { priorHandover } : {}),
+              maxBytes: LEAD_HANDOFF_MAX_BYTES,
+              omitKickoffDuplicates: true,
+            });
+            mkdirSync(projectStateDir(deps.stateDir, currentReg.slug), { recursive: true });
+            writeFileSync(
+              join(projectStateDir(deps.stateDir, currentReg.slug), "lead-handoff.md"),
+              renderHandoffFile(body, { leadId: agentId, writtenAt: new Date().toISOString() }),
+            );
           }
-          const priorExtraction = readExtraction(registration.slug);
-          atomicJson(extractionPath(registration.slug), {
+          const priorExtraction = readExtraction(currentReg.slug);
+          atomicJson(extractionPath(currentReg.slug), {
             ...(priorExtraction ?? {}),
             leadLostAt: lastTurnAt ?? new Date().toISOString(),
           });
-          // (3b) v0.6.1 review fix (ADR 0057 §4): the same outside archive
-          // settles every released Supervisor waiting on this Lead — the
-          // cascade risk died with the Lead, so without this a released
-          // record whose Lead never hands off through the plugin would have
-          // no settlement path short of a Project reset.
-          try {
-            await deps.settleReleasedSupervisor?.({ slug: registration.slug, leadAgentId: agentId });
-          } catch (err) {
-            log(`lead-mailbox: released-supervisor settle of ${registration.slug} deferred (${messageOf(err)}) — the record stands`);
+
+          if (rotation === "normal") {
+            const wasRunning = input.wasRunningAtArchive === true || snap?.status === "running" || snap?.status === "initializing" || settled.length > 0;
+            const record = buildRevivableRecordFromSnapshot({
+              seatKind: "lead",
+              projectSlug: currentReg.slug,
+              root: currentReg.root,
+              agentId,
+              snap,
+              wasRunningAtArchive: wasRunning,
+              handoverPath: "lead-handoff.md",
+              workspaceIdFallback: currentReg.workspaceId ?? null,
+            });
+            writeRevivableSeat(deps.stateDir, record);
           }
-          if (!stillCurrent(registration.slug, "lost-Lead recovery")) return;
-          // (4) The succession pump — the ensure arm creates the successor.
-          await drainLeadMailbox(registration.slug);
+
+          try {
+            await deps.settleReleasedSupervisor?.({ slug: currentReg.slug, leadAgentId: agentId });
+          } catch (err) {
+            log(`lead-mailbox: released-supervisor settle of ${currentReg.slug} deferred (${messageOf(err)}) — the record stands`);
+          }
+          if (!stillCurrent(currentReg.slug, "lost-Lead recovery")) return;
+          emitStateChange(currentReg.slug, "registration_written");
+
+          const queuedLeadCount = readLeadMailbox(mailboxPath(currentReg.slug)).queued.length;
+          if (queuedLeadCount === 0) {
+            return; // Closed · Revivable — stays closed until Lead mail arrives or Owner clicks Reopen
+          }
+          if (rotation === "rotation_pending") {
+            if (!(await tryBeginPendingHandoff(currentReg.slug))) {
+              if (!(await projectPeerInFlight(currentReg.slug))) {
+                writeRotationState(currentReg.slug, currentReg.root, { rotationState: "normal", handoffRequestedAt: null });
+                await drainLeadMailbox(currentReg.slug);
+              }
+            }
+            return;
+          }
+          await drainLeadMailbox(currentReg.slug);
         } catch (err) {
           log(`lead-mailbox: lost-lead recovery of ${registration.slug} failed — mail holds queued (${messageOf(err)})`);
         }
       });
     }
-    if (!handledAsLead) {
-      const archivedPeer = await peerWatchdog.onAgentArchived(agentId);
-      if (archivedPeer.handled && archivedPeer.slug !== undefined) {
+
+    // 3. Standalone Supervisor Outside archive
+    if (!handledAsSeat) {
+      for (const registration of listProjectRegistrations(deps.stateDir)) {
+        if (registration.supervisor !== agentId || supervisorProductOf(registration.slug) !== undefined) continue;
+        handledAsSeat = true;
+        await projectLane(registration.slug, async () => {
+          try {
+            const currentReg = readProjectRegistration(deps.stateDir, registration.slug);
+            if (currentReg?.supervisor !== agentId) return;
+            kickoffSentAgentIds.delete(agentId);
+            inFlightKickoffAgentIds.delete(agentId);
+            failedFirstTurnAgentIds.delete(agentId);
+
+            const settled = recoverMailbox(currentReg.slug, "supervisor_lost", "supervisor");
+            for (const event of settled) {
+              log(`lead-mailbox: ${currentReg.slug}'s supervisor ${agentId} was archived outside the plugin — requeued ${event.mailIds.length} item(s) (supervisor_lost)`);
+            }
+
+            const snap = await fetchArchivedAgentSnapshot(agentId);
+            if (deps.usage !== undefined && snap !== undefined) {
+              try {
+                await deps.usage.flushAgent(snap, { slug: currentReg.slug });
+              } catch (err) {
+                log(`lead-mailbox: Supervisor usage flush for ${currentReg.slug} failed (${messageOf(err)})`);
+              }
+            }
+
+            const timelineEntries = await refetchBoundedTimeline(agentId, DEFAULT_TIMELINE_ENTRIES);
+            const events = projectOwnAndTaskEventsOf(currentReg.slug, currentReg.root);
+            const digestEvents = events.filter((evt) => !(evt.event === "git_blocked" && (!("task" in evt) || typeof evt.task !== "string")));
+            snapshotSupervisorSubstituteHandover({
+              stateDir: deps.stateDir,
+              projectSlug: currentReg.slug,
+              root: currentReg.root,
+              digest: renderLedgerDigest(digestEvents),
+              tasks: renderOpenTaskEvidence(foldTasks(events)),
+              notebook: readNotebook(projectNotebookPath(deps.stateDir, currentReg.slug)),
+              timelineEntries,
+              timelineFallback: "(outgoing Supervisor was archived)",
+              normalizeRoots: [currentReg.root],
+              maxBytes: SUPERVISOR_HANDOFF_MAX_BYTES,
+            });
+
+            const wasRunning = input.wasRunningAtArchive === true || snap?.status === "running" || snap?.status === "initializing" || settled.length > 0;
+            const record = buildRevivableRecordFromSnapshot({
+              seatKind: "supervisor",
+              projectSlug: currentReg.slug,
+              root: currentReg.root,
+              agentId,
+              snap,
+              wasRunningAtArchive: wasRunning,
+              handoverPath: "supervisor-handoff.md",
+              workspaceIdFallback: currentReg.workspaceId ?? null,
+            });
+            writeRevivableSeat(deps.stateDir, record);
+
+            writeRegistration(currentReg.slug, { root: currentReg.root, supervisor: null });
+          } catch (err) {
+            log(`lead-mailbox: Supervisor outside-archive recovery of ${registration.slug} failed (${messageOf(err)})`);
+          }
+        });
+      }
+    }
+
+    // 4. Peer Outside archive (serialized inside projectLane; drainLeadMailbox only when leadMailQueued === true)
+    if (!handledAsSeat) {
+      let peerSlug: string | undefined;
+      for (const registration of listProjectRegistrations(deps.stateDir)) {
+        const states = readAllPeerWatchdogStates(deps.stateDir, registration.slug);
+        if (Object.values(states).some((s) => s.agentId === agentId)) {
+          peerSlug = registration.slug;
+          break;
+        }
+      }
+      if (peerSlug === undefined) {
+        const snap = await fetchArchivedAgentSnapshot(agentId).catch(() => undefined);
+        if (typeof snap?.labels?.project === "string" && readProjectRegistration(deps.stateDir, snap.labels.project) !== undefined) {
+          peerSlug = snap.labels.project;
+        }
+      }
+      const archivedPeer = peerSlug !== undefined
+        ? await projectLane(peerSlug, () => peerWatchdog.onAgentArchived(agentId, { wasRunningAtArchive: input.wasRunningAtArchive }))
+        : await peerWatchdog.onAgentArchived(agentId, { wasRunningAtArchive: input.wasRunningAtArchive });
+      if (archivedPeer.handled && archivedPeer.slug !== undefined && archivedPeer.leadMailQueued === true) {
         await projectLane(archivedPeer.slug, async () => {
           await drainLeadMailbox(archivedPeer.slug!);
         });
@@ -2901,7 +3597,10 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     const inProduct = supervisorProductOf(slug) !== undefined;
     if (!inProduct) {
       supervisorHandoff.reset(slug);
+      clearRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: slug });
     }
+    clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: slug });
+    clearLeadAutoReviveGuard(deps.stateDir, slug);
     writeHandoffProgress(deps.stateDir, slug, null);
     clearHandoffTimer(slug);
     handingOverBySlug.delete(slug);
@@ -2962,6 +3661,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
 
   const rotateProductSupervisorMailbox = (productSlug: string): void => {
     supervisorHandoff.reset(productSlug);
+    clearRevivableSeat(deps.stateDir, { seatKind: "product-supervisor", productSlug });
     const product = readProductRegistration(deps.stateDir, productSlug);
     if (product?.supervisor !== undefined) {
       kickoffSentAgentIds.delete(product.supervisor);
@@ -3010,9 +3710,19 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     if (input.seat === "supervisor") {
       const product = supervisorProductOf(input.slug) ?? readProductRegistration(deps.stateDir, input.slug);
       if (product !== undefined) {
-        return productLane(product.slug, () => supervisorHandoff.request({ ...input, slug: product.slug }));
+        return productLane(product.slug, () => {
+          if (input.action !== "cancel" && input.action !== "handover") {
+            clearRevivableSeat(deps.stateDir, { seatKind: "product-supervisor", productSlug: product.slug });
+          }
+          return supervisorHandoff.request({ ...input, slug: product.slug });
+        });
       }
-      return projectLane(input.slug, () => supervisorHandoff.request(input));
+      return projectLane(input.slug, () => {
+        if (input.action !== "cancel" && input.action !== "handover") {
+          clearRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: input.slug });
+        }
+        return supervisorHandoff.request(input);
+      });
     }
     if (input.seat?.startsWith("peer:")) return projectLane(input.slug, async () => { const reg = readProjectRegistration(deps.stateDir, input.slug); if (!reg) return { ok: false, code: "unknown-project", error: "Project not registered" }; const reply = await peerHandoff.handoff(input); if (peerBlockersQueued.delete(input.slug)) await drainLeadMailbox(input.slug); return reply; });
     if ((input.seat ?? "lead") !== "lead") return { ok: false, code: "handoff-seat-unavailable", error: "This seat handoff is not available yet" };
@@ -3047,8 +3757,10 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
         }
         if (!ensured.ok) updateProgress(input.slug, { state: "failed", failure: ensured.error });
         else {
+          clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: input.slug });
+          clearLeadAutoReviveGuard(deps.stateDir, input.slug);
           const events = projectEventsOf(input.slug, reg.root);
-          pendingHandoffByAgentId.set(ensured.agentId, readExtraction(input.slug)?.kickoff ?? renderSuccessorKickoff({ slug: input.slug, roster: "(no live roster available)", digest: renderLedgerDigest(events), handoffText: readDiskHandoffText(input.slug) ?? "", stale: false, reason: current.reason }));
+          pendingHandoffByAgentId.set(ensured.agentId, readExtraction(input.slug)?.kickoff ?? renderSuccessorKickoff({ slug: input.slug, roster: "(no live roster available)", digest: renderLedgerDigest(events), handoffText: readDiskHandoffText(input.slug) ?? "", activeDirective: computeActiveDirectiveForProject(input.slug), stale: false, reason: current.reason }));
           handingOverBySlug.delete(input.slug); writeRotationState(input.slug, reg.root, { rotationState: "normal", handoffRequestedAt: null });
           await drainLeadMailbox(input.slug); updateProgress(input.slug, { state: "done" });
         }
@@ -3056,6 +3768,8 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
       }
       if (input.reason === "provider-change" && current && current.state !== "done") return { ok: false, code: "handoff-in-progress", error: "A handoff is already active; cancel it before choosing a different provider" };
       if (current && !["done", "scheduled"].includes(current.state) && !(input.action === "replaceNow" && current.state === "handing-over")) return { ok: false, code: "handoff-in-progress", error: "A handoff is already active" };
+      clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: input.slug });
+      clearLeadAutoReviveGuard(deps.stateDir, input.slug);
       if (!current || current.state === "done") {
         const loaded = loadLanes(deps.stateDir, input.slug); const lane = loaded.ok ? loaded.lanes.lead : "pi/zcode/glm-5.3";
         writeHandoffProgress(deps.stateDir, input.slug, null);
@@ -3083,6 +3797,377 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     });
   };
 
+  const createFreshSupervisorFallback = async (input: {
+    product?: ProductRegistration;
+    projectSlug: string;
+    root: string;
+    target: { lane: string; provider: string; model: string | null; thinkingOptionId: string | null; providerFamily: string };
+    workspaceId?: string;
+  }): Promise<{ ok: true; seat: "supervisor"; agentId: string; revived: false; summary: string } | { ok: false; code: string; error: string }> => {
+    const daemon = resolveDaemon();
+    const lockToken = beginInFlightRevive({
+      stateDir: deps.stateDir,
+      seat: input.product !== undefined ? "product-supervisor" : "supervisor",
+      projectSlug: input.projectSlug,
+      ...(input.product !== undefined ? { productSlug: input.product.slug } : {}),
+    });
+    try {
+      const parsed = parseLane(input.target.lane);
+      const config = {
+        provider: parsed ? `${parsed.provider}/${parsed.model}` : input.target.provider,
+        ...(input.target.thinkingOptionId ? { thinkingOptionId: input.target.thinkingOptionId } : {}),
+      };
+      const labels: Record<string, string> = {
+        seat: "supervisor",
+        project: input.projectSlug,
+        ...(input.product !== undefined ? { product: input.product.slug } : {}),
+      };
+      const createInput = { config, title: "Supervisor", labels };
+      const handle =
+        input.workspaceId && daemon.workspaces
+          ? await daemon.workspaces.ref(input.workspaceId).agents.create(createInput)
+          : await daemon.agents.create({ ...createInput, cwd: input.root });
+
+      if (input.product !== undefined) {
+        const latestProduct = readProductRegistration(deps.stateDir, input.product.slug) ?? input.product;
+        const written = writeProductRegistration(deps.stateDir, {
+          ...latestProduct,
+          supervisor: handle.id,
+          updatedAt: new Date().toISOString(),
+        });
+        clearProductMemberSupervisors(deps.stateDir, written, { onLog: log });
+        clearRevivableSeat(deps.stateDir, { seatKind: "product-supervisor", productSlug: input.product.slug });
+      } else {
+        writeRegistration(input.projectSlug, { root: input.root, supervisor: handle.id });
+        clearRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: input.projectSlug });
+      }
+      emitStateChange(input.projectSlug, "registration_written");
+
+      const handoffPath =
+        input.product !== undefined
+          ? productHandoffPath(deps.stateDir, input.product.slug)
+          : join(projectStateDir(deps.stateDir, input.projectSlug), "supervisor-handoff.md");
+      let handoverText = "";
+      try {
+        if (existsSync(handoffPath)) {
+          handoverText = parseHandoffFile(readFileSync(handoffPath, "utf8")).body.trim();
+        }
+      } catch {
+        handoverText = "";
+      }
+
+      const mbPath =
+        input.product !== undefined
+          ? productMailboxPath(deps.stateDir, input.product.slug)
+          : mailboxPath(input.projectSlug);
+      const mail = readLeadMailbox(mbPath);
+      const loadedLanes = loadLanes(deps.stateDir, input.projectSlug);
+      const normalizedLanes = loadedLanes.ok ? await normalizeLanesWithDaemon(daemon, loadedLanes.lanes).catch(() => loadedLanes.lanes) : undefined;
+      const supervisorCap = resolveEffectiveSupervisorStoreReleaseCapability(deps.stateDir, input.projectSlug, input.root);
+      const includeDynamicStoreReleaseContract =
+        isPiSeat(config.provider, "supervisor", deps.stateDir, input.projectSlug) &&
+        supervisorCap.supervisorTier === "full";
+      const productTopology = input.product !== undefined ? buildKickoffProductTopology(deps.stateDir, input.product.slug) : undefined;
+      const events = projectOwnAndTaskEventsOf(input.projectSlug, input.root);
+      const kickoff = buildSeatKickoffPacket({
+        role: "supervisor",
+        projectSlug: input.projectSlug,
+        projectRoot: input.root,
+        ledgerEvents: events,
+        helperMcps: resolveProjectHelperMcpRoster({
+          stateDir: deps.stateDir,
+          ...(deps.home ? { userHome: resolveVaultUserHome(deps.home) } : {}),
+          projectSlug: input.projectSlug,
+          projectRoot: input.root,
+          includeApprovalRequiredRepoMcps: true,
+        }),
+        ...(normalizedLanes !== undefined ? { lanes: normalizedLanes } : {}),
+        stateDir: deps.stateDir,
+        ...(deps.home !== undefined && deps.home.trim() !== "" ? { paseoHome: deps.home } : {}),
+        omitSystemPromptDuplicates: true,
+        ...(includeDynamicStoreReleaseContract ? { includeDynamicStoreReleaseContract: true } : {}),
+        ...(productTopology !== undefined ? { productTopology } : {}),
+      });
+      const queuedBatch = mail.supervisorQueued.length > 0 ? renderSupervisorMailBatch(mail.supervisorQueued) : "";
+      const sections = [
+        kickoff,
+        ...(handoverText !== "" ? [`# Supervisor handover\n${handoverText}`] : []),
+        ...(queuedBatch !== "" ? [queuedBatch] : []),
+      ];
+      await daemon.agents.ref(handle.id).send(sections.join("\n\n"));
+      kickoffSentAgentIds.add(handle.id);
+      failedFirstTurnAgentIds.delete(handle.id);
+      inFlightKickoffAgentIds.add(handle.id);
+      if (mail.supervisorQueued.length > 0) {
+        if (input.product !== undefined) {
+          appendMailDelivered(mbPath, {
+            to: "supervisor",
+            mailIds: mail.supervisorQueued.map((item) => item.mailId),
+            toAgentId: handle.id,
+          });
+          emitStateChange(input.projectSlug, "mail_delivered");
+        } else {
+          deliverMail(input.projectSlug, {
+            to: "supervisor",
+            mailIds: mail.supervisorQueued.map((item) => item.mailId),
+            toAgentId: handle.id,
+          });
+        }
+      }
+      return {
+        ok: true,
+        seat: "supervisor",
+        agentId: handle.id,
+        revived: false,
+        summary: `Started fresh Supervisor (${handle.id}) with preserved handover.`,
+      };
+    } catch (err) {
+      return { ok: false, code: "supervisor-reopen-failed", error: messageOf(err) };
+    } finally {
+      endInFlightRevive(lockToken);
+    }
+  };
+
+  const reopenSeat = async (input: {
+    projectRoot?: string;
+    project?: string;
+    product?: string;
+    seat: "supervisor" | "lead";
+  }): Promise<
+    | { ok: true; seat: "supervisor" | "lead"; agentId: string; revived: boolean; summary: string }
+    | { ok: false; code: string; error: string }
+  > => {
+    const resolveReg = (): ProjectRegistration | undefined => {
+      if (typeof input.project === "string" && input.project.trim() !== "") {
+        return readProjectRegistration(deps.stateDir, input.project.trim());
+      }
+      if (typeof input.projectRoot === "string" && input.projectRoot.trim() !== "") {
+        const targetRoot = resolve(input.projectRoot.trim());
+        const byRoot = listProjectRegistrations(deps.stateDir).find((r) => resolve(r.root) === targetRoot);
+        if (byRoot !== undefined) return byRoot;
+        const resolved = resolveProject(targetRoot);
+        if (resolved.ok) return readProjectRegistration(deps.stateDir, resolved.slug);
+      }
+      return undefined;
+    };
+
+    if (input.seat === "lead") {
+      const reg = resolveReg();
+      if (reg === undefined) return { ok: false, code: "unknown-project", error: "Project not registered" };
+      return projectLane(reg.slug, async () => {
+        const currentReg = readProjectRegistration(deps.stateDir, reg.slug);
+        if (currentReg === undefined) return { ok: false, code: "unknown-project", error: "Project not registered" };
+        const live = await liveLeadAgent(resolveDaemon(), currentReg.slug).catch(() => undefined);
+        if (live !== undefined && live.status !== "error") {
+          clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: currentReg.slug });
+          if (readLeadMailbox(mailboxPath(currentReg.slug)).queued.length > 0) {
+            await drainLeadMailbox(currentReg.slug);
+          }
+          return {
+            ok: true,
+            seat: "lead",
+            agentId: live.id,
+            revived: false,
+            summary: `Lead ${live.id} is already open for ${currentReg.slug}.`,
+          };
+        }
+        const revivable = readRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: currentReg.slug });
+        if (revivable === undefined) {
+          return { ok: false, code: "not-revivable", error: `No revivable Lead seat found for project ${currentReg.slug}` };
+        }
+        const revived = await reopenOrReviveLeadIfNeededUnlocked(currentReg.slug, { bypassGuard: true });
+        if (revived !== undefined) {
+          if (readLeadMailbox(mailboxPath(currentReg.slug)).queued.length > 0) {
+            await drainLeadMailbox(currentReg.slug);
+          }
+          return {
+            ok: true,
+            seat: "lead",
+            agentId: revived.agentId,
+            revived: revived.revived,
+            summary: `Reopened Lead (${revived.agentId}) for project ${currentReg.slug}.`,
+          };
+        }
+        if (deps.ensureLead === undefined) {
+          return { ok: false, code: "lead-reopen-failed", error: `Unable to revive or recreate Lead for project ${currentReg.slug}` };
+        }
+        const ensured = await deps.ensureLead({ projectRoot: currentReg.root });
+        if (!ensured.ok) return ensured;
+        if (readLeadMailbox(mailboxPath(currentReg.slug)).queued.length > 0 || readDiskHandoffText(currentReg.slug) !== undefined) {
+          await drainLeadMailbox(currentReg.slug);
+        }
+        return {
+          ok: true,
+          seat: "lead",
+          agentId: ensured.agentId,
+          revived: false,
+          summary: `Started fresh Lead (${ensured.agentId}) for project ${currentReg.slug} with preserved handover.`,
+        };
+      });
+    }
+
+    // seat === "supervisor"
+    let product =
+      typeof input.product === "string" && input.product.trim() !== ""
+        ? resolveProductRegistration(deps.stateDir, input.product.trim())
+        : undefined;
+    let project: ProjectRegistration | undefined;
+    if (product === undefined) {
+      project = resolveReg();
+      if (project !== undefined) {
+        product = supervisorProductOf(project.slug);
+      } else if (typeof input.product === "string" && input.product.trim() !== "") {
+        return { ok: false, code: "unknown-product", error: `Product ${input.product.trim()} is not registered` };
+      } else {
+        return { ok: false, code: "unknown-project", error: "Project not registered" };
+      }
+    }
+
+    if (product !== undefined) {
+      const targetProduct = product;
+      return productLane(targetProduct.slug, async () => {
+        const currentProduct = readProductRegistration(deps.stateDir, targetProduct.slug);
+        if (currentProduct === undefined) {
+          return { ok: false, code: "unknown-product", error: `Product ${targetProduct.slug} is not registered` };
+        }
+        const primaryReg = readProjectRegistration(deps.stateDir, currentProduct.primaryProject);
+        const primaryRoot = primaryReg?.root ?? project?.root ?? "";
+        const live = await liveProductSupervisorAgent(resolveDaemon(), currentProduct).catch(() => undefined);
+        if (live !== undefined && live.status !== "error") {
+          clearRevivableSeat(deps.stateDir, { seatKind: "product-supervisor", productSlug: currentProduct.slug });
+          await drainProductSupervisorMailbox(currentProduct.slug);
+          return {
+            ok: true,
+            seat: "supervisor",
+            agentId: live.id,
+            revived: false,
+            summary: `Product Supervisor ${live.id} is already open for ${currentProduct.slug}.`,
+          };
+        }
+        const revivable = readRevivableSeat(deps.stateDir, { seatKind: "product-supervisor", productSlug: currentProduct.slug });
+        if (revivable === undefined) {
+          return { ok: false, code: "not-revivable", error: `No revivable Product Supervisor found for ${currentProduct.slug}` };
+        }
+        const target = await resolveTargetLane(currentProduct.primaryProject, "supervisor");
+        if (
+          target.providerFamily === revivable.providerFamily &&
+          deps.reviveBridge !== undefined &&
+          revivable.persistence !== null
+        ) {
+          const labels: Record<string, string> = {
+            ...revivable.labels,
+            seat: "supervisor",
+            project: currentProduct.primaryProject,
+            product: currentProduct.slug,
+          };
+          const attempt = await attemptReviveRecord({
+            record: revivable,
+            projectSlug: currentProduct.primaryProject,
+            productSlug: currentProduct.slug,
+            seatKind: "product-supervisor",
+            root: primaryRoot || revivable.cwd,
+            target,
+            labels,
+            afterRevive: (agent) => {
+              const latestProduct = readProductRegistration(deps.stateDir, currentProduct.slug) ?? currentProduct;
+              const writtenProduct = writeProductRegistration(deps.stateDir, {
+                ...latestProduct,
+                supervisor: agent.id,
+                updatedAt: new Date().toISOString(),
+              });
+              clearProductMemberSupervisors(deps.stateDir, writtenProduct, { onLog: log });
+              clearRevivableSeat(deps.stateDir, { seatKind: "product-supervisor", productSlug: currentProduct.slug });
+              emitStateChange(currentProduct.primaryProject, "registration_written");
+            },
+          });
+          if (attempt.ok) {
+            await drainProductSupervisorMailbox(currentProduct.slug);
+            return {
+              ok: true,
+              seat: "supervisor",
+              agentId: attempt.agent.id,
+              revived: true,
+              summary: `Reopened Product Supervisor (${attempt.agent.id}) for ${currentProduct.slug}.`,
+            };
+          }
+          log(`lead-mailbox: Product Supervisor Seat revive failed for ${currentProduct.slug} (${attempt.reason}) — falling back to fresh Supervisor`);
+        }
+        clearRevivableSeat(deps.stateDir, { seatKind: "product-supervisor", productSlug: currentProduct.slug });
+        return createFreshSupervisorFallback({
+          product: currentProduct,
+          projectSlug: currentProduct.primaryProject,
+          root: primaryRoot || revivable.cwd,
+          target,
+          ...((currentProduct.workspaceId ?? primaryReg?.workspaceId ?? revivable.workspaceId) ? { workspaceId: currentProduct.workspaceId ?? primaryReg?.workspaceId ?? revivable.workspaceId ?? undefined } : {}),
+        });
+      });
+    }
+
+    const standaloneProject = project!;
+    return projectLane(standaloneProject.slug, async () => {
+      const currentReg = readProjectRegistration(deps.stateDir, standaloneProject.slug);
+      if (currentReg === undefined) return { ok: false, code: "unknown-project", error: "Project not registered" };
+      const live = await liveSupervisorAgent(resolveDaemon(), currentReg.slug).catch(() => undefined);
+      if (live !== undefined && live.status !== "error") {
+        clearRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: currentReg.slug });
+        await drainSupervisorMailbox(currentReg.slug);
+        return {
+          ok: true,
+          seat: "supervisor",
+          agentId: live.id,
+          revived: false,
+          summary: `Supervisor ${live.id} is already open for ${currentReg.slug}.`,
+        };
+      }
+      const revivable = readRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: currentReg.slug });
+      if (revivable === undefined) {
+        return { ok: false, code: "not-revivable", error: `No revivable Supervisor found for project ${currentReg.slug}` };
+      }
+      const target = await resolveTargetLane(currentReg.slug, "supervisor");
+      if (
+        target.providerFamily === revivable.providerFamily &&
+        deps.reviveBridge !== undefined &&
+        revivable.persistence !== null
+      ) {
+        const labels: Record<string, string> = {
+          ...revivable.labels,
+          seat: "supervisor",
+          project: currentReg.slug,
+        };
+        const attempt = await attemptReviveRecord({
+          record: revivable,
+          projectSlug: currentReg.slug,
+          seatKind: "supervisor",
+          root: currentReg.root,
+          target,
+          labels,
+          afterRevive: (agent) => {
+            writeRegistration(currentReg.slug, { root: currentReg.root, supervisor: agent.id });
+            clearRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: currentReg.slug });
+          },
+        });
+        if (attempt.ok) {
+          await drainSupervisorMailbox(currentReg.slug);
+          return {
+            ok: true,
+            seat: "supervisor",
+            agentId: attempt.agent.id,
+            revived: true,
+            summary: `Reopened Supervisor (${attempt.agent.id}) for ${currentReg.slug}.`,
+          };
+        }
+        log(`lead-mailbox: Supervisor Seat revive failed for ${currentReg.slug} (${attempt.reason}) — falling back to fresh Supervisor`);
+      }
+      clearRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: currentReg.slug });
+      return createFreshSupervisorFallback({
+        projectSlug: currentReg.slug,
+        root: currentReg.root,
+        target,
+        ...((currentReg.workspaceId ?? revivable.workspaceId) ? { workspaceId: currentReg.workspaceId ?? revivable.workspaceId ?? undefined } : {}),
+      });
+    });
+  };
+
   const runtime: LeadMailRuntime = {
     handoff,
     hasActiveWork,
@@ -3104,6 +4189,9 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     onAgentArchived,
     markPluginArchive,
     clearPluginArchive,
+    isPluginArchived,
+    reopenOrReviveLeadIfNeeded,
+    reopenSeat,
     resetProjectMailbox,
     rotateProjectMailbox,
     rotateProductSupervisorMailbox,
@@ -3117,7 +4205,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
   // sets a marker right before its archive call flies and clears it inside a
   // failure path nobody awaits, so both effects must land before control
   // returns (the markKickoffSent precedent).
-  const sync = new Set(["startupRecovery", "settleLeadRotation", "resetProjectMailbox", "rotateProjectMailbox", "rotateProductSupervisorMailbox", "markKickoffSent", "isSeatStarted", "markPluginArchive", "clearPluginArchive", "hasPendingHandoff", "onPeerSessionOpen"]);
+  const sync = new Set(["startupRecovery", "settleLeadRotation", "resetProjectMailbox", "rotateProjectMailbox", "rotateProductSupervisorMailbox", "markKickoffSent", "isSeatStarted", "markPluginArchive", "clearPluginArchive", "isPluginArchived", "hasPendingHandoff", "onPeerSessionOpen"]);
   return new Proxy(runtime, { get(target, key, receiver) {
     const value = Reflect.get(target, key, receiver);
     if (typeof value !== "function" || key === "stop") return value;
@@ -3168,10 +4256,13 @@ function renderSuccessorKickoff(input: {
   roster: string;
   digest: string;
   handoffText: string | null;
+  activeDirective?: string | null;
   stale?: boolean;
   staleSource?: "extraction" | "lost-lead" | "dated";
   reason?: HandoffProgress["reason"];
 }): string {
+  const activeDirective = typeof input.activeDirective === "string" ? input.activeDirective.trim() : "";
+  const hasDirectiveInHandoff = (input.handoffText ?? "").includes("## Active Directive");
   return [
     `# Lead handoff — project ${input.slug}`,
     ...(input.stale
@@ -3195,6 +4286,9 @@ function renderSuccessorKickoff(input: {
     "## Ledger State Digest",
     "",
     input.digest,
+    ...(activeDirective !== "" && !hasDirectiveInHandoff
+      ? ["", "## Active Directive", "", activeDirective]
+      : []),
     "",
     "## Outgoing Lead handoff (lead-handoff.md)",
     "",

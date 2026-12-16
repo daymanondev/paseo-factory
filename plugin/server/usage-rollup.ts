@@ -36,14 +36,24 @@ import { findProductByProject, listProductRegistrations } from "./core/products.
 import { projectTask } from "./core/task-state.ts";
 import { atomicJson } from "./core/json-store.ts";
 import { createUsageExtractor, type NormalizedUsage, type UsageAgentSource } from "./core/usage-extractor.ts";
-import { readProjectUsage, usageFilePath, type ProjectUsageFile, type SessionUsageRecord } from "./core/usage-status.ts";
+import {
+  applyReviveBaselineDelta,
+  captureUsageBaseline,
+  readProjectUsage,
+  usageFilePath,
+  type ProjectUsageFile,
+  type ReviveLineageRecord,
+  type SessionUsageBaseline,
+  type SessionUsageRecord,
+} from "./core/usage-status.ts";
 import { factoryRegistryFor, resolveTargetProject } from "./projects.ts";
 
-export type { ProjectUsageFile, SessionUsageRecord } from "./core/usage-status.ts";
+export type { ProjectUsageFile, ReviveLineageRecord, SessionUsageBaseline, SessionUsageRecord } from "./core/usage-status.ts";
 
 /** The agent census slice the runtime reads — structural over the daemon's snapshots and persisted records. */
 export interface UsageAgentSnapshotLike extends UsageAgentSource {
   labels?: Record<string, string>;
+  title?: string | null;
 }
 
 /** The daemon door the runtime needs — the census alone. */
@@ -93,19 +103,234 @@ function seatOf(labels: Record<string, string> | undefined): SessionUsageRecord[
 // when available" (spec §3) resolves to the honest absence for them, and
 // the rollup only ever records what a store actually answered with.
 
-/** Merges one extracted snapshot into a Project's rollup — idempotent per `agentId`, `startedAt` preserved. */
+function nonEmptyUsageId(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+}
+
+function extractSessionId(agent: UsageAgentSnapshotLike): string | undefined {
+  return nonEmptyUsageId(agent.persistence?.sessionId) ?? nonEmptyUsageId(agent.runtimeInfo?.sessionId);
+}
+
+function harnessFromProvider(provider: string): string {
+  const head = provider.trim().split("/")[0]?.trim().toLowerCase() ?? "";
+  if (head === "claude-code") return "claude";
+  if (head === "agy") return "antigravity";
+  return head || "pi";
+}
+
+function cumulativeBaselineFromSession(session: SessionUsageRecord, capturedAt: string): SessionUsageBaseline {
+  const base = session.rawBaseline;
+  const inputUncachedTokens = (base?.inputUncachedTokens ?? 0) + session.inputUncachedTokens;
+  const cacheReadTokens = (base?.cacheReadTokens ?? 0) + session.cacheReadTokens;
+  const cacheWriteTokens = (base?.cacheWriteTokens ?? 0) + session.cacheWriteTokens;
+  const outputTokens = (base?.outputTokens ?? 0) + session.outputTokens;
+  const reasoningTokens = (base?.reasoningTokens ?? 0) + session.reasoningTokens;
+  const totalTokens = inputUncachedTokens + cacheReadTokens + cacheWriteTokens + outputTokens;
+  const turns = (base?.turns ?? 0) + session.turns;
+  const hasCost = base?.totalCostUsd != null || session.totalCostUsd !== undefined;
+  const totalCostUsd = hasCost
+    ? Math.round(((base?.totalCostUsd ?? 0) + (session.totalCostUsd ?? 0)) * 1e6) / 1e6
+    : null;
+  return {
+    inputUncachedTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    reasoningTokens,
+    totalTokens,
+    turns,
+    totalCostUsd,
+    capturedAt,
+  };
+}
+
+function capUsageAtBaseline(raw: NormalizedUsage, cap: SessionUsageBaseline): NormalizedUsage {
+  const inputUncachedTokens = Math.min(raw.inputUncachedTokens, Math.max(0, cap.inputUncachedTokens));
+  const cacheReadTokens = Math.min(raw.cacheReadTokens, Math.max(0, cap.cacheReadTokens));
+  const cacheWriteTokens = Math.min(raw.cacheWriteTokens, Math.max(0, cap.cacheWriteTokens));
+  const outputTokens = Math.min(raw.outputTokens, Math.max(0, cap.outputTokens));
+  const reasoningTokens = Math.min(raw.reasoningTokens, Math.max(0, cap.reasoningTokens));
+  const totalTokens = inputUncachedTokens + cacheReadTokens + cacheWriteTokens + outputTokens;
+  const turns = Math.min(raw.turns, Math.max(0, cap.turns));
+  const totalCostUsd =
+    raw.totalCostUsd !== undefined &&
+    Number.isFinite(raw.totalCostUsd) &&
+    cap.totalCostUsd != null &&
+    Number.isFinite(cap.totalCostUsd)
+      ? Math.min(raw.totalCostUsd, Math.max(0, cap.totalCostUsd))
+      : raw.totalCostUsd;
+  const next: NormalizedUsage = {
+    ...raw,
+    turns,
+    inputUncachedTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    reasoningTokens,
+    totalTokens,
+  };
+  if (totalCostUsd !== undefined) {
+    next.totalCostUsd = totalCostUsd;
+  } else {
+    delete next.totalCostUsd;
+  }
+  return next;
+}
+
+function capRecordAtOutgoingBound(
+  record: SessionUsageRecord,
+  rawBaseline: SessionUsageBaseline | undefined,
+  outgoingCap: SessionUsageBaseline | undefined,
+): SessionUsageRecord {
+  if (outgoingCap === undefined) return record;
+  const maxInputUncached = Math.max(0, outgoingCap.inputUncachedTokens - (rawBaseline?.inputUncachedTokens ?? 0));
+  const maxCacheRead = Math.max(0, outgoingCap.cacheReadTokens - (rawBaseline?.cacheReadTokens ?? 0));
+  const maxCacheWrite = Math.max(0, outgoingCap.cacheWriteTokens - (rawBaseline?.cacheWriteTokens ?? 0));
+  const maxOutput = Math.max(0, outgoingCap.outputTokens - (rawBaseline?.outputTokens ?? 0));
+  const maxReasoning = Math.max(0, outgoingCap.reasoningTokens - (rawBaseline?.reasoningTokens ?? 0));
+  const maxTurns = Math.max(0, outgoingCap.turns - (rawBaseline?.turns ?? 0));
+
+  const inputUncachedTokens = Math.min(record.inputUncachedTokens, maxInputUncached);
+  const cacheReadTokens = Math.min(record.cacheReadTokens, maxCacheRead);
+  const cacheWriteTokens = Math.min(record.cacheWriteTokens, maxCacheWrite);
+  const outputTokens = Math.min(record.outputTokens, maxOutput);
+  const reasoningTokens = Math.min(record.reasoningTokens, maxReasoning);
+  const totalTokens = inputUncachedTokens + cacheReadTokens + cacheWriteTokens + outputTokens;
+  const turns = Math.min(record.turns, maxTurns);
+
+  let totalCostUsd = record.totalCostUsd;
+  if (
+    totalCostUsd !== undefined &&
+    Number.isFinite(totalCostUsd) &&
+    outgoingCap.totalCostUsd != null &&
+    Number.isFinite(outgoingCap.totalCostUsd)
+  ) {
+    const baseCost = rawBaseline?.totalCostUsd != null && Number.isFinite(rawBaseline.totalCostUsd) ? rawBaseline.totalCostUsd : 0;
+    const maxCost = Math.max(0, Math.round((outgoingCap.totalCostUsd - baseCost) * 1e6) / 1e6);
+    totalCostUsd = Math.min(totalCostUsd, maxCost);
+  }
+
+  return {
+    ...record,
+    turns,
+    inputUncachedTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    reasoningTokens,
+    totalTokens,
+    ...(totalCostUsd !== undefined ? { totalCostUsd } : {}),
+  };
+}
+
+function resolveLineageForAgent(
+  file: ProjectUsageFile | undefined,
+  agentId: string,
+  extractedSessionId?: string,
+): {
+  rawBaseline?: SessionUsageBaseline;
+  outgoingCap?: SessionUsageBaseline;
+  revivedFromAgentId?: string;
+  lineagePriorAgentIds?: string[];
+  sessionId?: string;
+  startedAt?: string;
+} {
+  const existing = file?.sessions[agentId];
+  const lineage = file?.reviveLineage ?? [];
+  const crossHop =
+    (extractedSessionId !== undefined
+      ? lineage.findLast(
+          (rec) => rec.revivedAgentId === agentId && rec.priorAgentId !== agentId && rec.sessionId === extractedSessionId,
+        )
+      : undefined) ?? lineage.findLast((rec) => rec.revivedAgentId === agentId && rec.priorAgentId !== agentId);
+  const rawBaseline = existing?.rawBaseline ?? crossHop?.rawBaseline;
+  const revivedFromAgentId = existing?.revivedFromAgentId ?? crossHop?.priorAgentId;
+  const sessionId = existing?.sessionId ?? crossHop?.sessionId ?? extractedSessionId;
+  const outgoingHops = lineage.filter(
+    (rec) =>
+      rec.priorAgentId === agentId &&
+      rec.revivedAgentId !== agentId &&
+      (sessionId === undefined || rec.sessionId === sessionId),
+  );
+  let outgoingCap: SessionUsageBaseline | undefined;
+  if (outgoingHops.length > 0) {
+    const sorted = [...outgoingHops].sort((a, b) => {
+      const ta = Date.parse(a.recordedAt);
+      const tb = Date.parse(b.recordedAt);
+      if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+      return a.rawBaseline.totalTokens - b.rawBaseline.totalTokens;
+    });
+    outgoingCap = sorted[0]!.rawBaseline;
+  }
+  let lineagePriorAgentIds = existing?.lineagePriorAgentIds;
+  if (lineagePriorAgentIds === undefined && crossHop !== undefined) {
+    const chain: string[] = [];
+    const seen = new Set<string>([agentId]);
+    let cursor = crossHop.priorAgentId;
+    while (cursor !== "" && !seen.has(cursor)) {
+      seen.add(cursor);
+      chain.unshift(cursor);
+      const prevSession = file?.sessions[cursor];
+      if (prevSession?.lineagePriorAgentIds !== undefined) {
+        for (let i = prevSession.lineagePriorAgentIds.length - 1; i >= 0; i -= 1) {
+          const ancestor = prevSession.lineagePriorAgentIds[i]!;
+          if (!seen.has(ancestor)) {
+            seen.add(ancestor);
+            chain.unshift(ancestor);
+          }
+        }
+        break;
+      }
+      const prevHop = lineage.findLast((rec) => rec.revivedAgentId === cursor && rec.priorAgentId !== cursor);
+      if (prevHop === undefined) break;
+      cursor = prevHop.priorAgentId;
+    }
+    lineagePriorAgentIds = chain;
+  }
+  const startedAt =
+    typeof existing?.startedAt === "string" && existing.startedAt.trim() !== "" ? existing.startedAt : undefined;
+  return {
+    ...(rawBaseline !== undefined ? { rawBaseline } : {}),
+    ...(outgoingCap !== undefined ? { outgoingCap } : {}),
+    ...(revivedFromAgentId !== undefined ? { revivedFromAgentId } : {}),
+    ...(lineagePriorAgentIds !== undefined ? { lineagePriorAgentIds } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(startedAt !== undefined ? { startedAt } : {}),
+  };
+}
+
+/** Merges one extracted snapshot into a Project's rollup — idempotent per `agentId`, `startedAt` and lineage preserved. */
 function upsertSession(stateDir: string, slug: string, record: SessionUsageRecord): ProjectUsageFile {
   const prior = readProjectUsage(stateDir, slug);
-  const existing = prior?.sessions[record.agentId];
-  const existingStartedAt = typeof existing?.startedAt === "string" && existing.startedAt.trim() !== "" ? existing.startedAt : undefined;
+  const lineage = resolveLineageForAgent(prior, record.agentId, record.sessionId);
   const recordStartedAt = typeof record.startedAt === "string" && record.startedAt.trim() !== "" ? record.startedAt : undefined;
-  const startedAt = existingStartedAt ?? recordStartedAt ?? record.updatedAt;
+  const startedAt = lineage.startedAt ?? recordStartedAt ?? record.updatedAt;
+  const effectiveRawBaseline = record.rawBaseline ?? lineage.rawBaseline;
+  const mergedRecord = capRecordAtOutgoingBound(
+    {
+      ...record,
+      ...(record.sessionId === undefined && lineage.sessionId !== undefined ? { sessionId: lineage.sessionId } : {}),
+      ...(record.revivedFromAgentId === undefined && lineage.revivedFromAgentId !== undefined
+        ? { revivedFromAgentId: lineage.revivedFromAgentId }
+        : {}),
+      ...(record.lineagePriorAgentIds === undefined && lineage.lineagePriorAgentIds !== undefined
+        ? { lineagePriorAgentIds: lineage.lineagePriorAgentIds }
+        : {}),
+      ...(record.rawBaseline === undefined && lineage.rawBaseline !== undefined
+        ? { rawBaseline: lineage.rawBaseline }
+        : {}),
+      startedAt,
+    },
+    effectiveRawBaseline,
+    lineage.outgoingCap,
+  );
   const file: ProjectUsageFile = {
     version: 1,
     projectSlug: slug,
     ...(prior?.backfilledAt !== undefined ? { backfilledAt: prior.backfilledAt } : {}),
     updatedAt: record.updatedAt,
-    sessions: { ...(prior?.sessions ?? {}), [record.agentId]: { ...record, startedAt } },
+    sessions: { ...(prior?.sessions ?? {}), [record.agentId]: mergedRecord },
+    ...(prior?.reviveLineage !== undefined ? { reviveLineage: prior.reviveLineage } : {}),
   };
   writeProjectUsage(stateDir, slug, file);
   return file;
@@ -146,6 +371,20 @@ export interface UsageRuntime {
    * when `backfillProject` actually executed and completed.
    */
   triggerBackfillInBackground: (slug: string, onBackfilled?: (file: ProjectUsageFile) => void) => boolean;
+  /** Registers a revived session lineage hop `(priorAgentId -> revivedAgentId, sessionId)` so post-revive usage never double-counts pre-revive totals. */
+  registerRevivedSession: (input: {
+    slug: string;
+    seat: SessionUsageRecord["seat"];
+    task?: string;
+    priorAgentId: string;
+    revivedAgentId: string;
+    sessionId: string;
+    cwd?: string;
+    title?: string | null;
+    provider?: string;
+    model?: string | null;
+    agentSnapshot?: UsageAgentSnapshotLike;
+  }) => Promise<ReviveLineageRecord | undefined>;
   /** `factory reset --keep-seats`: keep only the surviving standing-seat sessions. */
   pruneForReset: (slug: string, keepAgentIds: readonly string[]) => void;
   /** Drop any in-memory debounce state for a Project (reset/delete hygiene). */
@@ -159,11 +398,18 @@ function buildRecordFor(
   stateDir: string,
   factory: Factory,
   agent: UsageAgentSnapshotLike,
-  usage: NormalizedUsage,
+  rawUsage: NormalizedUsage,
   meta?: { slug?: string; task?: string; attempt?: number },
+  existingFile?: ProjectUsageFile,
 ): SessionUsageRecord | undefined {
   const slug = meta?.slug ?? agent.labels?.project ?? projectsWithSeat(stateDir, agent.id)[0];
   if (slug === undefined) return undefined; // not a factory seat — none of the Meter's business
+  const file = existingFile ?? readProjectUsage(stateDir, slug);
+  const extractedSessionId = extractSessionId(agent);
+  const lineage = resolveLineageForAgent(file, agent.id, extractedSessionId);
+  const cappedRaw = lineage.outgoingCap !== undefined ? capUsageAtBaseline(rawUsage, lineage.outgoingCap) : rawUsage;
+  const usage = lineage.rawBaseline !== undefined ? applyReviveBaselineDelta(cappedRaw, lineage.rawBaseline) : cappedRaw;
+  const sessionId = lineage.sessionId ?? extractedSessionId;
   const task = meta?.task ?? agent.labels?.task;
   const taskState = task !== undefined ? projectTask(factory.ledger.eventsFor(task), task) : undefined;
   const attempt = meta?.attempt ?? taskState?.currentAttempt?.attempt;
@@ -172,7 +418,7 @@ function buildRecordFor(
   const spawnEventTs = taskState?.epoch.findLast(
     (evt) => evt.event === "spawn_dispatched" || evt.event === "respawn_dispatched",
   )?.ts;
-  const startedAt = createdAt ?? spawnEventTs ?? updatedAt;
+  const startedAt = lineage.startedAt ?? createdAt ?? spawnEventTs ?? updatedAt;
   return {
     agentId: agent.id,
     projectSlug: slug,
@@ -192,6 +438,10 @@ function buildRecordFor(
     ...(usage.totalCostUsd !== undefined ? { totalCostUsd: usage.totalCostUsd } : {}),
     ...(usage.latestContextWindowTokens !== undefined ? { latestContextWindowTokens: usage.latestContextWindowTokens } : {}),
     ...(usage.nativeSessionRef !== undefined ? { nativeSessionRef: usage.nativeSessionRef } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(lineage.revivedFromAgentId !== undefined ? { revivedFromAgentId: lineage.revivedFromAgentId } : {}),
+    ...(lineage.lineagePriorAgentIds !== undefined ? { lineagePriorAgentIds: lineage.lineagePriorAgentIds } : {}),
+    ...(lineage.rawBaseline !== undefined ? { rawBaseline: lineage.rawBaseline } : {}),
     startedAt,
     updatedAt,
   };
@@ -310,9 +560,10 @@ export function createUsageRuntime(deps: UsageRuntimeDeps): UsageRuntime {
 
   const buildRecord = (agent: UsageAgentSnapshotLike, usage: NormalizedUsage, meta?: { slug?: string; task?: string; attempt?: number }): SessionUsageRecord | undefined => {
     const task = meta?.task ?? agent.labels?.task;
-    const slug = meta?.slug ?? agent.labels?.project;
+    const slug = meta?.slug ?? projectSlugOf(agent);
+    const existingFile = slug !== undefined ? (readCachedUsage(slug) ?? readProjectUsage(deps.stateDir, slug)) : undefined;
     const owner = task !== undefined ? taskFactory(task, slug) : deps.factory;
-    return buildRecordFor(deps.stateDir, owner, agent, usage, meta);
+    return buildRecordFor(deps.stateDir, owner, agent, usage, meta, existingFile);
   };
 
   const flushPendingFor = (slug: string): void => {
@@ -487,6 +738,191 @@ export function createUsageRuntime(deps: UsageRuntimeDeps): UsageRuntime {
       return result.file;
     },
 
+    async registerRevivedSession(input) {
+      try {
+        flushPendingFor(input.slug);
+        const now = new Date().toISOString();
+        const priorFile = readProjectUsage(deps.stateDir, input.slug);
+        const existingSessions = priorFile?.sessions ?? {};
+        const existingLineage = priorFile?.reviveLineage ?? [];
+        const priorSession = existingSessions[input.priorAgentId];
+        const effectiveProvider =
+          (typeof input.provider === "string" && input.provider.trim() !== "" ? input.provider.trim() : undefined) ??
+          priorSession?.provider ??
+          input.agentSnapshot?.provider ??
+          "pi";
+        const effectiveModel =
+          (typeof input.model === "string" && input.model.trim() !== "" ? input.model.trim() : undefined) ??
+          (typeof input.agentSnapshot?.model === "string" && input.agentSnapshot.model.trim() !== ""
+            ? input.agentSnapshot.model.trim()
+            : undefined) ??
+          priorSession?.model ??
+          "unknown";
+        const effectiveTask = input.task ?? priorSession?.task ?? input.agentSnapshot?.labels?.task;
+        const probePersistence = {
+          ...(input.agentSnapshot?.persistence ?? {}),
+          provider: effectiveProvider,
+          sessionId: input.sessionId,
+          ...(input.agentSnapshot?.persistence?.nativeHandle === undefined && priorSession?.nativeSessionRef !== undefined
+            ? { nativeHandle: priorSession.nativeSessionRef }
+            : {}),
+        };
+        const probeAgentBase: UsageAgentSnapshotLike = {
+          ...(input.agentSnapshot ?? {}),
+          id: input.revivedAgentId,
+          provider: effectiveProvider,
+          ...(input.cwd !== undefined
+            ? { cwd: input.cwd }
+            : input.agentSnapshot?.cwd !== undefined
+              ? { cwd: input.agentSnapshot.cwd }
+              : {}),
+          ...(input.title !== undefined
+            ? { title: input.title }
+            : input.agentSnapshot?.title !== undefined
+              ? { title: input.agentSnapshot.title }
+              : {}),
+          model: effectiveModel,
+          labels: {
+            ...(input.agentSnapshot?.labels ?? {}),
+            project: input.slug,
+            seat: input.seat,
+            ...(effectiveTask !== undefined ? { task: effectiveTask } : {}),
+          },
+          persistence: probePersistence,
+          runtimeInfo: {
+            ...(input.agentSnapshot?.runtimeInfo ?? {}),
+            provider: effectiveProvider,
+            sessionId: input.sessionId,
+            model: effectiveModel,
+          },
+        };
+        const { lastUsage: _ignoredLastUsage, ...probeWithoutLastUsage } = probeAgentBase;
+        let extracted = extractor.extract(probeWithoutLastUsage);
+        if (extracted === undefined && input.priorAgentId !== input.revivedAgentId) {
+          extracted = extractor.extract({ ...probeWithoutLastUsage, id: input.priorAgentId });
+        }
+        let rawBaseline: SessionUsageBaseline;
+        if (extracted !== undefined) {
+          rawBaseline = captureUsageBaseline(extracted, now);
+        } else if (priorSession !== undefined) {
+          rawBaseline = cumulativeBaselineFromSession(priorSession, now);
+        } else {
+          const priorHop = existingLineage.findLast((rec) => rec.revivedAgentId === input.priorAgentId);
+          if (priorHop !== undefined) {
+            rawBaseline = { ...priorHop.rawBaseline, capturedAt: now };
+          } else {
+            const fallbackUsage = input.agentSnapshot?.lastUsage !== undefined ? extractor.extract(probeAgentBase) : undefined;
+            rawBaseline =
+              fallbackUsage !== undefined
+                ? captureUsageBaseline(fallbackUsage, now)
+                : captureUsageBaseline(
+                    {
+                      inputUncachedTokens: 0,
+                      cacheReadTokens: 0,
+                      cacheWriteTokens: 0,
+                      outputTokens: 0,
+                      reasoningTokens: 0,
+                      totalTokens: 0,
+                      turns: 0,
+                    },
+                    now,
+                  );
+          }
+        }
+        const lineageRecord: ReviveLineageRecord = {
+          priorAgentId: input.priorAgentId,
+          revivedAgentId: input.revivedAgentId,
+          sessionId: input.sessionId,
+          recordedAt: now,
+          rawBaseline,
+        };
+        const nextLineage = [...existingLineage, lineageRecord];
+        const nextSessions: Record<string, SessionUsageRecord> = { ...existingSessions };
+        if (input.revivedAgentId !== input.priorAgentId) {
+          const priorChain = priorSession?.lineagePriorAgentIds ?? [];
+          const lineagePriorAgentIds = priorChain.includes(input.priorAgentId)
+            ? [...priorChain]
+            : [...priorChain, input.priorAgentId];
+          const owner = effectiveTask !== undefined ? taskFactory(effectiveTask, input.slug) : deps.factory;
+          const taskState =
+            effectiveTask !== undefined ? projectTask(owner.ledger.eventsFor(effectiveTask), effectiveTask) : undefined;
+          const attempt = priorSession?.attempt ?? taskState?.currentAttempt?.attempt;
+          const existingRevived = existingSessions[input.revivedAgentId];
+          if (
+            existingRevived === undefined ||
+            existingRevived.revivedFromAgentId !== input.priorAgentId ||
+            existingRevived.sessionId !== input.sessionId
+          ) {
+            const startedAt =
+              existingRevived?.startedAt ??
+              priorSession?.startedAt ??
+              (typeof input.agentSnapshot?.createdAt === "string" && input.agentSnapshot.createdAt.trim() !== ""
+                ? input.agentSnapshot.createdAt.trim()
+                : undefined) ??
+              now;
+            nextSessions[input.revivedAgentId] = {
+              agentId: input.revivedAgentId,
+              projectSlug: input.slug,
+              seat: input.seat,
+              ...(effectiveTask !== undefined ? { task: effectiveTask } : {}),
+              ...(attempt !== undefined ? { attempt } : {}),
+              harness: extracted?.harness ?? priorSession?.harness ?? harnessFromProvider(effectiveProvider),
+              provider: extracted?.provider ?? priorSession?.provider ?? effectiveProvider,
+              model:
+                extracted?.model ??
+                (effectiveModel !== "unknown" ? effectiveModel : priorSession?.model ?? "unknown"),
+              turns: 0,
+              inputUncachedTokens: 0,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              outputTokens: 0,
+              reasoningTokens: 0,
+              totalTokens: 0,
+              ...(rawBaseline.totalCostUsd != null || priorSession?.totalCostUsd !== undefined ? { totalCostUsd: 0 } : {}),
+              ...(extracted?.latestContextWindowTokens !== undefined
+                ? { latestContextWindowTokens: extracted.latestContextWindowTokens }
+                : {}),
+              ...(extracted?.nativeSessionRef !== undefined
+                ? { nativeSessionRef: extracted.nativeSessionRef }
+                : priorSession?.nativeSessionRef !== undefined
+                  ? { nativeSessionRef: priorSession.nativeSessionRef }
+                  : {}),
+              sessionId: input.sessionId,
+              revivedFromAgentId: input.priorAgentId,
+              lineagePriorAgentIds,
+              rawBaseline,
+              startedAt,
+              updatedAt: now,
+            };
+          }
+        } else if (priorSession !== undefined && priorSession.sessionId === undefined) {
+          nextSessions[input.priorAgentId] = {
+            ...priorSession,
+            sessionId: input.sessionId,
+          };
+        }
+        const nextFile: ProjectUsageFile = {
+          version: 1,
+          projectSlug: input.slug,
+          ...(priorFile?.backfilledAt !== undefined ? { backfilledAt: priorFile.backfilledAt } : {}),
+          updatedAt: now,
+          sessions: nextSessions,
+          reviveLineage: nextLineage,
+        };
+        writeProjectUsage(deps.stateDir, input.slug, nextFile);
+        try {
+          const { mtimeMs, size } = statSync(usageFilePath(deps.stateDir, input.slug));
+          cachedUsage.set(input.slug, { mtimeMs, size, file: nextFile });
+        } catch {
+          cachedUsage.delete(input.slug);
+        }
+        return lineageRecord;
+      } catch (error) {
+        log(`usage: revive lineage registration for ${input.revivedAgentId} deferred — ${String(error)}`);
+        return undefined;
+      }
+    },
+
     pruneForReset(slug, keepAgentIds) {
       backfillGeneration.set(slug, (backfillGeneration.get(slug) ?? 0) + 1);
       flushPendingFor(slug);
@@ -497,7 +933,25 @@ export function createUsageRuntime(deps: UsageRuntimeDeps): UsageRuntime {
       const sessions = Object.fromEntries(
         Object.entries(file.sessions).filter(([, record]) => keep.has(record.agentId) && (record.seat === "supervisor" || record.seat === "lead")),
       );
-      writeProjectUsage(deps.stateDir, slug, { ...file, updatedAt: new Date().toISOString(), sessions });
+      const survivingIds = new Set(Object.keys(sessions));
+      const survivingAncestors = new Set<string>(survivingIds);
+      for (const s of Object.values(sessions)) {
+        for (const id of s.lineagePriorAgentIds ?? []) survivingAncestors.add(id);
+      }
+      const reviveLineage = file.reviveLineage?.filter(
+        (rec) =>
+          survivingIds.has(rec.revivedAgentId) ||
+          survivingIds.has(rec.priorAgentId) ||
+          survivingAncestors.has(rec.revivedAgentId),
+      );
+      writeProjectUsage(deps.stateDir, slug, {
+        version: 1,
+        projectSlug: file.projectSlug,
+        ...(file.backfilledAt !== undefined ? { backfilledAt: file.backfilledAt } : {}),
+        updatedAt: new Date().toISOString(),
+        sessions,
+        ...(reviveLineage !== undefined && reviveLineage.length > 0 ? { reviveLineage } : {}),
+      });
     },
 
     forget(slug) {
@@ -618,7 +1072,13 @@ async function backfillProject(
     if (evt.event !== "contract_set") continue;
     if (evt.workspace === registration.root || evt.workspace.startsWith(`${registration.root}/`)) taskScope.add(evt.task);
   }
-  const file: ProjectUsageFile = existing ?? { version: 1, projectSlug: slug, updatedAt: new Date().toISOString(), sessions: {} };
+  const file: ProjectUsageFile = existing
+    ? {
+        ...existing,
+        sessions: { ...existing.sessions },
+        ...(existing.reviveLineage !== undefined ? { reviveLineage: [...existing.reviveLineage] } : {}),
+      }
+    : { version: 1, projectSlug: slug, updatedAt: new Date().toISOString(), sessions: {} };
   let matched = 0;
   for (const dir of readdirSync(agentsRoot, { withFileTypes: true })) {
     if (isCanceled?.()) return { file: existing, executed: false };
@@ -642,7 +1102,7 @@ async function backfillProject(
       if (!bound) continue;
       const usage = await extractor.extract(agent);
       if (isCanceled?.()) return { file: existing, executed: false };
-      const record = usage === undefined ? undefined : buildRecordFor(deps.stateDir, deps.factory, agent, usage, { slug });
+      const record = usage === undefined ? undefined : buildRecordFor(deps.stateDir, deps.factory, agent, usage, { slug }, file);
       if (record !== undefined) {
         file.sessions[record.agentId] = record;
         matched += 1;

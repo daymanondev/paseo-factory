@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-16
+
+**Outside Archive vs. Plugin Archive: Lossless Seat Revive, `Closed · Revivable` Controls, Revived Session Meter Lineage & Directive-Preserving Substitute Handover (ADR 0090).**
+
+### Added / Changed
+
+- **Lossless `Seat revive` & `Outside archive` Separation (`src/revivable-seats.ts`, `plugin/server/daemon-cli.ts`, `plugin/server/roles.ts`, `plugin/server/lead-mailbox.ts`, `plugin/index.server.ts`):** Separated unmarked Paseo UI `Outside archive` events from intentional `Plugin archive` markers (`plugin-archive-markers.json`), adding daemon WebSocket `fetchAgentViaWs` / `resumeAgentViaWs` / `importAgentViaWs` to reopen the original provider conversation across `Lead`, standalone `Supervisor`, `Product Supervisor`, and `Peer` with live role contract and MCP re-attachment.
+- **Seat Lifecycles & Anti-Zombie Guard (`plugin/server/lead-mailbox.ts`, `plugin/server/peer-watchdog.ts`, `plugin/server/product-service.ts`):** Added lazy `Seat revive` on `Lead` (`<= 1` auto-revive per `completed` turn, automatic handover fallback on cross-provider lane changes or `rotation_pending`), immediate `supervisorInFlight` recovery + non-intrusive `Reopen Supervisor` for standalone `Supervisor` and `Product Supervisor`, and `Closed · Revivable` + `Reopen Peer` (with interrupted-turn `git status --short` resume note) / `Hand back to Lead` for unsettled non-Gate `Peer`s.
+- **Directive- & Prior-Preserving `Substitute handover` (`src/mailbox.ts`, `plugin/server/substitute-handover.ts`, `plugin/server/handoff-text.ts`):** Preserved `Active Directive` (`<= 2.5 KB` middle-elided across all `from: "supervisor"` mail + `Contract Handoff Digest` since the last completed `lead_report_to_supervisor`) and `Prior Handover` alongside expanded `16–20` clean timeline messages.
+- **Revived Session `Meter` Lineage (`src/usage-status.ts`, `plugin/server/usage-rollup.ts`, `plugin/bin/usage-status.mjs`):** Tracked `(priorAgentId → revivedAgentId, sessionId)` baselines so `usage.json` and `meter_written` never double-count historical pre-archive tokens across `Seat revive`.
+- **Factory Surface `Closed · Revivable` & `Reopen` Controls (`plugin/shared/rpc.ts`, `plugin/shared/view.ts`, `plugin/server/surface-rpc.ts`, `plugin/server/panel.ts`, `plugin/client/factory/`):** Added `factory.seat.reopen` (`seatReopen`), `Closed · Revivable` status badges, and `Reopen` / `Reopen Supervisor` / `Reopen Peer` / `Hand back to Lead` actions across Project `Team` tabs, `Needs you` alerts (when `Supervisor` reports await), and `Factory overview`.
+- **Documentation (`CONTEXT.md`, `docs/adr/0090-outside-archive-seat-revive-and-directive-preserving-handover.md`):** Ratified and accepted ADR 0090 amending ADR 0057, ADR 0070, and ADR 0089, and updated `CONTEXT.md` domain glossary.
+
 ## [0.47.0] - 2026-12-15
 
 **Store Assets Prep, Per-Project `Assets` Status Badge & Always-Visible Studio Bridge (ADR 0088 amendment, companion to `factory-release-lab` v0.4.0).**

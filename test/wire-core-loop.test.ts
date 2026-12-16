@@ -17,6 +17,7 @@ import { ensureProjectRegistered, projectStateDir, readProjectRegistration, reso
 import { projectTask } from "../plugin/server/core/task-state.ts";
 import { readProjectUsage } from "../plugin/server/core/usage-status.ts";
 import { createGateQueue } from "../plugin/server/gate-queue.ts";
+import { readRevivablePeer } from "../plugin/server/core/revivable-seats.ts";
 import { createLeadMailRuntime, type LeadTurnEndedInput } from "../plugin/server/lead-mailbox.ts";
 import { readPeerWatchdogState, type WatchdogTimings } from "../plugin/server/peer-watchdog.ts";
 import { createProductService } from "../plugin/server/product-service.ts";
@@ -850,7 +851,7 @@ test("Scenario 1 (R1): MCP lead_dispatch_agent bypasses driver.mjs despite endpo
   assert.ok(nh2 && nh2.event === "needs_human" && nh2.reason === "stalled-life-signal");
   assert.deepEqual(nh2.evidence, { contract: c2.seq });
 
-  // Rules D & E: outcome === "failed" and outside onAgentArchived flush Meter and alert Lead mailbox without pausedByOwner
+  // Rules D & E: outcome === "failed" alerts Lead mailbox; outside onAgentArchived flushes Meter and parks Peer as Closed · Revivable without archived/vanished escalation
   const pf = rtReloaded.registry.factoryForProject(slug);
   pf.setContract({ task: "T-FAIL", workspace: root, gate: "true", artifact: "README.md" });
   const failHandle = await host.daemon.agents.create({ config: { provider: "pi/zcode/glm-5.3" }, cwd: root, title: "Peer Fail", labels: { seat: "agent", project: slug, task: "T-FAIL" } });
@@ -871,7 +872,19 @@ test("Scenario 1 (R1): MCP lead_dispatch_agent bypasses driver.mjs despite endpo
   await host.emitArchiveAfter(failPeer.id);
   assert.equal(readPeerWatchdogState(host.stateDir, slug, "T-FAIL")?.pausedByOwner, false);
   assert.equal(readProjectUsage(host.stateDir, slug)?.sessions[failPeer.id]?.totalTokens, 1_360);
-  assert.ok(host.sent.some((m) => m.agentId === leadId && m.text.includes(`Peer ${failPeer.id}`) && m.text.includes("archived/vanished")));
+  assert.equal(host.sent.some((m) => m.agentId === leadId && m.text.includes(`Peer ${failPeer.id}`) && m.text.includes("archived/vanished")), false);
+  const revivable = readRevivablePeer(host.stateDir, slug, "T-FAIL");
+  assert.ok(revivable);
+  assert.equal(revivable.agentId, failPeer.id);
+  assert.ok(existsSync(join(projectStateDir(host.stateDir, slug), "peer-handoff-T-FAIL.md")));
+  const snap = await rtReloaded.surface.snapshot({ projectRoot: root });
+  assert.equal(snap.ok, true);
+  if (snap.ok) {
+    const peerRow = snap.view.panel.seats?.peers.find((p) => p.task === "T-FAIL");
+    assert.ok(peerRow);
+    assert.equal(peerRow.statusLabel, "Closed · Revivable");
+    assert.equal(peerRow.revivable, true);
+  }
 });
 
 test("Scenario 2 (R1): Denial-stall sends 1 repoke_dispatched citing exact permit_denied rule/reason after denialGraceMs and escalates after denialReStallMs", async (t) => {

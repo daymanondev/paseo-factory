@@ -10,9 +10,13 @@ import { promisify } from "node:util";
 import {
   DAEMON_WS_IDLE_TIMEOUT_MS,
   closeDaemonWsPool,
+  createWsReviveDaemonBridge,
   daemonClientIdForHome,
   daemonWsRequestPayload,
+  fetchAgentViaWs,
   getDaemonWsPoolSize,
+  importAgentViaWs,
+  resumeAgentViaWs,
   setDaemonWsIdleTimeoutMs,
 } from "../plugin/server/daemon-cli.ts";
 import { disposeDir, makeTempDir, repoRoot } from "./helpers.ts";
@@ -308,4 +312,160 @@ test("daemon-cli WS pool: child Node process exits cleanly with zero open-handle
   const elapsedMs = Date.now() - startedAt;
   assert.equal(res.stderr, "");
   assert.ok(elapsedMs < 4_000, `process exited cleanly without waiting 60s idle timeout (${elapsedMs}ms)`);
+});
+
+test("daemon-cli WS revive bridge: fetchAgentViaWs, resumeAgentViaWs, importAgentViaWs, and createWsReviveDaemonBridge", async (t) => {
+  let failMode = false;
+  const daemon = await startPoolTestDaemon(t, {
+    reply: (message, _socket, send) => {
+      if (message.type === "fetch_agent_request") {
+        if (message.agentId === "missing-agent") {
+          send({ type: "fetch_agent_response", payload: { requestId: message.requestId, agent: null } });
+          return;
+        }
+        send({
+          type: "fetch_agent_response",
+          payload: {
+            requestId: message.requestId,
+            agent: {
+              id: message.agentId,
+              provider: "pi/zai/glm-5.3",
+              model: "glm-5.3",
+              effectiveThinkingOptionId: "high",
+              status: "archived",
+              title: "Lead",
+              cwd: "/tmp/proj-a",
+              workspaceId: "ws-1",
+              labels: { seat: "lead", project: "proj-a" },
+              archivedAt: "2026-12-16T08:00:00.000Z",
+              persistence: {
+                provider: "pi",
+                sessionId: "sess-lead-1",
+                nativeHandle: "/tmp/sess-lead-1.jsonl",
+              },
+            },
+          },
+        });
+        return;
+      }
+
+      if (message.type === "resume_agent_request" || message.type === "import_agent_request") {
+        // Send an unrelated status first to confirm daemonWsStatusPayload matches by requestId + status
+        send({ type: "status", payload: { status: "agent_resumed", requestId: "other-req", agent: { id: "wrong" } } });
+        if (failMode) {
+          send({
+            type: "status",
+            payload: {
+              status: "agent_create_failed",
+              requestId: message.requestId,
+              error: `${String(message.type)} failed: session store missing`,
+              errorCode: "session_not_found",
+            },
+          });
+          return;
+        }
+        send({
+          type: "status",
+          payload: {
+            status: "agent_resumed",
+            requestId: message.requestId,
+            agent: {
+              id: message.type === "resume_agent_request" ? "resumed-agent-1" : "imported-agent-1",
+              provider: message.type === "resume_agent_request" ? "pi/zai/glm-5.3" : String(message.providerId ?? message.provider ?? "claude"),
+              model: "glm-5.3",
+              thinkingOptionId: "high",
+              status: "idle",
+              title: "Lead",
+              cwd: "/tmp/proj-a",
+              workspaceId: "ws-1",
+              labels: message.labels ?? { seat: "lead", project: "proj-a" },
+              archivedAt: null,
+              persistence: {
+                provider: "pi",
+                sessionId: "sess-lead-1",
+                nativeHandle: "/tmp/sess-lead-1.jsonl",
+              },
+            },
+          },
+        });
+      }
+    },
+  });
+
+  // 1. fetchAgentViaWs (found & missing)
+  const fetched = await fetchAgentViaWs(daemon.home, "lead-old-1");
+  assert.ok(fetched);
+  assert.equal(fetched!.id, "lead-old-1");
+  assert.equal(fetched!.thinkingOptionId, "high");
+  assert.equal(fetched!.archivedAt, "2026-12-16T08:00:00.000Z");
+  assert.deepEqual(fetched!.persistence, {
+    provider: "pi",
+    sessionId: "sess-lead-1",
+    nativeHandle: "/tmp/sess-lead-1.jsonl",
+  });
+  assert.equal(await fetchAgentViaWs(daemon.home, "missing-agent"), null);
+
+  // 2. resumeAgentViaWs (agent_resumed & agent_create_failed)
+  const resumed = await resumeAgentViaWs(daemon.home, {
+    handle: fetched!.persistence,
+    overrides: { cwd: "/tmp/proj-a", model: "glm-5.3", thinkingOptionId: "high", title: "Lead" },
+  });
+  assert.equal(resumed.ok, true);
+  if (resumed.ok) {
+    assert.equal(resumed.agent.id, "resumed-agent-1");
+    assert.equal(resumed.agent.archivedAt, null);
+  }
+  const resumeFrame = daemon.frames.find((f) => f.type === "resume_agent_request")!.message;
+  assert.deepEqual(resumeFrame.handle, fetched!.persistence);
+  assert.deepEqual(resumeFrame.overrides, { cwd: "/tmp/proj-a", model: "glm-5.3", thinkingOptionId: "high", title: "Lead" });
+
+  // 3. importAgentViaWs (agent_resumed & agent_create_failed)
+  const imported = await importAgentViaWs(daemon.home, {
+    provider: "claude",
+    providerId: "claude-code/claude-sonnet-4-6",
+    sessionId: "sess-claude-9",
+    providerHandleId: "handle-9",
+    cwd: "/tmp/proj-a",
+    workspaceId: "ws-1",
+    newWorkspace: true,
+    labels: { seat: "lead", project: "proj-a" },
+  });
+  assert.equal(imported.ok, true);
+  if (imported.ok) {
+    assert.equal(imported.agent.id, "imported-agent-1");
+    assert.deepEqual(imported.agent.labels, { seat: "lead", project: "proj-a" });
+  }
+  const importFrame = daemon.frames.find((f) => f.type === "import_agent_request")!.message;
+  assert.equal(importFrame.sessionId, "sess-claude-9");
+  assert.equal(importFrame.providerHandleId, "handle-9");
+  assert.equal(importFrame.newWorkspace, true);
+  assert.deepEqual(importFrame.labels, { seat: "lead", project: "proj-a" });
+
+  // Failure path via createWsReviveDaemonBridge
+  failMode = true;
+  const bridge = createWsReviveDaemonBridge(daemon.home);
+  const resumeFail = await bridge.resumeAgent!({ handle: fetched!.persistence });
+  assert.deepEqual(resumeFail, {
+    ok: false,
+    error: "resume_agent_request failed: session store missing",
+    errorCode: "session_not_found",
+  });
+  const importFail = await bridge.importAgent!({ provider: "pi", sessionId: "sess-lead-1", cwd: "/tmp/proj-a" });
+  assert.deepEqual(importFail, {
+    ok: false,
+    error: "import_agent_request failed: session store missing",
+    errorCode: "session_not_found",
+  });
+  assert.equal((await bridge.fetchAgent!("lead-old-1"))?.id, "lead-old-1");
+
+  // Missing daemon socket degrades gracefully
+  const emptyHome = makeTempDir("no-daemon-");
+  disposeDir(t, emptyHome);
+  assert.equal(await fetchAgentViaWs(emptyHome, "x"), null);
+  const noSockResume = await resumeAgentViaWs(emptyHome, { handle: null });
+  assert.equal(noSockResume.ok, false);
+  if (!noSockResume.ok) assert.equal(noSockResume.errorCode, "no_daemon_socket");
+  const noSockImport = await importAgentViaWs(emptyHome, { sessionId: "s" });
+  assert.equal(noSockImport.ok, false);
+  if (!noSockImport.ok) assert.equal(noSockImport.errorCode, "no_daemon_socket");
 });

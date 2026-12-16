@@ -616,3 +616,221 @@ function quarantineUnterminatedTail(path: string, raw: string): string {
   }
   return complete;
 }
+
+export const ACTIVE_DIRECTIVE_MAX_BYTES = 2560;
+const DIRECTIVE_ELISION_SEPARATOR = "\n… [middle elided] …\n";
+
+function sliceUtf8Prefix(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || text === "") return "";
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  let out = "";
+  let bytes = 0;
+  for (const ch of text) {
+    const chBytes = Buffer.byteLength(ch, "utf8");
+    if (bytes + chBytes > maxBytes) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out;
+}
+
+function sliceUtf8Suffix(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || text === "") return "";
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  const chars = [...text];
+  let start = chars.length;
+  let bytes = 0;
+  for (let i = chars.length - 1; i >= 0; i -= 1) {
+    const chBytes = Buffer.byteLength(chars[i]!, "utf8");
+    if (bytes + chBytes > maxBytes) break;
+    bytes += chBytes;
+    start = i;
+  }
+  return chars.slice(start).join("");
+}
+
+/**
+ * Middle-elides an oversized directive to at most `maxBytes` UTF-8 bytes
+ * using `"\n… [middle elided] …\n"`, reserving ~55% for head and ~45% for tail
+ * while respecting UTF-8 codepoint boundaries and line boundaries when convenient.
+ */
+export function elideDirectiveMiddle(text: string, maxBytes: number = ACTIVE_DIRECTIVE_MAX_BYTES): string {
+  if (maxBytes <= 0) return "";
+  if (!Number.isFinite(maxBytes)) return text;
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+
+  const sepBytes = Buffer.byteLength(DIRECTIVE_ELISION_SEPARATOR, "utf8");
+  if (maxBytes <= sepBytes) {
+    return sliceUtf8Prefix(text, maxBytes);
+  }
+
+  const remaining = maxBytes - sepBytes;
+  const headBudget = Math.floor(remaining * 0.55);
+  const tailBudget = remaining - headBudget;
+
+  let head = sliceUtf8Prefix(text, headBudget);
+  if (head.length < text.length) {
+    const lastNewline = head.lastIndexOf("\n");
+    if (lastNewline > 0) {
+      const snapped = head.slice(0, lastNewline);
+      if (Buffer.byteLength(snapped, "utf8") >= Math.floor(headBudget * 0.4)) {
+        head = snapped;
+      }
+    }
+  }
+
+  let tail = sliceUtf8Suffix(text, tailBudget);
+  if (tail.length < text.length) {
+    const firstNewline = tail.indexOf("\n");
+    if (firstNewline !== -1 && firstNewline < tail.length - 1) {
+      const snapped = tail.slice(firstNewline + 1);
+      if (Buffer.byteLength(snapped, "utf8") >= Math.floor(tailBudget * 0.4)) {
+        tail = snapped;
+      }
+    }
+  }
+
+  const combined = `${head}${DIRECTIVE_ELISION_SEPARATOR}${tail}`;
+  if (Buffer.byteLength(combined, "utf8") <= maxBytes) {
+    return combined;
+  }
+  return `${sliceUtf8Prefix(head, headBudget)}${DIRECTIVE_ELISION_SEPARATOR}${sliceUtf8Suffix(tail, tailBudget)}`;
+}
+
+export interface AggregateActiveDirectiveOptions {
+  productMailboxEvents?: readonly LeadMailboxEvent[];
+  projectSlug?: string;
+  maxBytes?: number;
+}
+
+interface ReportBoundary {
+  ts: string;
+  tsMs: number;
+  seq: number;
+  idx: number;
+}
+
+function parseTimestampMs(ts: string): number {
+  const ms = Date.parse(ts);
+  return Number.isFinite(ms) ? ms : Number.NaN;
+}
+
+function isNewerBoundary(candidate: ReportBoundary, current: ReportBoundary | undefined): boolean {
+  if (current === undefined) return true;
+  if (!Number.isNaN(candidate.tsMs) && !Number.isNaN(current.tsMs)) {
+    if (candidate.tsMs !== current.tsMs) return candidate.tsMs > current.tsMs;
+  } else if (candidate.ts !== current.ts) {
+    return candidate.ts > current.ts;
+  }
+  if (candidate.seq !== current.seq) return candidate.seq > current.seq;
+  return candidate.idx > current.idx;
+}
+
+function isDirectiveAfterStandaloneBoundary(
+  evt: MailQueuedEvent,
+  idx: number,
+  boundary: ReportBoundary,
+): boolean {
+  const dMs = parseTimestampMs(evt.ts);
+  if (!Number.isNaN(dMs) && !Number.isNaN(boundary.tsMs)) {
+    if (dMs !== boundary.tsMs) return dMs > boundary.tsMs;
+  } else if (evt.ts !== boundary.ts) {
+    return evt.ts > boundary.ts;
+  }
+  return evt.seq !== boundary.seq ? evt.seq > boundary.seq : idx > boundary.idx;
+}
+
+function isDirectiveAfterProductBoundary(evt: MailQueuedEvent, boundary: ReportBoundary): boolean {
+  const dMs = parseTimestampMs(evt.ts);
+  if (!Number.isNaN(dMs) && !Number.isNaN(boundary.tsMs)) {
+    return dMs > boundary.tsMs;
+  }
+  return evt.ts > boundary.ts;
+}
+
+/**
+ * Aggregates all active Supervisor->Lead directive texts (`evt.type === "mail_queued"`,
+ * `evt.to === undefined || evt.to === "lead"`, `evt.from === "supervisor"`, `evt.kind === "directive"`)
+ * recorded after the latest completed `lead_report_to_supervisor` boundary across standalone
+ * `<projectStateDir>/mailbox.jsonl` and optional `<productDir>/supervisor-mailbox.jsonl`.
+ * Returns `null` when no active directive exists, or middle-elides to `ACTIVE_DIRECTIVE_MAX_BYTES`.
+ */
+export function aggregateActiveDirective(
+  events: readonly LeadMailboxEvent[],
+  options?: AggregateActiveDirectiveOptions,
+): string | null {
+  let latestStandaloneReport: ReportBoundary | undefined;
+  for (let i = 0; i < events.length; i += 1) {
+    const evt = events[i]!;
+    if (
+      evt.type === "mail_queued" &&
+      evt.to === "supervisor" &&
+      evt.from === "lead" &&
+      evt.kind === "report"
+    ) {
+      const candidate: ReportBoundary = {
+        ts: evt.ts,
+        tsMs: parseTimestampMs(evt.ts),
+        seq: evt.seq,
+        idx: i,
+      };
+      if (isNewerBoundary(candidate, latestStandaloneReport)) {
+        latestStandaloneReport = candidate;
+      }
+    }
+  }
+
+  let latestProductReport: ReportBoundary | undefined;
+  const productEvents = options?.productMailboxEvents;
+  if (productEvents !== undefined) {
+    const projectSlug = options?.projectSlug;
+    for (let i = 0; i < productEvents.length; i += 1) {
+      const evt = productEvents[i]!;
+      if (
+        evt.type === "mail_queued" &&
+        evt.to === "supervisor" &&
+        evt.from === "lead" &&
+        evt.kind === "report" &&
+        (projectSlug === undefined || evt.fromProject === projectSlug)
+      ) {
+        const candidate: ReportBoundary = {
+          ts: evt.ts,
+          tsMs: parseTimestampMs(evt.ts),
+          seq: evt.seq,
+          idx: i,
+        };
+        if (isNewerBoundary(candidate, latestProductReport)) {
+          latestProductReport = candidate;
+        }
+      }
+    }
+  }
+
+  const activeTexts: string[] = [];
+  for (let i = 0; i < events.length; i += 1) {
+    const evt = events[i]!;
+    if (
+      evt.type !== "mail_queued" ||
+      (evt.to !== undefined && evt.to !== "lead") ||
+      evt.from !== "supervisor" ||
+      evt.kind !== "directive"
+    ) {
+      continue;
+    }
+    if (latestStandaloneReport !== undefined && !isDirectiveAfterStandaloneBoundary(evt, i, latestStandaloneReport)) {
+      continue;
+    }
+    if (latestProductReport !== undefined && !isDirectiveAfterProductBoundary(evt, latestProductReport)) {
+      continue;
+    }
+    const trimmed = evt.text.trim();
+    if (trimmed !== "") {
+      activeTexts.push(trimmed);
+    }
+  }
+
+  if (activeTexts.length === 0) return null;
+  const joined = activeTexts.length === 1 ? activeTexts[0]! : activeTexts.join("\n\n---\n\n");
+  const maxBytes = options?.maxBytes ?? ACTIVE_DIRECTIVE_MAX_BYTES;
+  return elideDirectiveMiddle(joined, maxBytes);
+}

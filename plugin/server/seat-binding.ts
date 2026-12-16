@@ -9,6 +9,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { atomicJson } from "./core/json-store.ts";
+import { clearRevivableSeat } from "./core/revivable-seats.ts";
 import {
   findProductByProject,
   listProductRegistrations,
@@ -324,6 +325,43 @@ export function writeNormalizedProjectRegistration(
 
   mkdirSync(projectStateDir(stateDir, slug), { recursive: true });
   atomicJson(registrationPath(stateDir, slug), record);
+
+  if (isProductMember) {
+    if (typeof patch.productSlug === "string" && patch.productSlug.trim() !== "") {
+      clearRevivableSeat(stateDir, { seatKind: "supervisor", projectSlug: slug });
+    }
+  } else if (typeof patch.supervisor === "string" && patch.supervisor.trim() !== "") {
+    clearRevivableSeat(stateDir, { seatKind: "supervisor", projectSlug: slug });
+  }
+}
+
+/**
+ * Purges `revivable-supervisor.json` for a standalone Project or Product Supervisor
+ * (e.g. when superseded by a new Supervisor session, Adopt, Rotate, Reset, or cross-provider switch).
+ */
+export function clearRevivableSupervisorForScope(
+  stateDir: string,
+  scope: { projectSlug?: string; productSlug?: string },
+): boolean {
+  let cleared = false;
+  if (typeof scope.productSlug === "string" && scope.productSlug.trim() !== "") {
+    if (clearRevivableSeat(stateDir, { seatKind: "product-supervisor", productSlug: scope.productSlug.trim() })) {
+      cleared = true;
+    }
+  }
+  if (typeof scope.projectSlug === "string" && scope.projectSlug.trim() !== "") {
+    const slug = scope.projectSlug.trim();
+    if (clearRevivableSeat(stateDir, { seatKind: "supervisor", projectSlug: slug })) {
+      cleared = true;
+    }
+    const owningProduct = findProductByProject(stateDir, slug);
+    if (owningProduct !== undefined && owningProduct.slug !== scope.productSlug?.trim()) {
+      if (clearRevivableSeat(stateDir, { seatKind: "product-supervisor", productSlug: owningProduct.slug })) {
+        cleared = true;
+      }
+    }
+  }
+  return cleared;
 }
 
 /** Clears stale `project.json.supervisor` across every member of a Product. */
@@ -347,6 +385,7 @@ export function clearProductMemberSupervisors(
         options?.onSelfHeal?.(evt);
       },
     });
+    clearRevivableSeat(stateDir, { seatKind: "supervisor", projectSlug: member.slug });
     void res;
   }
   return events;

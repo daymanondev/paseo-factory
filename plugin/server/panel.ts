@@ -18,6 +18,7 @@ import { classifySetupActionScope, formatSetupActionLabel, isSetupActionMachineW
 import { openDesignBundleReady, readOpenDesignLink } from "./core/open-design/open-design-link-state.ts";
 import { readProjectSettings } from "./core/project-settings.ts";
 import { formatStoreReleasePhaseLabel, type StoreReleaseHoleInfo, type StoreReleaseRunInfo } from "./core/store-release-probe.ts";
+import type { RevivableSeatRecord } from "./core/revivable-seats.ts";
 import { HANDOFF_EXTRACTION_MAX_SENDS, HANDOFF_EXTRACTION_TIMEOUT_MS, handoffMarkTokens } from "./handoff-limits.ts";
 
 /**
@@ -91,6 +92,8 @@ export interface PanelInput {
   lastRelease?: { version: string; tag: string; ts: string } | null;
   ledgerEvents?: readonly LedgerEvent[];
   product?: ProductPanelContext | null;
+  revivableSeats?: { supervisor?: RevivableSeatRecord | null; lead?: RevivableSeatRecord | null };
+  revivablePeers?: Readonly<Record<string, RevivableSeatRecord>>;
   now: number;
 }
 
@@ -207,7 +210,35 @@ function seatRow(role: SeatRole, agent: AgentView | null, input: PanelInput): Pa
         pendingLane: baseFields.pendingLane ? { ...baseFields.pendingLane, sharedByProduct: true } : null,
       }
     : baseFields;
-  if (agent === null) return { ...fields, role, vacant: true, agentId: null, statusLabel: "vacant", tone: "normal", model: null, hint: role === "supervisor" ? "No Supervisor is running." : "No Lead is running — ask your Supervisor.", context: null };
+  if (agent === null) {
+    const revivableSeat = input.revivableSeats?.[role] ?? null;
+    if (revivableSeat !== null) {
+      const handoverAvailable =
+        input.handovers?.includes(role) === true || fields.allowedActions.includes("view-handover");
+      const allowedActions: SeatAllowedAction[] = [
+        ...new Set<SeatAllowedAction>([
+          ...fields.allowedActions,
+          ...(handoverAvailable ? (["view-handover"] as const) : []),
+          "reopen",
+        ]),
+      ];
+      return {
+        ...fields,
+        allowedActions,
+        role,
+        vacant: true,
+        agentId: null,
+        statusLabel: "Closed · Revivable",
+        tone: "waiting",
+        model: null,
+        hint: "Session closed — reopen to resume where it left off.",
+        context: null,
+        revivable: true,
+        revivableAgentId: revivableSeat.agentId,
+      };
+    }
+    return { ...fields, role, vacant: true, agentId: null, statusLabel: "vacant", tone: "normal", model: null, hint: role === "supervisor" ? "No Supervisor is running." : "No Lead is running — ask your Supervisor.", context: null };
+  }
   const status = statusOf(agent);
   return {
     ...fields,
@@ -256,10 +287,12 @@ function peerRows(input: PanelInput): PanelPeerRow[] {
     }
   }
   const rows: PanelPeerRow[] = [];
+  const seenTasks = new Set<string>();
   for (const agent of input.agents) {
     if (agent.seat === "lead" || agent.seat === "supervisor" || agent.id === input.supervisor?.id || agent.id === input.lead?.id || agent.task === null) continue;
     const task = taskByName.get(agent.task);
     if (task !== undefined && (task.status === "accepted" || task.status === "closed")) continue;
+    seenTasks.add(agent.task);
     const status = statusOf(agent);
     const matchedQueue = queueByTask.get(agent.task);
     const watchdog = input.peerWatchdogs?.[agent.task];
@@ -287,6 +320,57 @@ function peerRows(input: PanelInput): PanelPeerRow[] {
           }
         : {}),
     });
+  }
+  if (input.revivablePeers !== undefined) {
+    const workerLane = input.seatLanes?.worker ?? fallbackLane;
+    const peerMark = handoffMarkTokens("peer", null);
+    for (const [taskKey, revivablePeer] of Object.entries(input.revivablePeers).sort(([a], [b]) => a.localeCompare(b))) {
+      if (seenTasks.has(taskKey)) continue;
+      const task = taskByName.get(taskKey);
+      if (task !== undefined && (task.status === "accepted" || task.status === "closed")) continue;
+      const matchedQueue = queueByTask.get(taskKey);
+      const basePeerFields = seatFields(
+        null,
+        workerLane,
+        input.handoffs?.[`peer:${taskKey}`],
+        input.handovers?.includes(`peer:${taskKey}`),
+      );
+      const allowedActions: SeatAllowedAction[] = [
+        ...new Set<SeatAllowedAction>([...basePeerFields.allowedActions, "reopen"]),
+      ];
+      const modelBase = revivablePeer.model ?? (revivablePeer.provider || null);
+      const model =
+        modelBase === null
+          ? null
+          : revivablePeer.thinkingOptionId != null && revivablePeer.thinkingOptionId !== ""
+            ? `${modelBase} · ${revivablePeer.thinkingOptionId}`
+            : modelBase;
+      rows.push({
+        ...basePeerFields,
+        markTokens: peerMark,
+        allowedActions,
+        role: "peer",
+        context: {
+          state: "unknown",
+          usedTokens: null,
+          markTokens: peerMark,
+          label: "context unknown",
+          fraction: null,
+        },
+        agentId: revivablePeer.agentId,
+        task: taskKey,
+        title: `Peer · ${taskKey}`,
+        disposition: task?.disposition ?? "engineer",
+        statusLabel: "Closed · Revivable",
+        tone: "waiting",
+        model,
+        ...(matchedQueue === undefined ? {} : { gateQueue: matchedQueue }),
+        revivable: true,
+        canReopen: true,
+        canHandBackToLead: true,
+        wasRunningAtArchive: revivablePeer.wasRunningAtArchive,
+      });
+    }
   }
   return rows;
 }
@@ -328,7 +412,16 @@ const NEEDS_HUMAN_GLOSS: Readonly<Record<string, string>> = {
 
 function needsYou(input: PanelInput): PanelNeedsYouItem[] {
   // The Owner decides through the Supervisor; the Lead is the fallback while no Supervisor lives.
-  const deciderAction: PanelAction = input.supervisor !== null ? openSeatAction("supervisor", input.supervisor) : input.lead !== null ? openSeatAction("lead", input.lead) : START_SUPERVISOR_ACTION;
+  const deciderAction: PanelAction =
+    input.supervisor !== null
+      ? openSeatAction("supervisor", input.supervisor)
+      : input.lead !== null
+        ? openSeatAction("lead", input.lead)
+        : input.revivableSeats?.supervisor != null
+          ? { kind: "reopen-seat", seat: "supervisor", label: "Reopen Supervisor" }
+          : input.revivableSeats?.lead != null
+            ? { kind: "reopen-seat", seat: "lead", label: "Reopen Lead" }
+            : START_SUPERVISOR_ACTION;
   const items: PanelNeedsYouItem[] = [];
   if (input.setupProposal != null) {
     const proposal = input.setupProposal;
@@ -429,13 +522,23 @@ function needsYou(input: PanelInput): PanelNeedsYouItem[] {
   // client renders the desktop-only hint for it on mobile).
   if (input.supervisor === null && input.heldSupervisorMailCount > 0) {
     const count = input.heldSupervisorMailCount;
-    items.push({
-      key: "no-supervisor",
-      kind: "no-supervisor",
-      title: `No Supervisor · ${count} ${count === 1 ? "report" : "reports"} waiting`,
-      detail: null,
-      action: START_SUPERVISOR_ACTION,
-    });
+    if (input.revivableSeats?.supervisor != null) {
+      items.push({
+        key: "no-supervisor",
+        kind: "no-supervisor",
+        title: `Supervisor closed · ${count} ${count === 1 ? "report" : "reports"} waiting`,
+        detail: null,
+        action: { kind: "reopen-seat", seat: "supervisor", label: "Reopen Supervisor" },
+      });
+    } else {
+      items.push({
+        key: "no-supervisor",
+        kind: "no-supervisor",
+        title: `No Supervisor · ${count} ${count === 1 ? "report" : "reports"} waiting`,
+        detail: null,
+        action: START_SUPERVISOR_ACTION,
+      });
+    }
   }
   if ((input.rotationState ?? input.lead?.rotationState) === "handing_over" && input.handoffs?.lead?.state !== "failed") {
     const since = input.handoffRequestedAt === null ? Number.NaN : Date.parse(input.handoffRequestedAt);
@@ -815,7 +918,9 @@ function summaryOf(
   activity: ProjectActivityView | null,
 ): string {
   const parts: string[] = [];
-  if (input.supervisor === null) parts.push("No Supervisor");
+  if (input.supervisor === null) {
+    parts.push(input.revivableSeats?.supervisor != null ? "Supervisor closed (revivable)" : "No Supervisor");
+  }
   if (activity?.kind === "store-release" && activity.storeReleaseRun != null) {
     if (activity.storeReleaseHole !== null && activity.storeReleaseHole !== undefined) {
       parts.push(`Store release paused (${activity.storeReleaseHole.kind})`);
@@ -825,7 +930,7 @@ function summaryOf(
     }
   } else {
     const lead = input.lead;
-    if (lead === null) parts.push("No Lead");
+    if (lead === null) parts.push(input.revivableSeats?.lead != null ? "Lead closed (revivable)" : "No Lead");
     else if (lead.rotationState === "handing_over") parts.push("Lead handing over");
     else if (lead.rotationState === "rotation_pending") parts.push("Lead handoff pending");
     else if (lead.status === "error") parts.push("Lead errored");

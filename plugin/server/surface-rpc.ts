@@ -13,7 +13,7 @@ import { SUPERVISOR_STORE_RELEASE_BOUNDARY } from "./core/roles-contract.ts";
 import { applySetupProposalSteps } from "./factory-setup-runner.ts";
 import type { FactorySetupRunnerDeps } from "./factory-setup-runner.ts";
 import { discoverRepoMcps } from "./core/repo-capabilities.ts";
-import { normalizeMcpName } from "./core/safe-id.ts";
+import { normalizeMcpName, safeId } from "./core/safe-id.ts";
 import { detectMobilePlatforms, inspectStoreAssetsStatus, readLatestStoreReleaseRun, reconcileStoreReleaseRunStatus } from "./core/store-release-probe.ts";
 import { resolveStoreReleaseCapability } from "./core/store-release-capability.ts";
 import { hasActiveStoreReleaseForProject, resolveReleaseLabWithDaemon, resolveStoreReleaseRunnerBin } from "./store-release.ts";
@@ -75,7 +75,26 @@ import { LANE_NAMES, findCatalogModel, findCatalogProviderEntry, laneError, load
 import type { LaneProfile } from "./core/lanes.ts";
 import { listProjectRegistrations, projectNotebookPath, projectStateDir, readProjectRegistration, resolveOrBootstrapProject, resolveProject } from "./core/project.ts";
 import type { ProjectRegistration, ProjectResolution } from "./core/project.ts";
-import { findProductByProject, listProductRegistrations, productHandoffPath, productLanesPath, productMailboxPath, readProductRegistration, writeProductRegistration } from "./core/products.ts";
+import { findProductByProject, listProductRegistrations, productHandoffPath, productLanesPath, productMailboxPath, readProductRegistration, resolveProductRegistration, writeProductRegistration } from "./core/products.ts";
+import {
+  beginInFlightRevive,
+  clearLeadAutoReviveGuard,
+  clearRevivablePeer,
+  clearRevivableSeat,
+  endInFlightRevive,
+  isReviveInFlight,
+  listRevivablePeers,
+  readLeadAutoReviveGuard,
+  readRevivablePeer,
+  readRevivableSeat,
+  writeLeadAutoReviveGuard,
+  type ReviveAgentOverrides,
+  type ReviveDaemonBridge,
+  type RevivableFetchedAgent,
+  type RevivableSeatKind,
+  type RevivableSeatRecord,
+  type RevivableSeatTarget,
+} from "./core/revivable-seats.ts";
 import type { ProductRegistration } from "./core/products.ts";
 import { buildKickoffProductTopology } from "./core/product-contracts.ts";
 import { buildProductPanelContext, buildProductSummaryView } from "./product-service.ts";
@@ -129,6 +148,7 @@ import {
   lanesSetBatch,
   leadDispatch,
   leadEnsure,
+  seatReopen,
   handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover,
   peerResume, peerHandBack,
   helperMcpsSyncAndProbe,
@@ -465,6 +485,22 @@ export interface SurfaceDeps {
    * id. The Lead-mailbox runtime's `clearPluginArchive` is the implementation.
    */
   clearPluginArchive?: (input: { agentId: string }) => void;
+  /** Optional daemon WS revive/fetch bridge for lossless seat/Peer revive (ADR 0090). */
+  reviveBridge?: ReviveDaemonBridge;
+  /** Reopen a Closed · Revivable Supervisor or Lead seat (Lead-mailbox runtime implementation). */
+  reopenSeat?: (input: {
+    projectRoot?: string;
+    project?: string;
+    product?: string;
+    seat: "supervisor" | "lead";
+  }) => Promise<
+    | { ok: true; seat: "supervisor" | "lead"; agentId: string; revived: boolean; summary: string }
+    | { ok: false; code: string; error: string }
+  >;
+  /** Optional lazy Lead revive door (for unit tests overriding reopenOrReviveLeadIfNeeded directly). */
+  reopenOrReviveLeadIfNeeded?: (
+    slug: string,
+  ) => Promise<{ ok: true; agentId: string; revived: boolean; created: boolean } | undefined>;
   /** Notify LeadMailRuntime when ensureSeat dispatches an explicit initial message to a seat (v0.0.28, ADR 0018 §2). */
   onSeatKickoffSent?: (input: { slug: string; seat: "supervisor" | "lead"; agentId: string }) => void;
   /** Whether a seat has already received its initial user/kickoff turn. */
@@ -2102,6 +2138,9 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         updatedAt: new Date().toISOString(),
       });
       clearProductMemberSupervisors(deps.stateDir, writtenProduct, { onLog: log });
+      clearRevivableSeat(deps.stateDir, { seatKind: "product-supervisor", productSlug: product.slug });
+    } else {
+      clearRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: anchor.slug });
     }
     log(`supervisor: ${agent.id} bound as ${anchor.slug}'s Supervisor (candidate binding, ADR 0057 §5)`);
     await kickoffSupervisorSeat(daemon, anchor, agent);
@@ -2152,6 +2191,24 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     if (!resolved.ok) return; // not inside a Project's repository — nothing to bind
     const anchor = resolveSupervisorAnchorProject(resolved.slug, resolved.root);
     const product = anchor.product;
+    if (
+      isReviveInFlight({
+        stateDir: deps.stateDir,
+        seat: product !== undefined ? "product-supervisor" : "supervisor",
+        projectSlug: anchor.slug,
+        ...(product !== undefined ? { productSlug: product.slug } : {}),
+        agentId,
+      }) ||
+      isReviveInFlight({
+        stateDir: deps.stateDir,
+        seat: "supervisor",
+        projectSlug: resolved.slug,
+        ...(product !== undefined ? { productSlug: product.slug } : {}),
+        agentId,
+      })
+    ) {
+      return;
+    }
     const handoff = readHandoffProgress(deps.stateDir, anchor.slug, "supervisor");
     if (handoff && handoff.state !== "done") return;
     const daemon = resolveDaemon(context);
@@ -2172,6 +2229,11 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     if (current !== undefined && current.id !== agentId) return; // a live Supervisor holds the seat
     const boundSupervisor = resolveSupervisorBinding(deps.stateDir, registration ?? anchor.slug).supervisor;
     if (current?.id === agentId && (product?.supervisor === agentId || boundSupervisor === agentId)) {
+      if (product !== undefined) {
+        clearRevivableSeat(deps.stateDir, { seatKind: "product-supervisor", productSlug: product.slug });
+      } else {
+        clearRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: anchor.slug });
+      }
       // The bound live Supervisor reopening: held mail delivers, nothing rebinds.
       if (product !== undefined && deps.pumpProductSupervisorMailbox !== undefined) {
         await deps.pumpProductSupervisorMailbox(product.slug);
@@ -2186,6 +2248,356 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     if (agentId === registration?.lead) return; // the Lead never becomes its own Supervisor
     if (!isSupervisorCandidate(agent, { stateDir: deps.stateDir, slug: anchor.slug, providers: await bestEffortProviders(daemon) })) return;
     await bindSupervisorCandidate(daemon, anchor, agent);
+  };
+
+  const attemptSeatReviveViaBridge = async (input: {
+    daemon: SurfaceDaemonApi;
+    record: RevivableSeatRecord;
+    projectSlug: string;
+    productSlug?: string;
+    seatKind: RevivableSeatKind;
+    root: string;
+    targetLane: string;
+    labels: Record<string, string>;
+    cwdOverride?: string;
+  }): Promise<{ ok: true; agent: RevivableFetchedAgent } | { ok: false; reason: string }> => {
+    const bridge = deps.reviveBridge;
+    if (bridge === undefined) return { ok: false, reason: "revive-bridge-unavailable" };
+    const parsedTarget = parseLane(input.targetLane);
+    const targetProvider = parsedTarget?.provider ?? input.targetLane;
+    const targetModel = parsedTarget?.model ?? null;
+    const targetThinking = parsedTarget?.thinking ?? null;
+    const seatRole = input.seatKind === "product-supervisor" ? "supervisor" : input.seatKind;
+    const lockToken = beginInFlightRevive({
+      stateDir: deps.stateDir,
+      seat: input.seatKind,
+      projectSlug: input.projectSlug,
+      ...(input.productSlug !== undefined ? { productSlug: input.productSlug } : {}),
+      agentId: input.record.agentId,
+      ...(input.record.persistence?.sessionId ? { sessionId: input.record.persistence.sessionId } : {}),
+    });
+    try {
+      const overrides: ReviveAgentOverrides = {
+        cwd: input.cwdOverride ?? (input.record.cwd || input.root),
+        ...(targetModel ? { model: targetModel } : input.record.model ? { model: input.record.model } : {}),
+        ...(targetThinking ? { thinkingOptionId: targetThinking } : input.record.thinkingOptionId ? { thinkingOptionId: input.record.thinkingOptionId } : {}),
+        ...(input.record.title ? { title: input.record.title } : {}),
+      };
+      let outcome: Awaited<ReturnType<NonNullable<ReviveDaemonBridge["resumeAgent"]>>> | undefined;
+      if (bridge.resumeAgent !== undefined && input.record.persistence !== null) {
+        outcome = await bridge.resumeAgent({ handle: input.record.persistence, overrides }).catch((err) => ({ ok: false as const, error: messageOf(err) }));
+      }
+      if ((outcome === undefined || !outcome.ok) && bridge.importAgent !== undefined && input.record.persistence?.sessionId) {
+        const importOutcome = await bridge
+          .importAgent({
+            provider: targetProvider,
+            providerId: input.record.provider,
+            sessionId: input.record.persistence.sessionId,
+            ...(input.record.persistence.nativeHandle ? { providerHandleId: input.record.persistence.nativeHandle } : {}),
+            cwd: overrides.cwd ?? input.record.cwd,
+            ...(input.record.workspaceId ? { workspaceId: input.record.workspaceId } : {}),
+            labels: input.labels,
+          })
+          .catch((err) => ({ ok: false as const, error: messageOf(err) }));
+        if (importOutcome.ok || outcome === undefined) outcome = importOutcome;
+      }
+      if (outcome === undefined || !outcome.ok) {
+        return { ok: false, reason: outcome?.error ?? "no-persistence-handle" };
+      }
+      const revived = outcome.agent;
+      if (targetModel !== null && targetModel !== "" && revived.model !== targetModel) {
+        try {
+          await (deps.setAgentModel ?? setAgentModelViaCli)(revived.id, targetModel, deps.home);
+        } catch (err) {
+          log(`${seatRole}: post-revive model switch failed for ${revived.id} (${messageOf(err)})`);
+        }
+      }
+      if (targetThinking !== null && (revived.thinkingOptionId ?? null) !== targetThinking) {
+        try {
+          await (deps.setAgentThinking ?? setAgentThinkingViaCli)(revived.id, targetThinking, deps.home);
+        } catch (err) {
+          log(`${seatRole}: post-revive thinking switch failed for ${revived.id} (${messageOf(err)})`);
+        }
+      }
+      try {
+        await input.daemon.agents.ref(revived.id).update?.({ labels: input.labels });
+      } catch (err) {
+        log(`${seatRole}: post-revive label update failed for ${revived.id} (${messageOf(err)})`);
+      }
+      if (seatRole !== "peer" && deps.usage !== undefined && typeof deps.usage.registerRevivedSession === "function") {
+        try {
+          await deps.usage.registerRevivedSession({
+            slug: input.projectSlug,
+            seat: seatRole,
+            priorAgentId: input.record.agentId,
+            revivedAgentId: revived.id,
+            sessionId: revived.persistence?.sessionId ?? input.record.persistence?.sessionId ?? revived.id,
+            cwd: revived.cwd,
+            title: revived.title,
+            provider: revived.provider,
+            model: revived.model,
+            agentSnapshot: {
+              id: revived.id,
+              provider: revived.provider,
+              ...(revived.model !== null ? { model: revived.model } : {}),
+              cwd: revived.cwd,
+              labels: input.labels,
+              ...(revived.persistence !== null ? { persistence: revived.persistence } : {}),
+            },
+          });
+        } catch (err) {
+          log(`${seatRole}: registerRevivedSession failed for ${revived.id} (${messageOf(err)})`);
+        }
+      }
+      if (seatRole !== "peer") {
+        deps.onSeatKickoffSent?.({ slug: input.projectSlug, seat: seatRole, agentId: revived.id });
+      }
+      return { ok: true, agent: revived };
+    } finally {
+      endInFlightRevive(lockToken);
+    }
+  };
+
+  const tryReviveLeadForEnsureUnlocked = async (
+    daemon: SurfaceDaemonApi,
+    project: { slug: string; root: string },
+    targetLane: string,
+  ): Promise<{ ok: true; agentId: string; created: boolean; projectRoot: string; slug: string } | undefined> => {
+    const revivable = readRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: project.slug });
+    if (revivable === undefined) return undefined;
+    const reg = readProjectRegistration(deps.stateDir, project.slug);
+    const rotation = reg?.rotationState ?? "normal";
+    if (rotation !== "normal") {
+      clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: project.slug });
+      if (rotation === "rotation_pending") {
+        writeNormalizedProjectRegistration(deps.stateDir, project.slug, { root: project.root, rotationState: null, handoffRequestedAt: null }, { onLog: log });
+      }
+      return undefined;
+    }
+    const guard = readLeadAutoReviveGuard(deps.stateDir, project.slug);
+    if ((guard?.countSinceCompletedTurn ?? 0) >= 1) {
+      clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: project.slug });
+      return undefined;
+    }
+    const parsedTarget = parseLane(targetLane);
+    const targetProvider = parsedTarget?.provider ?? targetLane;
+    const targetFamily = resolveEffectiveProviderFamily(targetProvider, "lead", deps.stateDir, project.slug);
+    if (targetFamily !== revivable.providerFamily) {
+      clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: project.slug });
+      return undefined;
+    }
+    if (deps.reopenOrReviveLeadIfNeeded !== undefined) {
+      const revived = await deps.reopenOrReviveLeadIfNeeded(project.slug);
+      if (revived !== undefined && revived.ok) {
+        return { ok: true, agentId: revived.agentId, created: revived.created, projectRoot: project.root, slug: project.slug };
+      }
+      return undefined;
+    }
+    if (deps.reviveBridge !== undefined && revivable.persistence !== null) {
+      writeLeadAutoReviveGuard(deps.stateDir, project.slug, {
+        version: 1,
+        countSinceCompletedTurn: (guard?.countSinceCompletedTurn ?? 0) + 1,
+        lastAutoRevivedAt: new Date().toISOString(),
+        lastRevivedAgentId: revivable.agentId,
+        lastCompletedTurnAt: guard?.lastCompletedTurnAt ?? null,
+      });
+      const attempt = await attemptSeatReviveViaBridge({
+        daemon,
+        record: revivable,
+        projectSlug: project.slug,
+        seatKind: "lead",
+        root: project.root,
+        targetLane,
+        labels: { ...revivable.labels, seat: "lead", project: project.slug },
+      });
+      if (attempt.ok) {
+        writeNormalizedProjectRegistration(deps.stateDir, project.slug, { root: project.root, lead: attempt.agent.id }, { onLog: log });
+        clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: project.slug });
+        return { ok: true, agentId: attempt.agent.id, created: false, projectRoot: project.root, slug: project.slug };
+      }
+      clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: project.slug });
+      return undefined;
+    }
+    if (deps.reopenSeat !== undefined) {
+      const reopened = await deps.reopenSeat({ projectRoot: project.root, seat: "lead" });
+      if (reopened.ok) {
+        if (reopened.revived) {
+          const latestGuard = readLeadAutoReviveGuard(deps.stateDir, project.slug);
+          if ((latestGuard?.countSinceCompletedTurn ?? 0) < 1) {
+            writeLeadAutoReviveGuard(deps.stateDir, project.slug, {
+              version: 1,
+              countSinceCompletedTurn: (latestGuard?.countSinceCompletedTurn ?? 0) + 1,
+              lastAutoRevivedAt: new Date().toISOString(),
+              lastRevivedAgentId: revivable.agentId,
+              lastCompletedTurnAt: latestGuard?.lastCompletedTurnAt ?? null,
+            });
+          }
+        }
+        return { ok: true, agentId: reopened.agentId, created: !reopened.revived, projectRoot: project.root, slug: project.slug };
+      }
+      clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: project.slug });
+      return undefined;
+    }
+    clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: project.slug });
+    return undefined;
+  };
+
+  const reopenSeatFallback = async (
+    input: { projectRoot?: string; project?: string; product?: string; seat: "supervisor" | "lead" },
+    context?: SurfaceCallContext,
+  ): Promise<{ ok: true; seat: "supervisor" | "lead"; agentId: string; revived: boolean; summary: string } | { ok: false; code: string; error: string }> => {
+    const seat = input.seat;
+    if (seat !== "supervisor" && seat !== "lead") {
+      return failure("invalid-seat", `unknown seat "${String(seat)}"`);
+    }
+    let anchor: { slug: string; root: string; product?: ProductRegistration };
+    const productQuery = typeof input.product === "string" ? input.product.trim() : "";
+    if (seat === "supervisor" && productQuery !== "") {
+      const prod = resolveProductRegistration(deps.stateDir, productQuery);
+      if (prod === undefined) return failure("unknown-product", `product "${productQuery}" is not registered`);
+      const primaryReg = readProjectRegistration(deps.stateDir, prod.primaryProject);
+      if (primaryReg === undefined || primaryReg.root === "") {
+        return failure("unknown-project", `product "${prod.slug}" primary project "${prod.primaryProject}" is not registered`);
+      }
+      anchor = { slug: prod.primaryProject, root: primaryReg.root, product: prod };
+    } else {
+      const target = resolveActTarget(input, "reopen seat");
+      if (!target.ok) return target;
+      anchor =
+        seat === "supervisor"
+          ? resolveSupervisorAnchorProject(target.project.slug, target.project.root)
+          : { slug: target.project.slug, root: target.project.root };
+    }
+    const seatKind: "lead" | "supervisor" | "product-supervisor" =
+      seat === "lead" ? "lead" : anchor.product !== undefined ? "product-supervisor" : "supervisor";
+    const revivableTarget: RevivableSeatTarget =
+      seat === "lead"
+        ? { seatKind: "lead", projectSlug: anchor.slug }
+        : anchor.product !== undefined
+          ? { seatKind: "product-supervisor", productSlug: anchor.product.slug }
+          : { seatKind: "supervisor", projectSlug: anchor.slug };
+    return serializeSeat(`${anchor.slug}:${seat}`, async () => {
+      const daemon = resolveDaemon(context);
+      let existing: SurfaceAgentSnapshot | undefined;
+      try {
+        existing = await seatOf(daemon, seat, anchor.slug);
+      } catch (err) {
+        return failure("daemon-unavailable", `cannot read the daemon's agents: ${messageOf(err)}`);
+      }
+      if (existing !== undefined) {
+        clearRevivableSeat(deps.stateDir, revivableTarget);
+        if (seat === "lead") {
+          await deps.pumpProjectLead?.(anchor.slug);
+        } else if (anchor.product !== undefined) {
+          await deps.pumpProductSupervisorMailbox?.(anchor.product.slug);
+        } else {
+          await deps.pumpSupervisorMailbox?.(anchor.slug);
+        }
+        return {
+          ok: true as const,
+          seat,
+          agentId: existing.id,
+          revived: false,
+          summary: `${seat === "supervisor" ? "Supervisor" : "Lead"} is already live (${existing.id})`,
+        };
+      }
+      const revivable = readRevivableSeat(deps.stateDir, revivableTarget);
+      const lanes = loadLanes(deps.stateDir, anchor.slug);
+      let providers: ProviderEntry[] = [];
+      try {
+        providers = await resolveProviders(daemon);
+      } catch {
+        // best-effort
+      }
+      const targetLane = lanes.ok ? sanitizeLaneWithProviders(lanes.lanes[seat], providers) : "";
+      const parsedTarget = targetLane !== "" ? parseLane(targetLane) : undefined;
+      const targetProvider = parsedTarget?.provider ?? (targetLane !== "" ? targetLane : undefined);
+      const targetFamily = targetProvider !== undefined ? resolveEffectiveProviderFamily(targetProvider, seat, deps.stateDir, anchor.slug) : undefined;
+      if (
+        revivable !== undefined &&
+        deps.reviveBridge !== undefined &&
+        revivable.persistence !== null &&
+        targetLane !== "" &&
+        targetFamily !== undefined &&
+        revivable.providerFamily === targetFamily
+      ) {
+        const labels: Record<string, string> = {
+          ...revivable.labels,
+          seat,
+          project: anchor.slug,
+          ...(anchor.product !== undefined ? { product: anchor.product.slug } : {}),
+        };
+        const attempt = await attemptSeatReviveViaBridge({
+          daemon,
+          record: revivable,
+          projectSlug: anchor.slug,
+          ...(anchor.product !== undefined ? { productSlug: anchor.product.slug } : {}),
+          seatKind,
+          root: anchor.root,
+          targetLane,
+          labels,
+        });
+        if (attempt.ok) {
+          if (seat === "lead") {
+            writeNormalizedProjectRegistration(deps.stateDir, anchor.slug, { root: anchor.root, lead: attempt.agent.id }, { onLog: log });
+            clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: anchor.slug });
+            clearLeadAutoReviveGuard(deps.stateDir, anchor.slug);
+            await deps.pumpProjectLead?.(anchor.slug);
+          } else if (anchor.product !== undefined) {
+            const latestProd = readProductRegistration(deps.stateDir, anchor.product.slug) ?? anchor.product;
+            const writtenProd = writeProductRegistration(deps.stateDir, {
+              ...latestProd,
+              supervisor: attempt.agent.id,
+              updatedAt: new Date().toISOString(),
+            });
+            clearProductMemberSupervisors(deps.stateDir, writtenProd, { onLog: log });
+            clearRevivableSeat(deps.stateDir, { seatKind: "product-supervisor", productSlug: anchor.product.slug });
+            await deps.pumpProductSupervisorMailbox?.(anchor.product.slug);
+          } else {
+            writeNormalizedProjectRegistration(deps.stateDir, anchor.slug, { root: anchor.root, supervisor: attempt.agent.id }, { onLog: log });
+            clearRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: anchor.slug });
+            await deps.pumpSupervisorMailbox?.(anchor.slug);
+          }
+          if (revivable.wasRunningAtArchive) {
+            try {
+              await daemon.agents.ref(attempt.agent.id).send("[Session reopened after UI close]");
+            } catch {
+              // best-effort resume notice
+            }
+          }
+          return {
+            ok: true as const,
+            seat,
+            agentId: attempt.agent.id,
+            revived: true,
+            summary: `Reopened ${seat === "supervisor" ? "Supervisor" : "Lead"} (${attempt.agent.id})`,
+          };
+        }
+      }
+      clearRevivableSeat(deps.stateDir, revivableTarget);
+      if (seat === "lead") clearLeadAutoReviveGuard(deps.stateDir, anchor.slug);
+      const ensured = await ensureSeatUnlocked(seat, { projectRoot: anchor.root }, context);
+      if (!ensured.ok) return ensured;
+      if (seat === "supervisor" && ensured.created) {
+        try {
+          const createdAgent = await seatOf(daemon, "supervisor", anchor.slug);
+          if (createdAgent !== undefined) {
+            await kickoffSupervisorSeat(daemon, { slug: anchor.slug, root: anchor.root }, createdAgent);
+          }
+        } catch {
+          // best-effort kickoff
+        }
+      } else if (seat === "lead" && ensured.created) {
+        await deps.pumpProjectLead?.(anchor.slug);
+      }
+      return {
+        ok: true as const,
+        seat,
+        agentId: ensured.agentId,
+        revived: false,
+        summary: `Started fresh ${seat === "supervisor" ? "Supervisor" : "Lead"} (${ensured.agentId})`,
+      };
+    });
   };
 
   const ensureSeatUnlocked = async (
@@ -2256,6 +2668,20 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         if (currentThinking !== targetThinking) {
           await syncThinking(agent.id, targetThinking, deps.home);
         }
+      }
+    }
+    if (agent === undefined && seat === "lead") {
+      const revivedLead = await tryReviveLeadForEnsureUnlocked(daemon, project, lane);
+      if (revivedLead !== undefined) {
+        const message = input.message?.trim();
+        if (message !== undefined && message !== "") {
+          try {
+            await daemon.agents.ref(revivedLead.agentId).send(message);
+          } catch (err) {
+            return failure("send-failed", `the lead agent exists (${revivedLead.agentId}) but the dispatch failed: ${messageOf(err)}`);
+          }
+        }
+        return revivedLead;
       }
     }
     // The co-located main Workspace (v0.0.31, ADR 0017 §5): before opening
@@ -2482,9 +2908,14 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           updatedAt: new Date().toISOString(),
         });
         clearProductMemberSupervisors(deps.stateDir, writtenProduct, { onLog: log });
+        clearRevivableSeat(deps.stateDir, { seatKind: "product-supervisor", productSlug: supervisorProduct.slug });
+      } else {
+        clearRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: project.slug });
       }
       const keepIds = [workspaceId, agent.workspaceId].filter((id): id is string => typeof id === "string" && id !== "");
       await sweepOrphanedLocalCheckoutWorkspaces(daemon, project, keepIds);
+    } else {
+      clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: project.slug });
     }
     for (const duplicate of await liveSeatCandidates(daemon, deps.stateDir, seat, project.slug)) {
       if (duplicate.id !== agent.id) await archiveSeatAgent(daemon, seat, duplicate, project.slug);
@@ -2649,6 +3080,16 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           const { supervisor: _dropSup, ...restProd } = latestProd;
           writeProductRegistration(deps.stateDir, { ...restProd, updatedAt: new Date().toISOString() });
         }
+      }
+    }
+    if (seat === "lead" && effectiveProjectSlug !== undefined) {
+      clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: effectiveProjectSlug });
+      clearLeadAutoReviveGuard(deps.stateDir, effectiveProjectSlug);
+    } else if (seat === "supervisor") {
+      if (productForRetire !== undefined) {
+        clearRevivableSeat(deps.stateDir, { seatKind: "product-supervisor", productSlug: productForRetire.slug });
+      } else if (effectiveProjectSlug !== undefined) {
+        clearRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: effectiveProjectSlug });
       }
     }
     return { ok: true as const, agentId: agentIds[0]!, agentIds, releasedAgentIds };
@@ -3005,6 +3446,38 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
    * A live session can never switch its provider adapter in place; the reply
    * names what happened per seat.
    */
+  const purgeRevivableSeatsOnCrossProviderLaneChange = (input: {
+    projectSlug: string;
+    after: Pick<Lanes, "supervisor" | "lead">;
+    seats: readonly ("supervisor" | "lead")[];
+  }): void => {
+    for (const seat of input.seats) {
+      const parsed = parseLane(input.after[seat]);
+      const targetProvider = parsed?.provider ?? input.after[seat];
+      const targetFamily = resolveEffectiveProviderFamily(targetProvider, seat, deps.stateDir, input.projectSlug);
+      if (seat === "lead") {
+        const rev = readRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: input.projectSlug });
+        if (rev !== undefined && rev.providerFamily !== targetFamily) {
+          clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: input.projectSlug });
+          clearLeadAutoReviveGuard(deps.stateDir, input.projectSlug);
+        }
+      } else if (seat === "supervisor") {
+        const product = findProductByProject(deps.stateDir, input.projectSlug);
+        if (product !== undefined) {
+          const rev = readRevivableSeat(deps.stateDir, { seatKind: "product-supervisor", productSlug: product.slug });
+          if (rev !== undefined && rev.providerFamily !== targetFamily) {
+            clearRevivableSeat(deps.stateDir, { seatKind: "product-supervisor", productSlug: product.slug });
+          }
+        } else {
+          const rev = readRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: input.projectSlug });
+          if (rev !== undefined && rev.providerFamily !== targetFamily) {
+            clearRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: input.projectSlug });
+          }
+        }
+      }
+    }
+  };
+
   const syncLiveSeatsAfterLaneUpdate = async (input: {
     projectSlug: string;
     projectRoot: string;
@@ -3016,9 +3489,15 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     seats?: readonly ("supervisor" | "lead")[];
     context?: SurfaceCallContext;
   }): Promise<string> => {
+    const seats = input.seats ?? (["supervisor", "lead"] as const);
+    purgeRevivableSeatsOnCrossProviderLaneChange({
+      projectSlug: input.projectSlug,
+      after: input.after,
+      seats,
+    });
     const daemon = resolveDaemon(input.context);
     const parts: string[] = [];
-    for (const seat of input.seats ?? (["supervisor", "lead"] as const)) {
+    for (const seat of seats) {
       const fromLane = input.before[seat];
       const toLane = input.after[seat];
       if (fromLane === toLane) continue; // the seat's lane is untouched — the seat is unaffected
@@ -3125,6 +3604,11 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         return true;
       });
       if (changedSeats.length === 0) continue;
+      purgeRevivableSeatsOnCrossProviderLaneChange({
+        projectSlug: slug,
+        after: afterProj.lanes,
+        seats: changedSeats,
+      });
       let hasLiveSeat = false;
       for (const seat of changedSeats) {
         try {
@@ -3749,6 +4233,20 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       );
       const latestDirective = readLatestDirectiveForProject(registration.slug);
       const productPanelContext = product !== undefined ? buildProductPanelContext(deps.stateDir, registration.slug) : null;
+      const revivableSupervisor =
+        supervisor === null
+          ? (product !== undefined
+              ? readRevivableSeat(deps.stateDir, { seatKind: "product-supervisor", productSlug: product.slug })
+              : readRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: registration.slug })) ?? null
+          : null;
+      const revivableLead =
+        lead === null
+          ? readRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: registration.slug }) ?? null
+          : null;
+      const revivablePeersMap: Record<string, RevivableSeatRecord> = {};
+      for (const peerRec of listRevivablePeers(deps.stateDir, registration.slug)) {
+        if (peerRec.task) revivablePeersMap[peerRec.task] = peerRec;
+      }
       const panel = foldPanel({
         ...(effectiveLanes !== undefined ? handoffPanelFacts(registration.slug, tasks, effectiveLanes) : {}),
         ...(effectiveLanes !== undefined ? { seatLanes: seatLanesOf(registration.slug, effectiveLanes) } : {}),
@@ -3773,6 +4271,8 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         storeRelease: storeReleaseState,
         latestDirective,
         ledgerEvents: events,
+        revivableSeats: { supervisor: revivableSupervisor, lead: revivableLead },
+        ...(Object.keys(revivablePeersMap).length > 0 ? { revivablePeers: revivablePeersMap } : {}),
         now,
       });
       const workspaceId = registration.workspaceId ?? supervisorRaw?.workspaceId ?? leadRaw?.workspaceId ?? null;
@@ -3831,6 +4331,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         disposition: peer.disposition,
         statusLabel: peer.statusLabel,
         tone: peer.tone,
+        ...(peer.revivable === true ? { revivable: true } : {}),
       }));
       const prodMember = product?.members.find((m) => m.slug === registration.slug);
       overviewProjects.push({
@@ -3845,12 +4346,14 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           tone: panel.seats!.supervisor.tone,
           vacant: panel.seats!.supervisor.vacant,
           agentId: panel.seats!.supervisor.agentId,
+          ...(panel.seats!.supervisor.revivable === true ? { revivable: true } : {}),
         },
         lead: {
           statusLabel: panel.seats!.lead.statusLabel,
           tone: panel.seats!.lead.tone,
           vacant: panel.seats!.lead.vacant,
           agentId: panel.seats!.lead.agentId,
+          ...(panel.seats!.lead.revivable === true ? { revivable: true } : {}),
         },
         peers: overviewPeers,
         latestGate: latestGateOf(events, projectQueueItems),
@@ -4593,6 +5096,16 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       return ensureSeat("lead", input, context);
     },
 
+    async seatReopen(
+      input: { projectRoot?: string; project?: string; product?: string; seat: "supervisor" | "lead" },
+      context?: SurfaceCallContext,
+    ) {
+      if (deps.reopenSeat !== undefined) {
+        return deps.reopenSeat(input);
+      }
+      return reopenSeatFallback(input, context);
+    },
+
     async supervisorRevoke(input: { projectRoot?: string }, context?: SurfaceCallContext) {
       if (input.projectRoot === undefined) {
         // The legacy global act (pre-0.0.14): with per-Project seats it must
@@ -4624,7 +5137,27 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       const project = projectOrRefusal(input.projectRoot);
       if (!project.ok) return project;
       if (!deps.handoff) return failure("handoff-unavailable", "Handoff runtime is unavailable");
-      return deps.handoff({ slug: project.slug, seat: input.seat, action, ...(input.lane ? { lane: input.lane } : {}) });
+      const reply = await deps.handoff({ slug: project.slug, seat: input.seat, action, ...(input.lane ? { lane: input.lane } : {}) });
+      if (reply.ok && (action === "start" || action === "replaceNow")) {
+        const seatName = input.seat.trim();
+        if (seatName === "lead") {
+          clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: project.slug });
+          clearLeadAutoReviveGuard(deps.stateDir, project.slug);
+        } else if (seatName === "supervisor" || seatName === "product-supervisor") {
+          const product = findProductByProject(deps.stateDir, project.slug);
+          if (product !== undefined) {
+            clearRevivableSeat(deps.stateDir, { seatKind: "product-supervisor", productSlug: product.slug });
+          } else {
+            clearRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: project.slug });
+          }
+        } else if (seatName.startsWith("peer:")) {
+          const task = seatName.slice("peer:".length).trim();
+          if (task !== "" && safeId(task) && !task.includes("..")) {
+            clearRevivablePeer(deps.stateDir, project.slug, task);
+          }
+        }
+      }
+      return reply;
     },
 
     async leadRotate(input: { projectRoot: string }, context?: SurfaceCallContext) {
@@ -5113,6 +5646,16 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         clearStoreReleaseRequest(deps.stateDir, project.slug);
         clearSetupProposal(deps.stateDir, project.slug);
         clearSetupAudit(deps.stateDir, project.slug);
+        clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: project.slug });
+        clearLeadAutoReviveGuard(deps.stateDir, project.slug);
+        for (const peer of listRevivablePeers(deps.stateDir, project.slug)) {
+          if (typeof peer.task === "string" && peer.task !== "") {
+            clearRevivablePeer(deps.stateDir, project.slug, peer.task);
+          }
+        }
+        if (input.keepSeats !== true && product === undefined) {
+          clearRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: project.slug });
+        }
       } catch {
         // best-effort
       }
@@ -5320,6 +5863,20 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       clearReleaseRequest(deps.stateDir, project.slug);
       clearStoreReleaseRequest(deps.stateDir, project.slug);
       clearSetupProposal(deps.stateDir, project.slug);
+      clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: project.slug });
+      clearLeadAutoReviveGuard(deps.stateDir, project.slug);
+      for (const peer of listRevivablePeers(deps.stateDir, project.slug)) {
+        if (typeof peer.task === "string" && peer.task !== "") {
+          clearRevivablePeer(deps.stateDir, project.slug, peer.task);
+        }
+      }
+      if (rotateSupervisor) {
+        if (product !== undefined) {
+          clearRevivableSeat(deps.stateDir, { seatKind: "product-supervisor", productSlug: product.slug });
+        } else {
+          clearRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: project.slug });
+        }
+      }
 
       // 3. Lead first, then Supervisor — marked archives only. A failed retire stops here: the
       // mail and handovers are already dropped, and the reply says which seat is still bound.
@@ -5366,6 +5923,20 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       clearReleaseRequest(deps.stateDir, project.slug);
       clearStoreReleaseRequest(deps.stateDir, project.slug);
       clearSetupProposal(deps.stateDir, project.slug);
+      clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: project.slug });
+      clearLeadAutoReviveGuard(deps.stateDir, project.slug);
+      for (const peer of listRevivablePeers(deps.stateDir, project.slug)) {
+        if (typeof peer.task === "string" && peer.task !== "") {
+          clearRevivablePeer(deps.stateDir, project.slug, peer.task);
+        }
+      }
+      if (rotateSupervisor) {
+        if (product !== undefined) {
+          clearRevivableSeat(deps.stateDir, { seatKind: "product-supervisor", productSlug: product.slug });
+        } else {
+          clearRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: project.slug });
+        }
+      }
 
       const snap = await this.snapshot({ projectRoot: project.root }, context);
       const archivedText = archivedSeats.length === 0
@@ -7103,12 +7674,123 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       } catch (err) {
         return failure("daemon-unavailable", `cannot inspect live Peers: ${messageOf(err)}`);
       }
+      const watchdog = typeof deps.peerWatchdog === "function" ? deps.peerWatchdog() : deps.peerWatchdog;
+      const custom = (input.message ?? input.note ?? "").trim();
+      const safeTaskOk = safeId(task) && !task.includes("..");
+      const revivablePeer = safeTaskOk ? readRevivablePeer(deps.stateDir, target.project.slug, task) : undefined;
       const peer = boundTaskPeers({ stateDir: deps.stateDir, slug: target.project.slug, task, events, live })[0];
+      if (peer !== undefined && revivablePeer !== undefined) {
+        clearRevivablePeer(deps.stateDir, target.project.slug, task);
+      }
+      if (peer === undefined && revivablePeer !== undefined) {
+        if (watchdog !== undefined) {
+          const reopened = await watchdog.reopenRevivablePeer({
+            slug: target.project.slug,
+            task,
+            ...(custom !== "" ? { message: custom } : {}),
+          });
+          if (!reopened.ok) return failure(reopened.code, reopened.error);
+          clearRevivablePeer(deps.stateDir, target.project.slug, task);
+          return {
+            ok: true as const,
+            project: target.project.slug,
+            task,
+            agentId: reopened.agentId,
+            reopened: true as const,
+            fallbackReplaced: reopened.fallbackReplaced,
+            summary: reopened.summary,
+          };
+        }
+        const fallbackWt = taskWorktreePath(deps.stateDir, target.project.slug, task);
+        const worktree = ownerFactory.worktreeFor(task) ?? (existsSync(fallbackWt) ? fallbackWt : revivablePeer.cwd || target.project.root);
+        const lanes = loadLanes(deps.stateDir, target.project.slug);
+        const providers = await bestEffortProviders(daemon);
+        const targetLane = lanes.ok ? sanitizeLaneWithProviders(lanes.lanes.worker, providers) : revivablePeer.provider;
+        const parsedTarget = parseLane(targetLane);
+        const targetProvider = parsedTarget?.provider ?? targetLane;
+        const targetFamily = resolveEffectiveProviderFamily(targetProvider, "agent", deps.stateDir, target.project.slug);
+        if (
+          deps.reviveBridge !== undefined &&
+          revivablePeer.persistence !== null &&
+          targetFamily === revivablePeer.providerFamily
+        ) {
+          const attempt = await attemptSeatReviveViaBridge({
+            daemon,
+            record: revivablePeer,
+            projectSlug: target.project.slug,
+            seatKind: "peer",
+            root: target.project.root,
+            targetLane,
+            cwdOverride: worktree,
+            labels: { ...revivablePeer.labels, seat: "agent", project: target.project.slug, task },
+          });
+          if (attempt.ok) {
+            clearRevivablePeer(deps.stateDir, target.project.slug, task);
+            const prompt = custom !== "" ? custom : revivablePeer.wasRunningAtArchive ? "[Session reopened after UI close]" : undefined;
+            if (prompt !== undefined) {
+              try {
+                await daemon.agents.ref(attempt.agent.id).send(prompt);
+              } catch {
+                // best-effort post-revive message
+              }
+            }
+            return {
+              ok: true as const,
+              project: target.project.slug,
+              task,
+              agentId: attempt.agent.id,
+              reopened: true as const,
+              fallbackReplaced: false,
+              summary: `Reopened Peer ${attempt.agent.id} on Task ${task}`,
+            };
+          }
+        }
+        clearRevivablePeer(deps.stateDir, target.project.slug, task);
+        const config =
+          parsedTarget?.thinking !== undefined
+            ? { provider: `${parsedTarget.provider}/${parsedTarget.model}`, thinkingOptionId: parsedTarget.thinking }
+            : { provider: targetLane };
+        let createdHandle: { id: string };
+        try {
+          createdHandle = await daemon.agents.create({
+            config,
+            cwd: worktree,
+            title: revivablePeer.title ?? `Peer · ${task}`,
+            labels: { seat: "agent", project: target.project.slug, task },
+          });
+        } catch (err) {
+          return failure("create-failed", `reopening Peer for Task ${task} failed: ${messageOf(err)}`);
+        }
+        let handoverText = "";
+        try {
+          handoverText = readFileSync(join(projectStateDir(deps.stateDir, target.project.slug), `peer-handoff-${task}.md`), "utf8").trim();
+        } catch {
+          // optional handover file
+        }
+        const replacementPrompt = [
+          `Owner reopened Task ${task} after the previous Peer session closed.`,
+          ...(handoverText !== "" ? [`Prior Peer handover:\n\n${handoverText}`] : []),
+          ...(custom !== "" ? [`Owner note: ${custom}`] : []),
+        ].join("\n\n");
+        try {
+          await daemon.agents.ref(createdHandle.id).send(replacementPrompt);
+        } catch {
+          // best-effort initial send
+        }
+        return {
+          ok: true as const,
+          project: target.project.slug,
+          task,
+          agentId: createdHandle.id,
+          reopened: true as const,
+          fallbackReplaced: true,
+          summary: `Reopened Task ${task} with replacement Peer ${createdHandle.id}`,
+        };
+      }
       if (peer === undefined) return failure("peer-unavailable", `Task ${task} has no live Peer`);
       if (peer.status === "error") {
         return failure("peer-unavailable", `Peer ${peer.id} is in error state and cannot be resumed`);
       }
-      const watchdog = typeof deps.peerWatchdog === "function" ? deps.peerWatchdog() : deps.peerWatchdog;
       if (watchdog !== undefined) {
         watchdog.resumePeer({ slug: target.project.slug, task, agentId: peer.id });
       } else {
@@ -7135,7 +7817,6 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           updatedAt: tsIso,
         });
       }
-      const custom = (input.message ?? input.note ?? "").trim();
       const prompt =
         custom !== ""
           ? custom
@@ -7221,9 +7902,13 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         // best-effort live Peer id lookup for the Lead notice
       }
 
+      const safeTaskOk = safeId(task) && !task.includes("..");
+      const revivablePeer = safeTaskOk ? readRevivablePeer(deps.stateDir, target.project.slug, task) : undefined;
+      const peerAgentId = livePeerId ?? revivablePeer?.agentId;
+
       const watchdog = typeof deps.peerWatchdog === "function" ? deps.peerWatchdog() : deps.peerWatchdog;
       if (watchdog !== undefined) {
-        watchdog.markHandedBack({ slug: target.project.slug, task, ...(livePeerId !== undefined ? { agentId: livePeerId } : {}) });
+        watchdog.markHandedBack({ slug: target.project.slug, task, ...(peerAgentId !== undefined ? { agentId: peerAgentId } : {}) });
       } else {
         const tsIso = new Date().toISOString();
         const existing = readPeerWatchdogState(deps.stateDir, target.project.slug, task);
@@ -7234,7 +7919,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           task,
           epochId,
           attempt,
-          agentId: livePeerId ?? existing?.agentId ?? "",
+          agentId: peerAgentId ?? existing?.agentId ?? "",
           nudgeCount: existing?.nudgeCount ?? 0,
           lastNudgeAt: existing?.lastNudgeAt ?? null,
           lastTimelineSeq: existing?.lastTimelineSeq ?? null,
@@ -7248,14 +7933,26 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           updatedAt: tsIso,
         });
       }
+      if (safeTaskOk && revivablePeer !== undefined) {
+        clearRevivablePeer(deps.stateDir, target.project.slug, task);
+      }
 
+      const handoffNotePath = safeTaskOk ? join(projectStateDir(deps.stateDir, target.project.slug), `peer-handoff-${task}.md`) : undefined;
+      const hasHandoverNote = handoffNotePath !== undefined && existsSync(handoffNotePath);
       const note = (input.note ?? input.message ?? "").trim();
       const mailLines = [
-        `[Owner Hand-Back] Task ${task} was handed back to Lead (Task worktree and live Peer preserved; uncommitted edits untouched).`,
+        livePeerId !== undefined
+          ? `[Owner Hand-Back] Task ${task} was handed back to Lead (Task worktree and live Peer preserved; uncommitted edits untouched).`
+          : `[Owner Hand-Back] Task ${task} was handed back to Lead (archived Peer cleared; Task worktree preserved; uncommitted edits untouched).`,
         `Worktree: ${worktree ?? "(missing)"}`,
         `Branch: ${branch ?? "(unknown)"}`,
         `Commits ahead${projected.contract.base ? ` of ${projected.contract.base}` : ""}: ${commitsAhead}`,
-        ...(livePeerId !== undefined ? [`Live Peer: ${livePeerId} (idle/suppressed)`] : []),
+        ...(livePeerId !== undefined
+          ? [`Live Peer: ${livePeerId} (idle/suppressed)`]
+          : revivablePeer !== undefined
+            ? [`Archived Peer: ${revivablePeer.agentId} (Closed · Revivable cleared)`]
+            : []),
+        ...(hasHandoverNote ? [`Peer handover: ${handoffNotePath}`] : []),
         `git status --short:\n${statusShort}`,
         ...(note !== "" ? [`Owner note: ${note}`] : []),
       ];
@@ -7283,7 +7980,10 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         commitsAhead,
         dirtyFiles,
         mailId: mail.mailId,
-        summary: `Handed Task ${task} back to Lead (worktree & live Peer preserved)`,
+        summary:
+          livePeerId !== undefined
+            ? `Handed Task ${task} back to Lead (worktree & live Peer preserved)`
+            : `Handed Task ${task} back to Lead (worktree preserved)`,
       };
     },
 
@@ -7526,12 +8226,15 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
   ): { projectSlug?: string; projectRoot?: string } => {
     const arg = input !== null && typeof input === "object" ? (input as Record<string, unknown>) : undefined;
     const res = result !== null && typeof result === "object" ? (result as Record<string, unknown>) : undefined;
+    const productQuery = nonEmptyString(arg?.product);
+    const productReg = productQuery !== undefined ? resolveProductRegistration(deps.stateDir, productQuery) : undefined;
     const projectCandidate = nonEmptyString(res?.project) ?? nonEmptyString(arg?.project);
     const projectSlug =
       nonEmptyString(res?.projectSlug) ??
       nonEmptyString(res?.slug) ??
       nonEmptyString(arg?.projectSlug) ??
       (projectCandidate !== undefined && !projectCandidate.includes("/") && !projectCandidate.includes("\\") ? projectCandidate : undefined) ??
+      productReg?.primaryProject ??
       fallbackSlug;
     const projectRoot =
       nonEmptyString(res?.projectRoot) ??
@@ -7639,6 +8342,7 @@ export function registerSurfaceRpc(
     ? Promise.resolve({ ok: false as const, code: "project-required", error: "Supervisor handoff requires a Project; pass projectRoot" })
     : handlers.handoff({ projectRoot: input.projectRoot, seat: "supervisor" }, "start", pass(context)));
   server.handle(leadEnsure, (input, context) => handlers.leadEnsure(input, pass(context)));
+  server.handle(seatReopen, (input, context) => handlers.seatReopen(input, pass(context)));
   server.handle(handoffStart, (input, context) => handlers.handoff(input, "start", pass(context)));
   server.handle(handoffReplaceNow, (input, context) => handlers.handoff(input, "replaceNow", pass(context)));
   server.handle(handoffCancel, (input, context) => handlers.handoff(input, "cancel", pass(context)));

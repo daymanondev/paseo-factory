@@ -25,7 +25,8 @@ import { hasExpiringFactoryOAuth, syncHelperMcps } from "./server/core/helper-mc
 import { cancelAllFactoryOAuthFlows } from "./server/core/helper-mcp-oauth-flow.ts";
 import { provisionPiAgentHome } from "./server/core/pi-home.ts";
 import { effectiveLanesForReconcile, healFactoryRoleProvidersInConfig, reconcilePaseoRoleProviders } from "./server/core/role-providers.ts";
-import { closeDaemonWsPool, reloadDaemonConfigViaWs, stopAgentViaCli, warmPluginDaemonApiViaWs } from "./server/daemon-cli.ts";
+import { closeDaemonWsPool, createWsReviveDaemonBridge, reloadDaemonConfigViaWs, stopAgentViaCli, warmPluginDaemonApiViaWs } from "./server/daemon-cli.ts";
+import { isReviveInFlight } from "./server/core/revivable-seats.ts";
 import { claimCliBinDir, ensureClaimCli, ensureGitShim, ensureOwnerCli, injectClaimCliPath, ownerCliPath } from "./server/shell.ts";
 import { createChoke, normalizeAgentCreateRequest, startGitBlockIngestion } from "./server/choke.ts";
 import { createTimelineFetcher } from "./server/timeline.ts";
@@ -54,7 +55,7 @@ import { migrateLegacyRootState } from "./server/core/ledger-migration.ts";
 import { hasActiveStoreReleases, onStoreReleaseActivityChange } from "./server/store-release.ts";
 import { readJsonObject } from "./server/core/store-release-probe.ts";
 
-const SHELL_VERSION = "0.47.0";
+const SHELL_VERSION = "0.48.0";
 
 const log = (message: string) => console.log(`[${PLUGIN_ID}] ${message}`);
 
@@ -465,6 +466,7 @@ export default function contribute(server: PluginServerContext) {
   // `addHook` handlers must return a Promise, which the adapter's
   // `Promise.resolve` wrap supplies. Both channels return the unsubscriber
   // the cleanup block at the bottom calls.
+  const activeTurnAgents = new Set<string>();
   const supportsAddHook = typeof server.addHook === "function";
   const registerLifecycleHook = <Payload, Result>(
     modern: (handler: (payload: Payload, context: PluginHookContext) => Promise<Result | void>) => () => void,
@@ -474,11 +476,31 @@ export default function contribute(server: PluginServerContext) {
     supportsAddHook
       ? modern((payload, context) => Promise.resolve(body(payload, context)))
       : legacy(body);
+  const offTurnBefore =
+    supportsV0171Host && supportsAddHook
+      ? server.addHook("agent.turn.before", async (event, context) => {
+          capturePaseo(context);
+          if (typeof event?.agent?.id === "string" && event.agent.id !== "") {
+            activeTurnAgents.add(event.agent.id);
+          }
+        })
+      : undefined;
+  const offAgentClose =
+    supportsV0171Host && supportsAddHook
+      ? server.addHook("agent.close.after", async (event) => {
+          if (typeof event?.agent?.id === "string" && event.agent.id !== "") {
+            activeTurnAgents.delete(event.agent.id);
+          }
+        })
+      : undefined;
   const offPermissionAsked = registerLifecycleHook<PluginHookEvents["agent.permission.before"], void>(
     (handler) => server.addHook("agent.permission.before", handler),
     (handler) => server.on("agent.permission_requested", handler),
     (event, context) => {
       capturePaseo(context);
+      if (typeof event?.agent?.id === "string" && event.agent.id !== "") {
+        activeTurnAgents.add(event.agent.id);
+      }
       const cwd = typeof event?.agent?.cwd === "string" && event.agent.cwd.trim() !== "" ? event.agent.cwd : undefined;
       stateHub.emit("hook.agent.permission.before", cwd === undefined ? undefined : { projectRoot: cwd });
       void choke.onPermissionAsked(event, context.paseo).catch((error) => log(`choke: permission recording deferred — ${String(error)}`));
@@ -546,6 +568,7 @@ export default function contribute(server: PluginServerContext) {
   // handler prefers the PaseoApi the daemon hands it; the captured one is
   // the fallback for calls whose context carries none. The spool's
   // lead_rotate kind (v0.0.14) reuses the same handlers — one daemon actor.
+  const reviveBridge = createWsReviveDaemonBridge(home);
   const surfaceDeps = {
     factory,
     registry,
@@ -555,6 +578,7 @@ export default function contribute(server: PluginServerContext) {
     activeSetupProposalRuns,
     ...(pluginDir === undefined ? {} : { pluginDir }),
     daemon: () => paseoApi as never,
+    reviveBridge,
     usage,
     onLog: log,
   };
@@ -605,6 +629,7 @@ export default function contribute(server: PluginServerContext) {
     isSeatStarted: (agent) => leadMail.isSeatStarted(agent),
     markPluginArchive: (input) => leadMail.markPluginArchive(input.agentId),
     clearPluginArchive: (input) => leadMail.clearPluginArchive(input.agentId),
+    reopenSeat: (input: { projectRoot?: string; project?: string; product?: string; seat: "supervisor" | "lead" }) => leadMail.reopenSeat(input),
     resetProjectMailbox: (slug) => leadMail.resetProjectMailbox(slug),
     rotateProjectMailbox: (slug) => leadMail.rotateProjectMailbox(slug),
     rotateProductSupervisorMailbox: (productSlug) => leadMail.rotateProductSupervisorMailbox(productSlug),
@@ -641,6 +666,7 @@ export default function contribute(server: PluginServerContext) {
     stateDir,
     home,
     daemon: () => paseoApi as never,
+    reviveBridge,
     usage,
     ensureLead: (input) => surface.leadEnsure(input),
     // v0.6.1 (ADR 0057 §5): no `ensureSupervisor` door — the mailbox never creates a Supervisor.
@@ -874,6 +900,7 @@ export default function contribute(server: PluginServerContext) {
   // the turn.
   const settleTurn = (input: LeadTurnEndedInput, context: PluginHookContext, projectRoot?: string): void => {
     capturePaseo(context);
+    activeTurnAgents.delete(input.agentId);
     stateHub.emit("hook.agent.turn.after", projectRoot !== undefined && projectRoot.trim() !== "" ? { projectRoot } : undefined);
     // The debounced usage capture (v0.0.87, ADR 0043 §3): every Supervisor,
     // Lead, and Peer turn incrementally extracts its session usage and
@@ -902,8 +929,14 @@ export default function contribute(server: PluginServerContext) {
     (handler) => server.on("agent.archived", handler),
     (event) => {
       const cwd = typeof event?.agent?.cwd === "string" && event.agent.cwd.trim() !== "" ? event.agent.cwd : undefined;
+      const rawStatus = (event.agent as { status?: unknown }).status;
+      const wasRunningAtArchive =
+        activeTurnAgents.has(event.agent.id) ||
+        rawStatus === "running" ||
+        rawStatus === "initializing";
+      activeTurnAgents.delete(event.agent.id);
       stateHub.emit("hook.agent.archive.after", cwd === undefined ? undefined : { projectRoot: cwd });
-      void leadMail.onAgentArchived({ agentId: event.agent.id }).catch((error) => log(`lead-mailbox: archive settle deferred — ${String(error)}`));
+      void leadMail.onAgentArchived({ agentId: event.agent.id, wasRunningAtArchive }).catch((error) => log(`lead-mailbox: archive settle deferred — ${String(error)}`));
     },
   );
   const spool = startSpool(stateDir, factory, {
@@ -1038,6 +1071,8 @@ export default function contribute(server: PluginServerContext) {
       else await usage.flushAgent(input.agent, { slug: input.slug });
     },
     daemon: () => paseoApi as never,
+    markPluginArchive: (agentId: string) => leadMail.markPluginArchive(agentId),
+    clearPluginArchive: (agentId: string) => leadMail.clearPluginArchive(agentId),
     sanitizeLane: (lane) => surface.sanitizeLane(lane),
     // The accept path's worktree-record sweep targets the real daemon home —
     // never the PASEO_HOME-env fallback (v0.0.27, ADR 0017 §4).
@@ -1146,14 +1181,27 @@ export default function contribute(server: PluginServerContext) {
       }
       if (
         withEnv !== undefined &&
-        request.reason === "resume" &&
+        (request.reason === "resume" || request.reason === "import") &&
         request.purpose === "interactive" &&
         typeof withEnv.env?.PASEO_FACTORY_PROJECT === "string" &&
         withEnv.env.PASEO_FACTORY_PROJECT.trim() !== ""
       ) {
         const resumedSlug = withEnv.env.PASEO_FACTORY_PROJECT.trim();
         const resumedSeat = withEnv.env.PASEO_FACTORY_SEAT;
-        if (resumedSeat === "lead" || resumedSeat === "supervisor") {
+        const resumedProduct =
+          typeof withEnv.env.PASEO_FACTORY_PRODUCT === "string" && withEnv.env.PASEO_FACTORY_PRODUCT.trim() !== ""
+            ? withEnv.env.PASEO_FACTORY_PRODUCT.trim()
+            : undefined;
+        const reviveActive = isReviveInFlight({
+          stateDir,
+          ...(resumedSeat === "lead" || resumedSeat === "supervisor" || resumedSeat === "agent"
+            ? { seat: resumedSeat }
+            : {}),
+          projectSlug: resumedSlug,
+          ...(resumedProduct !== undefined ? { productSlug: resumedProduct } : {}),
+          agentId: request.agentId,
+        });
+        if (!reviveActive && (resumedSeat === "lead" || resumedSeat === "supervisor")) {
           const resumePumpTimer = setTimeout(() => {
             void (resumedSeat === "lead"
               ? leadMail.pumpProjectLead(resumedSlug)
@@ -1187,10 +1235,13 @@ export default function contribute(server: PluginServerContext) {
     clearInterval(helperMcpKeepaliveTimer);
     cancelAllFactoryOAuthFlows();
     offPermissionAsked();
+    offTurnBefore?.();
+    offAgentClose?.();
     offAgentCreate();
     offSessionOpen();
     offTurnEnded();
     offAgentArchived();
+    activeTurnAgents.clear();
     gitBlocks.stop();
     gateQueue.stop();
     spool.stop();

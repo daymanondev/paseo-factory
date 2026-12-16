@@ -59,6 +59,11 @@ import {
   productMailboxPath,
 } from "./core/products.ts";
 import { discoverRepoSkills, type RepoSkillEntry } from "./core/repo-capabilities.ts";
+import {
+  listRevivablePeers,
+  readRevivableSeat,
+  type RevivableSeatRecord,
+} from "./core/revivable-seats.ts";
 import type { StoreReleaseHoleInfo, StoreReleaseRunInfo } from "./core/store-release-probe.ts";
 import type { ProjectUsageFile } from "./core/usage-status.ts";
 import { probeGhAuth, readVaultStatus, type VaultRunner } from "./core/vault.ts";
@@ -1045,6 +1050,43 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
         ? getLatestDirectiveForProject(enrichedProject.slug)
         : null;
 
+    let revivableSeats: { supervisor?: RevivableSeatRecord | null; lead?: RevivableSeatRecord | null } | undefined;
+    let revivablePeers: Record<string, RevivableSeatRecord> | undefined;
+    if (enrichedProject !== null && panelRegistration !== undefined) {
+      let revivableSupervisor: RevivableSeatRecord | null = null;
+      let revivableLead: RevivableSeatRecord | null = null;
+      try {
+        if (supervisor === null) {
+          revivableSupervisor =
+            (activeProductReg !== undefined
+              ? readRevivableSeat(deps.stateDir, { seatKind: "product-supervisor", productSlug: activeProductReg.slug })
+              : readRevivableSeat(deps.stateDir, { seatKind: "supervisor", projectSlug: enrichedProject.slug })) ?? null;
+        }
+      } catch {
+        revivableSupervisor = null;
+      }
+      try {
+        if (lead === null) {
+          revivableLead =
+            readRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: enrichedProject.slug }) ?? null;
+        }
+      } catch {
+        revivableLead = null;
+      }
+      revivableSeats = { supervisor: revivableSupervisor, lead: revivableLead };
+      try {
+        const peerRecords = listRevivablePeers(deps.stateDir, enrichedProject.slug);
+        if (peerRecords.length > 0) {
+          revivablePeers = {};
+          for (const rec of peerRecords) {
+            if (rec.task) revivablePeers[rec.task] = rec;
+          }
+        }
+      } catch {
+        revivablePeers = undefined;
+      }
+    }
+
     const view = foldView({
       stateDir: deps.stateDir,
       generatedAt: new Date(panelNow).toISOString(),
@@ -1085,6 +1127,8 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
         ...(panelGateQueue === undefined ? {} : { gateQueue: panelGateQueue }),
         ...(panelStoreRelease !== null ? { storeRelease: panelStoreRelease } : {}),
         ...(panelLatestDirective !== null ? { latestDirective: panelLatestDirective } : {}),
+        ...(revivableSeats !== undefined ? { revivableSeats } : {}),
+        ...(revivablePeers !== undefined ? { revivablePeers } : {}),
         now: panelNow,
       },
     });

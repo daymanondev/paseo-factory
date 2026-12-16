@@ -64,6 +64,7 @@ import type { ProductService } from "./product-service.ts";
 import { writeProjectNotebook } from "./core/preflight.ts";
 import { releaseProject } from "./release.ts";
 import { peerWatchdogPath, readPeerWatchdogState } from "./peer-watchdog.ts";
+import { clearPluginArchiveMarker, clearRevivablePeer, markPluginArchiveMarker } from "./core/revivable-seats.ts";
 import { atomicJson } from "./core/json-store.ts";
 import { recordStoreNote, storeReleaseProject } from "./store-release.ts";
 import type { StoreReleasePlatformTarget, StoreReleaseRunner } from "./store-release.ts";
@@ -1960,11 +1961,27 @@ export function lastTaskAgentForTask(factory: Factory, task: string): string | u
   return agentId;
 }
 
-async function archiveTaskAgentBestEffort(daemon: SurfaceDaemonApi | undefined, agentId: string | undefined): Promise<void> {
+async function archiveTaskAgentBestEffort(
+  daemon: SurfaceDaemonApi | undefined,
+  agentId: string | undefined,
+  options?: {
+    stateDir?: string;
+    markPluginArchive?: (agentId: string) => void;
+    clearPluginArchive?: (agentId: string) => void;
+  },
+): Promise<void> {
   if (daemon === undefined || typeof agentId !== "string" || agentId === "") return;
+  options?.markPluginArchive?.(agentId);
+  if (options?.stateDir !== undefined) {
+    markPluginArchiveMarker(options.stateDir, agentId);
+  }
   try {
     await daemon.agents.ref(agentId).archive();
   } catch {
+    options?.clearPluginArchive?.(agentId);
+    if (options?.stateDir !== undefined) {
+      clearPluginArchiveMarker(options.stateDir, agentId);
+    }
     // best-effort archive
   }
 }
@@ -2802,10 +2819,12 @@ export async function settleClaimOutcome(input: {
   usageMeter?: SpoolOptions["usageMeter"];
   peerMail?: PeerMailHook;
   daemon?: SurfaceDaemonApi | (() => SurfaceDaemonApi | undefined);
+  markPluginArchive?: (agentId: string) => void;
+  clearPluginArchive?: (agentId: string) => void;
   onPostReply?: (task: () => Promise<void>) => void;
   onLog?: (message: string) => void;
 }): Promise<void> {
-  const { factory, task, agent, outcome, sha, workspace, projectSlug, home, usageMeter, peerMail, daemon, onPostReply, onLog } = input;
+  const { factory, task, agent, outcome, sha, workspace, projectSlug, home, usageMeter, peerMail, daemon, markPluginArchive, clearPluginArchive, onPostReply, onLog } = input;
   const resolvedAgentId = resolveClaimingAgentId(factory, agent);
   if (usageMeter !== undefined && outcome.mechanical !== "lead_verify") {
     try {
@@ -2862,8 +2881,20 @@ export async function settleClaimOutcome(input: {
         ...(deferCleanup ? { skipWorktreeCleanup: true } : {}),
       });
       autoSettled = true;
+      const resolvedProj = resolveProject(contract.workspace);
+      const resolvedProjSlug = projectSlug ?? (resolvedProj.ok ? resolvedProj.slug : undefined);
+      if (resolvedProjSlug !== undefined) {
+        try {
+          clearRevivablePeer(factory.stateDir, resolvedProjSlug, task);
+        } catch {
+          // ignore invalid task ids
+        }
+      }
       const runCleanup = async () => {
-        await archiveAcceptedTaskWorkspace(factory, resolvedDaemon, task, home);
+        await archiveAcceptedTaskWorkspace(factory, resolvedDaemon, task, home, undefined, {
+          ...(markPluginArchive !== undefined ? { markPluginArchive } : {}),
+          ...(clearPluginArchive !== undefined ? { clearPluginArchive } : {}),
+        });
         if (deferCleanup) {
           await cleanupReadOnlyTaskWorktree(factory, task, capturedWorktree);
         }
@@ -3022,6 +3053,8 @@ export function createGateQueueSettler(input: {
   usageMeter?: SpoolOptions["usageMeter"];
   peerMail?: PeerMailHook;
   daemon?: SurfaceDaemonApi | (() => SurfaceDaemonApi | undefined);
+  markPluginArchive?: (agentId: string) => void;
+  clearPluginArchive?: (agentId: string) => void;
   onLog?: (message: string) => void;
 }) {
   return async ({ item, outcome }: { item: GateQueueItem; outcome: ClaimOutcome }): Promise<void> => {
@@ -3041,6 +3074,8 @@ export function createGateQueueSettler(input: {
       ...(input.usageMeter === undefined ? {} : { usageMeter: input.usageMeter }),
       ...(input.peerMail === undefined ? {} : { peerMail: input.peerMail }),
       ...(input.daemon === undefined ? {} : { daemon: input.daemon }),
+      ...(input.markPluginArchive === undefined ? {} : { markPluginArchive: input.markPluginArchive }),
+      ...(input.clearPluginArchive === undefined ? {} : { clearPluginArchive: input.clearPluginArchive }),
       ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
     });
   };
@@ -3517,7 +3552,15 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
               throw new FactoryError("peer-stop-failed", `cannot stop Peer ${peer.id}: ${stopped.reason}`);
             }
           }
-          await resolvedDaemon!.agents.ref(peer.id).archive();
+          deps.markPluginArchive?.(peer.id);
+          markPluginArchiveMarker(factory.stateDir, peer.id);
+          try {
+            await resolvedDaemon!.agents.ref(peer.id).archive();
+          } catch (err) {
+            deps.clearPluginArchive?.(peer.id);
+            clearPluginArchiveMarker(factory.stateDir, peer.id);
+            throw err;
+          }
         };
         if (options?.bestEffort) {
           try {
@@ -3633,6 +3676,15 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         previousPeers.some((peer) => peer.status !== "error");
       if (!preserveLivePeers) await retirePeers(previousPeers);
       else if (deadPeers.length > 0) await retirePeers(deadPeers);
+      const contractProject = resolveProject(request.workspace);
+      const contractSlug = routedSlug ?? (contractProject.ok ? contractProject.slug : undefined);
+      if (contractSlug !== undefined) {
+        try {
+          clearRevivablePeer(factory.stateDir, contractSlug, request.task);
+        } catch {
+          // ignore invalid task ids
+        }
+      }
       return {
         id: request.id,
         ok: true,
@@ -3741,6 +3793,8 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
             usageMeter,
             peerMail: peerMailHook,
             ...(resolvedDaemon === undefined ? {} : { daemon: resolvedDaemon }),
+            ...(deps.markPluginArchive === undefined ? {} : { markPluginArchive: deps.markPluginArchive }),
+            ...(deps.clearPluginArchive === undefined ? {} : { clearPluginArchive: deps.clearPluginArchive }),
             ...(deps.onPostReply === undefined ? {} : { onPostReply: deps.onPostReply }),
             ...(deps.onLog === undefined ? {} : { onLog: deps.onLog }),
           });
@@ -3794,6 +3848,8 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
           usageMeter,
           peerMail: peerMailHook,
           ...(resolvedDaemon === undefined ? {} : { daemon: resolvedDaemon }),
+          ...(deps.markPluginArchive === undefined ? {} : { markPluginArchive: deps.markPluginArchive }),
+          ...(deps.clearPluginArchive === undefined ? {} : { clearPluginArchive: deps.clearPluginArchive }),
           ...(deps.onPostReply === undefined ? {} : { onPostReply: deps.onPostReply }),
           ...(deps.onLog === undefined ? {} : { onLog: deps.onLog }),
         });
@@ -4426,7 +4482,11 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
       if (decision.outcome === "refused") {
         return { id: request.id, ok: false, code: decision.code, message: decision.event.reason, event: decision.event };
       }
-      await archiveTaskAgentBestEffort(resolvedDaemon, request.died_agent);
+      await archiveTaskAgentBestEffort(resolvedDaemon, request.died_agent, {
+        stateDir: factory.stateDir,
+        ...(deps.markPluginArchive !== undefined ? { markPluginArchive: deps.markPluginArchive } : {}),
+        ...(deps.clearPluginArchive !== undefined ? { clearPluginArchive: deps.clearPluginArchive } : {}),
+      });
       const spawnMeta = await resolveSpawnWorkspaceAndParent(factory, resolvedDaemon, request.task, respawnWorktreeResolution.worktree, home);
       return {
         id: request.id,
@@ -4447,7 +4507,11 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         usage: request.usage,
         ...(request.agent === undefined ? {} : { agent: request.agent }),
       });
-      await archiveTaskAgentBestEffort(resolvedDaemon, request.agent ?? lastTaskAgentForTask(factory, request.task));
+      await archiveTaskAgentBestEffort(resolvedDaemon, request.agent ?? lastTaskAgentForTask(factory, request.task), {
+        stateDir: factory.stateDir,
+        ...(deps.markPluginArchive !== undefined ? { markPluginArchive: deps.markPluginArchive } : {}),
+        ...(deps.clearPluginArchive !== undefined ? { clearPluginArchive: deps.clearPluginArchive } : {}),
+      });
       const dollars = event.usage.totalCostUsd;
       const cost = dollars === undefined ? "no dollars reported (recorded as absent)" : `$${dollars.toFixed(2)}`;
       return { id: request.id, ok: true, summary: `meter for ${request.task} under ${request.provider}: ${cost}` };
@@ -4576,7 +4640,11 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
       const { event, agentToArchive } = lockSlug !== undefined
         ? await withProjectIngressLock(factory.stateDir, lockSlug, recordNeedsHuman)
         : await recordNeedsHuman();
-      await archiveTaskAgentBestEffort(resolvedDaemon, agentToArchive);
+      await archiveTaskAgentBestEffort(resolvedDaemon, agentToArchive, {
+        stateDir: factory.stateDir,
+        ...(deps.markPluginArchive !== undefined ? { markPluginArchive: deps.markPluginArchive } : {}),
+        ...(deps.clearPluginArchive !== undefined ? { clearPluginArchive: deps.clearPluginArchive } : {}),
+      });
       const detail =
         "denial" in event.evidence
           ? `denial seq ${event.evidence.denial}, repoke seq ${event.evidence.repoke}`
@@ -4644,7 +4712,17 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         try {
           if (peers.length > 0) await retirePeers(peers, { bestEffort: true });
         } finally {
-          await archiveAcceptedTaskWorkspace(factory, resolvedDaemon, request.task, home);
+          if (lockSlug !== undefined) {
+            try {
+              clearRevivablePeer(factory.stateDir, lockSlug, request.task);
+            } catch {
+              // ignore invalid task ids
+            }
+          }
+          await archiveAcceptedTaskWorkspace(factory, resolvedDaemon, request.task, home, undefined, {
+            ...(deps.markPluginArchive !== undefined ? { markPluginArchive: deps.markPluginArchive } : {}),
+            ...(deps.clearPluginArchive !== undefined ? { clearPluginArchive: deps.clearPluginArchive } : {}),
+          });
         }
         return {
           id: request.id,
@@ -5033,7 +5111,13 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         accepted_by: acceptedBy,
         ...(request.acknowledgeWatch === undefined ? {} : { acknowledgeWatch: request.acknowledgeWatch }),
       },
-      { authority: effectiveSeat ?? (request.by === "lead" ? "lead" : "owner"), daemon: resolvedDaemon, home },
+      {
+        authority: effectiveSeat ?? (request.by === "lead" ? "lead" : "owner"),
+        daemon: resolvedDaemon,
+        home,
+        ...(deps.markPluginArchive !== undefined ? { markPluginArchive: deps.markPluginArchive } : {}),
+        ...(deps.clearPluginArchive !== undefined ? { clearPluginArchive: deps.clearPluginArchive } : {}),
+      },
     );
     if (!alreadyAutoSettled) {
       // The acceptance is a terminal Task boundary too (v0.0.87, ADR 0043 §3):
@@ -5186,6 +5270,10 @@ export interface SpoolOptions {
   now?: () => number;
   /** Internal hook used by the spool watcher to run Peer/worktree teardown after writing the reply file (ADR 0081). */
   onPostReply?: (task: () => Promise<void>) => void;
+  /** Marks an agent id about to be archived by the plugin so `agent.archive.after` is not misread as Outside archive. */
+  markPluginArchive?: (agentId: string) => void;
+  /** Clears a plugin archive marker if `.archive()` fails. */
+  clearPluginArchive?: (agentId: string) => void;
 }
 
 export type SpoolDeps = Omit<SpoolOptions, "pollMs">;
@@ -5236,6 +5324,8 @@ export function startSpool(stateDir: string, factory: Factory, options: SpoolOpt
             ...(options.usageMeter === undefined ? {} : { usageMeter: options.usageMeter }),
             ...(options.peerMail === undefined ? {} : { peerMail: options.peerMail }),
             ...(options.daemon === undefined ? {} : { daemon: options.daemon }),
+            ...(options.markPluginArchive === undefined ? {} : { markPluginArchive: options.markPluginArchive }),
+            ...(options.clearPluginArchive === undefined ? {} : { clearPluginArchive: options.clearPluginArchive }),
             onLog: log,
           }),
         })

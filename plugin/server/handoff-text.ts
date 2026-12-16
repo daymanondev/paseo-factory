@@ -608,3 +608,123 @@ export function validHandoffText(
   if (!hasRequiredHeadings) return false;
   return sectionSubstantiveCount >= 1;
 }
+
+const SUBSTITUTE_SCAFFOLDING_HEADINGS = new Set([
+  "active directive",
+  "ledger digest",
+  "project notebook",
+  "dirty worktree delta",
+  "git state",
+  "open tasks",
+  "recent timeline",
+]);
+const PRIOR_HANDOVER_HEADING = "prior handover";
+
+function hasOnlyRefusalOrNonSubstantiveLines(text: string): boolean {
+  const rawLines = text.split(/\r?\n/);
+  const closedFenceMask = computeClosedFenceMask(rawLines);
+  let hasSubstantive = false;
+  for (let i = 0; i < rawLines.length; i += 1) {
+    if (closedFenceMask[i]) {
+      hasSubstantive = true;
+      continue;
+    }
+    const norm = normalizeLineForClassification(rawLines[i]!);
+    if (norm === "") continue;
+    if (TIER_A_INTERRUPTED_RE.test(norm) || TIER_A_SELF_REFUSAL_RE.test(norm)) {
+      return true;
+    }
+    const bodyNorm = normalizeBodyLineForClassification(norm);
+    if (bodyNorm === "") continue;
+    if (bodyNorm !== norm && (TIER_A_INTERRUPTED_RE.test(bodyNorm) || TIER_A_SELF_REFUSAL_RE.test(bodyNorm))) {
+      return true;
+    }
+    if (!isTierBNonSubstantiveLine(bodyNorm)) {
+      hasSubstantive = true;
+    }
+  }
+  return !hasSubstantive;
+}
+
+/**
+ * Unwraps any outer `<!-- paseo-factory handoff: ... -->` metadata header and
+ * `# Plugin-built handover` scaffolding (`## Active Directive`, `## Recent timeline`,
+ * `## Dirty worktree delta`, `## Open Tasks`, `## Ledger digest`, `## Git state`,
+ * `## Project notebook`), returning preserved `## Prior Handover` prose or
+ * extracted handover content without recursively duplicating scaffolding.
+ */
+export function extractPriorHandoverBody(existingText: string, depth = 0): string | undefined {
+  if (depth >= 5 || typeof existingText !== "string") return undefined;
+  let body = parseHandoffFile(existingText).body;
+  body = body.replace(/^<!--[^\n]*paseo-factory handoff:[^\n]*-->\s*/i, "").trim();
+  if (body === "" || body === "(none available)" || body === "(none)") return undefined;
+  if (isExtractionPromptEcho(body)) return undefined;
+
+  if (!/^#\s+Plugin-built handover\b/im.test(body)) {
+    if (hasOnlyRefusalOrNonSubstantiveLines(body)) return undefined;
+    return body;
+  }
+
+  const lines = body.split(/\r?\n/);
+  const closedFenceMask = computeClosedFenceMask(lines);
+  let inPluginBuilt = false;
+  let currentSection: "preamble" | "prior" | "scaffold" | "other" = "preamble";
+  const priorLines: string[] = [];
+  const otherLines: string[] = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (!closedFenceMask[i]) {
+      if (/^#\s+Plugin-built handover\b/i.test(line.trim())) {
+        inPluginBuilt = true;
+        currentSection = "scaffold";
+        continue;
+      }
+      if (inPluginBuilt) {
+        const headingMatch = /^##\s+(.+?)\s*$/.exec(line.trim());
+        if (headingMatch !== null) {
+          const headingKey = headingMatch[1]!.toLowerCase();
+          if (headingKey === PRIOR_HANDOVER_HEADING) {
+            currentSection = "prior";
+            continue;
+          }
+          if (SUBSTITUTE_SCAFFOLDING_HEADINGS.has(headingKey)) {
+            currentSection = "scaffold";
+            continue;
+          }
+          if (currentSection !== "prior") {
+            currentSection = "other";
+            otherLines.push(line);
+            continue;
+          }
+        }
+      }
+    }
+    if (currentSection === "prior") {
+      priorLines.push(line);
+    } else if (currentSection === "preamble" || currentSection === "other") {
+      otherLines.push(line);
+    }
+  }
+
+  const priorText = priorLines.join("\n").trim();
+  const unwrappedPrior =
+    priorText !== "" && priorText !== "(none available)" && priorText !== "(none)"
+      ? extractPriorHandoverBody(priorText, depth + 1)
+      : undefined;
+
+  const otherText = otherLines.join("\n").trim();
+  const unwrappedOther =
+    otherText !== "" &&
+    otherText !== "(none available)" &&
+    otherText !== "(none)" &&
+    !isExtractionPromptEcho(otherText) &&
+    !hasOnlyRefusalOrNonSubstantiveLines(otherText)
+      ? otherText
+      : undefined;
+
+  if (unwrappedPrior !== undefined && unwrappedOther !== undefined) {
+    return `${unwrappedOther}\n\n${unwrappedPrior}`;
+  }
+  return unwrappedPrior ?? unwrappedOther;
+}

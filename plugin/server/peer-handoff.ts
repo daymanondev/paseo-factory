@@ -7,6 +7,7 @@ import { isReadOnlyPeerDisposition, type ContractSet, type LedgerEvent, type Pee
 import { projectStateDir, readProjectRegistration } from "./core/project.ts";
 import { hasUnansweredPeerAsk, projectTask } from "./core/task-state.ts";
 import { atomicJson, readOptionalJson } from "./core/json-store.ts";
+import { clearPluginArchiveMarker, clearRevivablePeer, markPluginArchiveMarker } from "./core/revivable-seats.ts";
 import { taskWorktreeBranch } from "./core/workspace.ts";
 import type { LeadTurnEndedInput } from "./lead-mailbox.ts";
 import { refetchTurnTimeline } from "./turn-timeline.ts";
@@ -18,7 +19,14 @@ import { buildPeerContinuationPrompt } from "./core/peer-prompt.ts";
 import { buildLinkedSiblingManifest } from "./core/product-contracts.ts";
 import { laneRef, readHandoffProgress, writeHandoffProgress } from "./handoff-progress.ts";
 import type { HandoffRequest, HandoffReply, HandoffProgress } from "../shared/handoff.ts";
-import { buildSubstituteHandover, extractCleanTimelineText, readHandoverGit, renderOpenTaskEvidence } from "./substitute-handover.ts";
+import {
+  buildSubstituteHandover,
+  DEFAULT_TIMELINE_ENTRIES,
+  extractCleanTimelineText,
+  readHandoverGit,
+  readPriorHandoverExcerpt,
+  renderOpenTaskEvidence,
+} from "./substitute-handover.ts";
 import { foldTasks, renderLedgerLine } from "./view.ts";
 import {
   capHandoffText,
@@ -93,6 +101,7 @@ interface PeerHandoffState {
   successorId?: string;
   noticeQueued?: boolean;
   forceSubstitute?: boolean;
+  priorHandover?: string;
 }
 
 /**
@@ -157,6 +166,8 @@ interface PeerHandoffDeps {
   recordUsage?: (input: { slug: string; task: string; agent: SurfaceAgentSnapshot }) => Promise<void>;
   /** Optional pause check from PeerWatchdog: skips auto-prompts when paused by Owner. */
   isPausedByOwner?: (slug: string, task: string) => boolean;
+  markPluginArchive?: (agentId: string) => void;
+  clearPluginArchive?: (agentId: string) => void;
   queueBlocked: (slug: string, task: string, epoch: number, text: string) => void;
   wake: (slug: string) => Promise<void>;
   log: (text: string) => void;
@@ -250,20 +261,38 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
       }
       if (!eligible(slug, contract)) return;
       state.handover = summary === undefined ? "substitute" : "extracted";
+      const projectRoot = readProjectRegistration(deps.stateDir, slug)?.root ?? "";
+      const normalizeRoots = [state.worktree ?? "", projectRoot];
       if (summary === undefined) {
         progress(slug, task, state, "substitute");
         let timeline = INTERRUPTED;
         try {
           const tail = await bounded(refetchTurnTimeline(daemon.agents.ref(state.outgoingId!).timeline, input?.turnId ?? null));
-          const clean = extractCleanTimelineText(tail);
+          const clean = extractCleanTimelineText(tail, { maxEntries: DEFAULT_TIMELINE_ENTRIES });
           if (clean !== "") timeline += `\n\n${clean}`;
         } catch { /* Substitute remains useful without native timeline. */ }
         const events = eventsOf(slug);
         const digestEvents = events.filter(evt => !(evt.event === "git_blocked" && (!("task" in evt) || typeof evt.task !== "string")));
-        summary = buildSubstituteHandover({ digest: digestEvents.slice(-20).map(renderLedgerLine).join("\n"), git: readHandoverGit(state.worktree!), tasks: renderOpenTaskEvidence(foldTasks(events)), timeline, maxBytes: SUMMARY_BYTES });
+        let priorHandover = state.priorHandover;
+        if (priorHandover === undefined) {
+          try {
+            if (state.requestedAt === undefined || statSync(path).mtimeMs < state.requestedAt) {
+              priorHandover = readPriorHandoverExcerpt([path]);
+            }
+          } catch { /* No prior handover on disk. */ }
+        }
+        const normalizedPrior = priorHandover !== undefined ? normalizeHandoffPaths(priorHandover, normalizeRoots) : undefined;
+        summary = buildSubstituteHandover({
+          digest: digestEvents.slice(-20).map(renderLedgerLine).join("\n"),
+          git: readHandoverGit(state.worktree!),
+          tasks: renderOpenTaskEvidence(foldTasks(events)),
+          timeline,
+          priorHandover: normalizedPrior,
+          maxBytes: SUMMARY_BYTES,
+        });
       }
       const finalSummary = state.handover === "extracted"
-        ? normalizeHandoffPaths(summary, [state.worktree ?? "", readProjectRegistration(deps.stateDir, slug)?.root ?? ""])
+        ? normalizeHandoffPaths(summary, normalizeRoots)
         : summary;
       writeFileSync(path, capHandoffText(finalSummary, SUMMARY_BYTES));
       state.phase = "retiring";
@@ -276,9 +305,18 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
         if (deps.recordUsage !== undefined) await deps.recordUsage({ slug, task, agent: outgoing });
         await stopPeer(outgoing.id);
         if (!eligible(slug, contract)) return;
-        await bounded(daemon.agents.ref(outgoing.id).archive());
+        markPluginArchiveMarker(deps.stateDir, outgoing.id);
+        deps.markPluginArchive?.(outgoing.id);
+        try {
+          await bounded(daemon.agents.ref(outgoing.id).archive());
+        } catch (error) {
+          clearPluginArchiveMarker(deps.stateDir, outgoing.id);
+          deps.clearPluginArchive?.(outgoing.id);
+          throw error;
+        }
       }
       if (!eligible(slug, contract)) return;
+      try { clearRevivablePeer(deps.stateDir, slug, task); } catch { /* ignore invalid id */ }
       state.phase = state.reason !== "owner" && state.peerHandoffCount >= MAX_PEER_HANDOFFS ? "blocked" : "spawning";
       // Reserve the sole successor before creating it. Restart recovery adopts
       // a matching labelled session instead of creating a second successor.
@@ -333,6 +371,7 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
     state.successorId = successorId;
     save(slug, task, state);
     associateTaskPeer(factoryOf(slug, task), task, successorId);
+    try { clearRevivablePeer(deps.stateDir, slug, task); } catch { /* ignore invalid id */ }
     if (state.reason === "owner" && !state.noticeQueued) {
       const successor = all.find(agent => agent.id === successorId);
       if (successor) state.toLane = snapshotLane(successor);
@@ -370,6 +409,7 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
         const key = `${slug}:${task}`;
         if (projected.acceptance || projected.closed || projected.attempts.some(attempt => attempt.gateOpen) || projected.verdict === "green") { clear(key); continue; }
         let state = readOptionalJson(statePath(slug, task)) as PeerHandoffState | undefined;
+        const isNewEpoch = state !== undefined && state.contractEpochSeq !== contract.seq;
         if (state?.contractEpochSeq !== contract.seq) {
           clear(key);
           state = { contractEpochSeq: contract.seq, peerHandoffCount: 0, phase: "idle" };
@@ -475,6 +515,7 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
           continue;
         }
         snapshotStale = true;
+        const priorHandover = !isNewEpoch ? readPriorHandoverExcerpt([summaryPath(slug, task)]) : undefined;
         state = {
           contractEpochSeq: contract.seq,
           peerHandoffCount: state.peerHandoffCount,
@@ -488,6 +529,7 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
           fromLane: snapshotLane(peer),
           toLane: await successorProviderFor(slug, task, state.ownerLane),
           localHandoffStamp: fileStamp(join(worktree, ".paseo-peer-handoff.md")),
+          ...(priorHandover !== undefined ? { priorHandover } : {}),
         };
         progress(slug, task, state, "handing-over");
         save(slug, task, state);
@@ -548,6 +590,7 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
       const current = () => readHandoffProgress(deps.stateDir, input.slug, `peer:${task}`);
       if (input.action === "handover") return { ok: true, progress: current(), ...readPeerHandover(deps.stateDir, input.slug, task) };
       if (!contract) return { ok: false, code: "unknown-task", error: "Task has no Contract" };
+      const isNewEpoch = state !== undefined && state.contractEpochSeq !== contract.seq;
       if (input.action === "cancel") return cancel(input.slug, task, contract, state);
       if (!eligible(input.slug, contract)) return { ok: false, code: "peer-task-ineligible", error: "Task is accepted, green, verifying a Claim, or awaiting Lead reply to peer_asked" };
       if (state?.contractEpochSeq !== contract.seq) state = { contractEpochSeq: contract.seq, peerHandoffCount: 0, phase: "idle" };
@@ -565,6 +608,7 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
         if (!worktree) return { ok: false, code: "peer-worktree-unavailable", error: "Task has no worktree" };
         try { worktreeDigest(worktree, contract); } catch (error) { return { ok: false, code: "peer-worktree-unavailable", error: String(error) }; }
         const ownerLane = input.lane ?? state.ownerLane;
+        const priorHandover = !isNewEpoch ? readPriorHandoverExcerpt([summaryPath(input.slug, task)]) : undefined;
         state = {
           contractEpochSeq: contract.seq,
           peerHandoffCount: state.peerHandoffCount,
@@ -579,6 +623,7 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
           toLane: await successorProviderFor(input.slug, task, ownerLane),
           localHandoffStamp: fileStamp(join(worktree, ".paseo-peer-handoff.md")),
           forceSubstitute: input.action === "replaceNow",
+          ...(priorHandover !== undefined ? { priorHandover } : {}),
         };
         save(input.slug, task, state); rmSync(summaryPath(input.slug, task), { force: true }); progress(input.slug, task, state, "handing-over");
         if (!state.forceSubstitute && peer.status !== "error") {

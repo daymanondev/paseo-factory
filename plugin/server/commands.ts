@@ -9,6 +9,7 @@ import { projectTask, type AcceptanceRole } from "./core/task-state.ts";
 import type { SurfaceDaemonApi } from "./surface-rpc.ts";
 import { cleanupDaemonWorkspacesAndProjectsViaWs } from "./daemon-cli.ts";
 import { projectStateDir, readProjectRegistration, resolveProject, writeProjectRegistration } from "./core/project.ts";
+import { clearPluginArchiveMarker, clearRevivablePeer, markPluginArchiveMarker } from "./core/revivable-seats.ts";
 import { changedFiles, commitSeatMemoryOnRoot, deleteTaskWorktreeBranch, removeTaskWorktree, type LandingResult } from "./core/workspace.ts";
 import { inferRoleFromProviderId } from "./roles.ts";
 import { boundTaskPeers, peerIsRunning } from "./task-peers.ts";
@@ -23,6 +24,8 @@ export async function executeAcceptance(
     daemon?: SurfaceDaemonApi;
     home?: string;
     cleanup?: typeof cleanupDaemonWorkspacesAndProjectsViaWs;
+    markPluginArchive?: (agentId: string) => void;
+    clearPluginArchive?: (agentId: string) => void;
   },
 ) {
   return factory.history.runOperation(async () => {
@@ -39,8 +42,21 @@ export async function executeAcceptance(
       commitSeatMemoryOnRoot(contract.workspace, excludePaths);
     }
     const event = await factory.accept({ ...input, authority: deps.authority });
+    if (contract !== undefined) {
+      const project = resolveProject(contract.workspace);
+      if (project.ok) {
+        try {
+          clearRevivablePeer(factory.stateDir, project.slug, input.task);
+        } catch {
+          // ignore invalid task ids
+        }
+      }
+    }
     if (event.landing !== "pending-conflict") {
-      await archiveAcceptedTaskWorkspace(factory, deps.daemon, input.task, deps.home, deps.cleanup);
+      await archiveAcceptedTaskWorkspace(factory, deps.daemon, input.task, deps.home, deps.cleanup, {
+        ...(deps.markPluginArchive !== undefined ? { markPluginArchive: deps.markPluginArchive } : {}),
+        ...(deps.clearPluginArchive !== undefined ? { clearPluginArchive: deps.clearPluginArchive } : {}),
+      });
     }
     return event;
   }, { newWork: true });
@@ -81,11 +97,20 @@ export async function archiveAcceptedTaskWorkspace(
   task: string,
   home?: string,
   cleanup: typeof cleanupDaemonWorkspacesAndProjectsViaWs = cleanupDaemonWorkspacesAndProjectsViaWs,
+  archiveMarkers?: {
+    markPluginArchive?: (agentId: string) => void;
+    clearPluginArchive?: (agentId: string) => void;
+  },
 ): Promise<void> {
   const contract = factory.contractFor(task);
   if (contract === undefined) return;
   const project = resolveProject(contract.workspace);
   if (!project.ok) return;
+  try {
+    clearRevivablePeer(factory.stateDir, project.slug, task);
+  } catch {
+    // ignore invalid task ids
+  }
   if (daemon?.agents?.ref !== undefined && typeof daemon.agents.list === "function") {
     try {
       const page = await daemon.agents.list({ filter: { includeArchived: false, includeBackground: true } });
@@ -98,9 +123,13 @@ export async function archiveAcceptedTaskWorkspace(
         live,
       });
       for (const peer of peers) {
+        archiveMarkers?.markPluginArchive?.(peer.id);
+        markPluginArchiveMarker(factory.stateDir, peer.id);
         try {
           await daemon.agents.ref(peer.id).archive();
         } catch {
+          archiveMarkers?.clearPluginArchive?.(peer.id);
+          clearPluginArchiveMarker(factory.stateDir, peer.id);
           // best-effort archive
         }
       }
@@ -240,6 +269,8 @@ export async function sweepSettledTaskArtifacts(input: {
   daemon?: SurfaceDaemonApi;
   home?: string;
   cleanup?: typeof cleanupDaemonWorkspacesAndProjectsViaWs;
+  markPluginArchive?: (agentId: string) => void;
+  clearPluginArchive?: (agentId: string) => void;
   log?: (msg: string) => void;
 }): Promise<{ archivedPeerIds: string[]; prunedTasks: string[]; removedWorktrees: string[]; autoSettledTasks: string[] }> {
   const empty = { archivedPeerIds: [], prunedTasks: [], removedWorktrees: [], autoSettledTasks: [] };
@@ -366,12 +397,22 @@ export async function sweepSettledTaskArtifacts(input: {
         }
       }
 
+      try {
+        clearRevivablePeer(input.stateDir, input.slug, task);
+      } catch {
+        // ignore invalid task ids
+      }
+
       for (const peer of peers) {
         if (input.daemon?.agents?.ref === undefined) continue;
+        input.markPluginArchive?.(peer.id);
+        markPluginArchiveMarker(input.stateDir, peer.id);
         try {
           await input.daemon.agents.ref(peer.id).archive();
           archivedPeerIds.push(peer.id);
         } catch {
+          input.clearPluginArchive?.(peer.id);
+          clearPluginArchiveMarker(input.stateDir, peer.id);
           // best-effort archive
         }
       }

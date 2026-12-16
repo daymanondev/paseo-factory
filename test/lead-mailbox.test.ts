@@ -1440,7 +1440,8 @@ test("Fuse 2: handing_over timeout (via scheduled timer and via pumpProjectLead)
     const successorSends = fake.sent.filter((s) => s.agentId === successorId);
     assert.equal(successorSends.length, 1);
     assert.match(successorSends[0]!.text, /Plugin-built handover/);
-    assert.doesNotMatch(successorSends[0]!.text, /Stale Handoff From Yesterday/);
+    assert.match(successorSends[0]!.text, /## Active Directive\nHeld mail drained by timer fuse/);
+    assert.match(successorSends[0]!.text, /## Prior Handover\n# Stale Handoff From Yesterday\nDo not use\./);
     assert.match(handoffBodyOnDisk(handoffPath), /Plugin-built handover/);
     assert.match(successorSends[0]!.text, /task T-FUSE2-TIMER/);
     assert.match(successorSends[0]!.text, /Held mail drained by timer fuse/);
@@ -1652,7 +1653,7 @@ test("a handing_over episode sends at most 3 extraction prompts — at the ceili
   const successorSends = fake.sent.filter((s) => s.agentId === successorId);
   assert.equal(successorSends.length, 1);
   assert.match(successorSends[0]!.text, /Plugin-built handover/);
-  assert.doesNotMatch(successorSends[0]!.text, /# Prior Handoff/);
+  assert.match(successorSends[0]!.text, /## Prior Handover\n# Prior Handoff\nThe last-known-good baton\./);
   const snapshot = JSON.parse(readFileSync(join(projectStateDir(stateDir, slug), "lead-handoff-extraction.json"), "utf8")) as { sends?: number };
   assert.equal(snapshot.sends, 3, "the durable episode record counted exactly 3 sends");
 });
@@ -2609,9 +2610,9 @@ test("v0.6.1 (ADR 0057 §11 hygiene): a lost Lead's successor kickoff marks a DA
   const successorId = `agent-created-${successorIndex + 1}`;
   const successorSends = fake.sent.filter((entry) => entry.agentId === successorId);
   assert.equal(successorSends.length, 1);
-  assert.doesNotMatch(successorSends[0]!.text, /# Dated handoff\nMorning state snapshot\./, "a stale disk handover is replaced");
+  assert.match(successorSends[0]!.text, /## Active Directive\nDirective the dated successor receives/, "active directive rides the substitute handover");
+  assert.match(successorSends[0]!.text, /## Prior Handover\n# Dated handoff\nMorning state snapshot\./, "prior handover is preserved under ## Prior Handover");
   assert.match(successorSends[0]!.text, /Plugin-built handover/, "a lost Lead gets a substitute for a dated-old handover");
-  assert.match(successorSends[0]!.text, /Plugin-built handover/);
   assert.doesNotMatch(successorSends[0]!.text, /paseo-factory handoff:/, "the metadata header never leaks");
 });
 
@@ -2650,8 +2651,8 @@ test("v0.6.1 (ADR 0057 §4): an outside archive of the bound Lead (agent.archive
   assert.equal(successorSends.length, 1, "the successor received its Turn-1 kickoff");
   assert.match(successorSends[0]!.text, /\[paseo-factory seat kickoff packet · role=lead/);
   assert.match(successorSends[0]!.text, /# Lead handoff — project/);
-  assert.doesNotMatch(successorSends[0]!.text, /# Old handoff\nWave 2 was mid-flight\./);
-  assert.match(successorSends[0]!.text, /Plugin-built handover/);
+  assert.match(successorSends[0]!.text, /## Active Directive\nDirective the lost Lead never acked/);
+  assert.match(successorSends[0]!.text, /## Prior Handover\n# Old handoff\nWave 2 was mid-flight\./);
   assert.match(successorSends[0]!.text, /Plugin-built handover/);
   assert.match(successorSends[0]!.text, /Directive the lost Lead never acked/, "the requeued mail is delivered to the successor");
 });

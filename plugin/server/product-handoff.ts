@@ -46,6 +46,7 @@ import {
 } from "./core/project.ts";
 import { atomicJson, readOptionalJson } from "./core/json-store.ts";
 import { withProjectIngressLock } from "./core/project-ingress-lock.ts";
+import { clearPluginArchiveMarker, clearRevivableSeat, markPluginArchiveMarker } from "./core/revivable-seats.ts";
 import { stopAgentViaCli, type DaemonReply } from "./daemon-cli.ts";
 import { capHandoffText, normalizeHandoffPaths, validHandoffText } from "./handoff-text.ts";
 import { seatCandidates } from "./seats.ts";
@@ -280,7 +281,7 @@ async function extractAbsorbedHandover(input: {
       timelineEntries = [];
     }
   }
-  const cleanTimeline = extractCleanTimelineText(timelineEntries, { maxEntries: 6 });
+  const cleanTimeline = extractCleanTimelineText(timelineEntries, { maxEntries: 20 });
   if (diskText !== "" && cleanTimeline === "" && input.queuedSupervisorMail.length === 0) {
     return { text: capHandoffText(normalizeHandoffPaths(diskText, [memberRoot]), SUPERVISOR_HANDOFF_MAX_BYTES), source: "disk" };
   }
@@ -591,6 +592,10 @@ export async function extractAndAbsorbSupervisors(
           releasedSupervisors: null,
         });
       }
+      clearRevivableSeat(input.stateDir, { seatKind: "supervisor", projectSlug: memberSlug });
+    }
+    if (input.includePrimaryMigration || retainedSupervisorId !== undefined) {
+      clearRevivableSeat(input.stateDir, { seatKind: "product-supervisor", productSlug: input.productSlug });
     }
 
     // 6. Update labels on retained Product Supervisor (best effort) and archive absorbed non-primary Supervisors.
@@ -613,6 +618,7 @@ export async function extractAndAbsorbSupervisors(
       const agent = absorbedExtractions.get(summary.memberSlug)?.agent;
       if (agent === undefined || agent.id === retainedSupervisorId) continue;
       input.markPluginArchive?.(agent.id);
+      markPluginArchiveMarker(input.stateDir, agent.id);
       try {
         await (input.stopAgent ?? stopAgentViaCli)(agent.id, input.home);
       } catch (err) {
@@ -624,6 +630,7 @@ export async function extractAndAbsorbSupervisors(
         summary.archived = true;
       } catch (err) {
         input.clearPluginArchive?.(agent.id);
+        clearPluginArchiveMarker(input.stateDir, agent.id);
         input.onLog?.(`product-handoff: archive(${agent.id}) warning — ${err instanceof Error ? err.message : String(err)}`);
       }
     }

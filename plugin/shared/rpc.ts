@@ -305,6 +305,26 @@ export const leadEnsure = defineRpc({
   ]),
 });
 
+export const seatReopen = defineRpc({
+  name: "factory.seat.reopen",
+  input: z.object({
+    projectRoot: z.string().optional(),
+    project: z.string().optional(),
+    product: z.string().optional(),
+    seat: z.enum(["supervisor", "lead"]),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      seat: z.enum(["supervisor", "lead"]),
+      agentId: z.string(),
+      revived: z.boolean(),
+      summary: z.string(),
+    }),
+    Failure,
+  ]),
+});
+
 const HandoffInput = z.object({ projectRoot: z.string(), seat: z.string(), lane: z.string().optional() });
 const HandoffOutput = z.union([z.object({ ok: z.literal(true), progress: HandoffProgressSchema.nullable(), text: z.string().optional(), source: z.enum(["extracted", "substitute"]).optional() }), Failure]);
 /** Deprecated compatibility alias: starts a Supervisor handoff; never plain retirement. */
@@ -334,6 +354,8 @@ export const peerResume = defineRpc({
       task: z.string(),
       agentId: z.string(),
       summary: z.string(),
+      reopened: z.boolean().optional(),
+      fallbackReplaced: z.boolean().optional(),
     }),
     Failure,
   ]),

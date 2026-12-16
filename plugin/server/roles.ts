@@ -29,7 +29,9 @@ import type { StoreReleaseCapability } from "./core/store-release-capability.ts"
 import { buildKickoffProductTopology, buildLinkedSiblingManifest } from "./core/product-contracts.ts";
 import { formatLinkedProjectsBlock } from "./core/peer-prompt.ts";
 import type { KickoffProductTopology } from "./core/preflight.ts";
-import { findProductByProject, listProductRegistrations, writeProductRegistration } from "./core/products.ts";
+import { findProductByProject, listProductRegistrations, readProductRegistration, writeProductRegistration } from "./core/products.ts";
+import { isReviveInFlight, listRevivablePeerRecords, readRevivableSeat } from "./core/revivable-seats.ts";
+import type { RevivableSeatRecord } from "./core/revivable-seats.ts";
 import { provisionPiAgentHome } from "./core/pi-home.ts";
 import {
   FOOTER_MARK,
@@ -65,6 +67,20 @@ export const CLAUDE_SEAT_WRITE_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookE
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+}
+
+function pathsMatch(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (resolve(a) === resolve(b)) return true;
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
+  }
 }
 
 // ---- the role contracts (the system-prompt channel) ----------------------------------------
@@ -1376,6 +1392,8 @@ function resolveSessionMcpServers(input: {
   role: RoleName;
   effectiveFamily: string;
   effectiveContractMode: string | undefined;
+  hadRequestLiveContract?: boolean;
+  reason?: string | null;
   purpose: string | null | undefined;
   perSessionAgyMcp: boolean;
   stateDir: string;
@@ -1397,19 +1415,28 @@ function resolveSessionMcpServers(input: {
     changed = true;
   }
 
-  // Legacy pre-0.17.1 Antigravity seats (`effectiveContractMode !== "live"`)
+  // Legacy pre-0.17.1 Antigravity seats (`hadRequestLiveContract !== true`)
   // had `config.mcpServers` stripped at create time; backfill per-session
   // `paseo_factory` (and Helper MCPs for Peer) on interactive opens once global
   // `mcp_config.json` is retired. Seats created on 0.17.1+ (`live`) already
   // persist `paseo_factory` in saved `config.mcpServers` — returning the same
   // server name from `agent.open.before` makes Paseo 0.17.1 fail open/reload
   // with "collides with agent saved configuration".
-  if (
+  // For `import_agent_request` (`reason === "import"`), the imported agent has
+  // no saved `config.mcpServers`, so attach `paseo_factory` across all non-Pi
+  // providers (and Antigravity when `perSessionAgyMcp` is enabled).
+  const needsLegacyAgyBackfill =
     input.perSessionAgyMcp &&
     input.purpose === "interactive" &&
     input.effectiveFamily === "antigravity" &&
-    input.effectiveContractMode !== "live"
-  ) {
+    (input.hadRequestLiveContract !== true || input.reason === "import");
+  const needsImportMcpAttach =
+    input.reason === "import" &&
+    input.purpose === "interactive" &&
+    input.effectiveFamily !== "pi" &&
+    (input.effectiveFamily !== "antigravity" || input.perSessionAgyMcp);
+
+  if (needsLegacyAgyBackfill || needsImportMcpAttach) {
     const peerCtx =
       input.role === "agent"
         ? peerSkillContext(input.stateDir, input.projectSlug, input.task, input.userHome, input.workspace)
@@ -1417,7 +1444,7 @@ function resolveSessionMcpServers(input: {
     const effectiveDisposition = resolveEffectivePeerDisposition(input.role, peerCtx, input.task);
     if (!isRecord(nextMcp.paseo_factory)) {
       const { bridgeBinPath } = ensureFactoryBinScripts(input.stateDir);
-      nextMcp.paseo_factory = buildPaseoFactoryBridgeServer({
+      const bridgeServer = buildPaseoFactoryBridgeServer({
         bridgeBinPath,
         ...(input.correlationId !== undefined ? { correlationId: input.correlationId } : {}),
         role: input.role,
@@ -1427,9 +1454,13 @@ function resolveSessionMcpServers(input: {
         ...(input.task !== undefined ? { task: input.task } : {}),
         ...(effectiveDisposition !== undefined ? { disposition: effectiveDisposition } : {}),
       });
+      nextMcp.paseo_factory = bridgeServer;
+      if (input.effectiveFamily === "opencode" && !isRecord(nextMcp["paseo-factory"])) {
+        nextMcp["paseo-factory"] = bridgeServer;
+      }
       changed = true;
     }
-    if (peerCtx !== undefined) {
+    if (peerCtx !== undefined && (input.effectiveFamily === "antigravity" || input.reason === "import")) {
       const registeredRoot = readProjectRegistration(input.stateDir, input.projectSlug)?.root;
       const effectiveProjectRoot = peerCtx.projectRoot ?? registeredRoot ?? input.workspace;
       const worktreeRoot =
@@ -1440,7 +1471,7 @@ function resolveSessionMcpServers(input: {
         stateDir: input.stateDir,
         userHome: input.userHome,
         role: "agent",
-        provider: "antigravity",
+        provider: input.effectiveFamily,
         projectSlug: input.projectSlug,
         projectRoot: effectiveProjectRoot,
         ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
@@ -1537,6 +1568,9 @@ export function injectSessionEnv<
     /** The Paseo 0.14.0/0.15.0 `PluginSessionOpenRequest` seat labels (`{ seat, project }`) — the fallback identity when the provider was rewritten (v0.0.91, ADR 0026). */
     labels?: Readonly<Record<string, string>>;
     config?: { env?: Record<string, string> };
+    /** Optional session / persistence identifiers for revivable seat matching. */
+    sessionId?: string | null;
+    persistence?: { sessionId?: string | null } | null;
     /** The Paseo Workspace the session opened in (v0.0.31, ADR 0017 §5) — persisted for seat sessions. */
     workspaceId?: string | null;
     /** Ephemeral instructions appended on Paseo `>=0.17.1` opens; omitted on `<0.17.1`. */
@@ -1554,7 +1588,7 @@ export function injectSessionEnv<
     typeof request.cwd === "string" &&
     request.cwd.trim() !== "" &&
     parseTaskWorktreePath(stateDir, request.cwd) !== null &&
-    (request.reason === "resume" || request.purpose === "history") &&
+    (request.reason === "resume" || request.reason === "import" || request.purpose === "history") &&
     !existsSync(request.cwd)
   ) {
     try {
@@ -1577,7 +1611,9 @@ export function injectSessionEnv<
     envProject: ProjectIdentity;
     promptProject: ProjectIdentity;
     task?: string;
+    productSlug?: string;
     correlationId?: string;
+    fromRevivable?: boolean;
   }): R & { appendSystemPrompt?: string[] } => {
     const nextFactoryEnv = factoryEnvFor(resolved.role, {
       stateDir,
@@ -1593,17 +1629,40 @@ export function injectSessionEnv<
       ...restoreLegacyUiEnvironment(request.env ?? {}),
       ...nextFactoryEnv,
     };
+    if (resolved.role === "supervisor" && resolved.productSlug !== undefined && nextEnv.PASEO_FACTORY_PRODUCT === undefined) {
+      nextEnv.PASEO_FACTORY_PRODUCT = resolved.productSlug;
+    }
     if (resolved.role === "agent" && !Object.hasOwn(nextFactoryEnv, "PASEO_FACTORY_DISPOSITION")) {
       delete nextEnv.PASEO_FACTORY_DISPOSITION;
     }
-    const effectiveContractMode =
-      nextEnv.PASEO_FACTORY_CONTRACT_MODE ?? request.config?.env?.PASEO_FACTORY_CONTRACT_MODE;
     const effectiveFamily = resolveEffectiveProviderFamily(
       request.provider ?? undefined,
       resolved.role,
       stateDir,
       resolved.promptProject.slug,
     );
+    const hadRequestLiveContract =
+      request.env?.PASEO_FACTORY_CONTRACT_MODE === "live" ||
+      request.config?.env?.PASEO_FACTORY_CONTRACT_MODE === "live";
+    const hasLegacyBakedEnv =
+      !hadRequestLiveContract &&
+      request.reason !== "import" &&
+      resolved.fromRevivable !== true &&
+      (nonEmptyString(request.env?.PASEO_FACTORY_SEAT) !== undefined ||
+        nonEmptyString(request.config?.env?.PASEO_FACTORY_SEAT) !== undefined);
+    const shouldRestoreLiveContract =
+      options?.liveRoleContract === true &&
+      effectiveFamily !== "pi" &&
+      !hasLegacyBakedEnv &&
+      (hadRequestLiveContract ||
+        request.reason === "import" ||
+        resolved.fromRevivable === true ||
+        request.reason !== "create");
+    if (shouldRestoreLiveContract) {
+      nextEnv.PASEO_FACTORY_CONTRACT_MODE = "live";
+    }
+    const effectiveContractMode =
+      nextEnv.PASEO_FACTORY_CONTRACT_MODE ?? request.config?.env?.PASEO_FACTORY_CONTRACT_MODE;
     const workspaceForMcp =
       typeof request.cwd === "string" && request.cwd.trim() !== ""
         ? request.cwd
@@ -1613,6 +1672,8 @@ export function injectSessionEnv<
       role: resolved.role,
       effectiveFamily,
       effectiveContractMode,
+      hadRequestLiveContract,
+      reason: request.reason,
       purpose: request.purpose,
       perSessionAgyMcp: options?.perSessionAgyMcp === true,
       stateDir,
@@ -1670,7 +1731,13 @@ export function injectSessionEnv<
     if (associated !== undefined) {
       if (
         !isHistoryOpen &&
-        (associated.role === "supervisor" || associated.role === "lead")
+        (associated.role === "supervisor" || associated.role === "lead") &&
+        !isReviveInFlight({
+          stateDir,
+          seat: associated.role,
+          projectSlug: associated.projectSlug,
+          agentId: request.agentId,
+        })
       ) {
         const project = resolveOrBootstrapProject(request.cwd, { stateDir, userHome });
         if (project.ok && project.slug === associated.projectSlug) {
@@ -1730,12 +1797,18 @@ export function injectSessionEnv<
       task: worktree.task,
     });
     const promptRoot = readProjectRegistration(stateDir, worktree.slug)?.root ?? request.cwd;
+    const revivablePeer = readRevivableSeat(stateDir, {
+      seatKind: "peer",
+      projectSlug: worktree.slug,
+      task: worktree.task,
+    });
     return finalizeSessionOpen({
       role: "agent",
       envProject: { root: "", slug: worktree.slug },
       promptProject: { root: promptRoot, slug: worktree.slug },
       task: worktree.task,
       ...(record?.correlationId !== undefined ? { correlationId: record.correlationId } : {}),
+      ...(revivablePeer !== undefined ? { fromRevivable: true } : {}),
     });
   }
 
@@ -1794,6 +1867,126 @@ export function injectSessionEnv<
     });
   }
 
+  // Revivable seat fallback (ADR 0090 §1): when `project.json` / `product.json`
+  // seat binding was cleared during `Outside archive` and `resume` / `import` opens
+  // via `agent.open.before` before re-binding completes, resolve identity from
+  // `revivable-*.json` (matching `agentId`, `sessionId`, or `cwd` + labels).
+  const findMatchingRevivableSeat = (): RevivableSeatRecord | undefined => {
+    const candidates: RevivableSeatRecord[] = [];
+    for (const product of listProductRegistrations(stateDir)) {
+      const rec = readRevivableSeat(stateDir, { seatKind: "product-supervisor", productSlug: product.slug });
+      if (rec !== undefined) candidates.push(rec);
+    }
+    for (const reg of listProjectRegistrations(stateDir)) {
+      const lead = readRevivableSeat(stateDir, { seatKind: "lead", projectSlug: reg.slug });
+      if (lead !== undefined) candidates.push(lead);
+      const sup = readRevivableSeat(stateDir, { seatKind: "supervisor", projectSlug: reg.slug });
+      if (sup !== undefined) candidates.push(sup);
+      candidates.push(...listRevivablePeerRecords(stateDir, reg.slug));
+    }
+    if (candidates.length === 0) return undefined;
+
+    const byAgentId = candidates.find((rec) => rec.agentId === request.agentId);
+    if (byAgentId !== undefined) return byAgentId;
+
+    const reqSessionId =
+      nonEmptyString(request.sessionId) ??
+      nonEmptyString(request.persistence?.sessionId) ??
+      nonEmptyString(request.env?.PASEO_SESSION_ID);
+    if (reqSessionId !== undefined) {
+      const bySession = candidates.find((rec) => rec.persistence?.sessionId === reqSessionId);
+      if (bySession !== undefined) return bySession;
+    }
+
+    if (request.reason !== "resume" && request.reason !== "import") {
+      return undefined;
+    }
+
+    const reqSeat: RoleName | undefined =
+      inferRoleFromProviderId(request.provider) ??
+      parseRoleName(request.env?.PASEO_FACTORY_SEAT) ??
+      (request.labels?.seat === "agent" || request.labels?.seat === "supervisor" || request.labels?.seat === "lead"
+        ? request.labels.seat
+        : undefined) ??
+      inferRoleSeatFromTitleOrLabels(request.title, request.labels ? { ...request.labels } : undefined);
+    const reqProject = nonEmptyString(request.labels?.project) ?? nonEmptyString(request.env?.PASEO_FACTORY_PROJECT);
+    const reqProduct = nonEmptyString(request.labels?.product) ?? nonEmptyString(request.env?.PASEO_FACTORY_PRODUCT);
+    const reqTask = nonEmptyString(request.labels?.task) ?? nonEmptyString(request.env?.PASEO_FACTORY_TASK);
+    const reqCwd = nonEmptyString(request.cwd);
+
+    return candidates.find((rec) => {
+      if (rec.seatKind === "peer") {
+        if (reqSeat !== undefined && reqSeat !== "agent") return false;
+        if (reqTask !== undefined && rec.task === reqTask && (reqProject === undefined || rec.projectSlug === reqProject)) {
+          return true;
+        }
+        return reqCwd !== undefined && rec.cwd !== "" && pathsMatch(reqCwd, rec.cwd);
+      }
+      if (rec.seatKind === "product-supervisor") {
+        if (reqSeat !== "supervisor") return false;
+        if (reqProduct !== undefined && rec.productSlug === reqProduct) return true;
+        if (reqProject !== undefined && rec.projectSlug === reqProject) return true;
+        return reqCwd !== undefined && rec.cwd !== "" && pathsMatch(reqCwd, rec.cwd);
+      }
+      if (rec.seatKind === "supervisor") {
+        if (reqSeat !== "supervisor") return false;
+        if (reqProject !== undefined && rec.projectSlug === reqProject) return true;
+        return reqCwd !== undefined && rec.cwd !== "" && pathsMatch(reqCwd, rec.cwd);
+      }
+      // lead
+      if (reqSeat !== "lead") return false;
+      if (reqProject !== undefined && rec.projectSlug === reqProject) return true;
+      return reqCwd !== undefined && rec.cwd !== "" && pathsMatch(reqCwd, rec.cwd);
+    });
+  };
+
+  const revivableMatch = findMatchingRevivableSeat();
+  if (revivableMatch !== undefined) {
+    const role: RoleName =
+      revivableMatch.seatKind === "peer"
+        ? "agent"
+        : revivableMatch.seatKind === "lead"
+          ? "lead"
+          : "supervisor";
+    const product =
+      revivableMatch.seatKind === "product-supervisor" && revivableMatch.productSlug !== undefined
+        ? readProductRegistration(stateDir, revivableMatch.productSlug)
+        : undefined;
+    const projectSlug =
+      product?.primaryProject ??
+      revivableMatch.projectSlug ??
+      nonEmptyString(request.labels?.project) ??
+      "";
+    if (projectSlug !== "") {
+      const reg = readProjectRegistration(stateDir, projectSlug);
+      const promptRoot = reg?.root ?? (revivableMatch.cwd || request.cwd);
+      const isWorktreePeer =
+        role === "agent" && parseTaskWorktreePath(stateDir, request.cwd || revivableMatch.cwd) !== null;
+      const envProject: ProjectIdentity = {
+        root: isWorktreePeer ? "" : promptRoot,
+        slug: projectSlug,
+      };
+      const promptProject: ProjectIdentity = { root: promptRoot, slug: projectSlug };
+      const record = isHistoryOpen
+        ? undefined
+        : resolveOrAssociate({
+            role,
+            projectSlug,
+            projectRoot: promptRoot,
+            ...(revivableMatch.task !== undefined ? { task: revivableMatch.task } : {}),
+          });
+      return finalizeSessionOpen({
+        role,
+        envProject,
+        promptProject,
+        ...(revivableMatch.task !== undefined ? { task: revivableMatch.task } : {}),
+        ...(revivableMatch.productSlug !== undefined ? { productSlug: revivableMatch.productSlug } : {}),
+        ...(record?.correlationId !== undefined ? { correlationId: record.correlationId } : {}),
+        fromRevivable: true,
+      });
+    }
+  }
+
   // The native role-provider channel (v0.0.27, ADR 0017 §2): a
   // `factory-supervisor` / `factory-lead` session (or one stamped
   // `PASEO_FACTORY_SEAT`) opening at a Git repository binds its `agentId` to
@@ -1804,17 +1997,59 @@ export function injectSessionEnv<
   // base runtime provider at create time and the env arrives empty on a cold
   // reopen — the Paseo 0.14.0/0.15.0 `title`/`labels` request fields carry
   // the deterministic seat identity instead.
-  const identitySeat =
+  const labelAgentSeat: RoleName | undefined =
+    request.labels?.seat === "agent"
+      ? "agent"
+      : request.labels?.seat === undefined && nonEmptyString(request.labels?.task) !== undefined
+        ? "agent"
+        : undefined;
+  const identitySeat: RoleName | undefined =
     inferRoleFromProviderId(request.provider) ??
     parseRoleName(request.env?.PASEO_FACTORY_SEAT) ??
+    labelAgentSeat ??
     inferRoleSeatFromTitleOrLabels(request.title, request.labels ? { ...request.labels } : undefined);
+  if (identitySeat === "agent") {
+    const task =
+      nonEmptyString(request.labels?.task) ??
+      nonEmptyString(request.env?.PASEO_FACTORY_TASK);
+    const labeledSlug =
+      nonEmptyString(request.labels?.project) ??
+      nonEmptyString(request.env?.PASEO_FACTORY_PROJECT);
+    const resolvedProject =
+      labeledSlug === undefined && nonEmptyString(request.cwd) !== undefined
+        ? resolveProject(request.cwd)
+        : undefined;
+    const projectSlug = labeledSlug ?? (resolvedProject?.ok ? resolvedProject.slug : undefined);
+    if (projectSlug !== undefined) {
+      const reg = readProjectRegistration(stateDir, projectSlug);
+      const promptRoot = reg?.root ?? request.cwd;
+      const isWorktreePeer = parseTaskWorktreePath(stateDir, request.cwd) !== null;
+      const record = isHistoryOpen
+        ? undefined
+        : resolveOrAssociate({
+            role: "agent",
+            projectSlug,
+            projectRoot: promptRoot,
+            ...(task !== undefined ? { task } : {}),
+          });
+      return finalizeSessionOpen({
+        role: "agent",
+        envProject: { root: isWorktreePeer ? "" : promptRoot, slug: projectSlug },
+        promptProject: { root: promptRoot, slug: projectSlug },
+        ...(task !== undefined ? { task } : {}),
+        ...(record?.correlationId !== undefined ? { correlationId: record.correlationId } : {}),
+      });
+    }
+  }
   if (identitySeat === "supervisor" || identitySeat === "lead") {
     const project = resolveOrBootstrapProject(request.cwd, { stateDir, userHome });
     if (project.ok) {
       let targetIdentity: ProjectIdentity = project;
+      let productSlug: string | undefined;
       if (identitySeat === "supervisor") {
         const product = findProductByProject(stateDir, project.slug);
         if (product !== undefined) {
+          productSlug = product.slug;
           const primaryReg = readProjectRegistration(stateDir, product.primaryProject);
           if (primaryReg !== undefined) {
             targetIdentity = { slug: primaryReg.slug, root: primaryReg.root };
@@ -1825,7 +2060,17 @@ export function injectSessionEnv<
       // recognized seat identity re-carries the seat env but never registers
       // the Project, binds the seat, persists a workspaceId, or issues a new
       // Correlation token.
-      if (!isHistoryOpen) {
+      const reviveInFlight = isReviveInFlight({
+        stateDir,
+        seat: identitySeat,
+        projectSlug: targetIdentity.slug,
+        ...(productSlug !== undefined ? { productSlug } : {}),
+        agentId: request.agentId,
+        ...(nonEmptyString(request.sessionId) ?? nonEmptyString(request.persistence?.sessionId)
+          ? { sessionId: nonEmptyString(request.sessionId) ?? nonEmptyString(request.persistence?.sessionId) }
+          : {}),
+      });
+      if (!isHistoryOpen && !reviveInFlight) {
         ensureProjectRegistered(stateDir, project);
         selfHealProjectSupervisorIfStale(stateDir, project.slug);
         if (targetIdentity.slug !== project.slug) {
@@ -1849,6 +2094,7 @@ export function injectSessionEnv<
         role: identitySeat,
         envProject: targetIdentity,
         promptProject: targetIdentity,
+        ...(productSlug !== undefined ? { productSlug } : {}),
         ...(record?.correlationId !== undefined ? { correlationId: record.correlationId } : {}),
       });
     }

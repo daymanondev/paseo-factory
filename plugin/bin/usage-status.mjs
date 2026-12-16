@@ -14,6 +14,98 @@ function projectStateDir(stateDir, projectSlug) {
 function usageFilePath(stateDir, slug) {
   return join2(projectStateDir(stateDir, slug), "usage.json");
 }
+function parseUsageBaseline(raw) {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return void 0;
+  const b = raw;
+  if (typeof b.capturedAt !== "string") return void 0;
+  const inputUncachedTokens = Math.max(0, finiteOr(b.inputUncachedTokens, 0));
+  const cacheReadTokens = Math.max(0, finiteOr(b.cacheReadTokens, 0));
+  const cacheWriteTokens = Math.max(0, finiteOr(b.cacheWriteTokens, 0));
+  const outputTokens = Math.max(0, finiteOr(b.outputTokens, 0));
+  const reasoningTokens = Math.max(0, finiteOr(b.reasoningTokens, 0));
+  const turns = Math.max(0, finiteOr(b.turns, 0));
+  const totalTokens = finiteOr(b.totalTokens, inputUncachedTokens + cacheReadTokens + cacheWriteTokens + outputTokens);
+  const totalCostUsd = b.totalCostUsd === null ? null : typeof b.totalCostUsd === "number" && Number.isFinite(b.totalCostUsd) ? b.totalCostUsd : void 0;
+  return {
+    inputUncachedTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    reasoningTokens,
+    totalTokens,
+    turns,
+    ...totalCostUsd !== void 0 ? { totalCostUsd } : {},
+    capturedAt: b.capturedAt
+  };
+}
+function parseReviveLineage(raw) {
+  if (!Array.isArray(raw)) return void 0;
+  const out = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+    const rec = item;
+    if (typeof rec.priorAgentId !== "string" || typeof rec.revivedAgentId !== "string" || typeof rec.sessionId !== "string" || typeof rec.recordedAt !== "string") {
+      continue;
+    }
+    const baseline = parseUsageBaseline(rec.rawBaseline);
+    if (baseline === void 0) continue;
+    out.push({
+      priorAgentId: rec.priorAgentId,
+      revivedAgentId: rec.revivedAgentId,
+      sessionId: rec.sessionId,
+      recordedAt: rec.recordedAt,
+      rawBaseline: baseline
+    });
+  }
+  return out;
+}
+function captureUsageBaseline(raw, capturedAt = (/* @__PURE__ */ new Date()).toISOString()) {
+  const inputUncachedTokens = Math.max(0, finiteOr(raw.inputUncachedTokens, 0));
+  const cacheReadTokens = Math.max(0, finiteOr(raw.cacheReadTokens, 0));
+  const cacheWriteTokens = Math.max(0, finiteOr(raw.cacheWriteTokens, 0));
+  const outputTokens = Math.max(0, finiteOr(raw.outputTokens, 0));
+  const reasoningTokens = Math.max(0, finiteOr(raw.reasoningTokens, 0));
+  const totalTokens = inputUncachedTokens + cacheReadTokens + cacheWriteTokens + outputTokens;
+  const turns = Math.max(0, finiteOr(raw.turns, 0));
+  const totalCostUsd = typeof raw.totalCostUsd === "number" && Number.isFinite(raw.totalCostUsd) ? raw.totalCostUsd : null;
+  return {
+    inputUncachedTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    reasoningTokens,
+    totalTokens,
+    turns,
+    totalCostUsd,
+    capturedAt
+  };
+}
+function applyReviveBaselineDelta(raw, baseline) {
+  const inputUncachedTokens = Math.max(0, finiteOr(raw.inputUncachedTokens, 0) - finiteOr(baseline.inputUncachedTokens, 0));
+  const cacheReadTokens = Math.max(0, finiteOr(raw.cacheReadTokens, 0) - finiteOr(baseline.cacheReadTokens, 0));
+  const cacheWriteTokens = Math.max(0, finiteOr(raw.cacheWriteTokens, 0) - finiteOr(baseline.cacheWriteTokens, 0));
+  const outputTokens = Math.max(0, finiteOr(raw.outputTokens, 0) - finiteOr(baseline.outputTokens, 0));
+  const reasoningTokens = Math.max(0, finiteOr(raw.reasoningTokens, 0) - finiteOr(baseline.reasoningTokens, 0));
+  const totalTokens = inputUncachedTokens + cacheReadTokens + cacheWriteTokens + outputTokens;
+  const turns = Math.max(0, finiteOr(raw.turns, 0) - finiteOr(baseline.turns, 0));
+  const totalCostUsd = raw.totalCostUsd !== void 0 && Number.isFinite(raw.totalCostUsd) && baseline.totalCostUsd != null && Number.isFinite(baseline.totalCostUsd) ? Math.max(0, Math.round((raw.totalCostUsd - baseline.totalCostUsd) * 1e6) / 1e6) : raw.totalCostUsd;
+  const next = {
+    ...raw,
+    turns,
+    inputUncachedTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    reasoningTokens,
+    totalTokens
+  };
+  if (totalCostUsd !== void 0) {
+    next.totalCostUsd = totalCostUsd;
+  } else {
+    delete next.totalCostUsd;
+  }
+  return next;
+}
 function readProjectUsage(stateDir, slug) {
   const path = usageFilePath(stateDir, slug);
   if (!existsSync(path)) return void 0;
@@ -22,12 +114,14 @@ function readProjectUsage(stateDir, slug) {
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return void 0;
     const file = parsed;
     if (file.version !== 1 || typeof file.projectSlug !== "string" || typeof file.sessions !== "object" || file.sessions === null) return void 0;
+    const reviveLineage = parseReviveLineage(file.reviveLineage);
     return {
       version: 1,
       projectSlug: file.projectSlug,
       ...typeof file.backfilledAt === "string" ? { backfilledAt: file.backfilledAt } : {},
       updatedAt: typeof file.updatedAt === "string" ? file.updatedAt : "",
-      sessions: file.sessions
+      sessions: file.sessions,
+      ...reviveLineage !== void 0 ? { reviveLineage } : {}
     };
   } catch {
     return void 0;
@@ -186,7 +280,9 @@ function statusUsageLines(stateDir) {
   return lines;
 }
 export {
+  applyReviveBaselineDelta,
   cacheHitPercentOf,
+  captureUsageBaseline,
   foldProjectUsageSummary,
   formatTokens,
   normalizeUsageModel,

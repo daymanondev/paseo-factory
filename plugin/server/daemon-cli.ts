@@ -21,6 +21,14 @@ import { homedir } from "node:os";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { isElectronNodeBinary } from "./core/pi-home.ts";
 import { healFactoryRoleProvidersInConfig } from "./core/role-providers.ts";
+import type {
+  ImportRevivableAgentInput,
+  RevivableFetchedAgent,
+  RevivablePersistenceHandle,
+  ReviveAgentOutcome,
+  ReviveAgentOverrides,
+  ReviveDaemonBridge,
+} from "./core/revivable-seats.ts";
 
 export type DaemonReply = { ok: true } | { ok: false; reason: string };
 
@@ -41,6 +49,7 @@ export type DaemonPayloadReply<T> = { ok: true; payload: T } | { ok: false; reas
 
 interface PendingWsRequest {
   responseType: string;
+  matchStatuses?: readonly string[];
   settle: (reply: DaemonPayloadReply<unknown>) => void;
 }
 
@@ -225,6 +234,14 @@ function createPooledConnection(
       req.settle({ ok: false, reason: msg.payload?.error ?? "daemon rpc error" });
       return;
     }
+    if (req.matchStatuses !== undefined) {
+      if (msg.type === "status" && typeof msg.payload?.status === "string" && req.matchStatuses.includes(msg.payload.status)) {
+        entry.pending.delete(reqId);
+        schedulePooledIdleClose(entry);
+        req.settle({ ok: true, payload: msg.payload });
+      }
+      return;
+    }
     if (msg.type === req.responseType) {
       entry.pending.delete(reqId);
       schedulePooledIdleClose(entry);
@@ -246,16 +263,11 @@ function createPooledConnection(
   return entry;
 }
 
-/**
- * Direct daemon WebSocket call using `<home>/paseo.pid` and `<home>/local-credential`
- * over a persistent/pooled per-`home` WebSocket connection (multiplexed by
- * `requestId`, single-flight handshake, auto-reconnect on close/error/PID change,
- * and clean idle close), returning the response payload.
- */
-export function daemonWsRequestPayload<T>(
+function sendPooledWsRequest<T>(
   home: string,
   message: Record<string, unknown>,
   responseType: string,
+  matchStatuses: readonly string[] | undefined,
   timeoutMs: number = BRIDGE_TIMEOUT_MS,
   options?: { idleTimeoutMs?: number },
 ): Promise<DaemonPayloadReply<T>> | null {
@@ -314,6 +326,7 @@ export function daemonWsRequestPayload<T>(
 
   const activeEntry = entry;
   const requestId = `factory-bridge-${randomUUID().slice(0, 8)}`;
+  const waitLabel = matchStatuses !== undefined ? `status (${matchStatuses.join("|")})` : responseType;
 
   return new Promise((resolve) => {
     let settled = false;
@@ -326,7 +339,7 @@ export function daemonWsRequestPayload<T>(
       resolve(reply);
     };
 
-    const timer = setTimeout(() => finish({ ok: false, reason: `no ${responseType} within ${timeoutMs}ms` }), timeoutMs);
+    const timer = setTimeout(() => finish({ ok: false, reason: `no ${waitLabel} within ${timeoutMs}ms` }), timeoutMs);
     timer.unref?.();
 
     const sendRequest = (): void => {
@@ -338,6 +351,7 @@ export function daemonWsRequestPayload<T>(
       clearPooledIdleTimer(activeEntry);
       activeEntry.pending.set(requestId, {
         responseType,
+        ...(matchStatuses !== undefined ? { matchStatuses } : {}),
         settle: (reply) => finish(reply as DaemonPayloadReply<T>),
       });
       try {
@@ -362,6 +376,38 @@ export function daemonWsRequestPayload<T>(
       sendRequest();
     });
   });
+}
+
+/**
+ * Direct daemon WebSocket call using `<home>/paseo.pid` and `<home>/local-credential`
+ * over a persistent/pooled per-`home` WebSocket connection (multiplexed by
+ * `requestId`, single-flight handshake, auto-reconnect on close/error/PID change,
+ * and clean idle close), returning the response payload.
+ */
+export function daemonWsRequestPayload<T>(
+  home: string,
+  message: Record<string, unknown>,
+  responseType: string,
+  timeoutMs: number = BRIDGE_TIMEOUT_MS,
+  options?: { idleTimeoutMs?: number },
+): Promise<DaemonPayloadReply<T>> | null {
+  return sendPooledWsRequest<T>(home, message, responseType, undefined, timeoutMs, options);
+}
+
+/**
+ * Direct daemon WebSocket call matching a correlated `{ type: "status", payload: { status, requestId } }`
+ * reply (such as `agent_resumed` / `agent_create_failed` for `resume_agent_request` and `import_agent_request`).
+ */
+export function daemonWsStatusPayload<
+  T extends { status: string; requestId: string } = { status: string; requestId: string } & Record<string, unknown>,
+>(
+  home: string,
+  message: Record<string, unknown>,
+  statuses: readonly string[],
+  timeoutMs: number = BRIDGE_TIMEOUT_MS,
+  options?: { idleTimeoutMs?: number },
+): Promise<DaemonPayloadReply<T>> | null {
+  return sendPooledWsRequest<T>(home, message, "status", statuses, timeoutMs, options);
 }
 
 /** The ok-only view of a WebSocket call — the payload-discarding wrapper the seat bridges keep. */
@@ -1605,5 +1651,216 @@ export function restoreDaemonWorkspaceViaWs(home: string | undefined, workspaceI
   );
   if (wsCall === null) return Promise.resolve({ ok: false, reason: "no daemon socket" });
   return wsCall;
+}
+
+// ---- Revivable Seat Fetch / Resume / Import over Daemon WebSocket (ADR 0090) -------------------
+
+function normalizePersistenceHandle(raw: unknown): RevivablePersistenceHandle | null {
+  if (!isRecord(raw)) return null;
+  const provider = nonEmptyString(raw.provider);
+  const sessionId = nonEmptyString(raw.sessionId);
+  if (provider === undefined || sessionId === undefined) return null;
+  const nativeHandle = nonEmptyString(raw.nativeHandle);
+  const metadata = isRecord(raw.metadata) ? { ...raw.metadata } : undefined;
+  return {
+    provider,
+    sessionId,
+    ...(nativeHandle !== undefined ? { nativeHandle } : {}),
+    ...(metadata !== undefined ? { metadata } : {}),
+  };
+}
+
+function normalizeFetchedAgent(raw: unknown): RevivableFetchedAgent | null {
+  if (!isRecord(raw)) return null;
+  const id = nonEmptyString(raw.id);
+  const provider = nonEmptyString(raw.provider);
+  if (id === undefined || provider === undefined) return null;
+  const model = typeof raw.model === "string" ? raw.model : null;
+  const thinkingOptionId =
+    typeof raw.thinkingOptionId === "string"
+      ? raw.thinkingOptionId
+      : raw.thinkingOptionId === null
+        ? null
+        : typeof raw.effectiveThinkingOptionId === "string"
+          ? raw.effectiveThinkingOptionId
+          : raw.effectiveThinkingOptionId === null
+            ? null
+            : undefined;
+  const status = typeof raw.status === "string" ? raw.status : "unknown";
+  const title = typeof raw.title === "string" ? raw.title : null;
+  const cwd = typeof raw.cwd === "string" ? raw.cwd : "";
+  const workspaceId =
+    typeof raw.workspaceId === "string" ? raw.workspaceId : raw.workspaceId === null ? null : undefined;
+  let labels: Record<string, string> | undefined;
+  if (isRecord(raw.labels)) {
+    labels = {};
+    for (const [k, v] of Object.entries(raw.labels)) {
+      if (typeof v === "string") labels[k] = v;
+    }
+  }
+  const archivedAt = typeof raw.archivedAt === "string" ? raw.archivedAt : null;
+  const persistence = normalizePersistenceHandle(raw.persistence);
+  return {
+    id,
+    provider,
+    model,
+    ...(thinkingOptionId !== undefined ? { thinkingOptionId } : {}),
+    status,
+    title,
+    cwd,
+    ...(workspaceId !== undefined ? { workspaceId } : {}),
+    ...(labels !== undefined ? { labels } : {}),
+    archivedAt,
+    persistence,
+  };
+}
+
+function sanitizeReviveOverrides(overrides: ReviveAgentOverrides | undefined): Record<string, unknown> | undefined {
+  if (overrides === undefined) return undefined;
+  const out: Record<string, unknown> = {};
+  if (nonEmptyString(overrides.provider) !== undefined) out.provider = overrides.provider!.trim();
+  if (nonEmptyString(overrides.cwd) !== undefined) out.cwd = overrides.cwd!.trim();
+  if (overrides.modeId !== undefined) out.modeId = overrides.modeId;
+  if (overrides.model !== undefined) out.model = overrides.model;
+  if (overrides.thinkingOptionId !== undefined) out.thinkingOptionId = overrides.thinkingOptionId;
+  if (overrides.title !== undefined) out.title = overrides.title;
+  if (overrides.mcpServers !== undefined) out.mcpServers = overrides.mcpServers;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function toReviveAgentOutcome(
+  reply: DaemonPayloadReply<Record<string, unknown>>,
+  opName: string,
+): ReviveAgentOutcome {
+  if (!reply.ok) {
+    return { ok: false, error: reply.reason };
+  }
+  const status = reply.payload.status;
+  if (status === "agent_create_failed") {
+    const error = nonEmptyString(reply.payload.error) ?? `${opName} failed`;
+    const errorCode = nonEmptyString(reply.payload.errorCode);
+    return {
+      ok: false,
+      error,
+      ...(errorCode !== undefined ? { errorCode } : {}),
+    };
+  }
+  if (status === "agent_resumed") {
+    const agent = normalizeFetchedAgent(reply.payload.agent);
+    if (agent === null) {
+      return { ok: false, error: `the daemon's agent_resumed status for ${opName} carried no valid agent payload` };
+    }
+    return { ok: true, agent };
+  }
+  return { ok: false, error: `unexpected daemon status "${String(status)}" for ${opName}` };
+}
+
+/**
+ * Fetches a single agent snapshot (including archived agents and `persistence` handles)
+ * over the daemon WebSocket (`fetch_agent_request` -> `fetch_agent_response`).
+ */
+export async function fetchAgentViaWs(
+  home: string | undefined,
+  agentId: string,
+): Promise<RevivableFetchedAgent | null> {
+  const targetHome = home ?? process.env.PASEO_HOME;
+  if (typeof targetHome !== "string" || targetHome.trim() === "" || typeof agentId !== "string" || agentId.trim() === "") {
+    return null;
+  }
+  const wsCall = daemonWsRequestPayload<{ requestId?: unknown; agent?: unknown; error?: unknown }>(
+    targetHome,
+    { type: "fetch_agent_request", agentId: agentId.trim() },
+    "fetch_agent_response",
+  );
+  if (wsCall === null) return null;
+  const reply = await wsCall;
+  if (!reply.ok) return null;
+  return normalizeFetchedAgent(reply.payload?.agent);
+}
+
+/**
+ * Resumes an archived/closed agent session from its `AgentPersistenceHandle` over the
+ * daemon WebSocket (`resume_agent_request` -> `status: "agent_resumed" | "agent_create_failed"`).
+ */
+export async function resumeAgentViaWs(
+  home: string | undefined,
+  input: { handle: RevivablePersistenceHandle | null; overrides?: ReviveAgentOverrides },
+): Promise<ReviveAgentOutcome> {
+  const targetHome = home ?? process.env.PASEO_HOME;
+  if (typeof targetHome !== "string" || targetHome.trim() === "") {
+    return {
+      ok: false,
+      error: "no daemon home — pass home or set PASEO_HOME to reach the daemon WebSocket",
+      errorCode: "no_daemon_home",
+    };
+  }
+  const cleanOverrides = sanitizeReviveOverrides(input.overrides);
+  const wsCall = daemonWsStatusPayload<{ status: string; requestId: string } & Record<string, unknown>>(
+    targetHome,
+    {
+      type: "resume_agent_request",
+      handle: input.handle,
+      ...(cleanOverrides !== undefined ? { overrides: cleanOverrides } : {}),
+    },
+    ["agent_resumed", "agent_create_failed"],
+  );
+  if (wsCall === null) {
+    return {
+      ok: false,
+      error: `no daemon socket credentials at ${targetHome} (paseo.pid or local-credential unavailable)`,
+      errorCode: "no_daemon_socket",
+    };
+  }
+  return toReviveAgentOutcome(await wsCall, "resume_agent_request");
+}
+
+/**
+ * Imports a persisted provider session into a live daemon agent over the daemon WebSocket
+ * (`import_agent_request` -> `status: "agent_resumed" | "agent_create_failed"`).
+ */
+export async function importAgentViaWs(
+  home: string | undefined,
+  input: ImportRevivableAgentInput,
+): Promise<ReviveAgentOutcome> {
+  const targetHome = home ?? process.env.PASEO_HOME;
+  if (typeof targetHome !== "string" || targetHome.trim() === "") {
+    return {
+      ok: false,
+      error: "no daemon home — pass home or set PASEO_HOME to reach the daemon WebSocket",
+      errorCode: "no_daemon_home",
+    };
+  }
+  const message: Record<string, unknown> = { type: "import_agent_request" };
+  if (nonEmptyString(input.provider) !== undefined) message.provider = input.provider!.trim();
+  if (nonEmptyString(input.providerId) !== undefined) message.providerId = input.providerId!.trim();
+  if (nonEmptyString(input.sessionId) !== undefined) message.sessionId = input.sessionId!.trim();
+  if (nonEmptyString(input.providerHandleId) !== undefined) message.providerHandleId = input.providerHandleId!.trim();
+  if (nonEmptyString(input.cwd) !== undefined) message.cwd = input.cwd!.trim();
+  if (nonEmptyString(input.workspaceId) !== undefined) message.workspaceId = input.workspaceId!.trim();
+  if (input.newWorkspace === true) message.newWorkspace = true;
+  if (input.labels !== undefined && Object.keys(input.labels).length > 0) message.labels = input.labels;
+
+  const wsCall = daemonWsStatusPayload<{ status: string; requestId: string } & Record<string, unknown>>(
+    targetHome,
+    message,
+    ["agent_resumed", "agent_create_failed"],
+  );
+  if (wsCall === null) {
+    return {
+      ok: false,
+      error: `no daemon socket credentials at ${targetHome} (paseo.pid or local-credential unavailable)`,
+      errorCode: "no_daemon_socket",
+    };
+  }
+  return toReviveAgentOutcome(await wsCall, "import_agent_request");
+}
+
+/** Builds the default WebSocket `ReviveDaemonBridge` bound to `home`. */
+export function createWsReviveDaemonBridge(home?: string): ReviveDaemonBridge {
+  return {
+    fetchAgent: (agentId) => fetchAgentViaWs(home, agentId),
+    resumeAgent: (input) => resumeAgentViaWs(home, input),
+    importAgent: (input) => importAgentViaWs(home, input),
+  };
 }
 

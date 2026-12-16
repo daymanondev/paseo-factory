@@ -12,6 +12,28 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { projectStateDir } from "./project.ts";
+import type { NormalizedUsage } from "./usage-extractor.ts";
+
+export interface SessionUsageBaseline {
+  inputUncachedTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+  turns: number;
+  totalCostUsd?: number | null;
+  capturedAt: string;
+}
+
+export interface ReviveLineageRecord {
+  priorAgentId: string;
+  revivedAgentId: string;
+  sessionId: string;
+  recordedAt: string;
+  /** Raw cumulative extractor totals on `sessionId` at revive time (used to subtract pre-revive baseline for multi-hop chains). */
+  rawBaseline: SessionUsageBaseline;
+}
 
 /** One session's record in `<projectStateDir>/usage.json` (ADR 0043 §1, verbatim). */
 export interface SessionUsageRecord {
@@ -33,6 +55,10 @@ export interface SessionUsageRecord {
   totalCostUsd?: number;
   latestContextWindowTokens?: number;
   nativeSessionRef?: string;
+  sessionId?: string;
+  revivedFromAgentId?: string;
+  lineagePriorAgentIds?: string[];
+  rawBaseline?: SessionUsageBaseline;
   startedAt?: string;
   updatedAt: string;
 }
@@ -44,6 +70,7 @@ export interface ProjectUsageFile {
   backfilledAt?: string;
   updatedAt: string;
   sessions: Record<string, SessionUsageRecord>;
+  reviveLineage?: ReviveLineageRecord[];
 }
 
 /** The four disjoint buckets every aggregate carries — the additive invariant's wire shape. */
@@ -90,6 +117,127 @@ export function usageFilePath(stateDir: string, slug: string): string {
   return join(projectStateDir(stateDir, slug), "usage.json");
 }
 
+function parseUsageBaseline(raw: unknown): SessionUsageBaseline | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const b = raw as Partial<SessionUsageBaseline>;
+  if (typeof b.capturedAt !== "string") return undefined;
+  const inputUncachedTokens = Math.max(0, finiteOr(b.inputUncachedTokens, 0));
+  const cacheReadTokens = Math.max(0, finiteOr(b.cacheReadTokens, 0));
+  const cacheWriteTokens = Math.max(0, finiteOr(b.cacheWriteTokens, 0));
+  const outputTokens = Math.max(0, finiteOr(b.outputTokens, 0));
+  const reasoningTokens = Math.max(0, finiteOr(b.reasoningTokens, 0));
+  const turns = Math.max(0, finiteOr(b.turns, 0));
+  const totalTokens = finiteOr(b.totalTokens, inputUncachedTokens + cacheReadTokens + cacheWriteTokens + outputTokens);
+  const totalCostUsd =
+    b.totalCostUsd === null
+      ? null
+      : typeof b.totalCostUsd === "number" && Number.isFinite(b.totalCostUsd)
+        ? b.totalCostUsd
+        : undefined;
+  return {
+    inputUncachedTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    reasoningTokens,
+    totalTokens,
+    turns,
+    ...(totalCostUsd !== undefined ? { totalCostUsd } : {}),
+    capturedAt: b.capturedAt,
+  };
+}
+
+function parseReviveLineage(raw: unknown): ReviveLineageRecord[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: ReviveLineageRecord[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+    const rec = item as Partial<ReviveLineageRecord>;
+    if (
+      typeof rec.priorAgentId !== "string" ||
+      typeof rec.revivedAgentId !== "string" ||
+      typeof rec.sessionId !== "string" ||
+      typeof rec.recordedAt !== "string"
+    ) {
+      continue;
+    }
+    const baseline = parseUsageBaseline(rec.rawBaseline);
+    if (baseline === undefined) continue;
+    out.push({
+      priorAgentId: rec.priorAgentId,
+      revivedAgentId: rec.revivedAgentId,
+      sessionId: rec.sessionId,
+      recordedAt: rec.recordedAt,
+      rawBaseline: baseline,
+    });
+  }
+  return out;
+}
+
+/** Captures a raw cumulative extractor snapshot at a revive boundary for post-revive delta subtraction. */
+export function captureUsageBaseline(
+  raw: Pick<
+    NormalizedUsage,
+    "inputUncachedTokens" | "cacheReadTokens" | "cacheWriteTokens" | "outputTokens" | "reasoningTokens" | "totalTokens" | "turns" | "totalCostUsd"
+  >,
+  capturedAt: string = new Date().toISOString(),
+): SessionUsageBaseline {
+  const inputUncachedTokens = Math.max(0, finiteOr(raw.inputUncachedTokens, 0));
+  const cacheReadTokens = Math.max(0, finiteOr(raw.cacheReadTokens, 0));
+  const cacheWriteTokens = Math.max(0, finiteOr(raw.cacheWriteTokens, 0));
+  const outputTokens = Math.max(0, finiteOr(raw.outputTokens, 0));
+  const reasoningTokens = Math.max(0, finiteOr(raw.reasoningTokens, 0));
+  const totalTokens = inputUncachedTokens + cacheReadTokens + cacheWriteTokens + outputTokens;
+  const turns = Math.max(0, finiteOr(raw.turns, 0));
+  const totalCostUsd =
+    typeof raw.totalCostUsd === "number" && Number.isFinite(raw.totalCostUsd) ? raw.totalCostUsd : null;
+  return {
+    inputUncachedTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    reasoningTokens,
+    totalTokens,
+    turns,
+    totalCostUsd,
+    capturedAt,
+  };
+}
+
+/** Subtracts a pre-revive cumulative baseline from a raw extractor snapshot so revived sessions record strictly post-revive activity. */
+export function applyReviveBaselineDelta(raw: NormalizedUsage, baseline: SessionUsageBaseline): NormalizedUsage {
+  const inputUncachedTokens = Math.max(0, finiteOr(raw.inputUncachedTokens, 0) - finiteOr(baseline.inputUncachedTokens, 0));
+  const cacheReadTokens = Math.max(0, finiteOr(raw.cacheReadTokens, 0) - finiteOr(baseline.cacheReadTokens, 0));
+  const cacheWriteTokens = Math.max(0, finiteOr(raw.cacheWriteTokens, 0) - finiteOr(baseline.cacheWriteTokens, 0));
+  const outputTokens = Math.max(0, finiteOr(raw.outputTokens, 0) - finiteOr(baseline.outputTokens, 0));
+  const reasoningTokens = Math.max(0, finiteOr(raw.reasoningTokens, 0) - finiteOr(baseline.reasoningTokens, 0));
+  const totalTokens = inputUncachedTokens + cacheReadTokens + cacheWriteTokens + outputTokens;
+  const turns = Math.max(0, finiteOr(raw.turns, 0) - finiteOr(baseline.turns, 0));
+  const totalCostUsd =
+    raw.totalCostUsd !== undefined &&
+    Number.isFinite(raw.totalCostUsd) &&
+    baseline.totalCostUsd != null &&
+    Number.isFinite(baseline.totalCostUsd)
+      ? Math.max(0, Math.round((raw.totalCostUsd - baseline.totalCostUsd) * 1e6) / 1e6)
+      : raw.totalCostUsd;
+  const next: NormalizedUsage = {
+    ...raw,
+    turns,
+    inputUncachedTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    reasoningTokens,
+    totalTokens,
+  };
+  if (totalCostUsd !== undefined) {
+    next.totalCostUsd = totalCostUsd;
+  } else {
+    delete next.totalCostUsd;
+  }
+  return next;
+}
+
 /** Reads one Project's rollup — undefined when absent or damaged (never trusted). */
 export function readProjectUsage(stateDir: string, slug: string): ProjectUsageFile | undefined {
   const path = usageFilePath(stateDir, slug);
@@ -99,12 +247,14 @@ export function readProjectUsage(stateDir: string, slug: string): ProjectUsageFi
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
     const file = parsed as Partial<ProjectUsageFile>;
     if (file.version !== 1 || typeof file.projectSlug !== "string" || typeof file.sessions !== "object" || file.sessions === null) return undefined;
+    const reviveLineage = parseReviveLineage(file.reviveLineage);
     return {
       version: 1,
       projectSlug: file.projectSlug,
       ...(typeof file.backfilledAt === "string" ? { backfilledAt: file.backfilledAt } : {}),
       updatedAt: typeof file.updatedAt === "string" ? file.updatedAt : "",
       sessions: file.sessions,
+      ...(reviveLineage !== undefined ? { reviveLineage } : {}),
     };
   } catch {
     return undefined;

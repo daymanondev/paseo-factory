@@ -169,7 +169,7 @@ export const ScopedLaneRefSchema = LaneRefSchema.extend({
   sharedByProduct: z.boolean().optional(),
 });
 export type ScopedLaneRef = z.infer<typeof ScopedLaneRefSchema>;
-export const SeatAllowedActionSchema = z.enum(["switch-model", "hand-off-now", "replace-now", "cancel", "retry", "view-handover", "adopt"]);
+export const SeatAllowedActionSchema = z.enum(["switch-model", "hand-off-now", "replace-now", "cancel", "retry", "view-handover", "adopt", "reopen"]);
 export type SeatAllowedAction = z.infer<typeof SeatAllowedActionSchema>;
 export const SeatContextSchema = z.object({ state: z.enum(["used", "unknown"]), usedTokens: z.number().nullable(), markTokens: z.number(), label: z.string(), fraction: z.number().nullable() });
 const SeatFields = {
@@ -566,6 +566,8 @@ export const PanelNeedsYouActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("start-supervisor"), label: z.string() }),
   /** A broken Open Design link is healed by syncing the design again. */
   z.object({ kind: z.literal("sync-open-design"), label: z.string() }),
+  /** Closed · Revivable seat with held reports can be reopened with one click. */
+  z.object({ kind: z.literal("reopen-seat"), seat: z.enum(["supervisor", "lead"]), label: z.string() }),
 ]);
 export type PanelNeedsYouAction = z.infer<typeof PanelNeedsYouActionSchema>;
 
@@ -604,6 +606,10 @@ export const PanelSeatRowSchema = z.object({
   context: SeatContextSchema.nullable(),
   /** Running background shells/monitors reported by the daemon (>=0.16.0); absent when vacant or unreported. */
   backgroundWorkCount: z.number().int().nonnegative().optional(),
+  /** True when this closed seat has a persisted revivable handle (`Closed · Revivable`). */
+  revivable: z.boolean().optional(),
+  /** Prior archived agent id held by the revivable seat record, when known. */
+  revivableAgentId: z.string().nullable().optional(),
 });
 export type PanelSeatRow = z.infer<typeof PanelSeatRowSchema>;
 
@@ -708,6 +714,12 @@ export const PanelPeerRowSchema = z.object({
   canResume: z.boolean().optional(),
   /** Whether the Owner can hand this Peer's worktree + state back to the Lead. */
   canHandBackToLead: z.boolean().optional(),
+  /** True when this Peer was archived outside the plugin and holds a revivable handle (`Closed · Revivable`). */
+  revivable: z.boolean().optional(),
+  /** Whether the Owner can reopen this revivable Peer directly from the panel. */
+  canReopen: z.boolean().optional(),
+  /** True iff the Peer was mid-turn (`running`/`initializing`) when archived outside the plugin. */
+  wasRunningAtArchive: z.boolean().optional(),
 });
 export type PanelPeerRow = z.infer<typeof PanelPeerRowSchema>;
 
@@ -956,6 +968,7 @@ export const OverviewProjectSeatSummarySchema = z.object({
   tone: PanelToneSchema,
   vacant: z.boolean(),
   agentId: z.string().nullable(),
+  revivable: z.boolean().optional(),
 });
 export type OverviewProjectSeatSummary = z.infer<typeof OverviewProjectSeatSummarySchema>;
 
@@ -965,6 +978,7 @@ export const OverviewProjectPeerSummarySchema = z.object({
   disposition: z.enum(["engineer", "architect", "reviewer", "scout"]),
   statusLabel: z.string(),
   tone: PanelToneSchema,
+  revivable: z.boolean().optional(),
 });
 export type OverviewProjectPeerSummary = z.infer<typeof OverviewProjectPeerSummarySchema>;
 

@@ -10,7 +10,7 @@
  * `supervisorNeedsHandoff` / quiet-point `handoff`).
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type { HandoffReply, HandoffRequest } from "../shared/handoff.ts";
 import type {
@@ -50,6 +50,7 @@ import {
   deleteProductRegistration,
   findProductByProject,
   listProductRegistrations,
+  productHandoffPath,
   productLanesPath,
   productMailboxPath,
   productSlugFromName,
@@ -61,6 +62,11 @@ import {
   type ProductMember,
   type ProductRegistration,
 } from "./core/products.ts";
+import {
+  readRevivableSeat,
+  writeRevivableSeat,
+  type RevivableSeatRecord,
+} from "./core/revivable-seats.ts";
 import {
   listProjectRegistrations,
   projectStateDir,
@@ -234,8 +240,15 @@ function emptyDaemonStub(): SurfaceDaemonApi {
   };
 }
 
-function summarizeSeat(agent: SurfaceAgentSnapshot | undefined, vacantHint: string): OverviewProjectSeatSummary {
+function summarizeSeat(
+  agent: SurfaceAgentSnapshot | undefined,
+  vacantHint: string,
+  revivable?: RevivableSeatRecord | null,
+): OverviewProjectSeatSummary {
   if (agent === undefined) {
+    if (revivable != null) {
+      return { statusLabel: "Closed · Revivable", tone: "waiting", vacant: true, agentId: null, revivable: true };
+    }
     return { statusLabel: vacantHint, tone: "normal", vacant: true, agentId: null };
   }
   if (agent.status === "error") {
@@ -271,12 +284,20 @@ export function buildProductSummaryView(
   liveAgents: readonly SurfaceAgentSnapshot[] = [],
 ): ProductSummaryView {
   const supervisorAgent = liveProductSupervisorSnapshot(stateDir, product, liveAgents);
+  const revivableSupervisor =
+    supervisorAgent === undefined
+      ? readRevivableSeat(stateDir, { seatKind: "product-supervisor", productSlug: product.slug })
+      : undefined;
   const primaryReg = readProjectRegistration(stateDir, product.primaryProject);
   const members: ProductMemberSummary[] = product.members.map((member) => {
     const reg = readProjectRegistration(stateDir, member.slug);
     const name = reg?.name ?? (reg?.root ? basename(reg.root) : member.slug);
     const root = reg?.root ?? "";
     const leadAgent = seatCandidates([...liveAgents], stateDir, "lead", member.slug)[0];
+    const revivableLead =
+      leadAgent === undefined
+        ? readRevivableSeat(stateDir, { seatKind: "lead", projectSlug: member.slug })
+        : undefined;
     const peerCount = liveAgents.filter(
       (a) =>
         a.archivedAt === null &&
@@ -296,7 +317,7 @@ export function buildProductSummaryView(
       contractPaths: [...member.contractPaths],
       contractPolicy: member.contractPolicy,
       isPrimary: member.slug === product.primaryProject,
-      lead: summarizeSeat(leadAgent, "vacant"),
+      lead: summarizeSeat(leadAgent, "vacant", revivableLead),
       peerCount,
     };
   });
@@ -306,7 +327,7 @@ export function buildProductSummaryView(
     name: product.name,
     primaryProject: product.primaryProject,
     topologyRevision: product.topologyRevision,
-    supervisor: summarizeSeat(supervisorAgent, "vacant"),
+    supervisor: summarizeSeat(supervisorAgent, "vacant", revivableSupervisor),
     supervisorWorkspaceId:
       product.workspaceId ?? supervisorAgent?.workspaceId ?? primaryReg?.workspaceId ?? null,
     members,
@@ -839,6 +860,31 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
                 { onLog: deps.onLog },
               );
             }
+            if (existing.supervisor === undefined) {
+              const revSup = readRevivableSeat(deps.stateDir, {
+                seatKind: "product-supervisor",
+                productSlug: existing.slug,
+              });
+              if (revSup !== undefined) {
+                const { productSlug: _dropProductSlug, ...restRev } = revSup;
+                writeRevivableSeat(deps.stateDir, {
+                  ...restRev,
+                  seatKind: "supervisor",
+                  projectSlug: member.slug,
+                  labels: { ...restRev.labels, seat: "supervisor", project: member.slug },
+                });
+                const prodHandoff = productHandoffPath(deps.stateDir, existing.slug);
+                const projHandoff = join(projectStateDir(deps.stateDir, member.slug), "supervisor-handoff.md");
+                if (existsSync(prodHandoff) && !existsSync(projHandoff)) {
+                  try {
+                    mkdirSync(projectStateDir(deps.stateDir, member.slug), { recursive: true });
+                    copyFileSync(prodHandoff, projHandoff);
+                  } catch {
+                    // best-effort handover preservation
+                  }
+                }
+              }
+            }
             deleteProductRegistration(deps.stateDir, existing.slug);
           });
         });
@@ -1144,6 +1190,31 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
                 },
                 { onLog: deps.onLog },
               );
+            }
+          }
+          if (current.supervisor === undefined && readProjectRegistration(deps.stateDir, current.primaryProject) !== undefined) {
+            const revSup = readRevivableSeat(deps.stateDir, {
+              seatKind: "product-supervisor",
+              productSlug: current.slug,
+            });
+            if (revSup !== undefined) {
+              const { productSlug: _dropProductSlug, ...restRev } = revSup;
+              writeRevivableSeat(deps.stateDir, {
+                ...restRev,
+                seatKind: "supervisor",
+                projectSlug: current.primaryProject,
+                labels: { ...restRev.labels, seat: "supervisor", project: current.primaryProject },
+              });
+              const prodHandoff = productHandoffPath(deps.stateDir, current.slug);
+              const projHandoff = join(projectStateDir(deps.stateDir, current.primaryProject), "supervisor-handoff.md");
+              if (existsSync(prodHandoff) && !existsSync(projHandoff)) {
+                try {
+                  mkdirSync(projectStateDir(deps.stateDir, current.primaryProject), { recursive: true });
+                  copyFileSync(prodHandoff, projHandoff);
+                } catch {
+                  // best-effort handover preservation
+                }
+              }
             }
           }
           deleteProductRegistration(deps.stateDir, current.slug);
