@@ -4152,6 +4152,7 @@ test("Pi Lead and Supervisor receive unconditional compaction-safe Store Release
     assert.match(srSend.text, /app-repo/);
     assert.match(srSend.text, /tool-bug|account-policy/);
     assert.match(srSend.text, /Console handoff guide/);
+    assert.match(srSend.text, /Store release remote sync/);
     await f.leadMail.onLeadTurnEnded({ agentId: "pi-lead-c", outcome: { kind: "completed" } });
 
     // (c) store_release_* runner wakeup (e.g. paused at Hole / failed) injects compaction-safe reminder on Turn 2+

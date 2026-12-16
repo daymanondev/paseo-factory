@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.48.3] - 2026-12-16
+
+**Surface `Store release remote sync` (ADR 0078) Across Role Law, MCP Tool Schemas & Lead Mailbox Reminders.**
+
+### Changed
+
+- **Role Law & Prompt Budget (`src/roles-contract.ts`, `plugin/server/core/roles-contract.ts`):** Added `auto-pushes \`HEAD\`` to `LEAD_STORE_RELEASE_LAW` (`<= 450 B`, keeping `0` bytes on non-mobile Projects) so `Lead` sees that `lead_store_release` automatically pushes Gate-accepted unpushed commits on `github-actions` targets.
+- **MCP Tool Descriptions & Mailbox Reminders (`src/mcp/shared.ts`, `plugin/bin/bridge.mjs`, `plugin/server/lead-mailbox.ts`):** Documented server-side **Store release remote sync** in `lead_store_release`, `supervisor_dispatch_lead.storeRelease`, and `LEAD_COMPACTION_SAFE_STORE_RELEASE_REMINDER` so `Supervisor` and `Lead` invoke `lead_store_release` directly after accepting a repair/manifest wave without halting on `release-fence` or bumping versions.
+
 ## [0.48.2] - 2026-12-16
 
 **Two-Phase `Console handoff guide` Digest & Guided Owner-Language Supervisor Handoff (ADR 0092, companion to `factory-release-lab` v0.4.2).**

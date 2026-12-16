@@ -106,7 +106,7 @@ export const LEAD_WAVE_LAWS: readonly string[] = [
 
 /** Capability-gated Lead Store Release law (included only when mobile + active Store release mode, ADR 0071, trimmed ADR 0089, sharpened ADR 0091). */
 export const LEAD_STORE_RELEASE_LAW =
-  "Store Release Discipline: Report full `Console handoff guide` facts on `Hole`/`day0`/`account-policy` via `lead_report_to_supervisor`; use `lead_store_release` (`probe|assets|stage|submit|resume`; `auto-staging` post-`lead_release`) & `lead_record_store_note` (no shell `release-lab`). Never `submit`/promote to production without explicit Owner sign-off. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`.";
+  "Store Release Discipline: Report `Console handoff guide` facts on `Hole`/`day0`/`account-policy` via `lead_report_to_supervisor`; use `lead_store_release` (`probe|assets|stage|submit|resume`, auto-pushes `HEAD`; `auto-staging` post-`lead_release`) & `lead_record_store_note` (no shell `release-lab`). Never `submit`/promote to production without explicit Owner sign-off. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`.";
 
 /** Context-triggered Factory Operator rules for Supervisor (ADR 0073, trimmed ADR 0089). */
 export const SUPERVISOR_FACTORY_OPERATOR_BOUNDARY =

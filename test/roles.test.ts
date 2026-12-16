@@ -2281,6 +2281,7 @@ test("Lead and Supervisor role contracts gate Store release laws and commands by
   assert.match(leadFirstClause, /^Store Release Discipline:.*Console handoff guide/);
   assert.match(leadFirstClause, /`Hole`\/`day0`\/`account-policy`/);
   assert.match(LEAD_STORE_RELEASE_LAW, /lead_store_release/);
+  assert.match(LEAD_STORE_RELEASE_LAW, /auto-pushes `HEAD`/);
   assert.match(LEAD_STORE_RELEASE_LAW, /lead_record_store_note/);
   assert.match(LEAD_STORE_RELEASE_LAW, /Never `submit`\/promote to production without explicit Owner sign-off/i);
   assert.match(LEAD_STORE_RELEASE_LAW, /\/Users\/andrewpham\/\.gemini\/config\/skills\/mobile-store-release\/SKILL\.md/);

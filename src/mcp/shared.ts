@@ -38,7 +38,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
         storeRelease: {
           type: "object",
           description:
-            "Optional Owner Store release intent (`assets`, `staging`, or `production`, optional `platforms`, optional `resumeRunId` + `resolution` to resume a paused Hole).",
+            "Optional Owner Store release intent (`assets`, `staging`, or `production`, optional `platforms`, optional `resumeRunId` + `resolution` to resume a paused Hole). Note: `lead_store_release` auto-pushes Gate-accepted unpushed `HEAD` commits to `origin/<branch>` server-side on `github-actions` targets (Store release remote sync) without `lead_release`, manual `git push`, or version bumps.",
           properties: {
             target: {
               type: "string",
@@ -306,7 +306,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
   lead_store_release: {
     name: "lead_store_release",
     description:
-      "Run the deterministic factory-release-lab store runner server-side (`probe`, `assets`, `stage`, `submit`, or `resume` a paused Hole). `probe` returns synchronous Vault/platform/store readiness JSON; `assets` runs `screenshot-studio` (no Vault credentials needed); `stage`, `submit`, and `resume` execute asynchronously at zero seat tokens and wake Lead via mailbox on completion, Hole pause, or failure. Never run release-lab inside a seat shell.",
+      "Run the deterministic factory-release-lab store runner server-side (`probe`, `assets`, `stage`, `submit`, or `resume` a paused Hole). On `github-actions` targets, `stage`, `submit`, `assets`, and `store-assets-approval` `resume` automatically fast-forward push Gate-accepted unpushed `HEAD` commits to `origin/<branch>` server-side (Store release remote sync — never halt on `release-fence` / `git push` or bump versions just to push). `probe` returns synchronous Vault/platform/store readiness JSON; `assets` runs `screenshot-studio` (no Vault credentials needed); `stage`, `submit`, and `resume` execute asynchronously at zero seat tokens and wake Lead via mailbox on completion, Hole pause, or failure. Never run release-lab inside a seat shell.",
     inputSchema: {
       type: "object",
       properties: {
