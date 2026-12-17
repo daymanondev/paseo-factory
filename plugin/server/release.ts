@@ -197,10 +197,81 @@ export type RepoIntegrityResult =
   | { ok: true; branch: string; commit: string }
   | { ok: false; code: string; message: string };
 
+const TRUSTED_STORE_ASSET_COMMIT_SUBJECTS = new Set([
+  "chore(store-assets): approve Store Asset Studio assets",
+  "chore(store-assets): save Store Asset Studio draft",
+]);
+
+const IOS_APPICONSET_PATTERN = /^(?:.+\/)?AppIcon\.appiconset\/(?:AppIcon-1024\.png|Contents\.json)$/;
+const ANDROID_RES_ICON_PATTERN =
+  /^(?:app|android\/app)\/src\/main\/res\/(?:drawable-nodpi\/ic_launcher_studio_[^/]+\.(?:png|xml)|mipmap-anydpi-v26\/ic_launcher(?:_round)?\.xml|mipmap-[a-z]+\/ic_launcher(?:_round)?\.png)$/;
+const EXPO_ASSETS_PNG_PATTERN = /^assets\/(?:[^/]+\/)*[^/]+\.png$/i;
+
+function normalizeSafePngRepoPath(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  let normalized = raw.trim().replace(/\\/g, "/");
+  while (normalized.startsWith("./")) normalized = normalized.slice(2);
+  if (normalized.endsWith("/")) return null;
+  if (normalized === "" || normalized.startsWith("/") || normalized.includes("\0") || /^[A-Za-z]:\//.test(normalized)) {
+    return null;
+  }
+  const segments = normalized.split("/");
+  if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) return null;
+  if (normalized === ".scratch" || normalized.startsWith(".scratch/")) return null;
+  if (!normalized.toLowerCase().endsWith(".png")) return null;
+  return normalized;
+}
+
+function readCustomExpoIconPaths(projectRoot: string): ReadonlySet<string> {
+  const paths = new Set<string>();
+  const appJsonPath = join(projectRoot, "app.json");
+  if (!existsSync(appJsonPath)) return paths;
+  try {
+    const parsed = JSON.parse(readFileSync(appJsonPath, "utf8")) as {
+      expo?: {
+        icon?: unknown;
+        android?: { adaptiveIcon?: { foregroundImage?: unknown } };
+      };
+    };
+    if (parsed && typeof parsed === "object" && parsed.expo && typeof parsed.expo === "object") {
+      const iconPath = normalizeSafePngRepoPath(parsed.expo.icon);
+      if (iconPath !== null) paths.add(iconPath);
+      const fgPath = normalizeSafePngRepoPath(parsed.expo.android?.adaptiveIcon?.foregroundImage);
+      if (fgPath !== null) paths.add(fgPath);
+    }
+  } catch {
+    // Ignore malformed or unreadable app.json.
+  }
+  return paths;
+}
+
+export function isTrustedStoreAssetCommitPath(
+  file: string,
+  customExpoIconPaths: ReadonlySet<string> = new Set(),
+): boolean {
+  let normalized = file.trim().replace(/\\/g, "/");
+  while (normalized.startsWith("./")) normalized = normalized.slice(2);
+  if (normalized.endsWith("/")) normalized = normalized.slice(0, -1);
+  if (normalized === "" || normalized.startsWith("/") || normalized.includes("\0") || /^[A-Za-z]:\//.test(normalized)) {
+    return false;
+  }
+  const segments = normalized.split("/");
+  if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) return false;
+  if (normalized === ".scratch" || normalized.startsWith(".scratch/")) return false;
+  if (normalized === ".gitignore") return true;
+  if (normalized === ".store-release" || normalized.startsWith(".store-release/")) return true;
+  if (EXPO_ASSETS_PNG_PATTERN.test(normalized)) return true;
+  if (normalized.toLowerCase().endsWith(".png") && customExpoIconPaths.has(normalized)) return true;
+  if (IOS_APPICONSET_PATTERN.test(normalized)) return true;
+  if (ANDROID_RES_ICON_PATTERN.test(normalized)) return true;
+  return false;
+}
+
 /**
  * Verifies `<project-root>` is clean, non-detached, has no running Contract
  * Gate, and `HEAD` equals the last accepted landing or descends from it only
- * through seat-memory commits. Shared by `releaseProject` and `storeReleaseProject`.
+ * through seat-memory commits or trusted Store Asset Studio auto-commits.
+ * Shared by `releaseProject` and `storeReleaseProject`.
  */
 export async function checkRepoReleaseIntegrity(input: {
   factory: Factory;
@@ -246,17 +317,52 @@ export async function checkRepoReleaseIntegrity(input: {
     };
   }
   if (landingCommit !== headCommit) {
-    const postCommits = await runCli(runner, "git", ["log", "--format=", "--name-only", `${landingCommit}..${headCommit}`], input.projectRoot);
+    const postCommits = await runCli(
+      runner,
+      "git",
+      ["log", "--format=%H%x09%s", "--name-only", `${landingCommit}..${headCommit}`],
+      input.projectRoot,
+    );
     if (!postCommits.ok) {
       return { ok: false, code: "head-not-accepted", message: `could not inspect commits since last landing: ${postCommits.message}` };
     }
-    const touched = postCommits.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    const nonMemory = touched.filter((file) => !isSeatMemoryRelativePathAllowed(file));
-    if (nonMemory.length > 0) {
+    const customExpoIconPaths = readCustomExpoIconPaths(input.projectRoot);
+    const commits: Array<{ sha: string; subject: string; files: string[] }> = [];
+    let current: { sha: string; subject: string; files: string[] } | undefined;
+    for (const rawLine of postCommits.stdout.split(/\r?\n/)) {
+      const cleanLine = rawLine.replace(/\r$/, "");
+      if (cleanLine.trim() === "") continue;
+      const headerMatch = /^([0-9a-f]{40})\t(.*)$/i.exec(cleanLine);
+      if (headerMatch) {
+        current = { sha: headerMatch[1]!, subject: headerMatch[2]!, files: [] };
+        commits.push(current);
+        continue;
+      }
+      if (current !== undefined) {
+        current.files.push(cleanLine.trim().replace(/^"(.*)"$/, "$1"));
+      }
+    }
+    const nonAccepted: string[] = [];
+    for (const commit of commits) {
+      if (commit.files.every((file) => isSeatMemoryRelativePathAllowed(file))) continue;
+      const trustedSubject = TRUSTED_STORE_ASSET_COMMIT_SUBJECTS.has(commit.subject);
+      if (trustedSubject && commit.files.every((file) => isTrustedStoreAssetCommitPath(file, customExpoIconPaths))) {
+        continue;
+      }
+      for (const file of commit.files) {
+        if (trustedSubject) {
+          if (!isTrustedStoreAssetCommitPath(file, customExpoIconPaths)) nonAccepted.push(file);
+        } else if (!isSeatMemoryRelativePathAllowed(file)) {
+          nonAccepted.push(file);
+        }
+      }
+    }
+    if (nonAccepted.length > 0) {
+      const uniqueNonAccepted = [...new Set(nonAccepted)];
       return {
         ok: false,
         code: "head-not-accepted",
-        message: `HEAD has unaccepted product changes since the last landing: ${nonMemory.slice(0, 5).join(", ")}`,
+        message: `HEAD has unaccepted product changes since the last landing: ${uniqueNonAccepted.slice(0, 5).join(", ")}`,
       };
     }
   }

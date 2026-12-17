@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-12-17
+
+**Closed-Loop Store Asset Studio Handoff, Fail-Closed Root Auto-Commit & Automatic `Supervisor` Resume (ADR 0094, companion to `factory-release-lab` v0.5.0).**
+
+### Added / Changed
+
+- **Fail-Closed `Store asset auto-commit` (`src/workspace.ts`, `src/index.ts`, `plugin/server/core/workspace.ts`, `plugin/server/release.ts`):** Added `commitApprovedStoreAssetsOnRoot(projectRoot, allowedRelPaths)` mirroring `commitSeatMemoryOnRoot`, staging and committing directly on `<project-root>` only when 100% of dirty/untracked files match `.gitignore`, `.store-release/**`, or allowlisted Studio native icon paths (failing closed on unrelated dirty files or `.scratch/**`), and updated `checkRepoReleaseIntegrity` to trust Studio approve/draft commits via `isTrustedStoreAssetCommitPath`.
+- **`Studio event spool` Watcher & Automatic `Supervisor` Wakeup (`plugin/server/store-release.ts`, `plugin/index.server.ts`, `plugin/server/surface-rpc.ts`):** Added `consumeStudioEventsSweep` (atomic claim into `processed/`, canonical project match, auto-commit, `resumedLocally`/live-hole double-resume guard, clean auto-resume dispatch vs. blocker report vs. `changes-requested` relay) and `ensureStudioEventsWatcher()`, plus a pre-integrity `commitApprovedStoreAssetsOnRoot` safety net in `validateStoreReleasePreconditions` (`isRemoteStoreAssetsResume`) eliminating `pending-conflict` deadlocks.
+- **`Store assets prep`, Client UI & Docs (`plugin/server/surface-rpc.ts`, `plugin/client/factory/store-release-card.tsx`, `CONTEXT.md`, `docs/adr/0094-*`):** Updated `storeReleaseAssetsPrep` to require `Peer` localized copy authoring for 100% of `manifest.locales`, updated `StoreReleaseCard` `github-actions` copy to reflect automatic handoff/auto-commit, and recorded ADR 0094.
+
 ## [0.49.0] - 2026-12-17
 
 **Tier 2 Private GitHub Publish / Origin Connect in Setup Proposals, 200k Supervisor Handoff Mark, Fresh-Project Setup Hint & Ceiling Salvage Handover (ADR 0093).**

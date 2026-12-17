@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFactory } from "../plugin/server/core/factory.ts";
 import { createFactoryRegistry } from "../plugin/server/projects.ts";
 import { ensureProjectRegistered } from "../plugin/server/core/project.ts";
+import { writeProductRegistration } from "../plugin/server/core/products.ts";
 import {
   detectMobilePlatforms,
   inspectStoreAssetsStatus,
@@ -28,9 +29,11 @@ import {
 } from "../plugin/server/core/vault-transport.ts";
 import {
   builtinStoreReleaseRunner,
+  consumeStudioEventsSweep,
   DEFAULT_RUNNER_GRACE_MS,
   DEFAULT_RUNNER_TIMEOUT_MS,
   hasActiveStoreReleases,
+  parseStudioEventRecord,
   recordStoreNote,
   storeReleaseProject,
 } from "../plugin/server/store-release.ts";
@@ -3475,7 +3478,7 @@ test("store-assets-approval hole relay formats Studio URL + asset summary and fi
   assert.match(holeDigest, /Raw shots \(2\): shot-1\.png, shot-2\.png/);
   assert.match(holeDigest, /Brand candidates found: 4/);
   assert.match(holeDigest, /Locales: en-US, fr-FR/);
-  assert.match(holeDigest, /commit and push \.store-release\/asset-studio\.json and generated native icons/i);
+  assert.match(holeDigest, /approving in Studio auto-commits, pushes, and wakes Supervisor to resume/i);
 
   // Persist paused run file under <paseoHome>/release-lab/runs so extractRunHoleInfo inspects holeKind="store-assets-approval"
   const runsDir = join(paseoHome, "release-lab", "runs");
@@ -3533,9 +3536,11 @@ test("store-assets-approval hole relay formats Studio URL + asset summary and fi
     assert.match(blockedNoApproval.message, /asset-studio\.json/i);
   }
 
-  // Write approved: true but leave working tree dirty -> Trap 3b blocks dirty repo before pushing
+  // Write approved: true alongside an unrelated dirty file -> Trap 3b fails closed with root-dirty before committing or pushing
   mkdirSync(join(repoDir, ".store-release"), { recursive: true });
   writeFileSync(join(repoDir, ".store-release", "asset-studio.json"), JSON.stringify({ approved: true }), "utf8");
+  mkdirSync(join(repoDir, "src"), { recursive: true });
+  writeFileSync(join(repoDir, "src", "unrelated.ts"), "export const dirty = true;\n", "utf8");
   const blockedDirty = await storeReleaseProject({
     factory,
     stateDir,
@@ -3547,22 +3552,31 @@ test("store-assets-approval hole relay formats Studio URL + asset summary and fi
     resolution: { approved: true },
     listPlugins,
     runner: async () => {
-      throw new Error("runner must not execute on dirty working tree");
+      throw new Error("runner must not execute on unrelated dirty working tree");
     },
   });
   assert.equal(blockedDirty.ok, false);
   if (!blockedDirty.ok) {
-    assert.match(blockedDirty.message, /uncommitted|dirty|clean/i);
+    assert.equal(blockedDirty.code, "root-dirty");
+    assert.match(blockedDirty.message, /src\/unrelated\.ts/);
   }
+  assert.notEqual(execFileSync("git", ["status", "--porcelain"], { cwd: repoDir, encoding: "utf8" }).trim(), "");
+  rmSync(join(repoDir, "src"), { recursive: true, force: true });
+  rmSync(join(repoDir, ".store-release"), { recursive: true, force: true });
 
-  // Land approved asset-studio.json via accepted Peer commit (ahead of origin) -> Trap 1 allows target=staging & Trap 3 pushes HEAD to origin
-  const localHead = await landAcceptedCommit(
+  // Land app.json declaring a custom Expo icon path, then leave approved asset-studio.json + custom icon dirty on root:
+  // safety net auto-commits allowlisted Studio files, passes checkRepoReleaseIntegrity, and Trap 3 pushes HEAD to origin.
+  await landAcceptedCommit(
     factory,
     repoDir,
-    "T-STUDIO-APPROVE",
-    ".store-release/asset-studio.json",
-    JSON.stringify({ approved: true }),
+    "T-STUDIO-APPJSON",
+    "app.json",
+    JSON.stringify({ expo: { icon: "./assets/brand/custom-icon.png" } }),
   );
+  mkdirSync(join(repoDir, ".store-release"), { recursive: true });
+  writeFileSync(join(repoDir, ".store-release", "asset-studio.json"), JSON.stringify({ approved: true }), "utf8");
+  mkdirSync(join(repoDir, "assets", "brand"), { recursive: true });
+  writeFileSync(join(repoDir, "assets", "brand", "custom-icon.png"), "PNGDATA", "utf8");
 
   // Trap 2a: resume settles at another paused-hole -> pendingRequest MUST NOT be cleared
   const resumeToSecondHole = await storeReleaseProject({
@@ -3593,8 +3607,9 @@ test("store-assets-approval hole relay formats Studio URL + asset summary and fi
       : `Trap 1 unexpected failure [${resumeToSecondHole.code}]: ${resumeToSecondHole.message}`,
   );
   if (resumeToSecondHole.ok && "settled" in resumeToSecondHole) await resumeToSecondHole.settled;
+  const localHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
   const remoteHead = execFileSync("git", ["rev-parse", `refs/heads/${branch}`], { cwd: remoteDir, encoding: "utf8" }).trim();
-  assert.equal(remoteHead, localHead, "Trap 3 pushes approved commit to origin before invoking runner");
+  assert.equal(remoteHead, localHead, "Trap 3 pushes auto-committed approved assets to origin before invoking runner");
   assert.notEqual(readStoreReleaseRequest(stateDir, project.slug), undefined, "Trap 2: second paused-hole keeps pendingRequest");
 
   // Trap 2b: resume settling at completed clears pendingRequest
@@ -3634,7 +3649,7 @@ test("surface-rpc storeReleaseStudioOpen spawns, reuses per canonical root, rest
   t.after(() => factory.history.stop());
 
   const { createSurfaceHandlers } = await import("../plugin/server/surface-rpc.ts");
-  const launches: Array<{ runId?: string; stopped: boolean }> = [];
+  const launches: Array<{ runId?: string; projectSlug?: string; managedBy?: string; stopped: boolean }> = [];
   const handlers = createSurfaceHandlers({
     home: paseoHome,
     stateDir,
@@ -3648,7 +3663,12 @@ test("surface-rpc storeReleaseStudioOpen spawns, reuses per canonical root, rest
       binPath: join(paseoHome, "plugins", "factory-release-lab", "bin", "release-lab.mjs"),
     }),
     storeReleaseStudioLauncher: async (input) => {
-      const rec = { ...(input.runId !== undefined ? { runId: input.runId } : {}), stopped: false };
+      const rec = {
+        ...(input.runId !== undefined ? { runId: input.runId } : {}),
+        ...(input.projectSlug !== undefined ? { projectSlug: input.projectSlug } : {}),
+        ...(input.managedBy !== undefined ? { managedBy: input.managedBy } : {}),
+        stopped: false,
+      };
       launches.push(rec);
       const url = `http://127.0.0.1:${4200 + launches.length}/${input.runId ?? ""}`;
       return {
@@ -3667,6 +3687,8 @@ test("surface-rpc storeReleaseStudioOpen spawns, reuses per canonical root, rest
   assert.equal(first.ok, true);
   if (first.ok) assert.equal(first.url, "http://127.0.0.1:4201/run-1");
   assert.equal(launches.length, 1);
+  assert.equal(launches[0]!.projectSlug, project.slug);
+  assert.equal(launches[0]!.managedBy, "paseo-factory");
 
   // Reusing same canonical root + same runId (or omitted runId) returns cached URL without spawning again
   const reused = await handlers.storeReleaseStudioOpen({ projectRoot: join(repoDir, "."), runId: "run-1" });
@@ -3858,6 +3880,8 @@ test("surface-rpc storeReleaseAssetsPrep dispatches vacant and live Supervisors 
   }
   assert.equal(createdCount, 1);
   assert.match(sentMessages[0]?.text ?? "", /Store assets prep/);
+  assert.match(sentMessages[0]?.text ?? "", /100% of `manifest\.locales`/);
+  assert.match(sentMessages[0]?.text ?? "", /zero placeholder boilerplate/i);
   assert.match(sentMessages[0]?.text ?? "", /Store release mode is currently off/);
 
   // 3. Live Supervisor in mode: "on-request" -> reuses same agent and sends action: "assets" guidance
@@ -4145,4 +4169,255 @@ test("Q1+Q4: formatConsoleHandoffGuideDigest surfaces scope, serviceAccountStatu
   assert.match(text, /Google Play Data Safety CSV — Synced automatically after unlock/);
   assert.doesNotMatch(text, /^Resolution spec:/m, "must omit raw Resolution spec JSON when consoleGuide is formatted");
   assert.match(text, /Owner's language.*3 concise blocks.*no raw JSON/i);
+});
+
+test("ADR 0094: consumeStudioEventsSweep processes approved, changes-requested, blocked, resumedLocally, standalone, and Product events idempotently", async (t) => {
+  const dir = makeTempDir("studio-events-sweep-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const eventsDir = join(paseoHome, "release-lab", "studio-events");
+  const runsDir = join(paseoHome, "release-lab", "runs");
+  mkdirSync(eventsDir, { recursive: true });
+  mkdirSync(runsDir, { recursive: true });
+
+  const repoDir = makeMobileRepo(dir, ["android", "ios"]);
+  const project = ensureProjectRegistered(stateDir, repoDir);
+  assert.ok(project.ok);
+
+  // Register a second project as primary in a Product to verify projectSlug is preserved in notifySupervisor
+  const primaryDir = join(dir, "web-primary");
+  mkdirSync(primaryDir, { recursive: true });
+  writeFileSync(join(primaryDir, "README.md"), "# Web\n");
+  gitCommitAll(primaryDir);
+  const primaryProj = ensureProjectRegistered(stateDir, primaryDir);
+  assert.ok(primaryProj.ok);
+  writeProductRegistration(stateDir, {
+    schemaVersion: 1,
+    slug: "suite-product",
+    name: "Suite Product",
+    primaryProject: primaryProj.slug,
+    topologyRevision: 1,
+    members: [
+      { slug: primaryProj.slug, role: "web", dependsOn: [], contractPaths: [], contractPolicy: "read-only" },
+      { slug: project.slug, role: "mobile", dependsOn: [], contractPaths: [], contractPolicy: "read-only" },
+    ],
+    createdAt: "2026-12-17T00:00:00Z",
+    updatedAt: "2026-12-17T00:00:00Z",
+  });
+
+  const writeEvent = (filename: string, payload: unknown) => {
+    writeFileSync(join(eventsDir, filename), JSON.stringify(payload, null, 2), "utf8");
+  };
+
+  // 1. Approved + paused-hole on store-assets-approval + resumedLocally=false -> auto-commits & instructs resume
+  mkdirSync(join(repoDir, ".store-release", "brand"), { recursive: true });
+  mkdirSync(join(repoDir, "app", "src", "main", "res", "drawable-nodpi"), { recursive: true });
+  writeFileSync(join(repoDir, ".store-release", "asset-studio.json"), JSON.stringify({ approved: true }), "utf8");
+  writeFileSync(join(repoDir, "app", "src", "main", "res", "drawable-nodpi", "ic_launcher_studio_foreground.png"), "PNG", "utf8");
+  writeFileSync(
+    join(runsDir, "run-paused-1.json"),
+    JSON.stringify({
+      id: "run-paused-1",
+      playbook: "stage-release",
+      status: "paused-hole",
+      projectRoot: repoDir,
+      pausedAtHole: { kind: "store-assets-approval", phase: "phase-3-e2e-and-screenshots" },
+    }),
+    "utf8",
+  );
+  writeEvent("studio-001.json", {
+    schemaVersion: 1,
+    id: "studio-001",
+    kind: "approved",
+    projectRoot: repoDir,
+    projectSlug: project.slug,
+    runId: "run-paused-1",
+    executionTarget: "github-actions",
+    writtenFiles: [
+      ".store-release/asset-studio.json",
+      "app/src/main/res/drawable-nodpi/ic_launcher_studio_foreground.png",
+    ],
+    unwiredTargets: [],
+    copyWarnings: [
+      {
+        locale: "vi-VN",
+        scope: "slide",
+        slideId: "slide-1",
+        field: "headline",
+        reason: "identical-to-english",
+        value: "Track taxes",
+        message: "Matches en-US copy",
+      },
+    ],
+    resumedLocally: false,
+    createdAt: "2026-12-17T01:00:00Z",
+  });
+
+  const ensuredCalls: Array<{ projectSlug: string; projectRoot: string }> = [];
+  const supervisorNotices: Array<{ projectSlug: string; requestId: string; text: string }> = [];
+
+  // Run two concurrent sweeps to verify atomic claim + per-home lock
+  const [r1, r2] = await Promise.all([
+    consumeStudioEventsSweep({
+      paseoHome,
+      stateDir,
+      ensureSupervisorWakeup: async (inp) => {
+        ensuredCalls.push(inp);
+      },
+      notifySupervisor: async (inp) => {
+        supervisorNotices.push(inp);
+      },
+    }),
+    consumeStudioEventsSweep({
+      paseoHome,
+      stateDir,
+      ensureSupervisorWakeup: async (inp) => {
+        ensuredCalls.push(inp);
+      },
+      notifySupervisor: async (inp) => {
+        supervisorNotices.push(inp);
+      },
+    }),
+  ]);
+  assert.equal(r1.processed + r2.processed, 1, "concurrent sweeps must claim studio-001 exactly once");
+  assert.equal(supervisorNotices.length, 1);
+  assert.equal(supervisorNotices[0]!.projectSlug, project.slug, "must pass member project.slug, not anchorSlug");
+  assert.equal(supervisorNotices[0]!.requestId, "studio-event:studio-001");
+  assert.match(supervisorNotices[0]!.text, /supervisor_dispatch_lead/);
+  assert.match(supervisorNotices[0]!.text, /resumeRunId: "run-paused-1"/);
+  assert.match(supervisorNotices[0]!.text, /target: "staging"/);
+  assert.match(supervisorNotices[0]!.text, /Copy warnings \(1, approved anyway by Owner; locales: vi-VN\)/);
+  assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: repoDir, encoding: "utf8" }).trim(), "");
+  assert.equal(existsSync(join(eventsDir, "processed", "studio-001.json")), true);
+
+  // 2. Approved with resumedLocally=true -> commits any dirty studio files, posts confirmation only (no double-resume)
+  writeEvent("studio-002.json", {
+    schemaVersion: 1,
+    id: "studio-002",
+    kind: "approved",
+    projectRoot: repoDir,
+    projectSlug: project.slug,
+    runId: "run-paused-1",
+    executionTarget: "local",
+    writtenFiles: [".store-release/asset-studio.json"],
+    unwiredTargets: [],
+    copyWarnings: [],
+    resumedLocally: true,
+    createdAt: "2026-12-17T01:01:00Z",
+  });
+  await consumeStudioEventsSweep({
+    paseoHome,
+    stateDir,
+    notifySupervisor: async (inp) => {
+      supervisorNotices.push(inp);
+    },
+  });
+  assert.equal(supervisorNotices.length, 2);
+  assert.match(supervisorNotices[1]!.text, /already resumed locally/i);
+  assert.match(supervisorNotices[1]!.text, /do NOT dispatch another resume/i);
+  assert.doesNotMatch(supervisorNotices[1]!.text, /supervisor_dispatch_lead/);
+
+  // 3. Approved with unwiredTargets=["android"] -> blocked, never resumes
+  writeEvent("studio-003.json", {
+    schemaVersion: 1,
+    id: "studio-003",
+    kind: "approved",
+    projectRoot: repoDir,
+    projectSlug: project.slug,
+    runId: "run-paused-1",
+    executionTarget: "github-actions",
+    writtenFiles: [".store-release/asset-studio.json"],
+    unwiredTargets: ["android"],
+    copyWarnings: [],
+    resumedLocally: false,
+    createdAt: "2026-12-17T01:02:00Z",
+  });
+  await consumeStudioEventsSweep({
+    paseoHome,
+    stateDir,
+    notifySupervisor: async (inp) => {
+      supervisorNotices.push(inp);
+    },
+  });
+  assert.equal(supervisorNotices.length, 3);
+  assert.match(supervisorNotices[2]!.text, /Unwired native icon targets: android/);
+  assert.match(supervisorNotices[2]!.text, /\.store-release\/brand\/export\//);
+  assert.match(supervisorNotices[2]!.text, /Do NOT resume automatically/);
+
+  // 4. changes-requested -> auto-commits draft with draft commit message + wakes Supervisor with note/context
+  writeFileSync(join(repoDir, ".store-release", "asset-studio.json"), JSON.stringify({ approved: false, draft: true }), "utf8");
+  writeEvent("studio-004.json", {
+    schemaVersion: 1,
+    id: "studio-004",
+    kind: "changes-requested",
+    projectRoot: repoDir,
+    projectSlug: project.slug,
+    runId: "run-paused-1",
+    executionTarget: "github-actions",
+    writtenFiles: [".store-release/asset-studio.json"],
+    unwiredTargets: [],
+    copyWarnings: [],
+    note: "Make slide 2 Vietnamese headline shorter",
+    context: { tab: "screenshots", locale: "vi-VN", slideId: "slide-2" },
+    createdAt: "2026-12-17T01:03:00Z",
+  });
+  await consumeStudioEventsSweep({
+    paseoHome,
+    stateDir,
+    notifySupervisor: async (inp) => {
+      supervisorNotices.push(inp);
+    },
+  });
+  assert.equal(supervisorNotices.length, 4);
+  assert.match(supervisorNotices[3]!.text, /Make slide 2 Vietnamese headline shorter/);
+  assert.match(supervisorNotices[3]!.text, /tab=screenshots, locale=vi-VN, slideId=slide-2/);
+  assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: repoDir, encoding: "utf8" }).trim(), "");
+  assert.equal(
+    execFileSync("git", ["log", "-1", "--pretty=%s"], { cwd: repoDir, encoding: "utf8" }).trim(),
+    "chore(store-assets): save Store Asset Studio draft",
+  );
+
+  // 5. Approved blocked by unrelated dirty file on root -> fails closed, reports blockedPaths
+  writeFileSync(join(repoDir, "dirty-code.ts"), "export const x = 1;\n", "utf8");
+  writeFileSync(join(repoDir, ".store-release", "asset-studio.json"), JSON.stringify({ approved: true }), "utf8");
+  writeEvent("studio-005.json", {
+    schemaVersion: 1,
+    id: "studio-005",
+    kind: "approved",
+    projectRoot: repoDir,
+    projectSlug: project.slug,
+    runId: "run-paused-1",
+    executionTarget: "github-actions",
+    writtenFiles: [".store-release/asset-studio.json"],
+    unwiredTargets: [],
+    copyWarnings: [],
+    resumedLocally: false,
+    createdAt: "2026-12-17T01:04:00Z",
+  });
+  await consumeStudioEventsSweep({
+    paseoHome,
+    stateDir,
+    notifySupervisor: async (inp) => {
+      supervisorNotices.push(inp);
+    },
+  });
+  assert.equal(supervisorNotices.length, 5);
+  assert.match(supervisorNotices[4]!.text, /Auto-commit blocked/);
+  assert.match(supervisorNotices[4]!.text, /Blocked paths on <project-root>: dirty-code\.ts/);
+  assert.match(supervisorNotices[4]!.text, /Do NOT resume automatically/);
+  rmSync(join(repoDir, "dirty-code.ts"), { force: true });
+
+  // 6. Malformed JSON is archived in processed/ without crashing
+  writeFileSync(join(eventsDir, "studio-006-bad.json"), "{not-json", "utf8");
+  const badRes = await consumeStudioEventsSweep({
+    paseoHome,
+    stateDir,
+    notifySupervisor: async (inp) => {
+      supervisorNotices.push(inp);
+    },
+  });
+  assert.equal(badRes.errors, 1);
+  assert.equal(existsSync(join(eventsDir, "processed", "studio-006-bad.json")), true);
+  assert.equal(parseStudioEventRecord({ id: "x", kind: "approved" }), null);
 });

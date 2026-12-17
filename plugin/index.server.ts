@@ -52,10 +52,10 @@ import { migrateLegacyExecutionState } from "./server/core/project-settings.ts";
 // the binding signature is
 // migrateLegacyRootState(stateDir, { projects: Array<{ slug, gitRoot? }> }).
 import { migrateLegacyRootState } from "./server/core/ledger-migration.ts";
-import { hasActiveStoreReleases, onStoreReleaseActivityChange } from "./server/store-release.ts";
+import { consumeStudioEventsSweep, hasActiveStoreReleases, onStoreReleaseActivityChange } from "./server/store-release.ts";
 import { readJsonObject } from "./server/core/store-release-probe.ts";
 
-const SHELL_VERSION = "0.49.0";
+const SHELL_VERSION = "0.50.0";
 
 const log = (message: string) => console.log(`[${PLUGIN_ID}] ${message}`);
 
@@ -788,8 +788,102 @@ export default function contribute(server: PluginServerContext) {
     }
   };
   ensureReleaseLabRunsWatcher();
+  let studioEventsWatcher: FSWatcher | undefined;
+  let releaseLabWatchingStudioEventsDir = false;
+  let studioSweepInFlight = false;
+  let studioSweepPending = false;
+  const sweepStudioEvents = async (): Promise<void> => {
+    if (stopped || !booted || paseoApi === undefined || pendingUpgradeFor(stateDir) !== undefined) {
+      return;
+    }
+    if (studioSweepInFlight) {
+      studioSweepPending = true;
+      return;
+    }
+    studioSweepInFlight = true;
+    try {
+      await consumeStudioEventsSweep({
+        paseoHome: home,
+        stateDir,
+        ensureSupervisorWakeup: async ({ projectSlug, projectRoot }) => {
+          try {
+            const ensured = await surface.ensureSupervisorForStoreReleaseWakeup({ projectSlug, projectRoot });
+            if (!ensured.ok) {
+              log(`studio-events: Supervisor ensure deferred for ${projectSlug} (${ensured.code}: ${ensured.error})`);
+            }
+          } catch (error) {
+            log(`studio-events: Supervisor ensure deferred for ${projectSlug} — ${error instanceof Error ? error.message : String(error)}`);
+          }
+        },
+        notifySupervisor: async ({ projectSlug, requestId, text }) => {
+          await leadMail.enqueueLeadMail(projectSlug, {
+            requestId,
+            to: "supervisor",
+            from: "system",
+            kind: "report",
+            storeRelease: true,
+            text,
+          });
+          await leadMail.pumpProjectSupervisor(projectSlug);
+          stateHub.emit("store-release.fs", { projectSlug });
+        },
+        onLog: log,
+      });
+    } catch (error) {
+      log(`studio-events: sweep deferred — ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      studioSweepInFlight = false;
+      if (studioSweepPending && !stopped && booted && paseoApi !== undefined && pendingUpgradeFor(stateDir) === undefined) {
+        studioSweepPending = false;
+        void sweepStudioEvents();
+      }
+    }
+  };
+  const ensureStudioEventsWatcher = (): void => {
+    if (stopped) return;
+    const studioEventsDir = join(home, "release-lab", "studio-events");
+    const labDir = join(home, "release-lab");
+    if (studioEventsWatcher !== undefined) {
+      if (releaseLabWatchingStudioEventsDir || !existsSync(studioEventsDir)) return;
+      try { studioEventsWatcher.close(); } catch {}
+      studioEventsWatcher = undefined;
+    }
+    const targetDir = existsSync(studioEventsDir) ? studioEventsDir : existsSync(labDir) ? labDir : null;
+    if (targetDir === null) return;
+    releaseLabWatchingStudioEventsDir = targetDir === studioEventsDir;
+    const onStudioFsEvent = (_event: string, file: string | Buffer | null): void => {
+      if (stopped) return;
+      if (!releaseLabWatchingStudioEventsDir && existsSync(studioEventsDir)) {
+        ensureStudioEventsWatcher();
+      }
+      const name = file === null ? "" : String(file).replace(/\\/g, "/");
+      if (
+        name !== "" &&
+        (/(?:\.lock|\.tmp)/.test(name) ||
+          name === "processed" ||
+          name.startsWith("processed/") ||
+          (!name.endsWith(".json") && name !== "studio-events"))
+      ) {
+        return;
+      }
+      void sweepStudioEvents();
+    };
+    try {
+      studioEventsWatcher = watch(targetDir, { persistent: false }, onStudioFsEvent);
+      studioEventsWatcher.on("error", (error) => log(`state-hub: studio-events watch error — ${String(error)}`));
+      if (releaseLabWatchingStudioEventsDir) {
+        void sweepStudioEvents();
+      }
+    } catch (error) {
+      log(`state-hub: studio-events watch unavailable — ${String(error)}`);
+      studioEventsWatcher = undefined;
+    }
+  };
+  ensureStudioEventsWatcher();
   const offStoreReleaseStateHub = onStoreReleaseActivityChange(() => {
     ensureReleaseLabRunsWatcher();
+    ensureStudioEventsWatcher();
+    void sweepStudioEvents();
     stateHub.emit("store-release.activity");
   });
   let mailRecovered = false;
@@ -833,6 +927,8 @@ export default function contribute(server: PluginServerContext) {
     }
     ensureGateQueueRecovered();
     if (paseoApi !== undefined) {
+      ensureStudioEventsWatcher();
+      void sweepStudioEvents();
       void leadMail.pumpAll().catch((error) => log(`lead-mailbox: pump deferred — ${String(error)}`));
       if (!settledSweepStarted) {
         settledSweepStarted = true;
@@ -866,6 +962,10 @@ export default function contribute(server: PluginServerContext) {
   let peerSweepInFlight = false;
   const peerSweepTimer = setInterval(() => {
     if (!booted || !mailRecovered || !paseoApi || peerSweepInFlight || pendingUpgradeFor(stateDir) !== undefined) return;
+    if (!releaseLabWatchingStudioEventsDir) {
+      ensureStudioEventsWatcher();
+      void sweepStudioEvents();
+    }
     peerSweepInFlight = true;
     void leadMail.sweepPeers().catch(error => log(`Peer context sweep deferred: ${String(error)}`)).finally(() => { peerSweepInFlight = false; });
   }, 5_000);
@@ -1226,6 +1326,7 @@ export default function contribute(server: PluginServerContext) {
     offHandoffProgress();
     offStoreReleaseStateHub();
     releaseLabRunsWatcher?.close();
+    studioEventsWatcher?.close();
     stateWatcher?.close();
     stateHub.stop();
     sleepMonitor.stop();

@@ -684,7 +684,7 @@ export function StoreReleaseCard({
                     ) : null}
                     {effectiveExecutionTarget === "github-actions" ? (
                       <Text testID="factory-store-release-studio-gh-note" style={text(theme, "meta")}>
-                        GitHub Actions: after approving in Store Asset Studio, commit and push .store-release/asset-studio.json and generated native icons before resuming.
+                        GitHub Actions: approving in Store Asset Studio auto-commits, pushes, and wakes Supervisor to resume.
                       </Text>
                     ) : null}
                     {mobile ? (

@@ -107,6 +107,19 @@ const COMMITTABLE_SEAT_ROOT_FILES = new Set([
   ".worktreeinclude",
 ]);
 
+function normalizeSafeRepoRelativePath(rawPath: string): string | null {
+  let normalized = rawPath.trim().replace(/^"(.*)"$/, "$1").replace(/\\/g, "/");
+  while (normalized.startsWith("./")) normalized = normalized.slice(2);
+  if (normalized.endsWith("/")) normalized = normalized.slice(0, -1);
+  if (normalized === "" || normalized.startsWith("/") || normalized.includes("\0") || /^[A-Za-z]:\//.test(normalized)) {
+    return null;
+  }
+  const segments = normalized.split("/");
+  if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) return null;
+  if (normalized === ".scratch" || normalized.startsWith(".scratch/")) return null;
+  return normalized;
+}
+
 function isCommittableSeatDocPath(relativePath: string): boolean {
   let normalized = relativePath.trim().replace(/^"(.*)"$/, "$1");
   while (normalized.startsWith("./")) normalized = normalized.slice(2);
@@ -115,6 +128,227 @@ function isCommittableSeatDocPath(relativePath: string): boolean {
   if (COMMITTABLE_SEAT_ROOT_FILES.has(normalized)) return true;
   if (normalized === "docs" || normalized.startsWith("docs/")) return true;
   return false;
+}
+
+export type CommitStoreAssetsResult =
+  | { ok: true; committed: true; commitSha: string; committedPaths: string[] }
+  | { ok: true; committed: false; reason: "nothing-to-commit"; headSha?: string }
+  | {
+      ok: false;
+      committed: false;
+      reason: "unrelated-dirty-files" | "git-error";
+      blockedPaths?: string[];
+      message: string;
+    };
+
+export interface CommitStoreAssetsOptions {
+  commitMessage?: string;
+}
+
+const DEFAULT_STORE_ASSETS_COMMIT_MESSAGE = "chore(store-assets): approve Store Asset Studio assets";
+
+/**
+ * Trusted server-side auto-commit for Store Asset Studio exports on
+ * `<project-root>` (ADR 0094). Validates that 100% of dirty/untracked paths
+ * (ignoring untracked install/test artifacts via `isUntrackedInstallArtifact`)
+ * belong to `.gitignore`, `.store-release/**`, or sanitized `allowedRelPaths`.
+ * Fails closed without staging or committing if any unrelated file or
+ * `.scratch/**` path is dirty.
+ */
+export function commitApprovedStoreAssetsOnRoot(
+  projectRoot: string,
+  allowedRelPaths?: readonly string[],
+  opts?: CommitStoreAssetsOptions,
+): CommitStoreAssetsResult {
+  try {
+    const sanitizedAllowed = new Set<string>();
+    if (allowedRelPaths !== undefined) {
+      for (const entry of allowedRelPaths) {
+        if (typeof entry !== "string") continue;
+        const norm = normalizeSafeRepoRelativePath(entry);
+        if (norm !== null) sanitizedAllowed.add(norm);
+      }
+    }
+
+    const tracked = gitIn(projectRoot, ["status", "--porcelain", "--untracked-files=no"]);
+    if (tracked.error !== undefined || tracked.status !== 0) {
+      return {
+        ok: false,
+        committed: false,
+        reason: "git-error",
+        message: cap(`could not inspect tracked status: ${firstLine(tracked.stderr ?? tracked.error?.message ?? "")}`),
+      };
+    }
+    const expanded = gitIn(projectRoot, [
+      "status",
+      "--porcelain",
+      "--untracked-files=all",
+      "--",
+      ":(top,glob)**",
+      ...untrackedExcludePathspecs(),
+    ]);
+    if (expanded.error !== undefined || expanded.status !== 0) {
+      return {
+        ok: false,
+        committed: false,
+        reason: "git-error",
+        message: cap(`could not inspect untracked status: ${firstLine(expanded.stderr ?? expanded.error?.message ?? "")}`),
+      };
+    }
+
+    const untracked = expanded.stdout.split("\n").filter((line) => line.startsWith("?? "));
+    const lines = [tracked.stdout.trimEnd(), ...untracked]
+      .filter(Boolean)
+      .join("\n")
+      .split("\n")
+      .filter((line) => line.trim() !== "" && !isUntrackedInstallArtifact(line));
+    if (lines.length === 0) {
+      const headSha = headCommitSync(projectRoot);
+      return {
+        ok: true,
+        committed: false,
+        reason: "nothing-to-commit",
+        ...(headSha !== undefined ? { headSha } : {}),
+      };
+    }
+
+    const pathsToCommit: string[] = [];
+    const pathsToAdd: string[] = [];
+    const blockedPaths: string[] = [];
+    for (const line of lines) {
+      const raw = line.slice(3).trim();
+      const isRename = raw.includes(" -> ");
+      const parts = isRename ? raw.split(" -> ").map((p) => p.trim()) : [raw];
+      const normalizedParts: string[] = [];
+      let lineAllowed = true;
+      for (const part of parts) {
+        const clean = part.replace(/^"(.*)"$/, "$1");
+        const norm = normalizeSafeRepoRelativePath(clean);
+        const allowed =
+          norm !== null &&
+          (norm === ".gitignore" ||
+            norm === ".store-release" ||
+            norm.startsWith(".store-release/") ||
+            sanitizedAllowed.has(norm));
+        if (!allowed) {
+          lineAllowed = false;
+          blockedPaths.push(norm ?? clean);
+        } else {
+          normalizedParts.push(norm);
+        }
+      }
+      if (lineAllowed && normalizedParts.length > 0) {
+        if (isRename && normalizedParts.length === 2) {
+          pathsToCommit.push(normalizedParts[0]!, normalizedParts[1]!);
+          pathsToAdd.push(normalizedParts[1]!);
+          if (existsSync(join(projectRoot, normalizedParts[0]!))) {
+            pathsToAdd.push(normalizedParts[0]!);
+          }
+        } else {
+          for (const norm of normalizedParts) {
+            pathsToCommit.push(norm);
+            pathsToAdd.push(norm);
+          }
+        }
+      }
+    }
+
+    if (blockedPaths.length > 0) {
+      const uniqueBlocked = [...new Set(blockedPaths)];
+      return {
+        ok: false,
+        committed: false,
+        reason: "unrelated-dirty-files",
+        blockedPaths: uniqueBlocked,
+        message: cap(`refused store asset auto-commit: unrelated dirty files (${uniqueBlocked.slice(0, 5).join(", ")})`),
+      };
+    }
+
+    const uniqueCommitPaths = [...new Set(pathsToCommit)];
+    const uniqueAddPaths = [...new Set(pathsToAdd)];
+    if (uniqueCommitPaths.length === 0) {
+      const headSha = headCommitSync(projectRoot);
+      return {
+        ok: true,
+        committed: false,
+        reason: "nothing-to-commit",
+        ...(headSha !== undefined ? { headSha } : {}),
+      };
+    }
+
+    if (uniqueAddPaths.length > 0) {
+      const added = gitIn(projectRoot, ["add", "-A", "--", ...uniqueAddPaths]);
+      if (added.error !== undefined || added.status !== 0) {
+        return {
+          ok: false,
+          committed: false,
+          reason: "git-error",
+          message: cap(`git add failed for store assets: ${firstLine(added.stderr ?? added.error?.message ?? "")}`),
+        };
+      }
+    }
+
+    const diffCached = gitIn(projectRoot, ["diff", "--cached", "--quiet", "--", ...uniqueCommitPaths]);
+    const hasWorktreeDiff = gitIn(projectRoot, ["diff", "--quiet", "--", ...uniqueCommitPaths]);
+    if (diffCached.status === 0 && hasWorktreeDiff.status === 0) {
+      const headSha = headCommitSync(projectRoot);
+      return {
+        ok: true,
+        committed: false,
+        reason: "nothing-to-commit",
+        ...(headSha !== undefined ? { headSha } : {}),
+      };
+    }
+
+    const customMsg = opts?.commitMessage?.trim();
+    const commitMessage =
+      customMsg !== undefined && customMsg !== "" ? customMsg : DEFAULT_STORE_ASSETS_COMMIT_MESSAGE;
+    let committed = gitIn(projectRoot, ["commit", "-m", commitMessage, "--", ...uniqueCommitPaths]);
+    if (committed.status !== 0) {
+      committed = gitIn(projectRoot, [
+        "-c",
+        "user.name=Paseo Factory",
+        "-c",
+        "user.email=factory@paseo.local",
+        "commit",
+        "-m",
+        commitMessage,
+        "--",
+        ...uniqueCommitPaths,
+      ]);
+    }
+    if (committed.error !== undefined || committed.status !== 0) {
+      return {
+        ok: false,
+        committed: false,
+        reason: "git-error",
+        message: cap(`git commit failed for store assets: ${firstLine(committed.stderr ?? committed.error?.message ?? "")}`),
+      };
+    }
+
+    const commitSha = headCommitSync(projectRoot);
+    if (commitSha === undefined) {
+      return {
+        ok: false,
+        committed: false,
+        reason: "git-error",
+        message: "git commit succeeded but HEAD could not be resolved",
+      };
+    }
+    return {
+      ok: true,
+      committed: true,
+      commitSha,
+      committedPaths: uniqueCommitPaths,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      committed: false,
+      reason: "git-error",
+      message: cap(`store asset auto-commit error: ${gitDetail(err)}`),
+    };
+  }
 }
 
 /**

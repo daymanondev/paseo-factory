@@ -1,7 +1,7 @@
 /**
  * Ticket 01 (`store-assets-approval` bridge):
  * - Desktop `StoreReleaseCard` renders Open Asset Studio (`testID="factory-store-release-open-studio"`),
- *   rawShots / candidatesFound / locales summary, `github-actions` commit+push note, and no Resume button.
+ *   rawShots / candidatesFound / locales summary, `github-actions` auto-commit/push/wakeup note, and no Resume button.
  * - Mobile `StoreReleaseCard` and `NeedsYou` stay strictly read-only (`"Approve in Store Asset Studio on Paseo Desktop."`).
  * - `isSafeStudioUrl` admits `https://` and loopback/RFC1918/Tailscale `http://host:port` URLs, rejecting public `http://` and unsafe schemes.
  * - `ProjectPanel` `NeedsYou` supports primary and secondary `open-asset-studio` actions on Desktop.
@@ -145,7 +145,7 @@ test("StoreReleaseCard Desktop vs Mobile renders store-assets-approval hole pari
   assert.match(desktopHtml, /Open Asset Studio/);
   assert.match(desktopHtml, /Assets: 2 raw shots · 5 candidates · locales: en-US, ja-JP/);
   assert.match(desktopHtml, /Raw shots: home\.png, settings\.png/);
-  assert.match(desktopHtml, /commit and push \.store-release\/asset-studio\.json and generated native icons/i);
+  assert.match(desktopHtml, /data-testid="factory-store-release-studio-gh-note"[^>]*>GitHub Actions: approving in Store Asset Studio auto-commits, pushes, and wakes Supervisor to resume\./i);
   assert.match(desktopHtml, /Resolve in Supervisor chat or Release Lab\./);
   assert.doesNotMatch(desktopHtml, />Resume</);
 

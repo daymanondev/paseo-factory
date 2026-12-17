@@ -10,7 +10,7 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type {
   StoreReleaseAction,
@@ -19,6 +19,7 @@ import type {
 } from "./core/events.ts";
 import { FactoryError } from "./core/errors.ts";
 import type { Factory } from "./core/factory.ts";
+import { listProjectRegistrations, type ProjectRegistration } from "./core/project.ts";
 import {
   clearStoreReleaseRequest,
   readStoreReleaseRequest,
@@ -54,6 +55,7 @@ import {
 } from "./core/vault.ts";
 import { assertContainedProjectFile } from "./core/vault-containment.ts";
 import { readPreferredVaultManifest } from "./core/vault-materialization.ts";
+import { commitApprovedStoreAssetsOnRoot, type CommitStoreAssetsResult } from "./core/workspace.ts";
 import { listDaemonPlugins, type DaemonPluginItem } from "./daemon-cli.ts";
 import { checkRepoReleaseIntegrity } from "./release.ts";
 
@@ -765,7 +767,22 @@ async function validateStoreReleasePreconditions(
         ok: false,
         result: failStoreRelease(
           "asset-studio-not-approved",
-          ".store-release/asset-studio.json is missing or not approved (approved !== true); approve assets in Store Asset Studio on Paseo Desktop, commit, and push before resuming.",
+          ".store-release/asset-studio.json is missing or not approved (approved !== true); approve assets in Store Asset Studio on Paseo Desktop before resuming.",
+        ),
+      };
+    }
+    const allowedRelPaths = collectStudioAllowedPathsForSafetyNet(input.paseoHome, input.projectRoot, studioConfig);
+    const autoCommit = commitApprovedStoreAssetsOnRoot(input.projectRoot, allowedRelPaths);
+    if (!autoCommit.ok) {
+      const blockedSuffix =
+        autoCommit.blockedPaths && autoCommit.blockedPaths.length > 0
+          ? ` Blocked paths: ${autoCommit.blockedPaths.join(", ")}.`
+          : "";
+      return {
+        ok: false,
+        result: failStoreRelease(
+          "root-dirty",
+          `${autoCommit.message}.${blockedSuffix} Clean unrelated dirty files on <project-root> before resuming.`,
         ),
       };
     }
@@ -781,7 +798,7 @@ async function validateStoreReleasePreconditions(
     if (!integrity.ok) {
       const message =
         isRemoteStoreAssetsResume && integrity.code === "root-dirty"
-          ? `${integrity.message} Commit and push .store-release/asset-studio.json and generated native icons before resuming.`
+          ? `${integrity.message} Approve in Store Asset Studio or clean unrelated dirty files on <project-root> before resuming.`
           : integrity.message;
       return { ok: false, result: failStoreRelease(integrity.code, message) };
     }
@@ -2033,8 +2050,8 @@ async function settleStoreReleaseRun(params: {
     const nextGuidance =
       extractedAssetStudio !== null
         ? extractedAssetStudio.executionTarget === "github-actions"
-          ? `Next: Relay this Store Asset Studio summary${extractedAssetStudio.studioUrl ? ` (${extractedAssetStudio.studioUrl})` : ""} to Supervisor so the Owner can approve assets in Store Asset Studio on Paseo Desktop, commit and push .store-release/asset-studio.json and generated native icons, and confirm in chat to dispatch resume (runId=${settledRunId}).`
-          : `Next: Relay this Store Asset Studio summary${extractedAssetStudio.studioUrl ? ` (${extractedAssetStudio.studioUrl})` : ""} to Supervisor so the Owner can approve assets in Store Asset Studio on Paseo Desktop and confirm in chat to dispatch resume (runId=${settledRunId}).`
+          ? `Next: Relay this Store Asset Studio summary${extractedAssetStudio.studioUrl ? ` (${extractedAssetStudio.studioUrl})` : ""} to Supervisor so the Owner can approve assets in Store Asset Studio on Paseo Desktop (approving in Studio auto-commits, pushes, and wakes Supervisor to resume runId=${settledRunId}).`
+          : `Next: Relay this Store Asset Studio summary${extractedAssetStudio.studioUrl ? ` (${extractedAssetStudio.studioUrl})` : ""} to Supervisor so the Owner can approve assets in Store Asset Studio on Paseo Desktop (approving in Studio auto-commits and wakes Supervisor to resume runId=${settledRunId}).`
         : extractedGuide !== null && (extractedPreflight !== null || remainingWarnings.length > 0)
         ? `Next: Relay the full Console handoff guide facts, Review preflight summary, and anti-rejection warnings to Supervisor so Supervisor guides the Owner in the Owner's language (3 concise blocks: automated/API-synced, minimal browser clicks with exact backticked values/URLs/.aab path, 1-line resume reply; no raw JSON or raw English CONSOLE_GUIDE.md dump) and confirm to resume (runId=${settledRunId}).`
         : extractedGuide !== null
@@ -2328,4 +2345,578 @@ export async function recordStoreNote(input: RecordStoreNoteInput): Promise<Reco
       message: err instanceof Error ? err.message : String(err),
     };
   }
+}
+
+export type StudioCopyWarningReason =
+  | "missing-locale-copy"
+  | "boilerplate-headline"
+  | "boilerplate-subheadline"
+  | "unlocalized-ascii-filename"
+  | "identical-to-english";
+
+export interface StudioCopyWarning {
+  locale: string;
+  scope: "featureGraphic" | "slide";
+  slideId?: string;
+  field: "tagline" | "subtitle" | "headline" | "subheadline";
+  reason: StudioCopyWarningReason;
+  value: string;
+  message: string;
+}
+
+export interface StudioEventContext {
+  tab?: "brand" | "screenshots";
+  locale?: string;
+  slideId?: string;
+  config?: Record<string, unknown>;
+}
+
+export interface StudioEventRecord {
+  schemaVersion: 1;
+  id: string;
+  kind: "approved" | "changes-requested";
+  projectRoot: string;
+  projectSlug: string;
+  runId?: string;
+  executionTarget: "local" | "github-actions";
+  writtenFiles: string[];
+  unwiredTargets: Array<"ios" | "android">;
+  copyWarnings: StudioCopyWarning[];
+  syncAppLauncherIcon?: boolean;
+  resumedLocally?: boolean;
+  note?: string;
+  context?: StudioEventContext;
+  createdAt: string;
+}
+
+export interface StudioEventsSweepDeps {
+  paseoHome: string;
+  stateDir: string;
+  ensureSupervisorWakeup?: (input: { projectSlug: string; projectRoot: string }) => Promise<unknown> | unknown;
+  notifySupervisor: (input: { projectSlug: string; requestId: string; text: string }) => Promise<void>;
+  onLog?: (message: string) => void;
+}
+
+export interface StudioEventsSweepResult {
+  processed: number;
+  skipped: number;
+  errors: number;
+}
+
+const STUDIO_EVENTS_DIR_NAME = "studio-events";
+const STUDIO_EVENTS_PROCESSED_DIR_NAME = "processed";
+const STUDIO_COPY_WARNING_REASONS = new Set<StudioCopyWarningReason>([
+  "missing-locale-copy",
+  "boilerplate-headline",
+  "boilerplate-subheadline",
+  "unlocalized-ascii-filename",
+  "identical-to-english",
+]);
+const STUDIO_COPY_WARNING_FIELDS = new Set<StudioCopyWarning["field"]>([
+  "tagline",
+  "subtitle",
+  "headline",
+  "subheadline",
+]);
+
+function normalizeSafeStudioRelPath(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  let normalized = raw.trim().replace(/\\/g, "/");
+  while (normalized.startsWith("./")) normalized = normalized.slice(2);
+  if (normalized.endsWith("/")) normalized = normalized.slice(0, -1);
+  if (normalized === "" || normalized.startsWith("/") || normalized.includes("\0") || /^[A-Za-z]:\//.test(normalized)) {
+    return null;
+  }
+  const segments = normalized.split("/");
+  if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) return null;
+  if (normalized === ".scratch" || normalized.startsWith(".scratch/")) return null;
+  return normalized;
+}
+
+function parseStudioCopyWarnings(raw: unknown): StudioCopyWarning[] {
+  if (!Array.isArray(raw)) return [];
+  const warnings: StudioCopyWarning[] = [];
+  for (const item of raw) {
+    if (!isPlainRecord(item)) continue;
+    const locale = nonEmptyString(item.locale);
+    const scope = item.scope === "featureGraphic" || item.scope === "slide" ? item.scope : null;
+    const field =
+      typeof item.field === "string" && STUDIO_COPY_WARNING_FIELDS.has(item.field as StudioCopyWarning["field"])
+        ? (item.field as StudioCopyWarning["field"])
+        : null;
+    const reason =
+      typeof item.reason === "string" && STUDIO_COPY_WARNING_REASONS.has(item.reason as StudioCopyWarningReason)
+        ? (item.reason as StudioCopyWarningReason)
+        : null;
+    const value = typeof item.value === "string" ? item.value : "";
+    const message = nonEmptyString(item.message) ?? (reason ?? "copy-warning");
+    if (locale === undefined || scope === null || field === null || reason === null) continue;
+    const slideId = nonEmptyString(item.slideId);
+    warnings.push({
+      locale,
+      scope,
+      ...(slideId !== undefined ? { slideId } : {}),
+      field,
+      reason,
+      value,
+      message,
+    });
+  }
+  return warnings;
+}
+
+function parseStudioEventContext(raw: unknown): StudioEventContext | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const tab = raw.tab === "brand" || raw.tab === "screenshots" ? raw.tab : undefined;
+  const locale = nonEmptyString(raw.locale);
+  const slideId = nonEmptyString(raw.slideId);
+  const config = isPlainRecord(raw.config) ? raw.config : undefined;
+  if (tab === undefined && locale === undefined && slideId === undefined && config === undefined) {
+    return undefined;
+  }
+  return {
+    ...(tab !== undefined ? { tab } : {}),
+    ...(locale !== undefined ? { locale } : {}),
+    ...(slideId !== undefined ? { slideId } : {}),
+    ...(config !== undefined ? { config } : {}),
+  };
+}
+
+/** Parses and validates a `StudioEvent` JSON payload from `<paseoHome>/release-lab/studio-events/`. */
+export function parseStudioEventRecord(raw: unknown): StudioEventRecord | null {
+  if (!isPlainRecord(raw)) return null;
+  if (raw.schemaVersion !== undefined && raw.schemaVersion !== 1) return null;
+  const id = nonEmptyString(raw.id);
+  const kind = raw.kind === "approved" || raw.kind === "changes-requested" ? raw.kind : null;
+  const projectRoot = nonEmptyString(raw.projectRoot);
+  if (id === undefined || kind === null || projectRoot === undefined) return null;
+
+  const projectSlug = nonEmptyString(raw.projectSlug) ?? basename(projectRoot);
+  const runId = nonEmptyString(raw.runId);
+  const executionTarget = raw.executionTarget === "github-actions" ? "github-actions" : "local";
+  const writtenFilesSet = new Set<string>();
+  if (Array.isArray(raw.writtenFiles)) {
+    for (const entry of raw.writtenFiles) {
+      const norm = normalizeSafeStudioRelPath(entry);
+      if (norm !== null) writtenFilesSet.add(norm);
+    }
+  }
+  const unwiredSet = new Set<"ios" | "android">();
+  if (Array.isArray(raw.unwiredTargets)) {
+    for (const entry of raw.unwiredTargets) {
+      if (entry === "ios" || entry === "android") unwiredSet.add(entry);
+    }
+  }
+  const copyWarnings = parseStudioCopyWarnings(raw.copyWarnings);
+  const syncAppLauncherIcon = typeof raw.syncAppLauncherIcon === "boolean" ? raw.syncAppLauncherIcon : undefined;
+  const resumedLocally = typeof raw.resumedLocally === "boolean" ? raw.resumedLocally : undefined;
+  const note = typeof raw.note === "string" && raw.note.trim() !== "" ? raw.note.trim() : undefined;
+  const context = parseStudioEventContext(raw.context);
+  const createdAt = nonEmptyString(raw.createdAt) ?? new Date(0).toISOString();
+
+  return {
+    schemaVersion: 1,
+    id,
+    kind,
+    projectRoot,
+    projectSlug,
+    ...(runId !== undefined ? { runId } : {}),
+    executionTarget,
+    writtenFiles: [...writtenFilesSet],
+    unwiredTargets: [...unwiredSet],
+    copyWarnings,
+    ...(syncAppLauncherIcon !== undefined ? { syncAppLauncherIcon } : {}),
+    ...(resumedLocally !== undefined ? { resumedLocally } : {}),
+    ...(note !== undefined ? { note } : {}),
+    ...(context !== undefined ? { context } : {}),
+    createdAt,
+  };
+}
+
+function findIosAppIconsetPaths(projectRoot: string): string[] {
+  const iosDir = join(projectRoot, "ios");
+  if (!existsSync(iosDir)) return [];
+  const results: string[] = [];
+  const walk = (dir: string, relPrefix: string, depth: number): void => {
+    if (depth > 3) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const nextRel = `${relPrefix}/${entry.name}`;
+      if (entry.name === "AppIcon.appiconset") {
+        results.push(`${nextRel}/AppIcon-1024.png`, `${nextRel}/Contents.json`);
+      } else {
+        walk(join(dir, entry.name), nextRel, depth + 1);
+      }
+    }
+  };
+  walk(iosDir, "ios", 0);
+  return results;
+}
+
+function readExpoAppJsonIconPaths(projectRoot: string): string[] {
+  const appJsonPath = join(projectRoot, "app.json");
+  let contained = false;
+  try {
+    contained = assertContainedProjectFile(projectRoot, appJsonPath, "app.json");
+  } catch {
+    return [];
+  }
+  if (!contained) return [];
+  const parsed = readJsonObject(appJsonPath);
+  const expo = parsed && isPlainRecord(parsed.expo) ? parsed.expo : null;
+  if (expo === null) return [];
+  const out: string[] = [];
+  const addIfPng = (val: unknown): void => {
+    const norm = normalizeSafeStudioRelPath(val);
+    if (norm !== null && norm.toLowerCase().endsWith(".png")) out.push(norm);
+  };
+  addIfPng(expo.icon);
+  const ios = isPlainRecord(expo.ios) ? expo.ios : null;
+  if (ios !== null) addIfPng(ios.icon);
+  const android = isPlainRecord(expo.android) ? expo.android : null;
+  const adaptiveIcon = android && isPlainRecord(android.adaptiveIcon) ? android.adaptiveIcon : null;
+  if (adaptiveIcon !== null) addIfPng(adaptiveIcon.foregroundImage);
+  return out;
+}
+
+function collectStudioAllowedPathsForSafetyNet(
+  paseoHome: string,
+  projectRoot: string,
+  studioConfig: Record<string, unknown>,
+): string[] {
+  const allowed = new Set<string>();
+  const canonicalRoot = normalizeFsPath(projectRoot);
+  const eventsDir = join(paseoHome, "release-lab", STUDIO_EVENTS_DIR_NAME);
+  for (const dir of [eventsDir, join(eventsDir, STUDIO_EVENTS_PROCESSED_DIR_NAME)]) {
+    let entries: string[];
+    try {
+      entries = readdirSync(dir).filter((name) => name.endsWith(".json") && !name.startsWith("."));
+    } catch {
+      continue;
+    }
+    for (const file of entries) {
+      const raw = readJsonObject(join(dir, file));
+      const evt = parseStudioEventRecord(raw);
+      if (evt === null) continue;
+      if (normalizeFsPath(evt.projectRoot) !== canonicalRoot) continue;
+      for (const rel of evt.writtenFiles) allowed.add(rel);
+    }
+  }
+
+  const brand = isPlainRecord(studioConfig.brand) ? studioConfig.brand : null;
+  const preserveExistingIcon = brand?.preserveExistingIcon === true;
+  const syncAppLauncherIconDisabled = brand?.syncAppLauncherIcon === false;
+  if (!preserveExistingIcon && !syncAppLauncherIconDisabled) {
+    for (const rel of readExpoAppJsonIconPaths(projectRoot)) allowed.add(rel);
+    for (const rel of [
+      "assets/icon.png",
+      "assets/adaptive-icon.png",
+      "assets/images/icon.png",
+      "assets/images/adaptive-icon.png",
+    ]) {
+      allowed.add(rel);
+    }
+    for (const rel of findIosAppIconsetPaths(projectRoot)) allowed.add(rel);
+    for (const resBase of ["app/src/main/res", "android/app/src/main/res"]) {
+      allowed.add(`${resBase}/drawable-nodpi/ic_launcher_studio_foreground.png`);
+      allowed.add(`${resBase}/drawable-nodpi/ic_launcher_studio_background.png`);
+      allowed.add(`${resBase}/mipmap-anydpi-v26/ic_launcher.xml`);
+      allowed.add(`${resBase}/mipmap-anydpi-v26/ic_launcher_round.xml`);
+      for (const density of ["mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"]) {
+        allowed.add(`${resBase}/mipmap-${density}/ic_launcher.png`);
+        allowed.add(`${resBase}/mipmap-${density}/ic_launcher_round.png`);
+      }
+    }
+  }
+  return [...allowed];
+}
+
+function matchRegisteredProjectForStudioEvent(
+  stateDir: string,
+  event: StudioEventRecord,
+): ProjectRegistration | null {
+  const registrations = listProjectRegistrations(stateDir);
+  const canonicalEventRoot = normalizeFsPath(event.projectRoot);
+  for (const reg of registrations) {
+    if (normalizeFsPath(reg.root) === canonicalEventRoot) {
+      return reg;
+    }
+  }
+  const bySlug = registrations.find((reg) => reg.slug === event.projectSlug);
+  if (bySlug !== undefined) {
+    const regRoot = normalizeFsPath(bySlug.root);
+    if (regRoot === canonicalEventRoot || !existsSync(bySlug.root) || !existsSync(event.projectRoot)) {
+      return bySlug;
+    }
+  }
+  return null;
+}
+
+function formatStudioCopyWarningsSummary(warnings: readonly StudioCopyWarning[]): string {
+  if (warnings.length === 0) return "";
+  const locales = [...new Set(warnings.map((w) => w.locale))];
+  const sample = warnings[0]!;
+  const slideTag = sample.slideId ? `(${sample.slideId})` : "";
+  return `Copy warnings (${warnings.length}, approved anyway by Owner; locales: ${locales.join(", ")}) — e.g. [${sample.locale}] ${sample.scope}${slideTag}.${sample.field}: ${sample.message}`;
+}
+
+function formatCommitOutcomeSummary(res: CommitStoreAssetsResult): string {
+  if (res.ok && res.committed) {
+    return `committed ${res.commitSha.slice(0, 7)} (${res.committedPaths.length} file(s))`;
+  }
+  if (res.ok) {
+    return `already clean${res.headSha ? ` (${res.headSha.slice(0, 7)})` : ""}`;
+  }
+  return `auto-commit failed (${res.reason}): ${res.message}`;
+}
+
+function buildStudioEventWakeupText(params: {
+  paseoHome: string;
+  project: ProjectRegistration;
+  event: StudioEventRecord;
+  commitRes: CommitStoreAssetsResult;
+}): string {
+  const { paseoHome, project, event, commitRes } = params;
+  const copyWarningsLine =
+    event.copyWarnings.length > 0 ? formatStudioCopyWarningsSummary(event.copyWarnings) : undefined;
+  const commitSummary = formatCommitOutcomeSummary(commitRes);
+
+  if (event.kind === "changes-requested") {
+    const ctxParts: string[] = [];
+    if (event.context?.tab !== undefined) ctxParts.push(`tab=${event.context.tab}`);
+    if (event.context?.locale !== undefined) ctxParts.push(`locale=${event.context.locale}`);
+    if (event.context?.slideId !== undefined) ctxParts.push(`slideId=${event.context.slideId}`);
+    const lines = [
+      `[Store Asset Studio changes requested] project=${project.slug}${event.runId !== undefined ? ` runId=${event.runId}` : ""} eventId=${event.id}`,
+      `Owner note: ${event.note ?? "(no note provided)"}`,
+      ...(ctxParts.length > 0 ? [`Context: ${ctxParts.join(", ")}`] : []),
+      ...(copyWarningsLine !== undefined ? [copyWarningsLine] : []),
+      `Draft state on <project-root>: ${commitSummary}.`,
+    ];
+    if (!commitRes.ok) {
+      if (commitRes.blockedPaths && commitRes.blockedPaths.length > 0) {
+        lines.push(`Blocked dirty paths on <project-root>: ${commitRes.blockedPaths.join(", ")}`);
+      }
+      lines.push(
+        "Action: Ask the Owner to resolve the unrelated dirty files on <project-root> before dispatching Lead -> Peer to revise Store Asset Studio assets and refresh Studio.",
+      );
+    } else {
+      lines.push(
+        `Action: Dispatch Lead -> Peer (workspace: ${JSON.stringify(project.root)}) to address the Owner's Store Asset Studio feedback (authoring 100% localized copy across manifest.locales and verifying with studio-preview) and refresh Store Asset Studio.`,
+      );
+    }
+    return lines.join("\n");
+  }
+
+  // event.kind === "approved"
+  const isBlocked = !commitRes.ok || event.unwiredTargets.length > 0;
+  if (isBlocked) {
+    const lines = [
+      `[Store Asset Studio approved — blocked] project=${project.slug}${event.runId !== undefined ? ` runId=${event.runId}` : ""} eventId=${event.id}`,
+    ];
+    if (!commitRes.ok) {
+      lines.push(`Auto-commit blocked: ${commitRes.message}`);
+      if (commitRes.blockedPaths && commitRes.blockedPaths.length > 0) {
+        lines.push(`Blocked paths on <project-root>: ${commitRes.blockedPaths.join(", ")}`);
+      }
+    } else {
+      lines.push(`Assets on <project-root>: ${commitSummary}.`);
+    }
+    if (event.unwiredTargets.length > 0) {
+      lines.push(
+        `Unwired native icon targets: ${event.unwiredTargets.join(", ")}. Studio wrote fallback icons under .store-release/brand/export/ because the native target layout was not automatically wired.`,
+      );
+    }
+    if (copyWarningsLine !== undefined) lines.push(copyWarningsLine);
+    lines.push(
+      "Action: Do NOT resume automatically. Explain these exact blockers to the Owner and ask how they want to proceed (clean blocked paths or wire `.store-release/brand/export/` icons).",
+    );
+    return lines.join("\n");
+  }
+
+  const runHole =
+    event.runId !== undefined ? readStoreReleaseRunHoleInfo(paseoHome, event.runId) : null;
+  const isPausedOnStoreAssets =
+    event.runId !== undefined && runHole !== null && runHole.holeKind === "store-assets-approval";
+
+  if (isPausedOnStoreAssets && event.resumedLocally !== true) {
+    const dispatchTarget = runHole.playbook === "screenshot-studio" ? "assets" : "staging";
+    const lines = [
+      `[Store Asset Studio approved] project=${project.slug} runId=${event.runId} executionTarget=${event.executionTarget} eventId=${event.id}`,
+      `Assets on <project-root>: ${commitSummary}.`,
+      ...(copyWarningsLine !== undefined ? [copyWarningsLine] : []),
+      `Action: Immediately dispatch Lead via \`supervisor_dispatch_lead({ message: "Store Asset Studio assets approved and committed; resume Store release run.", workspace: ${JSON.stringify(project.root)}, storeRelease: { target: ${JSON.stringify(dispatchTarget)}, resumeRunId: ${JSON.stringify(event.runId!)}, resolution: { approved: true } } })\` so Lead calls \`lead_store_release({ action: "resume", runId: ${JSON.stringify(event.runId!)}, resolution: { approved: true } })\`, and post a concise 1-line confirmation to the Owner.`,
+    ];
+    return lines.join("\n");
+  }
+
+  const reasonNote =
+    event.resumedLocally === true
+      ? `Run ${event.runId ?? ""} was already resumed locally by Store Asset Studio — do NOT dispatch another resume.`
+      : event.runId !== undefined
+        ? `Run ${event.runId} is no longer paused on store-assets-approval — do NOT dispatch another resume.`
+        : "Standalone Store Asset Studio approval (no active paused release run).";
+  return [
+    `[Store Asset Studio approved] project=${project.slug}${event.runId !== undefined ? ` runId=${event.runId}` : ""} executionTarget=${event.executionTarget} eventId=${event.id}`,
+    `Assets on <project-root>: ${commitSummary}.`,
+    reasonNote,
+    ...(copyWarningsLine !== undefined ? [copyWarningsLine] : []),
+    `Action: Post a concise 1-line confirmation to the Owner that the approved assets were committed (${commitRes.ok && commitRes.committed ? commitRes.commitSha.slice(0, 7) : "already clean"}).`,
+  ].join("\n");
+}
+
+const studioSweepLocks = new Map<string, Promise<void>>();
+const claimedStudioEventKeys = new Set<string>();
+
+async function withStudioSweepLock<T>(canonicalHome: string, fn: () => Promise<T>): Promise<T> {
+  const prev = studioSweepLocks.get(canonicalHome) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolveGate) => {
+    release = resolveGate;
+  });
+  const chained = prev.catch(() => {}).then(() => gate);
+  studioSweepLocks.set(canonicalHome, chained);
+  await prev.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (studioSweepLocks.get(canonicalHome) === chained) {
+      studioSweepLocks.delete(canonicalHome);
+    }
+  }
+}
+
+/**
+ * Idempotently sweeps `<paseoHome>/release-lab/studio-events/*.json` in
+ * lexical order, claiming each event atomically into `processed/` before
+ * committing Store Asset Studio files on `<project-root>` and waking `Supervisor`.
+ */
+export async function consumeStudioEventsSweep(
+  deps: StudioEventsSweepDeps,
+): Promise<StudioEventsSweepResult> {
+  const canonicalHome = normalizeFsPath(deps.paseoHome);
+  return withStudioSweepLock(canonicalHome, async () => {
+    const eventsDir = join(deps.paseoHome, "release-lab", STUDIO_EVENTS_DIR_NAME);
+    const processedDir = join(eventsDir, STUDIO_EVENTS_PROCESSED_DIR_NAME);
+    let entries;
+    try {
+      entries = readdirSync(eventsDir, { withFileTypes: true });
+    } catch {
+      return { processed: 0, skipped: 0, errors: 0 };
+    }
+
+    const pendingFiles = entries
+      .filter(
+        (entry) =>
+          entry.isFile() &&
+          entry.name.endsWith(".json") &&
+          !entry.name.startsWith(".") &&
+          !entry.name.endsWith(".tmp") &&
+          !entry.name.endsWith(".lock"),
+      )
+      .map((entry) => entry.name)
+      .sort((a, b) => a.localeCompare(b));
+
+    let processed = 0;
+    let skipped = 0;
+    let errors = 0;
+
+    for (const file of pendingFiles) {
+      const claimKey = `${canonicalHome}\0${file}`;
+      if (claimedStudioEventKeys.has(claimKey)) {
+        skipped += 1;
+        continue;
+      }
+      claimedStudioEventKeys.add(claimKey);
+      try {
+        const pendingPath = join(eventsDir, file);
+        const processedPath = join(processedDir, file);
+        mkdirSync(processedDir, { recursive: true });
+        try {
+          renameSync(pendingPath, processedPath);
+        } catch (err) {
+          const code = (err as { code?: unknown }).code;
+          if (code === "ENOENT") {
+            skipped += 1;
+            continue;
+          }
+          throw err;
+        }
+
+        let rawText: string;
+        try {
+          rawText = readFileSync(processedPath, "utf8");
+        } catch (err) {
+          errors += 1;
+          deps.onLog?.(`studio-events: failed reading claimed ${file} — ${err instanceof Error ? err.message : String(err)}`);
+          continue;
+        }
+
+        const parsedJson = parseJsonObject(rawText);
+        const event = parseStudioEventRecord(parsedJson);
+        if (event === null) {
+          errors += 1;
+          deps.onLog?.(`studio-events: ignoring malformed event ${file} (left in processed/)`);
+          continue;
+        }
+
+        const project = matchRegisteredProjectForStudioEvent(deps.stateDir, event);
+        if (project === null) {
+          errors += 1;
+          deps.onLog?.(
+            `studio-events: no registered Project matched event ${event.id} (root=${event.projectRoot}, slug=${event.projectSlug})`,
+          );
+          continue;
+        }
+
+        const commitRes =
+          event.kind === "changes-requested"
+            ? commitApprovedStoreAssetsOnRoot(project.root, event.writtenFiles, {
+                commitMessage: "chore(store-assets): save Store Asset Studio draft",
+              })
+            : commitApprovedStoreAssetsOnRoot(project.root, event.writtenFiles);
+
+        const text = buildStudioEventWakeupText({
+          paseoHome: deps.paseoHome,
+          project,
+          event,
+          commitRes,
+        });
+
+        try {
+          await deps.ensureSupervisorWakeup?.({
+            projectSlug: project.slug,
+            projectRoot: project.root,
+          });
+        } catch (err) {
+          deps.onLog?.(
+            `studio-events: Supervisor ensure deferred for ${project.slug} (${event.id}) — ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+
+        await deps.notifySupervisor({
+          projectSlug: project.slug,
+          requestId: `studio-event:${event.id}`,
+          text,
+        });
+        processed += 1;
+      } catch (err) {
+        errors += 1;
+        deps.onLog?.(
+          `studio-events: failed processing ${file} — ${err instanceof Error ? err.message : String(err)}`,
+        );
+      } finally {
+        claimedStudioEventKeys.delete(claimKey);
+      }
+    }
+
+    return { processed, skipped, errors };
+  });
 }

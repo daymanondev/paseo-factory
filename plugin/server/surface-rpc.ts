@@ -437,6 +437,8 @@ export interface SurfaceDeps {
   storeReleaseStudioLauncher?: (input: {
     binPath: string;
     projectRoot: string;
+    projectSlug?: string;
+    managedBy?: string;
     runId?: string;
     tab?: "brand" | "screenshots";
     paseoHome: string;
@@ -6755,7 +6757,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       const canonicalRoot = realpathSafe(target.project.root);
       const requestedRunId = nonEmptyString(input.runId);
       const tab = input.tab;
-      const defaultCommandHint = `release-lab studio --project ${JSON.stringify(target.project.root)}${requestedRunId !== undefined ? ` --run ${JSON.stringify(requestedRunId)}` : ""} --no-open --json`;
+      const defaultCommandHint = `release-lab studio --project ${JSON.stringify(target.project.root)} --slug ${JSON.stringify(target.project.slug)} --managed-by paseo-factory${requestedRunId !== undefined ? ` --run ${JSON.stringify(requestedRunId)}` : ""} --no-open --json`;
 
       const inFlight = inFlightStudioLaunches.get(canonicalRoot);
       if (inFlight !== undefined) {
@@ -6796,6 +6798,8 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           const launched = await deps.storeReleaseStudioLauncher({
             binPath: runnerBin.binPath,
             projectRoot: target.project.root,
+            projectSlug: target.project.slug,
+            managedBy: "paseo-factory",
             ...(requestedRunId !== undefined ? { runId: requestedRunId } : {}),
             ...(tab !== undefined ? { tab } : {}),
             paseoHome: deps.home,
@@ -6818,6 +6822,10 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           "studio",
           "--project",
           target.project.root,
+          "--slug",
+          target.project.slug,
+          "--managed-by",
+          "paseo-factory",
           ...(requestedRunId !== undefined ? ["--run", requestedRunId] : []),
           ...(tab !== undefined ? ["--tab", tab] : []),
           "--no-open",
@@ -7010,14 +7018,15 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       const assetsStatus = inspectStoreAssetsStatus(target.project.root);
       const modeStep =
         mode === "off"
-          ? "4. Since Store release mode is currently off, after Peer verification/studio-preview completes, report ready to the Owner so they can open Asset Studio directly from the Store Release card."
-          : "4. Once assets are authored and verified with `studio-preview`, dispatch Lead with `storeRelease: { target: \"assets\" }` so Lead runs `lead_store_release({ action: \"assets\" })` (`screenshot-studio`) and surfaces the `store-assets-approval` Hole for Owner approval.";
+          ? "5. Since Store release mode is currently off, after Peer verification/studio-preview completes, report ready to the Owner so they can open Asset Studio directly from the Store Release card."
+          : "5. Once assets are authored and verified with `studio-preview`, dispatch Lead with `storeRelease: { target: \"assets\" }` so Lead runs `lead_store_release({ action: \"assets\" })` (`screenshot-studio`) and surfaces the `store-assets-approval` Hole for Owner approval.";
       const directive = [
         `Store assets prep for mobile project \`${target.project.slug}\` (${target.project.root}, current assetsStatus=${assetsStatus}, storeReleaseMode=${mode}).`,
         "Coordinate a bounded Lead -> Peer wave following `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`:",
         "1. Discover existing app icon / Feature Graphic first and preserve live-on-store icons (`preserveExistingIcon: true`).",
         "2. Author 4–6 bespoke `@frontend-design` SVG icon candidates in `.store-release/brand/candidates/` (when pre-launch or refreshing) and 2–3 distinct Custom Studio Themes in `.store-release/studio/templates/<theme-id>/`.",
-        "3. Capture raw screenshots into `.store-release/screenshots/raw/` when a simulator/emulator is available (or proceed Brand-first if unavailable), and visually inspect `node bin/release-lab.mjs studio-preview --project <repo>` PNGs before handoff.",
+        "3. Author genuine localized copy in `.store-release/asset-studio.json` for 100% of `manifest.locales` (Feature Graphic tagline/subtitle AND every slide headline/subheadline), with zero placeholder boilerplate (`Smart, intuitive mobile experience`, `Explore <slide>`, untranslated `en-*` copies, or ASCII filenames).",
+        "4. Capture raw screenshots into `.store-release/screenshots/raw/` when a simulator/emulator is available (or proceed Brand-first if unavailable), and visually inspect `node bin/release-lab.mjs studio-preview --project <repo>` PNGs before handoff.",
         modeStep,
       ].join("\n");
 
@@ -7039,6 +7048,37 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         projectRoot: target.project.root,
         mode,
         assetsStatus,
+      };
+    },
+
+    async ensureSupervisorForStoreReleaseWakeup(input: {
+      projectSlug: string;
+      projectRoot: string;
+    }) {
+      const anchor = resolveSupervisorAnchorProject(input.projectSlug, input.projectRoot);
+      const ensured = await serializeSeat(`${anchor.slug}:supervisor`, () =>
+        ensureSeatUnlocked(
+          "supervisor",
+          { projectRoot: anchor.root },
+          undefined,
+          { roleProvider: true },
+        ),
+      );
+      if (!ensured.ok) {
+        return {
+          ok: false as const,
+          code: ensured.code,
+          error: ensured.error,
+          anchorSlug: anchor.slug,
+          anchorRoot: anchor.root,
+        };
+      }
+      return {
+        ok: true as const,
+        agentId: ensured.agentId,
+        created: ensured.created,
+        anchorSlug: anchor.slug,
+        anchorRoot: anchor.root,
       };
     },
 

@@ -12550,3 +12550,55 @@ test("ADR 0093: Setup Proposal publish_github_private / connect_github_origin pr
   assert.equal(wakeups.length, wakeupsBeforeManual, "manual Tier 3 githubPublish must stay quiet");
 });
 
+test("ADR 0094: ensureSupervisorForStoreReleaseWakeup resolves Product anchor and ensures Supervisor without sending raw message", async (t) => {
+  const { writeProductRegistration } = await import("../plugin/server/core/products.ts");
+  const base = makeSurface(t, []);
+  const { handlers, fake } = base;
+  const primary = makeProject(t, "adr0094-primary");
+  const mobile = makeProject(t, "adr0094-mobile");
+  writeProjectRegistration(base.stateDir, primary.slug, { root: primary.root });
+  writeProjectRegistration(base.stateDir, mobile.slug, { root: mobile.root });
+  writeProductRegistration(base.stateDir, {
+    schemaVersion: 1,
+    slug: "adr0094-product",
+    name: "ADR 0094 Product",
+    primaryProject: primary.slug,
+    topologyRevision: 1,
+    members: [
+      { slug: primary.slug, role: "web", dependsOn: [], contractPaths: [], contractPolicy: "read-only" },
+      { slug: mobile.slug, role: "mobile", dependsOn: [], contractPaths: [], contractPolicy: "read-only" },
+    ],
+    createdAt: "2026-12-17T00:00:00Z",
+    updatedAt: "2026-12-17T00:00:00Z",
+  });
+
+  // 1. Member project resolves anchor to primary project and creates role-provider Supervisor with zero raw message
+  const ensured = await handlers.ensureSupervisorForStoreReleaseWakeup({
+    projectSlug: mobile.slug,
+    projectRoot: mobile.root,
+  });
+  assert.equal(ensured.ok, true, ensured.ok ? "" : ensured.error);
+  if (ensured.ok) {
+    assert.equal(ensured.anchorSlug, primary.slug);
+    assert.equal(ensured.anchorRoot, primary.root);
+    assert.equal(ensured.created, true);
+  }
+  assert.equal(fake.created.length, 1);
+  assert.equal(fake.created[0]!.cwd, primary.root);
+  assert.equal(fake.created[0]!.labels.project, primary.slug);
+  assert.equal(fake.sent.length, 0, "wakeup ensure must not send a raw message directly");
+
+  // 2. Subsequent call reuses the live Product Supervisor without creating a second seat
+  const reused = await handlers.ensureSupervisorForStoreReleaseWakeup({
+    projectSlug: mobile.slug,
+    projectRoot: mobile.root,
+  });
+  assert.equal(reused.ok, true);
+  if (reused.ok) {
+    assert.equal(reused.created, false);
+    assert.equal(reused.anchorSlug, primary.slug);
+  }
+  assert.equal(fake.created.length, 1);
+});
+
+
