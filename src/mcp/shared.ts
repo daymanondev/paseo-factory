@@ -364,7 +364,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
   supervisor_inspect_factory: {
     name: "supervisor_inspect_factory",
     description:
-      "Inspect secret-free, context-bounded Factory readiness for the Project — or when in a multi-member Product and `workspace` is omitted, return a bounded summary across all Member Projects (isMobile, detectedPlatforms, hasOrigin, hasStoreManifest, companions, release, storeRelease, skillPacks, helperMcps with transportMode, osSandbox, openDesign, boolean vault, ghAuth, and pending Setup Proposal summary). Context-triggered only — never call on clear Turn-1 implementation directives.",
+      "Inspect secret-free, context-bounded Factory readiness for the Project — or when in a multi-member Product and `workspace` is omitted, return a bounded summary across all Member Projects (isMobile, detectedPlatforms, hasOrigin, hasStoreManifest, companions, release, storeRelease, skillPacks, helperMcps with transportMode, osSandbox, openDesign, boolean vault, ghAuth with `owners` and `defaultRepoName` when `!hasOrigin && ghAuth.authenticated`, and pending Setup Proposal summary). Context-triggered only — never call on clear Turn-1 implementation directives.",
     inputSchema: {
       type: "object",
       properties: {
@@ -375,7 +375,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
   supervisor_setup_factory: {
     name: "supervisor_setup_factory",
     description:
-      "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, set_project_helper_mcp, sync_open_design; Tier 2 external/daemon/machine-wide/repo-trust/product-contract changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, set_release_mode, set_store_release_mode, set_helper_mcp, approve_repo_mcp, set_product_member_contract).",
+      "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, set_project_helper_mcp, sync_open_design; Tier 2 external/daemon/machine-wide/repo-trust/product-contract changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, publish_github_private, connect_github_origin, set_release_mode, set_store_release_mode, set_helper_mcp, approve_repo_mcp, set_product_member_contract).",
     inputSchema: {
       type: "object",
       properties: {
@@ -389,6 +389,8 @@ export const sharedTools: Record<string, ToolDefinition> = {
                 type: "string",
                 enum: [
                   "install_companion",
+                  "publish_github_private",
+                  "connect_github_origin",
                   "set_release_mode",
                   "set_store_release_mode",
                   "set_skill_pack",
@@ -405,6 +407,10 @@ export const sharedTools: Record<string, ToolDefinition> = {
                 type: "string",
                 enum: ["factory-release-lab", "factory-skills-pack"],
                 description: "Companion ID for `install_companion` (`factory-skills-pack` is Tier 1; `factory-release-lab` is Tier 2).",
+              },
+              owner: {
+                type: "string",
+                description: "GitHub user or organization login (must belong to `ghAuth.owners`) for `publish_github_private` or `connect_github_origin`.",
               },
               mode: {
                 type: "string",
@@ -424,7 +430,11 @@ export const sharedTools: Record<string, ToolDefinition> = {
               },
               name: {
                 type: "string",
-                description: "Helper MCP or repo MCP server name for `set_helper_mcp`, `set_project_helper_mcp`, or `approve_repo_mcp`.",
+                description: "GitHub repository name (`publish_github_private` / `connect_github_origin`) or Helper/Repo MCP server name (`set_helper_mcp`, `set_project_helper_mcp`, `approve_repo_mcp`).",
+              },
+              description: {
+                type: "string",
+                description: "Optional repository description (<= 350 chars) for `publish_github_private`.",
               },
               sha256: {
                 type: "string",

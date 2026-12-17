@@ -539,6 +539,8 @@ export const SetupProposalActionViewSchema = z.object({
   machineWide: z.boolean().optional(),
   scope: z.enum(["machine-wide", "project-scoped", "product-scoped"]).optional(),
   status: z.enum(["pending", "done", "failed", "skipped"]),
+  visibility: z.enum(["PRIVATE"]).optional(),
+  visibilityVerified: z.boolean().optional(),
   summary: z.string().optional(),
   error: z.string().optional(),
 });

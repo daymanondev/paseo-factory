@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFactory, type ContractInput } from "../plugin/server/core/factory.ts";
 import { projectStateDir, readProjectRegistration, resolveProject, writeProjectRegistration } from "../plugin/server/core/project.ts";
@@ -313,7 +313,7 @@ test("hasRealWorktreeProgress gates Peer-2 on commits or non-.scratch product ch
   }
 });
 
-test("200k ceiling halts immediately without Peer-2 for zero-progress engineer (including .scratch-only) and read-only dispositions", async t => {
+test("200k ceiling halts immediately without Peer-2 for zero-progress engineer (including .scratch-only) and read-only dispositions while writing salvaged peer-handoff-<task>.md", async t => {
   for (const scenario of ["zero-progress-engineer", "scout", "architect", "reviewer"] as const) {
     const disposition = scenario === "zero-progress-engineer" ? "engineer" : scenario;
     const f = setupFixture(t, { withProgress: scenario !== "zero-progress-engineer", disposition });
@@ -322,12 +322,20 @@ test("200k ceiling halts immediately without Peer-2 for zero-progress engineer (
       writeFileSync(join(f.cwd, ".scratch", "audit.md"), "notes\n");
     }
     f.peer.lastUsage = { contextWindowUsedTokens: PEER_HANDOFF_TOKENS };
-    await f.runtime.onLeadTurnEnded(ended(f.peer.id));
+    await f.runtime.onLeadTurnEnded(
+      ended(f.peer.id, "completed", `Cross-read Findings for ${scenario}: checked 3 packages and identified split seams.`),
+    );
     assert.equal(f.created.length, 0, `${scenario}: must not spawn Peer-2`);
     assert.deepEqual(f.archived, [f.peer.id], `${scenario}: outgoing Peer retired`);
     assert.equal(f.sent.filter(m => m.id === f.peer.id).length, 0, `${scenario}: skips extraction prompt`);
+    const handoffPath = join(projectStateDir(f.stateDir, f.slug), "peer-handoff-T-04.md");
+    assert.equal(existsSync(handoffPath), true, `${scenario}: salvaged peer-handoff-T-04.md must be written`);
+    const handoffBody = readFileSync(handoffPath, "utf8");
+    assert.match(handoffBody, /automatic Peer-2 handoff was skipped/, `${scenario}: contains ceiling salvage notice`);
+    assert.match(handoffBody, new RegExp(`Cross-read Findings for ${scenario}`), `${scenario}: preserves clean timeline findings`);
     const leadBlocked = f.sent.find(m => m.id === f.lead.id && m.text.includes("BLOCKED (context-ceiling)"));
     assert.ok(leadBlocked, `${scenario}: Lead receives BLOCKED (context-ceiling)`);
+    assert.ok(leadBlocked.text.includes(`Handoff: ${handoffPath}`), `${scenario}: Lead mail links salvaged peer-handoff-T-04.md`);
   }
 });
 

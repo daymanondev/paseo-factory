@@ -17,7 +17,7 @@ import { createSurfaceHandlers, sanitizeLaneWithProviders } from "../plugin/serv
 import type { ProviderEntry, SurfaceAgentSnapshot, SurfaceDaemonApi, SurfaceDeps } from "../plugin/server/surface-rpc.ts";
 import { handleSpoolRequest } from "../plugin/server/spool.ts";
 import { createLeadMailRuntime } from "../plugin/server/lead-mailbox.ts";
-import { LEAD_ROTATE_TOKENS, PEER_CONTEXT_MARK_TOKENS } from "../plugin/server/handoff-limits.ts";
+import { LEAD_ROTATE_TOKENS, PEER_CONTEXT_MARK_TOKENS, SUPERVISOR_HANDOFF_MARK_TOKENS } from "../plugin/server/handoff-limits.ts";
 import {
   BRIDGE_TIMEOUT_MS,
   checkDaemonPluginUpdates,
@@ -7922,7 +7922,7 @@ test("seat directory: every live seat across two Projects carries its identity, 
   assert.equal(supA.model, "glm-5.3");
   assert.equal(supA.thinking, "high");
   assert.equal(supA.contextUsedTokens, 40_000, "the live usage reading rides the seat");
-  assert.equal(supA.markTokens, 130_000, "the 200k window is clipped at 65% (130k), below the 160k Supervisor cap");
+  assert.equal(supA.markTokens, 160_000, "the 200k window is clipped at 80% (160k), below the 200k Supervisor cap");
   assert.equal(supA.handoffState, null, "no recorded handoff is null");
 
   const leadA = byAgent.get("agent-lead-a");
@@ -8034,7 +8034,7 @@ test("snapshot and seat directory expose each role's model mark and context read
   factory.ledger.append({ event: "claim_reported", task: "T-WINDOW", attempt: 1, sha: "s", agent: "small-peer" });
   const snap = await handlers.snapshot({ projectRoot: project.root });
   assert.ok(snap.ok, snap.ok ? "" : snap.error);
-  assert.equal(snap.view.panel.seats!.supervisor.context!.markTokens, 83_200);
+  assert.equal(snap.view.panel.seats!.supervisor.context!.markTokens, 102_400);
   assert.equal(snap.view.panel.seats!.supervisor.context!.usedTokens, 60_000);
   assert.equal(snap.view.panel.seats!.lead.context!.usedTokens, 0, "a reported empty context is known");
   assert.equal(snap.view.panel.seats!.peers[0]!.context!.markTokens, 102_400);
@@ -8042,7 +8042,7 @@ test("snapshot and seat directory expose each role's model mark and context read
   const directory = await handlers.seatsDirectory({});
   assert.ok(directory.ok);
   assert.deepEqual(directory.seats.map(row => [row.agentId, row.contextUsedTokens, row.markTokens]).sort(), [
-    ["small-lead", 0, 83_200], ["small-peer", 100_000, 102_400], ["small-sup", 60_000, 83_200],
+    ["small-lead", 0, 83_200], ["small-peer", 100_000, 102_400], ["small-sup", 60_000, 102_400],
   ]);
 });
 
@@ -8293,7 +8293,7 @@ test("snapshot and global directory expose the same per-role lane, pending lane,
   }
   assert.deepEqual(rows.supervisor.lane, { provider: "pi", model: "old", scope: "project" });
   assert.deepEqual(rows.supervisor.pendingLane, { provider: "codex", model: "new", scope: "project" });
-  assert.equal(rows.supervisor.markTokens, 83200);
+  assert.equal(rows.supervisor.markTokens, 102400);
   assert.equal(rows.peers[0]!.markTokens, 102400);
   assert.equal(rows.peers[0]!.lane.scope, "project");
   assert.equal(snapshot.view.panel.needsYou.some(i => i.kind === "supervisor-near-mark"), false, "an active handoff supersedes the near-mark suggestion");
@@ -12422,5 +12422,131 @@ test("M3 Product surface coordination: supervisorStart/Ensure/Adopt cross-member
   const delC = await fx.handlers.projectDelete({ projectRoot: fx.repoC });
   assert.equal(delC.ok, true, delC.ok ? "" : delC.error);
   assert.equal(fx.readProductRegistration(fx.stateDir, "acme"), undefined, "dissolves Product when last member is deleted");
+});
+
+test("ADR 0093: Setup Proposal publish_github_private / connect_github_origin project visibility badges, auto-wake Supervisor, and leave Tier 3 githubPublish quiet", async (t) => {
+  clearGhAuthCache();
+  t.after(() => clearGhAuthCache());
+
+  const { executeFactorySetup } = await import("../plugin/server/factory-setup-runner.ts");
+  const { readSetupProposal } = await import("../plugin/server/core/factory-setup.ts");
+
+  const repo = makeProject(t, "adr0093-surface");
+  writeFileSync(join(repo.root, ".env"), "SECRET_ENV=1\n");
+  execFileSync("git", ["add", ".env"], { cwd: repo.root });
+  execFileSync("git", ["commit", "-m", "track env"], { cwd: repo.root });
+
+  const wakeups: Array<{ slug: string; requestId: string; text: string }> = [];
+  let repoExists = false;
+
+  const runner = async (call: VaultRunnerCall) => {
+    if (call.command === "gh" && call.args[0] === "auth" && call.args[1] === "status") {
+      return Buffer.from(JSON.stringify({ hosts: { "github.com": [{ active: true, login: "octo", state: "success" }] } }));
+    }
+    if (call.command === "gh" && call.args[0] === "api" && call.args[1] === "user") {
+      return Buffer.from("octo\n");
+    }
+    if (call.command === "gh" && call.args[0] === "api" && call.args[1] === "user/orgs") {
+      return Buffer.from("acme-org\n");
+    }
+    if (call.command === "gh" && call.args[0] === "repo" && call.args[1] === "view") {
+      if (!repoExists) throw new Error("HTTP 404: Could not resolve to a Repository");
+      return Buffer.from(JSON.stringify({ visibility: "PRIVATE", nameWithOwner: "octo/adr0093-surface", isPrivate: true, defaultBranchRef: { name: "main" } }));
+    }
+    if (call.command === "gh" && call.args[0] === "repo" && call.args[1] === "create") {
+      repoExists = true;
+      const slug = call.args[2] ?? "octo/adr0093-surface";
+      execFileSync("git", ["remote", "add", "origin", `https://github.com/${slug}.git`], { cwd: call.cwd ?? repo.root });
+      return Buffer.from(`https://github.com/${slug}\n`);
+    }
+    return builtinVaultRunner(call);
+  };
+
+  const base = makeSurface(t, []);
+  writeProjectRegistration(base.stateDir, repo.slug, { root: repo.root });
+  const handlers = createSurfaceHandlers({
+    factory: base.factory,
+    stateDir: base.stateDir,
+    home: base.home,
+    daemon: base.fake.daemon,
+    vaultRunner: runner,
+    notifySupervisorSetup: async (slug, requestId, text) => {
+      wakeups.push({ slug, requestId, text });
+    },
+  });
+
+  // 1. Vacant Supervisor seat defaults markTokens to SUPERVISOR_HANDOFF_MARK_TOKENS (200k)
+  const initialSnap = await handlers.snapshot({ projectRoot: repo.root });
+  assert.ok(initialSnap.ok);
+  assert.equal(initialSnap.view.panel.seats!.supervisor.markTokens, SUPERVISOR_HANDOFF_MARK_TOKENS);
+
+  // 2. Propose publish_github_private + set_release_mode -> projects visibility: "PRIVATE" and sensitive warning
+  const setupRes = await executeFactorySetup(
+    { stateDir: base.stateDir, home: base.home, userHome: base.home, vaultRunner: runner },
+    { slug: repo.slug, root: repo.root },
+    {
+      actions: [
+        { kind: "set_release_mode", mode: "on-request" },
+        { kind: "publish_github_private", owner: "octo", name: "adr0093-surface", description: "Private repo" },
+      ],
+      reason: "Bootstrap Private GitHub repo and release mode",
+    },
+  );
+  assert.equal(setupRes.ok, true);
+  if (!setupRes.ok || setupRes.applied) return;
+
+  const snapProposal = await handlers.snapshot({ projectRoot: repo.root });
+  assert.ok(snapProposal.ok);
+  const spItem = snapProposal.view.panel.needsYou.find((i) => i.kind === "setup-proposal");
+  assert.ok(spItem?.setupProposal);
+  assert.equal(spItem.setupProposal.actions[0]?.visibility, "PRIVATE");
+  assert.equal(spItem.setupProposal.actions[0]?.visibilityVerified, undefined);
+  assert.equal(spItem.setupProposal.warnings.length, 1);
+  assert.match(spItem.setupProposal.warnings[0]!, /\.env/);
+
+  // 3. Approve & Apply -> wakes Supervisor via notifySupervisorSetup
+  const approved = await handlers.setupProposalApprove({
+    projectRoot: repo.root,
+    proposalId: setupRes.proposalId,
+    actionsHash: setupRes.actionsHash,
+  });
+  assert.equal(approved.ok, true, approved.ok ? "" : approved.error);
+  assert.equal(wakeups.length, 1);
+  assert.match(wakeups[0]!.text, /Setup Proposal approved & applied/);
+  assert.equal(readReleaseSettings(base.stateDir, repo.slug).mode, "on-request");
+  assert.equal(readSetupProposal(base.stateDir, repo.slug), undefined);
+
+  // 4. connect_github_origin projects visibility: "PRIVATE" and visibilityVerified: true
+  const repoConnect = makeProject(t, "adr0093-connect");
+  execFileSync("git", ["commit", "--allow-empty", "-m", "init"], { cwd: repoConnect.root });
+  writeProjectRegistration(base.stateDir, repoConnect.slug, { root: repoConnect.root });
+  const connectRes = await executeFactorySetup(
+    { stateDir: base.stateDir, home: base.home, userHome: base.home, vaultRunner: runner },
+    { slug: repoConnect.slug, root: repoConnect.root },
+    {
+      actions: [{ kind: "connect_github_origin", owner: "octo", name: "adr0093-surface" }],
+      reason: "Connect existing Private repo",
+    },
+  );
+  assert.equal(connectRes.ok, true);
+  const snapConnect = await handlers.snapshot({ projectRoot: repoConnect.root });
+  assert.ok(snapConnect.ok);
+  const connectSp = snapConnect.view.panel.needsYou.find((i) => i.kind === "setup-proposal");
+  assert.equal(connectSp?.setupProposal?.actions[0]?.visibility, "PRIVATE");
+  assert.equal(connectSp?.setupProposal?.actions[0]?.visibilityVerified, true);
+
+  // 5. Tier 3 manual githubPublish stays quiet (does NOT call notifySupervisorSetup)
+  const wakeupsBeforeManual = wakeups.length;
+  const repoManual = makeProject(t, "adr0093-manual");
+  writeProjectRegistration(base.stateDir, repoManual.slug, { root: repoManual.root });
+  repoExists = false;
+  const manualRes = await (handlers as any).githubPublish({
+    projectRoot: repoManual.root,
+    owner: "octo",
+    name: "adr0093-manual",
+    visibility: "private",
+  });
+  assert.equal(manualRes.ok, true, JSON.stringify(manualRes));
+  assert.equal(wakeups.length, wakeupsBeforeManual, "manual Tier 3 githubPublish must stay quiet");
 });
 

@@ -5353,3 +5353,124 @@ test("A4: Paused by Owner Peer renders explicit badge, Resume & Hand back to Lea
   assert.match(shell, /peerHandBackCall\(\{\s*projectRoot,\s*project,\s*task\s*\}\)/);
   assert.match(shell, /resumePeer,\s*handBackPeerToLead/);
 });
+
+test("ADR 0093 M3: SetupProposalCard renders PRIVATE / Verified PRIVATE badges and non-blocking yellow sensitive-file warnings on desktop & mobile", async () => {
+  const publishItem = makeSetupProposalItem({
+    id: "prop-gh-publish",
+    actionsHash: "hash-gh-pub",
+    reason: "Create Private GitHub repo and configure release mode.",
+    actions: [
+      {
+        label: 'Publish Private GitHub repo "owner/my-app"',
+        machineWide: false,
+        scope: "project-scoped",
+        status: "pending",
+        visibility: "PRIVATE",
+      },
+      {
+        label: "Set release mode to on-request",
+        machineWide: false,
+        scope: "project-scoped",
+        status: "pending",
+      },
+    ],
+    warnings: [
+      "Tracked sensitive file(s) will be pushed to the Private GitHub repo (.env.local, certs/app.p8). Review .gitignore or untrack them before approving if unintended.",
+    ],
+  });
+
+  // 1. Static render check (desktop & mobile) for publish_github_private ("PRIVATE" badge + yellow warning + Approve & Apply)
+  for (const mobile of [false, true]) {
+    const html = await render(makePanel({ needsYou: [publishItem] }), { mobile, width: mobile ? 390 : 960 });
+    const card = elementOf(html, "factory-setup-proposal");
+    const action0 = elementOf(card, "factory-setup-proposal-action-0");
+    const vis0 = elementOf(action0, "factory-setup-proposal-action-0-visibility");
+    assert.match(vis0, />PRIVATE</, `renders PRIVATE badge (mobile=${mobile})`);
+    assert.doesNotMatch(vis0, /Verified PRIVATE/);
+    assert.ok(vis0.includes("#337e58"), `visibility badge uses FACTORY_PALETTE.ok (mobile=${mobile})`);
+    assert.equal(hasHook(card, "factory-setup-proposal-action-1-visibility"), false, "non-GitHub step omits visibility badge");
+
+    const warning = elementOf(card, "factory-setup-proposal-warning");
+    assert.match(warning, /Tracked sensitive file\(s\) will be pushed to the Private GitHub repo \(\.env\.local, certs\/app\.p8\)/);
+    assert.ok(warning.includes("#8f6802"), `warning uses FACTORY_PALETTE.wait yellow (mobile=${mobile})`);
+
+    if (mobile) {
+      assert.doesNotMatch(card, /<button/, "mobile SetupProposalCard remains strictly read-only");
+      assert.match(card, /Approve on Paseo Desktop\./);
+    } else {
+      assert.ok(hasHook(card, "factory-setup-proposal-approve"));
+      assert.match(card, /Approve &amp; Apply/);
+    }
+  }
+
+  // 2. Interactive desktop mount confirms Approve & Apply stays enabled and clickable when only warnings are present
+  const { ProjectPanel } = await loadPanel();
+  const { createElement, act } = await import("react");
+  const { JSDOM } = await import(["jsdom"].join(""));
+  const dom = new JSDOM("<!doctype html><div id=root></div>");
+  const g = globalThis as Record<string, any>;
+  const saved = { window: g.window, document: g.document, IS_REACT_ACT_ENVIRONMENT: g.IS_REACT_ACT_ENVIRONMENT };
+  g.window = dom.window;
+  g.document = dom.window.document;
+  g.IS_REACT_ACT_ENVIRONMENT = true;
+  const { createRoot } = await import("react-dom/client");
+  const container = dom.window.document.getElementById("root")!;
+  const root = createRoot(container);
+  const approved: Array<[string, string]> = [];
+  try {
+    await act(() =>
+      root.render(
+        createElement(ProjectPanel, {
+          theme,
+          panel: makePanel({ needsYou: [publishItem] }),
+          mobile: false,
+          width: 960,
+          now: Date.now(),
+          daemonError: null,
+          actions: {
+            ...noopActions(),
+            approveSetupProposal: (id: string, hash: string) => {
+              approved.push([id, hash]);
+            },
+          },
+        }),
+      ),
+    );
+    const approveBtn = container.querySelector('[data-testid="factory-setup-proposal-approve"]') as HTMLButtonElement | null;
+    assert.ok(approveBtn, "Approve & Apply button renders");
+    assert.equal(approveBtn.disabled, false, "Approve & Apply remains enabled when only warnings are present");
+    assert.ok(container.querySelector('[data-testid="factory-setup-proposal-warning"]'));
+    await act(() => approveBtn.click());
+    assert.deepEqual(approved, [["prop-gh-publish", "hash-gh-pub"]]);
+  } finally {
+    await act(() => root.unmount());
+    Object.assign(g, saved);
+    dom.window.close();
+  }
+
+  // 3. connect_github_origin renders "Verified PRIVATE" badge on desktop & mobile
+  const connectItem = makeSetupProposalItem({
+    id: "prop-gh-connect",
+    actionsHash: "hash-gh-conn",
+    reason: "Connect existing Private GitHub repo.",
+    actions: [
+      {
+        label: 'Connect Private GitHub origin "owner/my-app"',
+        machineWide: false,
+        scope: "project-scoped",
+        status: "pending",
+        visibility: "PRIVATE",
+        visibilityVerified: true,
+      },
+    ],
+    warnings: [],
+  });
+  for (const mobile of [false, true]) {
+    const html = await render(makePanel({ needsYou: [connectItem] }), { mobile, width: mobile ? 390 : 960 });
+    const card = elementOf(html, "factory-setup-proposal");
+    const vis0 = elementOf(card, "factory-setup-proposal-action-0-visibility");
+    assert.match(vis0, />Verified PRIVATE</, `connect_github_origin renders Verified PRIVATE (mobile=${mobile})`);
+    assert.ok(vis0.includes("#337e58"), `Verified PRIVATE badge uses FACTORY_PALETTE.ok (mobile=${mobile})`);
+    assert.equal(hasHook(card, "factory-setup-proposal-warning"), false);
+  }
+});

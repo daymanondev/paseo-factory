@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
   applySetupProposalSteps,
@@ -30,7 +30,8 @@ import { ensureProjectRegistered, resolveProject } from "../plugin/server/core/p
 import { readProjectSettings, setRepoMcpTrust } from "../plugin/server/core/project-settings.ts";
 import { discoverRepoMcps } from "../plugin/server/core/repo-capabilities.ts";
 import { createSurfaceHandlers } from "../plugin/server/surface-rpc.ts";
-import { clearGhAuthCache, saveVaultConfig, sealVaultBuffer } from "../plugin/server/core/vault.ts";
+import { builtinVaultRunner, clearGhAuthCache, probeGhOwners, saveVaultConfig, sealVaultBuffer } from "../plugin/server/core/vault.ts";
+import type { VaultRunnerCall } from "../plugin/server/core/vault.ts";
 import { sharedTools } from "../src/mcp/shared.ts";
 import { disposeDir, gitCommitAll, makeTempDir } from "./helpers.ts";
 
@@ -1561,4 +1562,496 @@ test("ADR 0082 Wave 3: inspectFactoryForProject surfaces transportMode + osSandb
     false,
     `supervisor_setup_factory must have zero mode-toggle actions (found: ${setupActions.join(", ")})`,
   );
+});
+
+test("inspectFactoryForProject attaches freshProjectSetupHint only on 0-task projects with Release and Store release off", async (t) => {
+  clearGhAuthCache();
+  t.after(() => clearGhAuthCache());
+
+  const rootDir = makeTempDir("runner-fresh-hint-");
+  disposeDir(t, rootDir);
+  const home = join(rootDir, "paseo-home");
+  const stateDir = join(home, "plugin-state", "paseo-factory");
+  const userHome = join(rootDir, "user-home");
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(userHome, { recursive: true });
+
+  const project = makeRepo(t, "fresh-mobile", (dir) => {
+    mkdirSync(join(dir, "android", "app"), { recursive: true });
+    writeFileSync(join(dir, "android", "app", "build.gradle"), "android {}\n");
+  });
+  ensureProjectRegistered(stateDir, project.root);
+
+  const deps: FactorySetupRunnerDeps = {
+    stateDir,
+    home,
+    userHome,
+    listPlugins: async () => ({ ok: true, plugins: [] }),
+    vaultRunner: async () => Buffer.from(""),
+  };
+
+  // 1. Fresh 0-task project with release=off and storeRelease=off -> includes freshProjectSetupHint
+  const freshSnap = await inspectFactoryForProject(deps, project);
+  assert.ok(freshSnap.freshProjectSetupHint, "0-task project with release=off and storeRelease=off receives freshProjectSetupHint");
+  assert.match(freshSnap.freshProjectSetupHint, /confirm Release \/ Store release posture/);
+  assert.match(freshSnap.freshProjectSetupHint, /Release Lab/);
+
+  // 2. Enabling release.mode suppresses freshProjectSetupHint even with 0 tasks
+  const factory = createFactory({ stateDir, projectSlug: project.slug });
+  const { setProjectReleaseSettings } = await import("../plugin/server/core/project-settings.ts");
+  setProjectReleaseSettings(stateDir, project.slug, { mode: "on-request" });
+  const releaseOnSnap = await inspectFactoryForProject(deps, project);
+  assert.equal(releaseOnSnap.freshProjectSetupHint, undefined, "release.mode !== off omits freshProjectSetupHint");
+
+  // 3. Reset release.mode=off, record a contract_set task -> suppresses freshProjectSetupHint
+  setProjectReleaseSettings(stateDir, project.slug, { mode: "off" });
+  factory.setContract({
+    task: "T-01",
+    workspace: project.root,
+    gate: "true",
+    description: "## 1. Bounded Outcome\nInit\n## 2. Contract Boundary & Regression Invariants\nInit\n## 3. Excluded / Deferred\nNone\n## 4. Verification\ntrue",
+  });
+  const activeSnap = await inspectFactoryForProject(deps, project);
+  assert.equal(activeSnap.freshProjectSetupHint, undefined, "project with recorded contract_set omits freshProjectSetupHint");
+});
+
+test("ADR 0093: inspectFactoryForProject exposes ghAuth.owners + defaultRepoName only when !hasOrigin && authenticated", async (t) => {
+  clearGhAuthCache();
+  t.after(() => clearGhAuthCache());
+
+  const rootDir = makeTempDir("runner-gh-owners-");
+  disposeDir(t, rootDir);
+  const home = join(rootDir, "paseo-home");
+  const stateDir = join(home, "plugin-state", "paseo-factory");
+  const userHome = join(rootDir, "user-home");
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(userHome, { recursive: true });
+
+  const project = makeRepo(t, "my-app");
+  ensureProjectRegistered(stateDir, project.root);
+
+  let authed = true;
+  const runner = async (call: VaultRunnerCall) => {
+    if (call.command === "gh" && call.args[0] === "auth") {
+      if (!authed) throw new Error("not logged in");
+      return Buffer.from(JSON.stringify({ hosts: { "github.com": [{ login: "builder", active: true, state: "success" }] } }));
+    }
+    if (call.command === "gh" && call.args[0] === "api" && call.args[1] === "user") {
+      return Buffer.from("builder\n");
+    }
+    if (call.command === "gh" && call.args[0] === "api" && call.args[1] === "user/orgs") {
+      return Buffer.from("acme-org\nbuilder-org\n");
+    }
+    return Buffer.from("");
+  };
+
+  const deps: FactorySetupRunnerDeps = {
+    stateDir,
+    home,
+    userHome,
+    listPlugins: async () => ({ ok: true, plugins: [] }),
+    vaultRunner: runner,
+  };
+
+  // 1. !hasOrigin && authenticated -> populates owners and defaultRepoName
+  const openSnap = await inspectFactoryForProject(deps, project);
+  assert.deepEqual(openSnap.ghAuth, {
+    installed: true,
+    authenticated: true,
+    user: "builder",
+    owners: ["builder", "acme-org", "builder-org"],
+    defaultRepoName: basename(project.root),
+  });
+
+  // 2. !hasOrigin && unauthenticated -> omits owners and defaultRepoName
+  authed = false;
+  clearGhAuthCache();
+  const unauthSnap = await inspectFactoryForProject(deps, project);
+  assert.deepEqual(unauthSnap.ghAuth, {
+    installed: true,
+    authenticated: false,
+    user: null,
+  });
+  assert.equal("owners" in unauthSnap.ghAuth, false);
+  assert.equal("defaultRepoName" in unauthSnap.ghAuth, false);
+
+  // 3. hasOrigin && authenticated -> omits owners and defaultRepoName
+  authed = true;
+  clearGhAuthCache();
+  execFileSync("git", ["remote", "add", "origin", "https://github.com/builder/my-app.git"], { cwd: project.root });
+  const originSnap = await inspectFactoryForProject(deps, project);
+  assert.equal(originSnap.hasOrigin, true);
+  assert.deepEqual(originSnap.ghAuth, {
+    installed: true,
+    authenticated: true,
+    user: "builder",
+  });
+  assert.equal("owners" in originSnap.ghAuth, false);
+  assert.equal("defaultRepoName" in originSnap.ghAuth, false);
+});
+
+test("ADR 0093: executeFactorySetup preflights publish_github_private and connect_github_origin upfront without persisting invalid proposals", async (t) => {
+  clearGhAuthCache();
+  t.after(() => clearGhAuthCache());
+
+  const rootDir = makeTempDir("runner-gh-preflight-");
+  disposeDir(t, rootDir);
+  const home = join(rootDir, "paseo-home");
+  const stateDir = join(home, "plugin-state", "paseo-factory");
+  const userHome = join(rootDir, "user-home");
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(userHome, { recursive: true });
+
+  // Unborn git repo (0 commits)
+  const unbornRoot = makeTempDir("runner-unborn-");
+  disposeDir(t, unbornRoot);
+  execFileSync("git", ["init"], { cwd: unbornRoot, stdio: "pipe" });
+  const unbornRes = resolveProject(unbornRoot);
+  assert.ok(unbornRes.ok);
+  const unborn = { root: unbornRes.root, slug: unbornRes.slug };
+  ensureProjectRegistered(stateDir, unborn.root);
+
+  const project = makeRepo(t, "preflight-app");
+  ensureProjectRegistered(stateDir, project.root);
+
+  let ghAuthed = false;
+  let repoViewMode: "not-found" | "private" | "public" | "server-error" = "not-found";
+  const runner = async (call: VaultRunnerCall) => {
+    if (call.command === "gh" && call.args[0] === "auth") {
+      if (!ghAuthed) throw new Error("not logged in");
+      return Buffer.from(JSON.stringify({ hosts: { "github.com": [{ login: "octo", active: true, state: "success" }] } }));
+    }
+    if (call.command === "gh" && call.args[0] === "api" && call.args[1] === "user") {
+      return Buffer.from("octo\n");
+    }
+    if (call.command === "gh" && call.args[0] === "api" && call.args[1] === "user/orgs") {
+      return Buffer.from("acme-org\n");
+    }
+    if (call.command === "gh" && call.args[0] === "repo" && call.args[1] === "view") {
+      if (repoViewMode === "not-found") throw new Error("HTTP 404: Could not resolve to a Repository");
+      if (repoViewMode === "server-error") throw new Error("HTTP 502: Bad Gateway");
+      return Buffer.from(JSON.stringify({ visibility: repoViewMode.toUpperCase() }));
+    }
+    return builtinVaultRunner(call);
+  };
+
+  const deps: FactorySetupRunnerDeps = {
+    stateDir,
+    home,
+    userHome,
+    listPlugins: async () => ({ ok: true, plugins: [] }),
+    vaultRunner: runner,
+  };
+
+  // 1. gh-auth-required
+  const unauth = await executeFactorySetup(deps, project, {
+    actions: [{ kind: "publish_github_private", owner: "octo", name: "preflight-app" }],
+    reason: "Publish private repo",
+  });
+  assert.equal(unauth.ok, false);
+  if (!unauth.ok) assert.equal(unauth.code, "gh-auth-required");
+  assert.equal(readSetupProposal(stateDir, project.slug), undefined);
+
+  ghAuthed = true;
+  clearGhAuthCache();
+
+  // 2. invalid-github-owner when owner is not in ghAuth.owners
+  const badOwner = await executeFactorySetup(deps, project, {
+    actions: [{ kind: "publish_github_private", owner: "stranger-org", name: "preflight-app" }],
+    reason: "Publish to external owner",
+  });
+  assert.equal(badOwner.ok, false);
+  if (!badOwner.ok) assert.equal(badOwner.code, "invalid-github-owner");
+  assert.equal(readSetupProposal(stateDir, project.slug), undefined);
+
+  // 3. no-commits on unborn repo
+  const unbornErr = await executeFactorySetup(deps, unborn, {
+    actions: [{ kind: "publish_github_private", owner: "octo", name: "unborn-app" }],
+    reason: "Publish unborn repo",
+  });
+  assert.equal(unbornErr.ok, false);
+  if (!unbornErr.ok) assert.equal(unbornErr.code, "no-commits");
+  assert.equal(readSetupProposal(stateDir, unborn.slug), undefined);
+
+  // 4. github-repo-already-exists for publish_github_private
+  repoViewMode = "private";
+  const alreadyExists = await executeFactorySetup(deps, project, {
+    actions: [{ kind: "publish_github_private", owner: "acme-org", name: "preflight-app" }],
+    reason: "Publish existing repo",
+  });
+  assert.equal(alreadyExists.ok, false);
+  if (!alreadyExists.ok) assert.equal(alreadyExists.code, "github-repo-already-exists");
+  assert.equal(readSetupProposal(stateDir, project.slug), undefined);
+
+  // 5. github-repo-not-found for connect_github_origin
+  repoViewMode = "not-found";
+  const missingConnect = await executeFactorySetup(deps, project, {
+    actions: [{ kind: "connect_github_origin", owner: "octo", name: "preflight-app" }],
+    reason: "Connect missing repo",
+  });
+  assert.equal(missingConnect.ok, false);
+  if (!missingConnect.ok) assert.equal(missingConnect.code, "github-repo-not-found");
+  assert.equal(readSetupProposal(stateDir, project.slug), undefined);
+
+  // 6. github-repo-not-private for connect_github_origin
+  repoViewMode = "public";
+  const publicConnect = await executeFactorySetup(deps, project, {
+    actions: [{ kind: "connect_github_origin", owner: "octo", name: "preflight-app" }],
+    reason: "Connect public repo",
+  });
+  assert.equal(publicConnect.ok, false);
+  if (!publicConnect.ok) assert.equal(publicConnect.code, "github-repo-not-private");
+  assert.equal(readSetupProposal(stateDir, project.slug), undefined);
+
+  // 7. Transient API error fails closed as github-preflight-failed
+  repoViewMode = "server-error";
+  const apiErr = await executeFactorySetup(deps, project, {
+    actions: [{ kind: "connect_github_origin", owner: "octo", name: "preflight-app" }],
+    reason: "Connect during outage",
+  });
+  assert.equal(apiErr.ok, false);
+  if (!apiErr.ok) assert.equal(apiErr.code, "github-preflight-failed");
+
+  // 8. origin-already-configured
+  repoViewMode = "private";
+  execFileSync("git", ["remote", "add", "origin", "https://github.com/octo/existing.git"], { cwd: project.root });
+  const hasOriginErr = await executeFactorySetup(deps, project, {
+    actions: [{ kind: "connect_github_origin", owner: "octo", name: "preflight-app" }],
+    reason: "Connect when origin exists",
+  });
+  assert.equal(hasOriginErr.ok, false);
+  if (!hasOriginErr.ok) assert.equal(hasOriginErr.code, "origin-already-configured");
+  assert.equal(readSetupProposal(stateDir, project.slug), undefined);
+});
+
+test("ADR 0093: publish_github_private & connect_github_origin apply, sensitive warning, and isRetry-gated idempotency", async (t) => {
+  clearGhAuthCache();
+  t.after(() => clearGhAuthCache());
+
+  const rootDir = makeTempDir("runner-gh-apply-retry-");
+  disposeDir(t, rootDir);
+  const home = join(rootDir, "paseo-home");
+  const stateDir = join(home, "plugin-state", "paseo-factory");
+  const userHome = join(rootDir, "user-home");
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(userHome, { recursive: true });
+
+  const project = makeRepo(t, "apply-app", (dir) => {
+    writeFileSync(join(dir, "README.md"), "# Apply App\n");
+    writeFileSync(join(dir, ".env"), "API_KEY=secret\n");
+  });
+  ensureProjectRegistered(stateDir, project.root);
+
+  let repoExists = false;
+  let repoVisibility: "PRIVATE" | "PUBLIC" = "PRIVATE";
+  let failCreateAfterRemote = false;
+  let pushCalls = 0;
+  const ghCalls: string[][] = [];
+  const gitRemoteAddCalls: string[][] = [];
+
+  const runner = async (call: VaultRunnerCall) => {
+    if (call.command === "gh") {
+      ghCalls.push([...call.args]);
+      if (call.args[0] === "auth") {
+        return Buffer.from(JSON.stringify({ hosts: { "github.com": [{ login: "octo", active: true, state: "success" }] } }));
+      }
+      if (call.args[0] === "api" && call.args[1] === "user") {
+        return Buffer.from("octo\n");
+      }
+      if (call.args[0] === "api" && call.args[1] === "user/orgs") {
+        return Buffer.from("acme-org\n");
+      }
+      if (call.args[0] === "repo" && call.args[1] === "view") {
+        if (!repoExists) throw new Error("HTTP 404: Could not resolve to a Repository");
+        return Buffer.from(JSON.stringify({ visibility: repoVisibility }));
+      }
+      if (call.args[0] === "repo" && call.args[1] === "create") {
+        repoExists = true;
+        execFileSync("git", ["remote", "add", "origin", "https://github.com/acme-org/apply-app.git"], { cwd: project.root });
+        if (failCreateAfterRemote) {
+          throw new Error("remote: network timeout during push");
+        }
+        return Buffer.from("https://github.com/acme-org/apply-app\n");
+      }
+    }
+    if (call.command === "git" && call.args[0] === "push") {
+      pushCalls += 1;
+      return Buffer.from("");
+    }
+    if (call.command === "git" && call.args[0] === "remote" && call.args[1] === "add") {
+      gitRemoteAddCalls.push([...call.args]);
+    }
+    return builtinVaultRunner(call);
+  };
+
+  const deps: FactorySetupRunnerDeps = {
+    stateDir,
+    home,
+    userHome,
+    listPlugins: async () => ({ ok: true, plugins: [] }),
+    vaultRunner: runner,
+  };
+
+  // 1. Propose publish_github_private + set_release_mode (with tracked .env -> non-blocking warning)
+  const created = await executeFactorySetup(deps, project, {
+    actions: [
+      { kind: "set_release_mode", mode: "on-request" },
+      { kind: "publish_github_private", owner: "acme-org", name: "apply-app", description: "My private app" },
+    ],
+    reason: "Publish private repo and enable release mode",
+  });
+  assert.equal(created.ok, true, created.ok ? undefined : created.error);
+  if (!created.ok || created.applied) return;
+  assert.equal(created.warnings.length, 1);
+  assert.match(created.warnings[0]!, /Tracked sensitive file\(s\).*\.env/);
+
+  const persisted = readSetupProposal(stateDir, project.slug)!;
+  assert.equal(persisted.actions[0]?.kind, "publish_github_private");
+  assert.equal(persisted.actions[1]?.kind, "set_release_mode");
+
+  // 2. Simulate partial failure inside gh repo create (origin added & repo created, push failed)
+  failCreateAfterRemote = true;
+  const firstApply = await applySetupProposalSteps(deps, project, persisted);
+  assert.equal(firstApply.ok, false);
+  if (firstApply.ok) return;
+  assert.equal(firstApply.failedIndex, 0);
+  assert.equal(firstApply.steps[0]?.status, "failed");
+  assert.equal(firstApply.steps[1]?.status, "skipped");
+
+  // 3. Initial pending apply must still fail closed with origin-already-configured even when origin matches!
+  const pendingWithMatchingOrigin = await applySetupProposalSteps(deps, project, persisted);
+  assert.equal(pendingWithMatchingOrigin.ok, false);
+  if (!pendingWithMatchingOrigin.ok) {
+    assert.equal(pendingWithMatchingOrigin.code, "origin-already-configured");
+  }
+
+  // 4. Retry (step.status === "failed"): matching origin + PRIVATE -> pushes HEAD and completes step 0 + step 1
+  failCreateAfterRemote = false;
+  const retryApply = await applySetupProposalSteps(deps, project, { steps: firstApply.steps });
+  assert.equal(retryApply.ok, true, retryApply.ok ? undefined : retryApply.error);
+  assert.equal(pushCalls, 1);
+  assert.equal(retryApply.steps[0]?.status, "done");
+  assert.equal(retryApply.steps[1]?.status, "done");
+
+  // 5. Retry fails closed if origin points elsewhere
+  const wrongOriginProj = makeRepo(t, "wrong-origin");
+  execFileSync("git", ["remote", "add", "origin", "https://github.com/octo/other.git"], { cwd: wrongOriginProj.root });
+  const wrongRetry = await applySetupProposalSteps(deps, wrongOriginProj, { steps: firstApply.steps });
+  assert.equal(wrongRetry.ok, false);
+  if (!wrongRetry.ok) assert.equal(wrongRetry.code, "origin-already-configured");
+
+  // 6. connect_github_origin never pushes on initial apply or retry
+  const connectProj = makeRepo(t, "connect-app");
+  ensureProjectRegistered(stateDir, connectProj.root);
+  repoExists = true;
+  repoVisibility = "PRIVATE";
+  const pushBeforeConnect = pushCalls;
+  const connectProp = await executeFactorySetup(deps, connectProj, {
+    actions: [{ kind: "connect_github_origin", owner: "acme-org", name: "apply-app" }],
+    reason: "Connect existing private repo",
+  });
+  assert.equal(connectProp.ok, true, connectProp.ok ? undefined : connectProp.error);
+  if (!connectProp.ok || connectProp.applied) return;
+
+  const connectRecord = readSetupProposal(stateDir, connectProj.slug)!;
+  const connectApply = await applySetupProposalSteps(deps, connectProj, connectRecord);
+  assert.equal(connectApply.ok, true, connectApply.ok ? undefined : connectApply.error);
+  assert.equal(pushCalls, pushBeforeConnect, "connect_github_origin must never push");
+  assert.deepEqual(gitRemoteAddCalls, [["remote", "add", "origin", "https://github.com/acme-org/apply-app.git"]]);
+
+  // Retry on connect_github_origin with matching origin + PRIVATE succeeds without pushing
+  const connectRetry = await applySetupProposalSteps(deps, connectProj, {
+    steps: [{ ...connectRecord.steps[0]!, status: "failed", error: "transient error" }],
+  });
+  assert.equal(connectRetry.ok, true);
+  assert.equal(pushCalls, pushBeforeConnect, "connect_github_origin retry must never push");
+
+  // Retry on connect_github_origin fails closed if repo became PUBLIC
+  repoVisibility = "PUBLIC";
+  const connectPublicRetry = await applySetupProposalSteps(deps, connectProj, {
+    steps: [{ ...connectRecord.steps[0]!, status: "failed", error: "transient error" }],
+  });
+  assert.equal(connectPublicRetry.ok, false);
+  if (!connectPublicRetry.ok) assert.equal(connectPublicRetry.code, "github-repo-not-private");
+});
+
+test("ADR 0093: applySetupProposalSteps bypasses 15s gh cache and probeGhOwners never caches transient failures", async (t) => {
+  const rootDir = makeTempDir("gh-cache-bypass-");
+  disposeDir(t, rootDir);
+  const home = join(rootDir, "home");
+  const stateDir = join(rootDir, "state");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  const proj = makeRepo(t, "cache-bypass-app");
+  ensureProjectRegistered(stateDir, proj.root);
+
+  let authOk = true;
+  let orgsAvailable = true;
+  let transientFail = true;
+  const transientRunner = async (call: VaultRunnerCall): Promise<Buffer> => {
+    if (call.command === "gh" && call.args[0] === "api" && call.args[1] === "user") {
+      if (transientFail) throw new Error("network timeout");
+      return Buffer.from("octo\n");
+    }
+    if (call.command === "gh" && call.args[0] === "api" && call.args[1] === "user/orgs") {
+      if (transientFail) throw new Error("network timeout");
+      return Buffer.from("acme-org\n");
+    }
+    throw new Error(`unexpected ${call.command} ${call.args.join(" ")}`);
+  };
+
+  // 1. probeGhOwners does not cache transient failures (immediate retry succeeds without clearGhAuthCache)
+  const failedOwners = await probeGhOwners(transientRunner, null);
+  assert.deepEqual(failedOwners, []);
+  transientFail = false;
+  const recoveredOwners = await probeGhOwners(transientRunner, null);
+  assert.deepEqual(recoveredOwners, ["octo", "acme-org"]);
+
+  // 2. applySetupProposalSteps bypasses 15s ghAuth/ghOwners caches on Approve & Apply
+  const applyRunner = async (call: VaultRunnerCall): Promise<Buffer> => {
+    if (call.command === "git") {
+      return execFileSync("git", call.args, { cwd: call.cwd ?? proj.root });
+    }
+    if (call.command === "gh" && call.args[0] === "auth" && call.args[1] === "status") {
+      if (!authOk) throw new Error("not logged in to any GitHub hosts");
+      return Buffer.from(JSON.stringify({ hosts: { "github.com": [{ state: "success", active: true, login: "octo" }] } }));
+    }
+    if (call.command === "gh" && call.args[0] === "api" && call.args[1] === "user") {
+      return Buffer.from("octo\n");
+    }
+    if (call.command === "gh" && call.args[0] === "api" && call.args[1] === "user/orgs") {
+      return Buffer.from(orgsAvailable ? "acme-org\n" : "");
+    }
+    if (call.command === "gh" && call.args[0] === "repo" && call.args[1] === "view") {
+      return Buffer.from(JSON.stringify({ visibility: "PRIVATE" }));
+    }
+    throw new Error(`unexpected ${call.command} ${call.args.join(" ")}`);
+  };
+  clearGhAuthCache();
+
+  const deps: FactorySetupRunnerDeps = {
+    home,
+    stateDir,
+    vaultRunner: applyRunner,
+  };
+
+  const created = await executeFactorySetup(deps, proj, {
+    actions: [{ kind: "connect_github_origin", owner: "acme-org", name: "cache-bypass-app" }],
+    reason: "Connect existing private org repo",
+  });
+  assert.equal(created.ok, true, created.ok ? undefined : created.error);
+  if (!created.ok || created.applied) return;
+  const record = readSetupProposal(stateDir, proj.slug)!;
+
+  // Immediately revoke org membership without waiting 15s -> Approve & Apply must re-verify live
+  orgsAvailable = false;
+  const revokedOrgApply = await applySetupProposalSteps(deps, proj, record);
+  assert.equal(revokedOrgApply.ok, false);
+  if (!revokedOrgApply.ok) assert.equal(revokedOrgApply.code, "invalid-github-owner");
+
+  // Immediately log out gh without waiting 15s -> Approve & Apply must re-verify live
+  authOk = false;
+  const loggedOutApply = await applySetupProposalSteps(deps, proj, record);
+  assert.equal(loggedOutApply.ok, false);
+  if (!loggedOutApply.ok) assert.equal(loggedOutApply.code, "gh-auth-required");
 });

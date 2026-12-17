@@ -2148,7 +2148,14 @@ test("release-fence denies push, tag create/delete, and gh release/repo-create/r
       }, paseo);
       const reply = responses.at(-1)!;
       assert.equal(reply.behavior, "deny", `${label} must deny ${cmd} (even on OpenCode with shims)`);
-      if (reply.behavior === "deny") assert.match(reply.message ?? "", /release-fence/);
+      if (reply.behavior === "deny") {
+        assert.match(reply.message ?? "", /release-fence/);
+        if (cmd.includes("gh ")) {
+          assert.match(reply.message ?? "", /supervisor_setup_factory/);
+          assert.match(reply.message ?? "", /publish_github_private/);
+          assert.match(reply.message ?? "", /connect_github_origin/);
+        }
+      }
     }
     for (const cmd of ["git tag", "git tag -l", "git tag --contains HEAD", "gh pr list"]) {
       await choke.onPermissionAsked({

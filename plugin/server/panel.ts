@@ -189,19 +189,25 @@ function handoffActions(handoff: HandoffProgress | null, handoverAvailable: bool
   return actions;
 }
 
-function seatFields(agent: AgentView | null, lane: ScopedLaneRef, progress?: HandoffProgress, handoverAvailable = false) {
+function seatFields(
+  role: "supervisor" | "lead" | "peer",
+  agent: AgentView | null,
+  lane: ScopedLaneRef,
+  progress?: HandoffProgress,
+  handoverAvailable = false,
+) {
   const handoff = progress ?? agent?.handoffProgress ?? null;
   const allowedActions = [...new Set<SeatAllowedAction>([
     ...(agent ? ["switch-model", "hand-off-now"] as const : []),
     ...handoffActions(handoff, handoverAvailable || agent?.handoverAvailable === true),
   ])];
   const active = handoff && handoff.state !== "done";
-  return { lane: active ? { ...handoff.fromLane, scope: lane.scope } : agent?.lane ?? lane, pendingLane: active && handoff.reason === "provider-change" ? { ...handoff.toLane, scope: lane.scope } : agent?.pendingLane ?? null, markTokens: agent?.markTokens ?? handoffMarkTokens("lead", null), handoff, allowedActions };
+  return { lane: active ? { ...handoff.fromLane, scope: lane.scope } : agent?.lane ?? lane, pendingLane: active && handoff.reason === "provider-change" ? { ...handoff.toLane, scope: lane.scope } : agent?.pendingLane ?? null, markTokens: agent?.markTokens ?? handoffMarkTokens(role, agent?.contextMaxTokens), handoff, allowedActions };
 }
 
 const fallbackLane: ScopedLaneRef = { provider: "", model: "", scope: "machine" };
 function seatRow(role: SeatRole, agent: AgentView | null, input: PanelInput): PanelSeatRow {
-  const baseFields = seatFields(agent, input.seatLanes?.[role] ?? fallbackLane, input.handoffs?.[role], input.handovers?.includes(role));
+  const baseFields = seatFields(role, agent, input.seatLanes?.[role] ?? fallbackLane, input.handoffs?.[role], input.handovers?.includes(role));
   const sharedSupervisor = role === "supervisor" && input.product != null;
   const fields = sharedSupervisor
     ? {
@@ -299,7 +305,7 @@ function peerRows(input: PanelInput): PanelPeerRow[] {
     const pausedByOwner = watchdog?.pausedByOwner === true;
 
     rows.push({
-      ...seatFields(agent, input.seatLanes?.worker ?? fallbackLane, input.handoffs?.[`peer:${agent.task}`], input.handovers?.includes(`peer:${agent.task}`)),
+      ...seatFields("peer", agent, input.seatLanes?.worker ?? fallbackLane, input.handoffs?.[`peer:${agent.task}`], input.handovers?.includes(`peer:${agent.task}`)),
       role: "peer",
       context: contextOf("peer", agent),
       agentId: agent.id,
@@ -330,6 +336,7 @@ function peerRows(input: PanelInput): PanelPeerRow[] {
       if (task !== undefined && (task.status === "accepted" || task.status === "closed")) continue;
       const matchedQueue = queueByTask.get(taskKey);
       const basePeerFields = seatFields(
+        "peer",
         null,
         workerLane,
         input.handoffs?.[`peer:${taskKey}`],
@@ -449,6 +456,10 @@ function needsYou(input: PanelInput): PanelNeedsYouItem[] {
           machineWide: isSetupActionMachineWide(step.action),
           scope: classifySetupActionScope(step.action),
           status: step.status,
+          ...(step.action.kind === "publish_github_private" ? { visibility: "PRIVATE" as const } : {}),
+          ...(step.action.kind === "connect_github_origin"
+            ? { visibility: "PRIVATE" as const, visibilityVerified: true }
+            : {}),
           ...(step.summary !== undefined && step.summary !== "" ? { summary: step.summary } : {}),
           ...(step.error !== undefined ? { error: step.error } : {}),
         })),

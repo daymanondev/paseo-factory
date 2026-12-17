@@ -100,7 +100,7 @@ import { buildKickoffProductTopology } from "./core/product-contracts.ts";
 import { buildProductPanelContext, buildProductSummaryView } from "./product-service.ts";
 import type { ProductService } from "./product-service.ts";
 import { handleProjectDeleteProductCoordination, handleProjectResetProductCoordination } from "./project-reset.ts";
-import { builtinVaultRunner, buildVaultPath, hydrateVaultDirect, importVaultSecrets, inspectProjectVaultSecrets, isLocalCompanionGitSource, loadVaultConfig, probeCompanionGitAccess, probeGhAuth, pullVault, pushVault, readVaultStoreReadiness, saveVaultConfig, syncVault } from "./core/vault.ts";
+import { builtinVaultRunner, buildVaultPath, hydrateVaultDirect, importVaultSecrets, inspectProjectVaultSecrets, isLocalCompanionGitSource, loadVaultConfig, parseGithubSlugFromRemoteUrl, probeCompanionGitAccess, probeGhAuth, probeGhOwners, pullVault, pushVault, readVaultStoreReadiness, saveVaultConfig, scanTrackedSensitiveFiles, syncVault } from "./core/vault.ts";
 import type { ImportVaultSecretsInput, SyncVaultOptions, VaultConfig, VaultRunner } from "./core/vault.ts";
 import { materializeVaultSkillsFromRuntime, resolveVaultUserHome } from "./core/vault-materialization.ts";
 import {
@@ -1075,15 +1075,6 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
   /** The transport handlers' shared runner leg — the injected seam, else the core's default children. */
   const vaultRunnerOptions = (): { runner?: VaultRunner } => (deps.vaultRunner === undefined ? {} : { runner: deps.vaultRunner });
 
-  const parseGithubSlugFromRemoteUrl = (remoteUrl: string): string | null => {
-    const trimmed = remoteUrl.trim();
-    const httpsMatch = /^https?:\/\/(?:[^@]+@)?github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/i.exec(trimmed);
-    if (httpsMatch?.[1]) return httpsMatch[1];
-    const sshMatch = /^(?:ssh:\/\/)?git@github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?\/?$/i.exec(trimmed);
-    if (sshMatch?.[1]) return sshMatch[1];
-    return null;
-  };
-
   const runTextOrNull = async (
     runner: VaultRunner,
     command: string,
@@ -1105,32 +1096,6 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       : typeof context?.seat === "string" && context.seat.trim() !== ""
         ? context.seat.trim()
         : "";
-
-  const scanTrackedSensitiveFiles = async (runner: VaultRunner, projectRoot: string): Promise<string[]> => {
-    const lsRaw = await runTextOrNull(runner, "git", ["ls-files", "-z"], projectRoot);
-    if (lsRaw === null) return [];
-    const matched: string[] = [];
-    for (const file of lsRaw.split("\0")) {
-      const rel = file.trim();
-      if (rel === "") continue;
-      const fileBase = basename(rel);
-      const lower = fileBase.toLowerCase();
-      if (
-        fileBase === ".env" ||
-        fileBase.startsWith(".env.") ||
-        lower.endsWith(".pem") ||
-        lower.endsWith(".p8") ||
-        lower.endsWith(".keystore") ||
-        fileBase.startsWith("id_rsa") ||
-        fileBase === "google-services.json" ||
-        fileBase === "GoogleService-Info.plist"
-      ) {
-        matched.push(rel);
-      }
-    }
-    matched.sort();
-    return matched;
-  };
 
   const readReleaseSettingsViewForProject = async (project: { slug: string; root: string }): Promise<ReleaseSettingsView> => {
     const runner = deps.vaultRunner ?? builtinVaultRunner;
@@ -7505,18 +7470,9 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       try {
         const remoteUrl = await runTextOrNull(runner, "git", ["remote", "get-url", "origin"], target.project.root);
         const ghAuth = await probeGhAuth(deps.vaultRunner);
-        const owners: string[] = [];
-        const addOwner = (value: string | null) => {
-          if (value === null) return;
-          for (const line of value.split(/\r?\n/)) {
-            const trimmed = line.trim();
-            if (trimmed !== "" && !owners.includes(trimmed)) owners.push(trimmed);
-          }
-        };
-        if (ghAuth.ghAuthenticated) {
-          addOwner((await runTextOrNull(runner, "gh", ["api", "user", "--jq", ".login"], target.project.root)) ?? ghAuth.ghUser);
-          addOwner(await runTextOrNull(runner, "gh", ["api", "user/orgs", "--jq", ".[].login"], target.project.root));
-        }
+        const owners = ghAuth.ghAuthenticated
+          ? await probeGhOwners(deps.vaultRunner, ghAuth.ghUser)
+          : [];
 
         const sensitiveFiles = await scanTrackedSensitiveFiles(runner, target.project.root);
         const statusOut = await runTextOrNull(runner, "git", ["status", "--porcelain"], target.project.root);

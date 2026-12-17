@@ -4017,8 +4017,11 @@ test("ADR 0073 wave 2: supervisor_inspect_factory & supervisor_setup_factory exp
       assert.deepEqual(items.required, ["kind"]);
       assert.deepEqual(
         Object.keys(items.properties).sort(),
-        ["branch", "enabled", "id", "kind", "mode", "name", "pack", "projectId", "sha256"],
+        ["branch", "description", "enabled", "id", "kind", "mode", "name", "owner", "pack", "projectId", "sha256"],
       );
+      const kindEnum = (items.properties.kind as { enum?: string[] }).enum ?? [];
+      assert.equal(kindEnum.includes("publish_github_private"), true);
+      assert.equal(kindEnum.includes("connect_github_origin"), true);
 
       // 2. End-to-end Tier 0 inspection over bridge.mjs -> Spool
       const inspectRes = await supSession.request(3, "tools/call", {

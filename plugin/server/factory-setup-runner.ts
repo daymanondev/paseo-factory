@@ -13,8 +13,8 @@
  */
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import {
   appendSetupAudit,
   classifySetupActionTier,
@@ -41,6 +41,7 @@ import {
   validateProductMemberDependencies,
   type ProductMember,
 } from "./core/products.ts";
+import { projectLedgerPath } from "./core/ledger-project.ts";
 import { readProjectRegistration } from "./core/project.ts";
 import type { ProductService } from "./product-service.ts";
 import {
@@ -87,13 +88,18 @@ import { discoverRepoMcps, type DiscoveredRepoMcp } from "./core/repo-capabiliti
 import { provisionPiAgentHome } from "./core/pi-home.ts";
 import { discoverOpenDesignProjects, syncOpenDesignLink } from "./core/open-design/open-design-link.ts";
 import {
+  builtinVaultRunner,
   hydrateVaultDirect,
+  inspectGithubRepoVisibility,
   isLocalCompanionGitSource,
   loadVaultConfig,
+  parseGithubSlugFromRemoteUrl,
   probeCompanionGitAccess,
   probeGhAuth,
+  probeGhOwners,
+  scanTrackedSensitiveFiles,
 } from "./core/vault.ts";
-import type { VaultRunner } from "./core/vault.ts";
+import type { GithubRepoVisibilityInspection, VaultRunner } from "./core/vault.ts";
 import {
   materializeVaultSkillsFromRuntime,
   readVaultStoreReadiness,
@@ -226,6 +232,8 @@ export interface FactoryInspectSnapshot {
     installed: boolean;
     authenticated: boolean;
     user: string | null;
+    owners?: string[];
+    defaultRepoName?: string;
   };
   pendingProposal: {
     id: string;
@@ -236,6 +244,31 @@ export interface FactoryInspectSnapshot {
     warnings: string[];
     updatedAt: string;
   } | null;
+  freshProjectSetupHint?: string;
+}
+
+const FRESH_PROJECT_SETUP_HINT =
+  "Fresh project (0 tasks) with Release and Store release off: confirm Release / Store release posture with the Owner upfront. If keeping Store release off for local coding first, focus coding waves on product code (do not hand-author .store-release/manifest.json or manual privacy-policy.md) and delegate store prep/assets/legal pages to Release Lab (Prepare Store Assets / init-manifest / probe) when ready.";
+
+function hasRecordedTasks(stateDir: string, slug: string): boolean {
+  const path = projectLedgerPath(stateDir, slug);
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch {
+    return false;
+  }
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed === "") continue;
+    try {
+      const parsed = JSON.parse(trimmed) as { event?: unknown };
+      if (parsed.event === "contract_set") return true;
+    } catch {
+      // Ignore malformed trailing/legacy lines when probing for recorded tasks.
+    }
+  }
+  return false;
 }
 
 export interface ApplySetupProposalOptions {
@@ -347,6 +380,20 @@ function gitHasOrigin(projectRoot: string): boolean {
     return res.status === 0 && typeof res.stdout === "string" && res.stdout.trim() !== "";
   } catch {
     return false;
+  }
+}
+
+async function runGitTextOrNull(
+  runner: VaultRunner,
+  args: readonly string[],
+  cwd: string,
+): Promise<string | null> {
+  try {
+    const buf = await runner({ command: "git", args, cwd });
+    const text = buf.toString("utf8").trim();
+    return text === "" ? null : text;
+  } catch {
+    return null;
   }
 }
 
@@ -559,6 +606,8 @@ export async function inspectFactoryForProject(
   };
 
   const gh = await probeGhAuth(deps.vaultRunner);
+  const ghOwners = !hasOrigin && gh.ghAuthenticated ? await probeGhOwners(deps.vaultRunner, gh.ghUser) : undefined;
+  const defaultRepoName = !hasOrigin && gh.ghAuthenticated ? basename(project.root) || project.slug : undefined;
   const proposal = recoverInterruptedSetupProposal(
     deps.stateDir,
     project.slug,
@@ -613,6 +662,8 @@ export async function inspectFactoryForProject(
       installed: gh.ghInstalled,
       authenticated: gh.ghAuthenticated,
       user: gh.ghUser,
+      ...(ghOwners !== undefined ? { owners: ghOwners } : {}),
+      ...(defaultRepoName !== undefined ? { defaultRepoName } : {}),
     },
     pendingProposal: proposal
       ? {
@@ -625,6 +676,11 @@ export async function inspectFactoryForProject(
           updatedAt: proposal.updatedAt,
         }
       : null,
+    ...(!hasRecordedTasks(deps.stateDir, project.slug) &&
+    releaseSettings.mode === "off" &&
+    storeReleaseSettings.mode === "off"
+      ? { freshProjectSetupHint: FRESH_PROJECT_SETUP_HINT }
+      : {}),
   };
 }
 
@@ -682,6 +738,7 @@ async function executeSingleSetupAction(
   project: FactorySetupProjectTarget,
   action: FactorySetupAction,
   options: ApplySetupProposalOptions,
+  stepContext: { isRetry?: boolean } = {},
 ): Promise<string> {
   const userHome = resolveVaultUserHome(deps.home, deps.userHome);
   const vaultTimeoutMs = options.vaultHydrateTimeoutMs ?? deps.vaultHydrateTimeoutMs ?? VAULT_HYDRATE_TIMEOUT_MS;
@@ -689,6 +746,114 @@ async function executeSingleSetupAction(
     options.companionInstallTimeoutMs ?? deps.companionInstallTimeoutMs ?? COMPANION_INSTALL_TIMEOUT_MS;
 
   switch (action.kind) {
+    case "publish_github_private":
+    case "connect_github_origin": {
+      const runner = deps.vaultRunner ?? builtinVaultRunner;
+      const gh = await probeGhAuth(deps.vaultRunner, { bypassCache: true });
+      if (!gh.ghAuthenticated) {
+        throw new FactoryError(
+          "gh-auth-required",
+          gh.ghInstalled
+            ? 'GitHub CLI is not authenticated. Run "gh auth login --web -p https" before applying GitHub repository actions.'
+            : 'GitHub CLI (`gh`) is not installed or authenticated. Install `gh` and run "gh auth login --web -p https" before applying GitHub repository actions.',
+        );
+      }
+      const owners = await probeGhOwners(deps.vaultRunner, gh.ghUser, { bypassCache: true });
+      if (!owners.some((candidate) => candidate.toLowerCase() === action.owner.toLowerCase())) {
+        throw new FactoryError(
+          "invalid-github-owner",
+          `GitHub owner "${action.owner}" is not in the authenticated gh account allowlist (${owners.join(", ") || "none"}).`,
+        );
+      }
+
+      const slug = `${action.owner}/${action.name}`;
+      const isRetry = stepContext.isRetry === true;
+      const existingOrigin = await runGitTextOrNull(runner, ["remote", "get-url", "origin"], project.root);
+
+      if (existingOrigin !== null) {
+        if (!isRetry) {
+          throw new FactoryError(
+            "origin-already-configured",
+            `Project already has an origin remote (${existingOrigin}).`,
+          );
+        }
+        const existingSlug = parseGithubSlugFromRemoteUrl(existingOrigin);
+        if (existingSlug === null || existingSlug.toLowerCase() !== slug.toLowerCase()) {
+          throw new FactoryError(
+            "origin-already-configured",
+            `Project already has an origin remote (${existingOrigin}) that does not match ${slug}.`,
+          );
+        }
+        const repo = await inspectGithubRepoVisibility(deps.vaultRunner, slug);
+        if (!repo.exists) {
+          throw new FactoryError(
+            "github-repo-not-found",
+            `GitHub repository ${slug} was not found.`,
+          );
+        }
+        if (repo.visibility !== "PRIVATE") {
+          throw new FactoryError(
+            "github-repo-not-private",
+            `GitHub repository ${slug} is ${repo.visibility}, not PRIVATE; ${action.kind} only accepts PRIVATE repositories.`,
+          );
+        }
+        if (action.kind === "connect_github_origin") {
+          return `Connected Private GitHub origin ${slug} (verified PRIVATE)`;
+        }
+        const headCommit = await runGitTextOrNull(runner, ["rev-parse", "--verify", "HEAD"], project.root);
+        if (headCommit === null) {
+          throw new FactoryError("no-commits", "Create an initial commit before publishing to GitHub.");
+        }
+        await runner({ command: "git", args: ["push", "-u", "origin", "HEAD"], cwd: project.root });
+        return `Published Private GitHub repo ${slug}`;
+      }
+
+      if (action.kind === "publish_github_private") {
+        const headCommit = await runGitTextOrNull(runner, ["rev-parse", "--verify", "HEAD"], project.root);
+        if (headCommit === null) {
+          throw new FactoryError("no-commits", "Create an initial commit before publishing to GitHub.");
+        }
+        const repo = await inspectGithubRepoVisibility(deps.vaultRunner, slug);
+        if (repo.exists) {
+          throw new FactoryError(
+            "github-repo-already-exists",
+            `GitHub repository ${slug} already exists; use connect_github_origin for an existing Private repository.`,
+          );
+        }
+        await runner({
+          command: "gh",
+          args: [
+            "repo",
+            "create",
+            slug,
+            "--private",
+            ...(action.description !== undefined && action.description !== "" ? ["--description", action.description] : []),
+            `--source=${project.root}`,
+            "--remote=origin",
+            "--push",
+          ],
+          cwd: project.root,
+        });
+        return `Published Private GitHub repo ${slug}`;
+      }
+
+      const repo = await inspectGithubRepoVisibility(deps.vaultRunner, slug);
+      if (!repo.exists) {
+        throw new FactoryError("github-repo-not-found", `GitHub repository ${slug} was not found.`);
+      }
+      if (repo.visibility !== "PRIVATE") {
+        throw new FactoryError(
+          "github-repo-not-private",
+          `GitHub repository ${slug} is ${repo.visibility}, not PRIVATE; connect_github_origin only accepts PRIVATE repositories.`,
+        );
+      }
+      await runner({
+        command: "git",
+        args: ["remote", "add", "origin", `https://github.com/${slug}.git`],
+        cwd: project.root,
+      });
+      return `Connected Private GitHub origin ${slug} (verified PRIVATE)`;
+    }
     case "vault_hydrate": {
       if (options.hydrateVault !== undefined) {
         return await withTimeout(
@@ -967,7 +1132,9 @@ export async function applySetupProposalSteps(
     const step = steps[i]!;
     if (step.status === "done") continue;
     try {
-      const summary = await executeSingleSetupAction(deps, project, step.action, options);
+      const summary = await executeSingleSetupAction(deps, project, step.action, options, {
+        isRetry: step.status === "failed",
+      });
       steps[i] = {
         index: step.index,
         action: step.action,
@@ -1253,8 +1420,111 @@ export async function executeFactorySetup(
     }
   }
 
-  // Non-blocking warnings (e.g., missing Vault store keys for detected mobile platforms)
+  // Non-blocking warnings (e.g., sensitive tracked files, missing Vault store keys)
   const warnings: string[] = [];
+
+  // Tier 2 preflight: GitHub Private publish / origin connect
+  const githubAction = canonicalActions.find(
+    (action): action is Extract<FactorySetupAction, { kind: "publish_github_private" | "connect_github_origin" }> =>
+      action.kind === "publish_github_private" || action.kind === "connect_github_origin",
+  );
+  if (githubAction !== undefined) {
+    const gh = await probeGhAuth(deps.vaultRunner);
+    if (!gh.ghAuthenticated) {
+      return {
+        ok: false,
+        code: "gh-auth-required",
+        error: gh.ghInstalled
+          ? `GitHub CLI is not authenticated. Run "gh auth login --web -p https" before proposing ${githubAction.kind}.`
+          : `GitHub CLI (\`gh\`) is not installed or authenticated. Install \`gh\` and run "gh auth login --web -p https" before proposing ${githubAction.kind}.`,
+      };
+    }
+    const owners = await probeGhOwners(deps.vaultRunner, gh.ghUser);
+    if (!owners.some((candidate) => candidate.toLowerCase() === githubAction.owner.toLowerCase())) {
+      return {
+        ok: false,
+        code: "invalid-github-owner",
+        error: `GitHub owner "${githubAction.owner}" is not in the authenticated gh account allowlist (${owners.join(", ") || "none"}).`,
+      };
+    }
+    const runner = deps.vaultRunner ?? builtinVaultRunner;
+    const existingOrigin = await runGitTextOrNull(runner, ["remote", "get-url", "origin"], project.root);
+    if (existingOrigin !== null) {
+      return {
+        ok: false,
+        code: "origin-already-configured",
+        error: `Project already has an origin remote (${existingOrigin}).`,
+      };
+    }
+
+    const slug = `${githubAction.owner}/${githubAction.name}`;
+    if (githubAction.kind === "publish_github_private") {
+      const headCommit = await runGitTextOrNull(runner, ["rev-parse", "--verify", "HEAD"], project.root);
+      if (headCommit === null) {
+        return {
+          ok: false,
+          code: "no-commits",
+          error: "Create an initial commit before proposing publish_github_private.",
+        };
+      }
+      let repo: GithubRepoVisibilityInspection;
+      try {
+        repo = await inspectGithubRepoVisibility(deps.vaultRunner, slug);
+      } catch (err) {
+        if (err instanceof FactoryError) {
+          return { ok: false, code: err.code, error: err.message };
+        }
+        return {
+          ok: false,
+          code: "github-preflight-failed",
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+      if (repo.exists) {
+        return {
+          ok: false,
+          code: "github-repo-already-exists",
+          error: `GitHub repository ${slug} already exists; use connect_github_origin for an existing Private repository.`,
+        };
+      }
+      const sensitiveFiles = await scanTrackedSensitiveFiles(runner, project.root);
+      if (sensitiveFiles.length > 0) {
+        warnings.push(
+          `Tracked sensitive file(s) will be pushed to the Private GitHub repo (${sensitiveFiles.join(", ")}). Review .gitignore or untrack them before approving if unintended.`,
+        );
+      }
+    } else {
+      let repo: GithubRepoVisibilityInspection;
+      try {
+        repo = await inspectGithubRepoVisibility(deps.vaultRunner, slug);
+      } catch (err) {
+        if (err instanceof FactoryError) {
+          return { ok: false, code: err.code, error: err.message };
+        }
+        return {
+          ok: false,
+          code: "github-preflight-failed",
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+      if (!repo.exists) {
+        return {
+          ok: false,
+          code: "github-repo-not-found",
+          error: `GitHub repository ${slug} was not found.`,
+        };
+      }
+      if (repo.visibility !== "PRIVATE") {
+        return {
+          ok: false,
+          code: "github-repo-not-private",
+          error: `GitHub repository ${slug} is ${repo.visibility}, not PRIVATE; connect_github_origin only accepts PRIVATE repositories.`,
+        };
+      }
+    }
+  }
+
+  // Non-blocking warnings (e.g., missing Vault store keys for detected mobile platforms)
   const enablesStoreRelease = canonicalActions.some(
     (action) => action.kind === "set_store_release_mode" && action.mode !== "off",
   );

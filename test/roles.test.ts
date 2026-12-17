@@ -2161,6 +2161,8 @@ test("Lead contracts enforce Scout-First Context Discipline (<= 3 boundary reads
   for (const surface of [contract, renderSeatContract("lead", project), ROLE_PROMPTS.lead, renderSeatBootstrapPrompt(input), renderSeatBootstrap(input)]) {
     assert.match(surface, /Scout-First Context Discipline:/);
     assert.match(surface, /<= 3 boundary files/);
+    assert.match(surface, /before >= 3-pkg or ref-repo `engineer`/);
+    assert.match(surface, /split headless vs multi-tab UI/);
     assert.match(surface, /dispatch `scout`\/`architect`/);
     assert.match(surface, /lead_read_ledger/);
   }
@@ -4655,4 +4657,50 @@ test("ADR 0084: standalone agy-pre-tool-hook.mjs fails closed on uncontracted ta
   });
   assert.equal(resilientWrite.decision, "deny");
   assert.match(resilientWrite.reason ?? "", /read-only-disposition-fence/);
+});
+
+test("ADR 0093: Supervisor contracts/bootstraps and agy-pre-tool-hook guide missing origin to publish_github_private / connect_github_origin", (t) => {
+  const project = { root: "/w/goal-partner-web", slug: "goal-partner-web-123456" };
+  const supContract = renderRoleContract("supervisor", { project });
+  const supBoot = renderSeatBootstrapPrompt({
+    seat: "supervisor",
+    home: "/trial",
+    stateDir: "/trial/state",
+    nodePath: process.execPath,
+    path: "/usr/bin",
+    lane: "codex",
+    project,
+  });
+
+  for (const surface of [SUPERVISOR_OUTCOME_BOUNDARY, supContract, supBoot]) {
+    assert.match(surface, /publish_github_private/);
+    assert.match(surface, /connect_github_origin/);
+    assert.match(surface, /supervisor_setup_factory/);
+    assert.match(surface, /gh repo create/);
+  }
+  assert.match(supBoot, /publish_github_private\|connect_github_origin/);
+
+  const dir = makeTempDir("roles-gh-fence-");
+  disposeDir(t, dir);
+  const hookBin = join(repoRoot, "plugin", "bin", "agy-pre-tool-hook.mjs");
+  const out = JSON.parse(
+    execFileSync(process.execPath, [hookBin], {
+      input: JSON.stringify({
+        toolCall: { name: "run_command", args: { CommandLine: "gh repo create octocat/demo --private" } },
+        workspacePaths: [dir],
+      }),
+      env: {
+        PATH: process.env.PATH,
+        PASEO_FACTORY_SEAT: "supervisor",
+        PASEO_FACTORY_STATE_DIR: join(dir, "state"),
+        PASEO_FACTORY_PROJECT_ROOT: dir,
+      },
+      encoding: "utf8",
+    }),
+  ) as { decision: string; reason?: string };
+  assert.equal(out.decision, "deny");
+  assert.match(out.reason ?? "", /release-fence/);
+  assert.match(out.reason ?? "", /supervisor_setup_factory/);
+  assert.match(out.reason ?? "", /publish_github_private/);
+  assert.match(out.reason ?? "", /connect_github_origin/);
 });

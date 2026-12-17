@@ -35,6 +35,8 @@ export const FACTORY_SETUP_RECOVERED_APPLYING_ERROR =
 export const FACTORY_SETUP_CANONICAL_ORDER = [
   "vault_hydrate",
   "install_companion",
+  "publish_github_private",
+  "connect_github_origin",
   "set_release_mode",
   "set_store_release_mode",
   "set_skill_pack",
@@ -50,6 +52,8 @@ export type FactorySetupCompanionId = (typeof FACTORY_SETUP_COMPANION_IDS)[numbe
 
 export type FactorySetupAction =
   | { kind: "install_companion"; id: FactorySetupCompanionId }
+  | { kind: "publish_github_private"; owner: string; name: string; description?: string }
+  | { kind: "connect_github_origin"; owner: string; name: string }
   | { kind: "set_release_mode"; mode: ProjectReleaseMode; branch?: string | null }
   | { kind: "set_store_release_mode"; mode: ProjectStoreReleaseMode }
   | { kind: "set_skill_pack"; pack: string; enabled: boolean }
@@ -122,22 +126,29 @@ const NON_NEWLINE_REASON_CONTROL_GLOBAL_RE = /[\u0000-\u0008\u000b-\u001f\u007f\
 const MULTI_PARAGRAPH_RE = /\n[ \t]*\n/;
 const FORBIDDEN_GIT_BRANCH_CHARS_RE = /[~^:?*\[]/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const GITHUB_OWNER_RE = /^(?!.*--)[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+const GITHUB_REPO_NAME_RE = /^[A-Za-z0-9._-]+$/;
+const GITHUB_DESCRIPTION_MAX_CHARS = 350;
 
 const CANONICAL_ORDER_RANK: Record<FactorySetupActionKind, number> = {
   vault_hydrate: 0,
   install_companion: 1,
-  set_release_mode: 2,
-  set_store_release_mode: 3,
-  set_skill_pack: 4,
-  set_helper_mcp: 5,
-  set_project_helper_mcp: 6,
-  approve_repo_mcp: 7,
-  sync_open_design: 8,
-  set_product_member_contract: 9,
+  publish_github_private: 2,
+  connect_github_origin: 3,
+  set_release_mode: 4,
+  set_store_release_mode: 5,
+  set_skill_pack: 6,
+  set_helper_mcp: 7,
+  set_project_helper_mcp: 8,
+  approve_repo_mcp: 9,
+  sync_open_design: 10,
+  set_product_member_contract: 11,
 };
 
 const ALLOWED_KEYS_BY_KIND: Record<FactorySetupActionKind, ReadonlySet<string>> = {
   install_companion: new Set(["kind", "id"]),
+  publish_github_private: new Set(["kind", "owner", "name", "description"]),
+  connect_github_origin: new Set(["kind", "owner", "name"]),
   set_release_mode: new Set(["kind", "mode", "branch"]),
   set_store_release_mode: new Set(["kind", "mode"]),
   set_skill_pack: new Set(["kind", "pack", "enabled"]),
@@ -207,6 +218,23 @@ export function isValidGitBranchRef(branch: string): boolean {
 
 export const isValidSetupBranchName = isValidGitBranchRef;
 
+export function isValidGithubOwner(owner: string): boolean {
+  if (typeof owner !== "string") return false;
+  if (ASCII_CONTROL_RE.test(owner)) return false;
+  const trimmed = owner.trim();
+  if (trimmed.length === 0 || trimmed.length > 39) return false;
+  return GITHUB_OWNER_RE.test(trimmed);
+}
+
+export function isValidGithubRepoName(name: string): boolean {
+  if (typeof name !== "string") return false;
+  if (ASCII_CONTROL_RE.test(name)) return false;
+  const trimmed = name.trim();
+  if (trimmed.length === 0 || trimmed.length > 100) return false;
+  if (trimmed === "." || trimmed === ".." || trimmed.endsWith(".git")) return false;
+  return GITHUB_REPO_NAME_RE.test(trimmed);
+}
+
 function sanitizeSetupReason(rawReason: unknown): string {
   if (typeof rawReason !== "string") {
     throw new FactoryError("invalid-setup-reason", "reason must be a string");
@@ -273,6 +301,73 @@ function validateActionAtIndex(raw: unknown, index: number): FactorySetupAction 
         );
       }
       return { kind: "install_companion", id: raw.id as FactorySetupCompanionId };
+    }
+    case "publish_github_private": {
+      if (typeof raw.owner !== "string" || raw.owner.trim() === "") {
+        throw new FactoryError("invalid-setup-action", `${prefix}publish_github_private.owner must be a non-empty string`);
+      }
+      const owner = raw.owner.trim();
+      if (!isValidGithubOwner(raw.owner)) {
+        throw new FactoryError(
+          "invalid-github-owner",
+          `${prefix}publish_github_private.owner "${owner}" is not a valid GitHub user or organization login`,
+        );
+      }
+      if (typeof raw.name !== "string" || !isValidGithubRepoName(raw.name)) {
+        throw new FactoryError(
+          "invalid-setup-action",
+          `${prefix}publish_github_private.name must be a valid GitHub repository name (1..100 chars, [A-Za-z0-9._-])`,
+        );
+      }
+      const name = raw.name.trim();
+      let description: string | undefined;
+      if (raw.description !== undefined && raw.description !== null) {
+        if (typeof raw.description !== "string" || ASCII_CONTROL_RE.test(raw.description)) {
+          throw new FactoryError(
+            "invalid-setup-action",
+            `${prefix}publish_github_private.description must be a string without control characters`,
+          );
+        }
+        const trimmedDescription = raw.description.trim();
+        if (trimmedDescription.length > GITHUB_DESCRIPTION_MAX_CHARS) {
+          throw new FactoryError(
+            "invalid-setup-action",
+            `${prefix}publish_github_private.description must be at most ${GITHUB_DESCRIPTION_MAX_CHARS} characters`,
+          );
+        }
+        if (trimmedDescription !== "") {
+          description = trimmedDescription;
+        }
+      }
+      return {
+        kind: "publish_github_private",
+        owner,
+        name,
+        ...(description !== undefined ? { description } : {}),
+      };
+    }
+    case "connect_github_origin": {
+      if (typeof raw.owner !== "string" || raw.owner.trim() === "") {
+        throw new FactoryError("invalid-setup-action", `${prefix}connect_github_origin.owner must be a non-empty string`);
+      }
+      const owner = raw.owner.trim();
+      if (!isValidGithubOwner(raw.owner)) {
+        throw new FactoryError(
+          "invalid-github-owner",
+          `${prefix}connect_github_origin.owner "${owner}" is not a valid GitHub user or organization login`,
+        );
+      }
+      if (typeof raw.name !== "string" || !isValidGithubRepoName(raw.name)) {
+        throw new FactoryError(
+          "invalid-setup-action",
+          `${prefix}connect_github_origin.name must be a valid GitHub repository name (1..100 chars, [A-Za-z0-9._-])`,
+        );
+      }
+      return {
+        kind: "connect_github_origin",
+        owner,
+        name: raw.name.trim(),
+      };
     }
     case "set_release_mode": {
       if (typeof raw.mode !== "string" || !(PROJECT_RELEASE_MODES as readonly string[]).includes(raw.mode)) {
@@ -472,6 +567,9 @@ function actionTargetKey(action: FactorySetupAction): string {
       return "vault_hydrate";
     case "install_companion":
       return `install_companion:${action.id}`;
+    case "publish_github_private":
+    case "connect_github_origin":
+      return "github_origin";
     case "set_release_mode":
       return "set_release_mode";
     case "set_store_release_mode":
@@ -514,6 +612,21 @@ function normalizeSetupAction(action: FactorySetupAction): FactorySetupAction {
   switch (action.kind) {
     case "install_companion":
       return { kind: "install_companion", id: action.id };
+    case "publish_github_private": {
+      const description = action.description?.trim();
+      return {
+        kind: "publish_github_private",
+        owner: action.owner.trim(),
+        name: action.name.trim(),
+        ...(description !== undefined && description !== "" ? { description } : {}),
+      };
+    }
+    case "connect_github_origin":
+      return {
+        kind: "connect_github_origin",
+        owner: action.owner.trim(),
+        name: action.name.trim(),
+      };
     case "set_release_mode":
       return action.branch === undefined
         ? { kind: "set_release_mode", mode: action.mode }
@@ -612,6 +725,8 @@ export function classifySetupActionTier(action: FactorySetupAction): FactorySetu
       return 1;
     case "install_companion":
       return action.id === "factory-skills-pack" ? 1 : 2;
+    case "publish_github_private":
+    case "connect_github_origin":
     case "set_release_mode":
     case "set_store_release_mode":
     case "set_helper_mcp":
@@ -633,6 +748,8 @@ export function classifySetupActionScope(action: FactorySetupAction): FactorySet
     case "set_product_member_contract":
       return "product-scoped";
     case "vault_hydrate":
+    case "publish_github_private":
+    case "connect_github_origin":
     case "set_release_mode":
     case "set_store_release_mode":
     case "set_skill_pack":
@@ -653,6 +770,10 @@ export function formatSetupActionLabel(action: FactorySetupAction): string {
       return action.id === "factory-release-lab"
         ? "Install Release Lab (factory-release-lab)"
         : "Install Core Skill Pack (factory-skills-pack)";
+    case "publish_github_private":
+      return `Publish Private GitHub repo "${action.owner}/${action.name}"`;
+    case "connect_github_origin":
+      return `Connect Private GitHub origin "${action.owner}/${action.name}"`;
     case "set_release_mode":
       return `Set Release mode -> ${action.mode}${action.branch ? ` (branch ${action.branch})` : ""}`;
     case "set_store_release_mode":

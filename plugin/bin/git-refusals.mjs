@@ -357,7 +357,7 @@ export function refuseReleaseGhArgv(argv) {
     const verb = [sub1, sub2].filter(Boolean).join(" ");
     return {
       rule: "release-fence",
-      reason: `'gh ${verb}' is forbidden inside a factory seat (release-fence) — Lead releases via lead_release and Owner publishes via the panel`,
+      reason: `'gh ${verb}' is forbidden inside a factory seat (release-fence) — Lead releases via lead_release; Supervisor proposes publish_github_private / connect_github_origin via supervisor_setup_factory, or Owner uses the GitHub & Release panel`,
     };
   }
   return undefined;

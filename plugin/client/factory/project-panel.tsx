@@ -246,6 +246,16 @@ function SetupProposalCard({ theme, item, mobile, wide, actions }: { theme: Plug
                   {isMachineWide ? <ToneBadge theme={theme} label="machine-wide" colour={palette.wait} dot={false} pill={false} /> : null}
                   {isProductScoped ? <ToneBadge theme={theme} label="Product-scoped" colour={palette.supervisor} dot={false} pill={false} /> : null}
                   {isProjectScoped ? <ToneBadge theme={theme} label="project-scoped" colour={palette.idle} dot={false} pill={false} /> : null}
+                  {step.visibility === "PRIVATE" ? (
+                    <ToneBadge
+                      theme={theme}
+                      testID={`factory-setup-proposal-action-${index}-visibility`}
+                      label={step.visibilityVerified ? "Verified PRIVATE" : "PRIVATE"}
+                      colour={palette.ok}
+                      dot={false}
+                      pill={false}
+                    />
+                  ) : null}
                   <ToneBadge theme={theme} label={step.status} colour={setupStepStatusColour(palette, step.status)} dot={step.status === "done" || step.status === "failed"} pill={false} />
                 </View>
                 {step.summary !== undefined && step.summary !== "" ? <Text style={text(theme, "meta")}>{step.summary}</Text> : null}

@@ -43,6 +43,7 @@ export const PEER_HANDOFF_TOKENS = PEER_CONTEXT_MARK_TOKENS;
 const MAX_PEER_HANDOFFS = 1;
 const SUMMARY_BYTES = 12 * 1024;
 const INTERRUPTED = "The outgoing Peer was interrupted during handoff extraction. Rely on the machine-verified worktree digest and inspect the remaining requirements and checks.";
+const CEILING_SALVAGE = "The outgoing Peer reached the context mark without eligible worktree progress; automatic Peer-2 handoff was skipped. Rely on the machine-verified worktree digest and salvaged timeline below to split or narrow the follow-up wave.";
 
 function groupEventsByTask(events: readonly LedgerEvent[]): Map<string, LedgerEvent[]> {
   const grouped = new Map<string, LedgerEvent[]>();
@@ -233,6 +234,57 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
     });
   };
 
+  const writeSubstituteSummary = async (
+    slug: string,
+    task: string,
+    path: string,
+    state: PeerHandoffState,
+    leadIn: string,
+    input?: LeadTurnEndedInput,
+    allowInputTimelineFallback = false,
+  ): Promise<void> => {
+    const projectRoot = readProjectRegistration(deps.stateDir, slug)?.root ?? "";
+    const normalizeRoots = [state.worktree ?? "", projectRoot];
+    const daemon = deps.daemon();
+    let timeline = leadIn;
+    try {
+      let clean = "";
+      if (state.outgoingId !== undefined) {
+        const tail = await bounded(refetchTurnTimeline(daemon.agents.ref(state.outgoingId).timeline, input?.turnId ?? null));
+        clean = extractCleanTimelineText(tail, { maxEntries: DEFAULT_TIMELINE_ENTRIES });
+      }
+      if (allowInputTimelineFallback && clean === "" && input?.timeline && input.timeline.length > 0) {
+        clean = extractCleanTimelineText(input.timeline, { maxEntries: DEFAULT_TIMELINE_ENTRIES });
+      }
+      if (clean !== "") timeline += `\n\n${clean}`;
+    } catch {
+      if (allowInputTimelineFallback && input?.timeline && input.timeline.length > 0) {
+        const clean = extractCleanTimelineText(input.timeline, { maxEntries: DEFAULT_TIMELINE_ENTRIES });
+        if (clean !== "") timeline += `\n\n${clean}`;
+      }
+    }
+    const events = eventsOf(slug);
+    const digestEvents = events.filter(evt => !(evt.event === "git_blocked" && (!("task" in evt) || typeof evt.task !== "string")));
+    let priorHandover = state.priorHandover;
+    if (priorHandover === undefined) {
+      try {
+        if (state.requestedAt === undefined || statSync(path).mtimeMs < state.requestedAt) {
+          priorHandover = readPriorHandoverExcerpt([path]);
+        }
+      } catch { /* No prior handover on disk. */ }
+    }
+    const normalizedPrior = priorHandover !== undefined ? normalizeHandoffPaths(priorHandover, normalizeRoots) : undefined;
+    const summary = buildSubstituteHandover({
+      digest: digestEvents.slice(-20).map(renderLedgerLine).join("\n"),
+      git: readHandoverGit(state.worktree!),
+      tasks: renderOpenTaskEvidence(foldTasks(events)),
+      timeline,
+      priorHandover: normalizedPrior,
+      maxBytes: SUMMARY_BYTES,
+    });
+    writeFileSync(path, capHandoffText(summary, SUMMARY_BYTES));
+  };
+
   const finish = async (slug: string, contract: ContractSet, state: PeerHandoffState, live: SurfaceAgentSnapshot[], input?: LeadTurnEndedInput): Promise<void> => {
     if (!eligible(slug, contract)) return;
     const task = contract.task, path = summaryPath(slug, task), daemon = deps.daemon();
@@ -265,46 +317,33 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
       const normalizeRoots = [state.worktree ?? "", projectRoot];
       if (summary === undefined) {
         progress(slug, task, state, "substitute");
-        let timeline = INTERRUPTED;
-        try {
-          const tail = await bounded(refetchTurnTimeline(daemon.agents.ref(state.outgoingId!).timeline, input?.turnId ?? null));
-          const clean = extractCleanTimelineText(tail, { maxEntries: DEFAULT_TIMELINE_ENTRIES });
-          if (clean !== "") timeline += `\n\n${clean}`;
-        } catch { /* Substitute remains useful without native timeline. */ }
-        const events = eventsOf(slug);
-        const digestEvents = events.filter(evt => !(evt.event === "git_blocked" && (!("task" in evt) || typeof evt.task !== "string")));
-        let priorHandover = state.priorHandover;
-        if (priorHandover === undefined) {
-          try {
-            if (state.requestedAt === undefined || statSync(path).mtimeMs < state.requestedAt) {
-              priorHandover = readPriorHandoverExcerpt([path]);
-            }
-          } catch { /* No prior handover on disk. */ }
-        }
-        const normalizedPrior = priorHandover !== undefined ? normalizeHandoffPaths(priorHandover, normalizeRoots) : undefined;
-        summary = buildSubstituteHandover({
-          digest: digestEvents.slice(-20).map(renderLedgerLine).join("\n"),
-          git: readHandoverGit(state.worktree!),
-          tasks: renderOpenTaskEvidence(foldTasks(events)),
-          timeline,
-          priorHandover: normalizedPrior,
-          maxBytes: SUMMARY_BYTES,
-        });
+        await writeSubstituteSummary(slug, task, path, state, INTERRUPTED, input);
+      } else {
+        const finalSummary = normalizeHandoffPaths(summary, normalizeRoots);
+        writeFileSync(path, capHandoffText(finalSummary, SUMMARY_BYTES));
       }
-      const finalSummary = state.handover === "extracted"
-        ? normalizeHandoffPaths(summary, normalizeRoots)
-        : summary;
-      writeFileSync(path, capHandoffText(finalSummary, SUMMARY_BYTES));
       state.phase = "retiring";
       save(slug, task, state);
       clear(`${slug}:${task}`);
     }
     if (state.phase === "retiring") {
       const outgoing = live.find(agent => agent.id === state.outgoingId);
+      const isCeilingHalt = state.haltReason === "zero-progress-ceiling" || state.haltReason === "read-only-ceiling";
+      const salvageCeilingHandover = async () => {
+        if (!isCeilingHalt || state.handover !== undefined) return;
+        try {
+          await writeSubstituteSummary(slug, task, path, state, CEILING_SALVAGE, input, true);
+          state.handover = "substitute";
+          save(slug, task, state);
+        } catch (error) {
+          deps.log(`Ceiling substitute handover salvage failed for ${slug}/${task}: ${String(error)}`);
+        }
+      };
       if (outgoing) {
         if (deps.recordUsage !== undefined) await deps.recordUsage({ slug, task, agent: outgoing });
         await stopPeer(outgoing.id);
         if (!eligible(slug, contract)) return;
+        await salvageCeilingHandover();
         markPluginArchiveMarker(deps.stateDir, outgoing.id);
         deps.markPluginArchive?.(outgoing.id);
         try {
@@ -314,6 +353,8 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
           deps.clearPluginArchive?.(outgoing.id);
           throw error;
         }
+      } else {
+        await salvageCeilingHandover();
       }
       if (!eligible(slug, contract)) return;
       try { clearRevivablePeer(deps.stateDir, slug, task); } catch { /* ignore invalid id */ }
@@ -327,9 +368,9 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
     if (state.phase === "blocked") {
       const ceilingText =
         state.haltReason === "read-only-ceiling"
-          ? `BLOCKED (context-ceiling): Task ${task} (read-only disposition ${contract.disposition}) reached ${PEER_HANDOFF_TOKENS.toLocaleString("en-US")} context mark without a Claim; automatic Peer-2 handoff was skipped.\n\n${digest}\n\nInspect the Task state and narrow, clarify, or close the Task.`
+          ? `BLOCKED (context-ceiling): Task ${task} (read-only disposition ${contract.disposition}) reached ${PEER_HANDOFF_TOKENS.toLocaleString("en-US")} context mark without a Claim; automatic Peer-2 handoff was skipped.\n\n${digest}\n\nHandoff: ${path}\nInspect the Task state and narrow, clarify, or close the Task.`
           : state.haltReason === "zero-progress-ceiling"
-            ? `BLOCKED (context-ceiling): Task ${task} reached ${PEER_HANDOFF_TOKENS.toLocaleString("en-US")} context mark with zero worktree progress (no commits ahead of base and no changed product files); automatic Peer-2 handoff was skipped.\n\n${digest}\n\nInspect the Task worktree and split, clarify, or re-contract the remaining scope.`
+            ? `BLOCKED (context-ceiling): Task ${task} reached ${PEER_HANDOFF_TOKENS.toLocaleString("en-US")} context mark with zero worktree progress (no commits ahead of base and no changed product files); automatic Peer-2 handoff was skipped.\n\n${digest}\n\nHandoff: ${path}\nInspect the Task worktree and split, clarify, or re-contract the remaining scope.`
             : `BLOCKED (context-ceiling): Task ${task} exhausted both its initial Peer and 1 automatic Peer handoff (2 x ${PEER_HANDOFF_TOKENS.toLocaleString("en-US")} tokens) in the current Contract epoch without reaching a green Claim.\n\n${digest}\n\nHandoff: ${path}\nInspect the partial Task worktree progress, land or preserve verified work, and re-contract / split the remaining scope into a narrower follow-up wave.`;
       deps.queueBlocked(slug, task, contract.seq, ceilingText);
       // Idle with the spent budget avoids duplicate escalation on every sweep.
@@ -511,7 +552,7 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
           save(slug, task, state);
           notifiedAgentIds.add(peer.id);
           snapshotStale = true;
-          await finish(slug, contract, state, live);
+          await finish(slug, contract, state, live, input);
           continue;
         }
         snapshotStale = true;
@@ -543,7 +584,7 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
           await bounded(deps.daemon().agents.ref(peer.id).send(renderPeerHandoffExtractionPrompt({ task, reason: "context-mark", mark })));
         } catch (error) {
           deps.log(`Peer handoff extraction bypassed: ${String(error)}`);
-          await finish(slug, contract, state, live);
+          await finish(slug, contract, state, live, input);
         }
       } catch (error) { deps.log(`Peer handoff ${slug}/${task} deferred: ${String(error)}`); }
     }

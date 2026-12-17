@@ -59,7 +59,13 @@ export {
   readContainedRuntimeVaultProducts,
   resolveVaultProductMemberIdentity,
 } from "./vault-materialization.ts";
-export type { VaultGhAuthStatus } from "./vault-transport.ts";
+export type { GithubRepoVisibilityInspection, VaultGhAuthStatus } from "./vault-transport.ts";
+export {
+  inspectGithubRepoVisibility,
+  parseGithubSlugFromRemoteUrl,
+  probeGhOwners,
+  scanTrackedSensitiveFiles,
+} from "./vault-transport.ts";
 export {
   STORE_LESSONS_MAX_LINES,
   STORE_MEMORY_DIR,

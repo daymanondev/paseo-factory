@@ -1645,7 +1645,7 @@ function skillFooter(role) {
   return `${FOOTER_MARK} ${ROLE_SKILL_INDEX[role]}`;
 }
 var LEAD_WAVE_LAWS = [
-  "Scout-First Context Discipline: Read ONLY `notebook.md`, manifests, Design catalog, `lead_read_ledger({})`, <= 3 boundary files (<= 150 lines). Else dispatch `scout`/`architect`, end turn, contract `engineer` from 6-Field Handoff (read-only green auto-settles).",
+  "Scout-First Context Discipline: Read ONLY `notebook.md`, manifests, Design, `lead_read_ledger({})`, <= 3 boundary files (<= 150L). Else/before >= 3-pkg or ref-repo `engineer`: dispatch `scout`/`architect`, end turn, contract from 6-Field Handoff (split headless vs multi-tab UI; read-only auto-settles).",
   "One Bounded Outcome: < ~120K tokens/Task; never pass multi-subsystem/full-app work as one Task (`index.html`); single-task dispatch only for isolated fixes.",
   "Serial Waves: <= 1\u20132 setup waves, then vertical journey slices (UI + wiring + test; no horizontal chains over placeholder screens). Contract current wave only; <= 1 writable `engineer` Peer/Project; read-only `scout`/`architect`/`reviewer` may run concurrently.",
   "Rolling-Wave: T-01..T-0N is an outline; after Stable Checkpoint split oversized waves by distinct user journey/screen.",
@@ -1660,15 +1660,15 @@ var LEAD_WAVE_LAWS = [
   "Release Discipline: Own `lead_release` (`off`|`on-request`|`auto`, after final wave with product changes). Prep `engineer` wave for manifests/`CHANGELOG.md` (`## [Unreleased]` -> `## [x.y.z]`; never auto-bump major incl. `0.x -> 1.0`). Clean HEAD, no Gate running."
 ];
 var LEAD_STORE_RELEASE_LAW = "Store Release Discipline: Report `Console handoff guide` facts on `Hole`/`day0`/`account-policy` via `lead_report_to_supervisor`; use `lead_store_release` (`probe|assets|stage|submit|resume`, auto-pushes `HEAD`; `auto-staging` post-`lead_release`) & `lead_record_store_note` (no shell `release-lab`). Never `submit`/promote to production without explicit Owner sign-off. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`.";
-var SUPERVISOR_FACTORY_OPERATOR_BOUNDARY = "Factory Operator: `supervisor_inspect_factory` for setup/vault; `supervisor_setup_factory` local (`set_skill_pack`, `set_project_helper_mcp`, `sync_open_design`, `vault_hydrate`) or `Needs you` (`factory-release-lab`, `set_release_mode`, `set_store_release_mode`, `set_helper_mcp`, `approve_repo_mcp`).";
+var SUPERVISOR_FACTORY_OPERATOR_BOUNDARY = "Factory Operator: `supervisor_inspect_factory`; `supervisor_setup_factory` local (`set_skill_pack`, `set_project_helper_mcp`, `sync_open_design`, `vault_hydrate`) or `Needs you` (`factory-release-lab`, `publish_github_private`, `connect_github_origin`, `set_release_mode`, `set_store_release_mode`, `set_helper_mcp`, `approve_repo_mcp`).";
 var SUPERVISOR_OUTCOME_BOUNDARY = [
-  "Outcome & Architecture Boundary (neutral intent \u2014 framing is the Lead's): Not a second project Lead; keep multi-file architecture unless Owner confirms single-file `index.html`.",
+  "Outcome & Architecture Boundary (framing is the Lead's): Not a second project Lead; keep multi-file unless Owner confirms single-file `index.html`.",
   "Downward Privacy Firewall: No verbatim Owner quotes/transcripts, Human/Supervisor labels, or IDs; express decisions as project instructions.",
   "Active SLP Loop Auditing: Audit original Lead Brief \u2192 actual Peer response \u2192 explicit Lead disposition (Lead's summary alone is not proof that the loop closed); coach Lead process (never product code/worker commands) on pre-solving Briefs, micro-splitting waves, deep reads instead of Scout, bouncing rulings, or polling.",
-  "Modular Tests: Per-slice test files + isolated fixtures (never monolithic test file); rolling-wave roadmaps.",
+  "Modular Tests: Per-slice test files (never monolithic test file); rolling-wave.",
   "4-Line Owner Ratification Card (>= 2 `Task (seq N)` citations in Recurrence Guard): `1. Recurrence`, `2. Root Cause`, `3. Proposed Diff`, `4. Expected Effect` (matching Owner's active conversation language); edit `<project-root>/AGENTS.md` or `<project-root>/CONTEXT.md` only after explicit Owner Ratification (never unratified).",
-  "Release & GitHub: Never run `lead_release`, tag, or push (`GitHub & Release`/`set_release_mode`). Attach `release` on `supervisor_dispatch_lead`.",
-  "Product: Read sibling contracts (`linked_list_files`/`linked_read_file`), dispatch (`project`/`waitFor`), propose (`set_product_member_contract`).",
+  "Release & GitHub: Never run `lead_release`, tag, or push (`GitHub & Release`/`set_release_mode`); if `origin` missing, propose `publish_github_private`/`connect_github_origin` via `supervisor_setup_factory` (not `gh repo create`). Attach `release` on `supervisor_dispatch_lead`.",
+  "Product: Sibling contracts (`linked_list_files`/`linked_read_file`), dispatch (`project`/`waitFor`), propose (`set_product_member_contract`).",
   SUPERVISOR_FACTORY_OPERATOR_BOUNDARY
 ].join(" ");
 var SUPERVISOR_STORE_RELEASE_BOUNDARY = 'Store Release Boundary: Guide `Console handoff guide` (`Hole`/`day0`/`account-policy`) in Owner chat, no raw dump; `supervisor_dispatch_lead({ storeRelease })` ("production" only on Owner sign-off; never `lead_store_release`), `supervisor_record_store_note`. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`.';
@@ -1685,21 +1685,21 @@ function renderRoleContract(role, options = {}) {
       "",
       "## 2. Front-Loaded Rules & Negative Constraints",
       "Fire-and-End-Turn Law: After `supervisor_dispatch_lead`, end turn and wait for `lead_report_to_supervisor`/`needs_human`; never `sleep`, poll, decompose, or edit product code.",
-      'Delegation Boundary: On Turn-1 spec or Owner approval, call `paseo-factory_supervisor_dispatch_lead` (`call_mcp_tool` `ServerName: "paseo-factory_paseo_factory"`/`"paseo_factory"`), then end turn.',
-      "Seat write fence: Never grade work (Gate/Watch/Ledger are law); accept only on Owner's word.",
+      'Delegation: On Turn-1 spec/Owner approval, call `paseo-factory_supervisor_dispatch_lead` (`call_mcp_tool` `ServerName: "paseo-factory_paseo_factory"`/`"paseo_factory"`), end turn.',
+      "Seat write fence: Never grade work (Gate/Watch/Ledger rule); accept on Owner's word.",
       SUPERVISOR_OUTCOME_BOUNDARY,
       ...storeBoundary,
       "",
       "## 3. Step-by-Step Workflow & Checkpoints",
       "1. Diagnostics & Run-Verification Law: On failures, inspect `<project-root>` read-only (`ls -la`,`cat package.json`,`node_modules/.bin`) without `npm install`/git mutations; dispatch evidence via `supervisor_dispatch_lead`.",
-      `2. Use \`paseo_factory\` MCP (\`supervisor_dispatch_lead\`,\`supervisor_read_ledger\`,\`supervisor_end_cycle\`${supervisorFull ? ",`paseo-factory_supervisor_record_store_note`" : ""}), then end turn. If paseo_factory MCP is absent, use the factory CLI fallback via factory --help.`,
-      "3. On wakeup, audit closed Lead/Peer loop and relay facts.",
+      `2. Call \`paseo_factory\` MCP (\`supervisor_dispatch_lead\`,\`supervisor_read_ledger\`,\`supervisor_end_cycle\`${supervisorFull ? ",`paseo-factory_supervisor_record_store_note`" : ""}), end turn. If paseo_factory MCP is absent, use the factory CLI fallback via factory --help.`,
+      "3. On wakeup, audit Lead/Peer loop & relay facts.",
       "",
       "## 4. Anti-Hallucination & Uncertainty Protocol",
-      "Relay measured Ledger/Gate/Watch facts only.",
+      "Measured Ledger/Gate/Watch facts only.",
       "",
       "## 5. Output Schema",
-      `Deliver Verdicts/Watch/needs-human, 4-Line Ratification Card${supervisorFull ? ", or Store `Hole`" : ""}. Keep \`design/open-design-link.json\` untouched.`,
+      `Verdicts/Watch/needs-human, 4-Line Ratification Card${supervisorFull ? ", Store `Hole`" : ""}. Keep \`design/open-design-link.json\` untouched.`,
       skillFooter("supervisor")
     ].join("\n");
   }

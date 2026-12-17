@@ -8,6 +8,7 @@ import { createLeadMailRuntime } from '../plugin/server/lead-mailbox.ts';
 import { resolveProject, projectStateDir, writeProjectRegistration, readProjectRegistration } from '../plugin/server/core/project.ts';
 import { readLeadMailbox } from '../plugin/server/core/mailbox.ts';
 import { loadLanes, saveLanes } from '../plugin/server/core/lanes.ts';
+import { SUPERVISOR_HANDOFF_MARK_TOKENS, LEAD_ROTATE_TOKENS, PEER_CONTEXT_MARK_TOKENS, handoffMarkTokens } from '../plugin/server/handoff-limits.ts';
 import { readHandoffProgress } from '../plugin/server/handoff-progress.ts';
 import { disposeDir, gitCommitAll, makeTempDir } from './helpers.ts';
 
@@ -66,7 +67,7 @@ test('legacy Supervisor revoke RPC starts a continuity handoff instead of retiri
 
 test('Supervisor near its mark raises a Hand off now suggestion without creating a successor', async t => {
   const f = fixture(t);
-  f.agents[0]!.lastUsage = { contextWindowUsedTokens: 83200, contextWindowMaxTokens: 128000 };
+  f.agents[0]!.lastUsage = { contextWindowUsedTokens: 102400, contextWindowMaxTokens: 128000 };
   await f.runtime.pumpAll();
   const snapshot = await f.surface.snapshot({ projectRoot: f.root }); assert.ok(snapshot.ok);
   const suggestion = snapshot.view.panel?.needsYou.find(item => item.kind === 'supervisor-near-mark');
@@ -431,5 +432,65 @@ test('Supervisor succession kickoff packet injects dynamic Store Release boundar
     await f.runtime.onLeadTurnEnded({ agentId: 'old', outcome: { kind: 'completed' }, timeline: [{ type: 'assistant_message', text: '## Owner goals\nShip' }] });
     const kickoff = f.sent.find(s => s.id === 'successor-1')?.text ?? '';
     assert.ok(!kickoff.includes(SUPERVISOR_STORE_RELEASE_BOUNDARY), 'non-Pi Supervisor successor omits duplicate SUPERVISOR_STORE_RELEASE_BOUNDARY');
+  }
+});
+
+test('ADR 0093: Supervisor handoff mark is min(200k, 80% window) separated from Lead (min(160k, 65%))', async t => {
+  assert.equal(SUPERVISOR_HANDOFF_MARK_TOKENS, 200_000);
+  assert.equal(LEAD_ROTATE_TOKENS, 160_000);
+  assert.equal(PEER_CONTEXT_MARK_TOKENS, 200_000);
+
+  assert.equal(handoffMarkTokens('supervisor', null), 200_000);
+  assert.equal(handoffMarkTokens('supervisor', undefined), 200_000);
+  assert.equal(handoffMarkTokens('supervisor', 128_000), 102_400);
+  assert.equal(handoffMarkTokens('supervisor', 200_000), 160_000);
+  assert.equal(handoffMarkTokens('supervisor', 258_000), 200_000);
+  assert.equal(handoffMarkTokens('supervisor', 1_000_000), 200_000);
+
+  // Lead and Peer caps remain unchanged
+  assert.equal(handoffMarkTokens('lead', 200_000), 130_000);
+  assert.equal(handoffMarkTokens('lead', 258_000), 160_000);
+  assert.equal(handoffMarkTokens('peer', 200_000), 160_000);
+  assert.equal(handoffMarkTokens('peer', 258_000), 200_000);
+
+  // 200k window: 130k does NOT trigger supervisor-near-mark; 160k DOES
+  {
+    const f = fixture(t);
+    f.agents[0]!.lastUsage = { contextWindowUsedTokens: 130_000, contextWindowMaxTokens: 200_000 };
+    let snap = await f.surface.snapshot({ projectRoot: f.root });
+    assert.ok(snap.ok);
+    assert.equal(snap.view.panel?.needsYou.some(item => item.kind === 'supervisor-near-mark'), false);
+    assert.equal(snap.view.panel?.seats?.supervisor.markTokens, 160_000);
+
+    f.agents[0]!.lastUsage = { contextWindowUsedTokens: 160_000, contextWindowMaxTokens: 200_000 };
+    snap = await f.surface.snapshot({ projectRoot: f.root });
+    assert.ok(snap.ok);
+    assert.equal(snap.view.panel?.needsYou.some(item => item.kind === 'supervisor-near-mark'), true);
+  }
+
+  // 258k window: 160k does NOT trigger supervisor-near-mark; 200k DOES
+  {
+    const f = fixture(t);
+    f.agents[0]!.lastUsage = { contextWindowUsedTokens: 160_000, contextWindowMaxTokens: 258_000 };
+    let snap = await f.surface.snapshot({ projectRoot: f.root });
+    assert.ok(snap.ok);
+    assert.equal(snap.view.panel?.needsYou.some(item => item.kind === 'supervisor-near-mark'), false);
+    assert.equal(snap.view.panel?.seats?.supervisor.markTokens, 200_000);
+
+    f.agents[0]!.lastUsage = { contextWindowUsedTokens: 200_000, contextWindowMaxTokens: 258_000 };
+    snap = await f.surface.snapshot({ projectRoot: f.root });
+    assert.ok(snap.ok);
+    assert.equal(snap.view.panel?.needsYou.some(item => item.kind === 'supervisor-near-mark'), true);
+  }
+
+  // Vacant Supervisor row defaults markTokens to 200_000
+  {
+    const f = fixture(t);
+    f.agents.splice(0, 1);
+    const snap = await f.surface.snapshot({ projectRoot: f.root });
+    assert.ok(snap.ok);
+    assert.equal(snap.view.panel?.seats?.supervisor.vacant, true);
+    assert.equal(snap.view.panel?.seats?.supervisor.markTokens, 200_000);
+    assert.equal(snap.view.panel?.seats?.lead.markTokens, 160_000);
   }
 });

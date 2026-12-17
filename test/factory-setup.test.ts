@@ -27,6 +27,8 @@ import {
   formatSetupActionLabel,
   isSetupActionMachineWide,
   isValidGitBranchRef,
+  isValidGithubOwner,
+  isValidGithubRepoName,
   isValidSetupBranchName,
   readSetupAudit,
   readSetupProposal,
@@ -478,6 +480,8 @@ test("canonicalizeSetupActions sorts in dependency order with deterministic tie-
   assert.deepEqual([...FACTORY_SETUP_CANONICAL_ORDER], [
     "vault_hydrate",
     "install_companion",
+    "publish_github_private",
+    "connect_github_origin",
     "set_release_mode",
     "set_store_release_mode",
     "set_skill_pack",
@@ -502,6 +506,7 @@ test("canonicalizeSetupActions sorts in dependency order with deterministic tie-
     { kind: "set_skill_pack", pack: "expo", enabled: true },
     { kind: "set_store_release_mode", mode: "on-request" },
     { kind: "set_release_mode", mode: "auto", branch: "main" },
+    { kind: "publish_github_private", owner: "octocat", name: "app-repo" },
     { kind: "install_companion", id: "factory-skills-pack" },
     { kind: "install_companion", id: "factory-release-lab" },
     { kind: "vault_hydrate" },
@@ -528,6 +533,7 @@ test("canonicalizeSetupActions sorts in dependency order with deterministic tie-
       "vault_hydrate",
       "install_companion:factory-release-lab",
       "install_companion:factory-skills-pack",
+      "publish_github_private",
       "set_release_mode",
       "set_store_release_mode",
       "set_skill_pack:expo",
@@ -1235,4 +1241,286 @@ test("ADR 0080 M5: set_helper_mcp, set_project_helper_mcp, and approve_repo_mcp 
       `Expected invalid-setup-action for approve_repo_mcp name=${JSON.stringify(badName)}`,
     );
   }
+});
+
+// 15. ADR 0093 M1: Tier 2 Private GitHub actions & shared vault-transport helpers
+test("ADR 0093: publish_github_private & connect_github_origin validation, canonical order, mutual exclusion, schemas, and index exports", () => {
+  assert.equal(core.isValidGithubOwner, isValidGithubOwner);
+  assert.equal(core.isValidGithubRepoName, isValidGithubRepoName);
+
+  // Valid owners & repo names
+  for (const okOwner of ["a", "octocat", "my-org-1", "A9", "a".repeat(39)]) {
+    assert.equal(isValidGithubOwner(okOwner), true, okOwner);
+  }
+  for (const badOwner of ["", "  ", "-lead", "trail-", "a--b", "bad/owner", "bad owner", "dot.org", "..", "a".repeat(40), "bad\nowner"]) {
+    assert.equal(isValidGithubOwner(badOwner), false, JSON.stringify(badOwner));
+  }
+  for (const okRepo of ["a", "goal-partner-web", "my.repo_v2", "a".repeat(100)]) {
+    assert.equal(isValidGithubRepoName(okRepo), true, okRepo);
+  }
+  for (const badRepo of ["", "  ", ".", "..", "repo.git", "bad/repo", "bad repo", "a".repeat(101), "bad\x00repo"]) {
+    assert.equal(isValidGithubRepoName(badRepo), false, JSON.stringify(badRepo));
+  }
+
+  // Trimming & empty description omission
+  const pubValidated = validateFactorySetupInput(
+    [
+      { kind: "set_release_mode", mode: "on-request" },
+      { kind: "publish_github_private", owner: "  octocat ", name: " my-app ", description: "   " },
+    ],
+    "Publish private repo and enable release mode",
+  );
+  assert.equal(pubValidated.tier, 2);
+  assert.deepEqual(pubValidated.canonicalActions, [
+    { kind: "publish_github_private", owner: "octocat", name: "my-app" },
+    { kind: "set_release_mode", mode: "on-request" },
+  ]);
+  assert.equal("description" in pubValidated.canonicalActions[0]!, false);
+  assert.equal(classifySetupActionTier(pubValidated.canonicalActions[0]!), 2);
+  assert.equal(classifySetupActionScope(pubValidated.canonicalActions[0]!), "project-scoped");
+  assert.equal(isSetupActionMachineWide(pubValidated.canonicalActions[0]!), false);
+  assert.equal(formatSetupActionLabel(pubValidated.canonicalActions[0]!), 'Publish Private GitHub repo "octocat/my-app"');
+
+  const pubWithDesc = validateFactorySetupInput(
+    [
+      { kind: "set_store_release_mode", mode: "auto-staging" },
+      { kind: "publish_github_private", owner: "acme-org", name: "mobile-app", description: "  Private mobile repo  " },
+    ],
+    "Publish private repo with description",
+  );
+  assert.deepEqual(pubWithDesc.canonicalActions, [
+    { kind: "publish_github_private", owner: "acme-org", name: "mobile-app", description: "Private mobile repo" },
+    { kind: "set_store_release_mode", mode: "auto-staging" },
+  ]);
+
+  const connValidated = validateFactorySetupInput(
+    [
+      { kind: "set_release_mode", mode: "on-request" },
+      { kind: "connect_github_origin", owner: "  acme-org  ", name: " existing-app " },
+    ],
+    "Connect existing Private repo",
+  );
+  assert.equal(connValidated.tier, 2);
+  assert.deepEqual(connValidated.canonicalActions, [
+    { kind: "connect_github_origin", owner: "acme-org", name: "existing-app" },
+    { kind: "set_release_mode", mode: "on-request" },
+  ]);
+  assert.equal(classifySetupActionTier(connValidated.canonicalActions[0]!), 2);
+  assert.equal(classifySetupActionScope(connValidated.canonicalActions[0]!), "project-scoped");
+  assert.equal(formatSetupActionLabel(connValidated.canonicalActions[0]!), 'Connect Private GitHub origin "acme-org/existing-app"');
+
+  // Unexpected keys (visibility, public, confirmPublicName, allowSensitiveFiles) rejected
+  for (const extra of [
+    { visibility: "public" },
+    { visibility: "private" },
+    { public: true },
+    { confirmPublicName: "my-app" },
+    { allowSensitiveFiles: true },
+  ]) {
+    assert.throws(
+      () => validateFactorySetupInput([{ kind: "publish_github_private", owner: "octocat", name: "my-app", ...extra }], "reject extra"),
+      (e: unknown) => e instanceof FactoryError && e.code === "invalid-setup-action" && /unexpected field/i.test(e.message),
+    );
+    assert.throws(
+      () => validateFactorySetupInput([{ kind: "connect_github_origin", owner: "octocat", name: "my-app", ...extra }], "reject extra"),
+      (e: unknown) => e instanceof FactoryError && e.code === "invalid-setup-action" && /unexpected field/i.test(e.message),
+    );
+  }
+  assert.throws(
+    () => validateFactorySetupInput([{ kind: "connect_github_origin", owner: "octocat", name: "my-app", description: "nope" }], "reject desc"),
+    (e: unknown) => e instanceof FactoryError && e.code === "invalid-setup-action" && /unexpected field/i.test(e.message),
+  );
+
+  // Missing/empty owner -> invalid-setup-action; invalid owner syntax -> invalid-github-owner
+  for (const missingOwner of [undefined, null, "", "   ", 123]) {
+    assert.throws(
+      () => validateFactorySetupInput([{ kind: "publish_github_private", owner: missingOwner, name: "my-app" }], "missing owner"),
+      (e: unknown) => e instanceof FactoryError && e.code === "invalid-setup-action" && e.message.startsWith("actions[0]: "),
+    );
+  }
+  for (const badOwner of ["-bad", "bad-", "bad/owner", "bad.owner", "a".repeat(40), "bad\x00owner"]) {
+    assert.throws(
+      () => validateFactorySetupInput([{ kind: "publish_github_private", owner: badOwner, name: "my-app" }], "bad owner"),
+      (e: unknown) => e instanceof FactoryError && e.code === "invalid-github-owner" && e.message.startsWith("actions[0]: "),
+    );
+    assert.throws(
+      () => validateFactorySetupInput([{ kind: "connect_github_origin", owner: badOwner, name: "my-app" }], "bad owner"),
+      (e: unknown) => e instanceof FactoryError && e.code === "invalid-github-owner" && e.message.startsWith("actions[0]: "),
+    );
+  }
+
+  // Invalid repo name or description -> invalid-setup-action
+  for (const badName of ["", "   ", ".", "..", "repo.git", "a/b", "a".repeat(101)]) {
+    assert.throws(
+      () => validateFactorySetupInput([{ kind: "publish_github_private", owner: "octocat", name: badName }], "bad name"),
+      (e: unknown) => e instanceof FactoryError && e.code === "invalid-setup-action" && e.message.startsWith("actions[0]: "),
+    );
+  }
+  for (const badDesc of ["bad\ndesc", "bad\x00desc", "x".repeat(351), 42]) {
+    assert.throws(
+      () => validateFactorySetupInput([{ kind: "publish_github_private", owner: "octocat", name: "my-app", description: badDesc }], "bad desc"),
+      (e: unknown) => e instanceof FactoryError && e.code === "invalid-setup-action" && e.message.startsWith("actions[0]: "),
+    );
+  }
+
+  // Mutual exclusion via actionTargetKey -> "github_origin"
+  for (const pair of [
+    [
+      { kind: "publish_github_private", owner: "octocat", name: "repo-a" },
+      { kind: "connect_github_origin", owner: "octocat", name: "repo-b" },
+    ],
+    [
+      { kind: "connect_github_origin", owner: "octocat", name: "repo-a" },
+      { kind: "publish_github_private", owner: "octocat", name: "repo-b" },
+    ],
+    [
+      { kind: "publish_github_private", owner: "octocat", name: "repo-a" },
+      { kind: "publish_github_private", owner: "octocat", name: "repo-b" },
+    ],
+    [
+      { kind: "connect_github_origin", owner: "octocat", name: "repo-a" },
+      { kind: "connect_github_origin", owner: "octocat", name: "repo-b" },
+    ],
+  ] satisfies FactorySetupAction[][]) {
+    assert.throws(
+      () => validateFactorySetupInput(pair, "conflict"),
+      (e: unknown) =>
+        e instanceof FactoryError &&
+        e.code === "setup-action-conflict" &&
+        e.message === 'actions[1]: duplicate or conflicting action for "github_origin"',
+    );
+  }
+
+  // SetupProposalActionSchema & sharedTools parity
+  assert.equal(SetupProposalActionSchema.safeParse({ kind: "publish_github_private", owner: "octocat", name: "my-app", description: "hi" }).success, true);
+  assert.equal(SetupProposalActionSchema.safeParse({ kind: "connect_github_origin", owner: "octocat", name: "my-app" }).success, true);
+  const setupSchema = sharedTools.supervisor_setup_factory.inputSchema;
+  const serialized = JSON.stringify(setupSchema);
+  assert.equal(serialized.includes('"oneOf"'), false);
+  assert.equal(serialized.includes('"anyOf"'), false);
+  const props = (setupSchema.properties as { actions: { items: { properties: Record<string, { enum?: string[]; type?: string }> } } }).actions.items.properties;
+  assert.ok(props.kind?.enum?.includes("publish_github_private"));
+  assert.ok(props.kind?.enum?.includes("connect_github_origin"));
+  assert.equal(props.owner?.type, "string");
+  assert.equal(props.description?.type, "string");
+});
+
+test("ADR 0093: vault-transport GitHub & sensitive-file helpers parse remotes, scan tracked secrets, probe owners, and fail-closed on view errors", async () => {
+  assert.equal(core.parseGithubSlugFromRemoteUrl("https://github.com/octocat/demo.git"), "octocat/demo");
+  assert.equal(core.parseGithubSlugFromRemoteUrl("https://user@github.com/acme/repo"), "acme/repo");
+  assert.equal(core.parseGithubSlugFromRemoteUrl("git@github.com:acme/repo.git"), "acme/repo");
+  assert.equal(core.parseGithubSlugFromRemoteUrl("ssh://git@github.com/acme/repo.git"), "acme/repo");
+  assert.equal(core.parseGithubSlugFromRemoteUrl("/tmp/local-bare.git"), null);
+
+  const sensitive = await core.scanTrackedSensitiveFiles(
+    async (call) => {
+      assert.equal(call.command, "git");
+      assert.deepEqual(call.args, ["ls-files", "-z"]);
+      return Buffer.from("README.md\0.env\0config/.env.production\0certs/key.PEM\0ios/AuthKey.p8\0android/app.keystore\0.ssh/id_rsa_ci\0android/google-services.json\0ios/GoogleService-Info.plist\0");
+    },
+    "/tmp/proj",
+  );
+  assert.deepEqual(sensitive, [
+    ".env",
+    ".ssh/id_rsa_ci",
+    "android/app.keystore",
+    "android/google-services.json",
+    "certs/key.PEM",
+    "config/.env.production",
+    "ios/AuthKey.p8",
+    "ios/GoogleService-Info.plist",
+  ]);
+
+  core.clearGhAuthCache();
+  let callCount = 0;
+  let sawConcurrent = false;
+  let inFlight = 0;
+  const cachedRunner: core.VaultRunner = async (call) => {
+    callCount += 1;
+    inFlight += 1;
+    if (inFlight === 2) sawConcurrent = true;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    inFlight -= 1;
+    if (call.args.join(" ") === "api user --jq .login") return Buffer.from("octocat\n");
+    if (call.args.join(" ") === "api user/orgs --jq .[].login") return Buffer.from("acme-org\noctocat\nmobile-team\n");
+    throw new Error(`unexpected ${call.args.join(" ")}`);
+  };
+
+  // Concurrent calls share the same in-flight promise and execute user + orgs concurrently
+  const [ownersA, ownersB] = await Promise.all([
+    core.probeGhOwners(cachedRunner, "fallback-user"),
+    core.probeGhOwners(cachedRunner, "fallback-user"),
+  ]);
+  assert.deepEqual(ownersA, ["octocat", "acme-org", "mobile-team"]);
+  assert.deepEqual(ownersB, ["octocat", "acme-org", "mobile-team"]);
+  assert.equal(sawConcurrent, true, "probeGhOwners runs gh api user and user/orgs concurrently");
+  assert.equal(callCount, 2, "concurrent probeGhOwners calls share in-flight promise");
+
+  // Mutating returned array does not affect subsequent cached reads
+  ownersA.push("mutated-entry");
+  const ownersC = await core.probeGhOwners(cachedRunner, "fallback-user");
+  assert.deepEqual(ownersC, ["octocat", "acme-org", "mobile-team"]);
+  assert.equal(callCount, 2, "cached probeGhOwners avoids extra subprocess calls within TTL");
+
+  // Different fallbackUser invalidates cache entry
+  const ownersDiffFallback = await core.probeGhOwners(cachedRunner, "other-user");
+  assert.deepEqual(ownersDiffFallback, ["octocat", "acme-org", "mobile-team"]);
+  assert.equal(callCount, 4, "different fallbackUser re-probes");
+
+  // clearGhAuthCache() clears ghOwnersCache
+  core.clearGhAuthCache();
+  const ownersAfterClear = await core.probeGhOwners(cachedRunner, "other-user");
+  assert.deepEqual(ownersAfterClear, ["octocat", "acme-org", "mobile-team"]);
+  assert.equal(callCount, 6, "clearGhAuthCache() clears ghOwnersCache");
+  core.clearGhAuthCache();
+
+  const fallbackOwners = await core.probeGhOwners(
+    async () => {
+      throw new Error("org scope unavailable");
+    },
+    "fallback-user",
+  );
+  assert.deepEqual(fallbackOwners, ["fallback-user"]);
+
+  assert.deepEqual(
+    await core.inspectGithubRepoVisibility(async () => Buffer.from('{"visibility":"private"}'), "octocat/demo"),
+    { exists: true, visibility: "PRIVATE" },
+  );
+  assert.deepEqual(
+    await core.inspectGithubRepoVisibility(async () => {
+      throw new Error("GraphQL: Could not resolve to a Repository with the name 'octocat/missing'.");
+    }, "octocat/missing"),
+    { exists: false },
+  );
+  await assert.rejects(
+    () => core.inspectGithubRepoVisibility(async () => Buffer.from("not-json"), "octocat/demo"),
+    (e: unknown) => e instanceof FactoryError && e.code === "github-preflight-failed",
+  );
+  await assert.rejects(
+    () => core.inspectGithubRepoVisibility(async () => Buffer.from("{}"), "octocat/demo"),
+    (e: unknown) => e instanceof FactoryError && e.code === "github-preflight-failed",
+  );
+  await assert.rejects(
+    () =>
+      core.inspectGithubRepoVisibility(async () => {
+        throw new Error("HTTP 403: Resource protected by organization SAML enforcement");
+      }, "octocat/demo"),
+    (e: unknown) => e instanceof FactoryError && e.code === "github-preflight-failed",
+  );
+  await assert.rejects(
+    () =>
+      core.inspectGithubRepoVisibility(async () => {
+        throw new Error("You are not logged into any GitHub hosts. To log in, run: gh auth login");
+      }, "octocat/demo"),
+    (e: unknown) => e instanceof FactoryError && e.code === "gh-auth-required",
+  );
+  await assert.rejects(
+    () =>
+      core.inspectGithubRepoVisibility(async () => {
+        const err = new Error("spawn gh ENOENT") as NodeJS.ErrnoException;
+        err.code = "ENOENT";
+        throw err;
+      }, "octocat/demo"),
+    (e: unknown) => e instanceof FactoryError && e.code === "gh-auth-required",
+  );
 });

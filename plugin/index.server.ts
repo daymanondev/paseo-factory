@@ -55,7 +55,7 @@ import { migrateLegacyRootState } from "./server/core/ledger-migration.ts";
 import { hasActiveStoreReleases, onStoreReleaseActivityChange } from "./server/store-release.ts";
 import { readJsonObject } from "./server/core/store-release-probe.ts";
 
-const SHELL_VERSION = "0.48.3";
+const SHELL_VERSION = "0.49.0";
 
 const log = (message: string) => console.log(`[${PLUGIN_ID}] ${message}`);
 

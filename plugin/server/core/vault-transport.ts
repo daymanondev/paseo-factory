@@ -2,7 +2,7 @@ import { FactoryError } from "./errors.ts";
 import type { VaultConfig } from "./vault-config.ts";
 import { execFile } from "node:child_process";
 import { existsSync, rmSync, readFileSync, writeFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 
 export interface VaultGhAuthStatus {
   ghInstalled: boolean;
@@ -79,10 +79,15 @@ export const builtinVaultRunner = createDefaultVaultRunner();
 export const GH_AUTH_CACHE_TTL_MS = 15_000;
 
 export const ghAuthCache = new Map<VaultRunner, { expiresAt: number; value: VaultGhAuthStatus }>();
+export const ghOwnersCache = new Map<
+  VaultRunner,
+  { expiresAt: number; fallbackUser: string | null; promise: Promise<string[]> }
+>();
 
-/** Clears the 15-second `probeGhAuth` cache (used by tests and explicit login re-checks). */
+/** Clears the 15-second `probeGhAuth` and `probeGhOwners` caches (used by tests and explicit login re-checks). */
 export function clearGhAuthCache(): void {
   ghAuthCache.clear();
+  ghOwnersCache.clear();
 }
 
 /**
@@ -91,17 +96,25 @@ export function clearGhAuthCache(): void {
  * when `--json` is unsupported on older `gh`), cached for 15 seconds per
  * runner so snapshot polls never spam subprocesses.
  */
-export async function probeGhAuth(runner?: VaultRunner): Promise<VaultGhAuthStatus> {
+export async function probeGhAuth(
+  runner?: VaultRunner,
+  options?: { bypassCache?: boolean },
+): Promise<VaultGhAuthStatus> {
   const effectiveRunner = runner ?? builtinVaultRunner;
   const now = Date.now();
-  const cached = ghAuthCache.get(effectiveRunner);
-  if (cached !== undefined && now < cached.expiresAt) {
-    return { ...cached.value };
+  if (!options?.bypassCache) {
+    const cached = ghAuthCache.get(effectiveRunner);
+    if (cached !== undefined && now < cached.expiresAt) {
+      return { ...cached.value };
+    }
   }
 
   const store = (value: VaultGhAuthStatus): VaultGhAuthStatus => {
     if (value.ghAuthenticated) {
       ghAuthCache.set(effectiveRunner, { expiresAt: Date.now() + GH_AUTH_CACHE_TTL_MS, value });
+    } else if (options?.bypassCache) {
+      ghAuthCache.delete(effectiveRunner);
+      ghOwnersCache.delete(effectiveRunner);
     }
     return { ...value };
   };
@@ -204,6 +217,161 @@ export function isGhMissingError(err: unknown): boolean {
 export function isGhUnauthenticatedError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return /not logged in|You are not logged into|authentication failed|To log in, run|no oauth token/i.test(msg);
+}
+
+export type GithubRepoVisibilityInspection =
+  | { exists: true; visibility: string }
+  | { exists: false };
+
+const GH_REPO_NOT_FOUND_RE = /could not resolve to a repository|repository.*not found|HTTP 404|\b404\b/i;
+
+export function parseGithubSlugFromRemoteUrl(remoteUrl: string): string | null {
+  const trimmed = remoteUrl.trim();
+  const httpsMatch = /^https?:\/\/(?:[^@]+@)?github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/i.exec(trimmed);
+  if (httpsMatch?.[1]) return httpsMatch[1];
+  const sshMatch = /^(?:ssh:\/\/)?git@github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?\/?$/i.exec(trimmed);
+  if (sshMatch?.[1]) return sshMatch[1];
+  return null;
+}
+
+export async function scanTrackedSensitiveFiles(runner: VaultRunner, projectRoot: string): Promise<string[]> {
+  let lsRaw: string;
+  try {
+    const buf = await runner({ command: "git", args: ["ls-files", "-z"], cwd: projectRoot });
+    lsRaw = buf.toString("utf8");
+  } catch {
+    return [];
+  }
+  const matched: string[] = [];
+  for (const file of lsRaw.split("\0")) {
+    const rel = file.trim();
+    if (rel === "") continue;
+    const fileBase = basename(rel);
+    const lower = fileBase.toLowerCase();
+    if (
+      fileBase === ".env" ||
+      fileBase.startsWith(".env.") ||
+      lower.endsWith(".pem") ||
+      lower.endsWith(".p8") ||
+      lower.endsWith(".keystore") ||
+      fileBase.startsWith("id_rsa") ||
+      fileBase === "google-services.json" ||
+      fileBase === "GoogleService-Info.plist"
+    ) {
+      matched.push(rel);
+    }
+  }
+  matched.sort();
+  return matched;
+}
+
+export async function probeGhOwners(
+  runner: VaultRunner | undefined,
+  fallbackUser: string | null,
+  options?: { bypassCache?: boolean },
+): Promise<string[]> {
+  const effectiveRunner = runner ?? builtinVaultRunner;
+  const now = Date.now();
+  if (!options?.bypassCache) {
+    const cached = ghOwnersCache.get(effectiveRunner);
+    if (cached !== undefined && now < cached.expiresAt && cached.fallbackUser === fallbackUser) {
+      return [...(await cached.promise)];
+    }
+  }
+
+  let userOk = false;
+  let orgsOk = false;
+  const promise = (async (): Promise<string[]> => {
+    const [userOut, orgsOut] = await Promise.all([
+      effectiveRunner({ command: "gh", args: ["api", "user", "--jq", ".login"] })
+        .then((buf) => {
+          userOk = true;
+          return buf.toString("utf8").trim() || null;
+        })
+        .catch(() => null),
+      effectiveRunner({ command: "gh", args: ["api", "user/orgs", "--jq", ".[].login"] })
+        .then((buf) => {
+          orgsOk = true;
+          return buf.toString("utf8");
+        })
+        .catch(() => null),
+    ]);
+    const owners: string[] = [];
+    const addOwners = (raw: string | null | undefined) => {
+      if (typeof raw !== "string") return;
+      for (const line of raw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed !== "" && !owners.includes(trimmed)) {
+          owners.push(trimmed);
+        }
+      }
+    };
+    addOwners(userOut ?? fallbackUser);
+    addOwners(orgsOut);
+    return owners;
+  })();
+
+  ghOwnersCache.set(effectiveRunner, {
+    expiresAt: now + GH_AUTH_CACHE_TTL_MS,
+    fallbackUser,
+    promise,
+  });
+  try {
+    const result = await promise;
+    if (!(userOk && orgsOk && result.length > 0)) {
+      if (ghOwnersCache.get(effectiveRunner)?.promise === promise) {
+        ghOwnersCache.delete(effectiveRunner);
+      }
+    }
+    return [...result];
+  } catch (err) {
+    if (ghOwnersCache.get(effectiveRunner)?.promise === promise) {
+      ghOwnersCache.delete(effectiveRunner);
+    }
+    throw err;
+  }
+}
+
+export async function inspectGithubRepoVisibility(
+  runner: VaultRunner | undefined,
+  slug: string,
+): Promise<GithubRepoVisibilityInspection> {
+  const effectiveRunner = runner ?? builtinVaultRunner;
+  let raw: string;
+  try {
+    const buf = await effectiveRunner({ command: "gh", args: ["repo", "view", slug, "--json", "visibility"] });
+    raw = buf.toString("utf8").trim();
+  } catch (err) {
+    if (isGhMissingError(err) || isGhUnauthenticatedError(err)) {
+      throw new FactoryError("gh-auth-required", "Run `gh auth login --web -p https` to sign in to GitHub first.");
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    if (GH_REPO_NOT_FOUND_RE.test(msg)) {
+      return { exists: false };
+    }
+    throw new FactoryError("github-preflight-failed", `Failed to inspect GitHub repository ${slug}: ${msg}`);
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new FactoryError(
+      "github-preflight-failed",
+      `Failed to inspect GitHub repository ${slug}: malformed JSON from gh repo view`,
+    );
+  }
+  const visibility =
+    parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as { visibility?: unknown }).visibility
+      : undefined;
+  if (typeof visibility !== "string" || visibility.trim() === "") {
+    throw new FactoryError(
+      "github-preflight-failed",
+      `Failed to inspect GitHub repository ${slug}: missing visibility in gh repo view response`,
+    );
+  }
+  return { exists: true, visibility: visibility.trim().toUpperCase() };
 }
 
 /**

@@ -398,6 +398,13 @@ test("release-fence mirror matches src/choke.ts, blocks fenced git spellings for
     const mirror = mirrorRefuseReleaseGhArgv(argv);
     assert.equal(mirror?.rule ?? null, rule, `release gh table ${argv.join(" ")}`);
     assert.equal(mirror?.rule ?? null, original?.rule ?? null, `mirror disagrees on gh ${argv.join(" ")}`);
+    assert.equal(mirror?.reason ?? null, original?.reason ?? null, `mirror reason disagrees on gh ${argv.join(" ")}`);
+    if (rule !== null) {
+      assert.match(original?.reason ?? "", /\(release-fence\)/);
+      assert.match(original?.reason ?? "", /supervisor_setup_factory/);
+      assert.match(original?.reason ?? "", /publish_github_private/);
+      assert.match(original?.reason ?? "", /connect_github_origin/);
+    }
   }
 
   const s = stage(t);

@@ -1114,6 +1114,17 @@ export const githubPublish = defineRpc({
 
 export const SetupProposalActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("install_companion"), id: z.enum(["factory-skills-pack", "factory-release-lab"]) }),
+  z.object({
+    kind: z.literal("publish_github_private"),
+    owner: z.string(),
+    name: z.string(),
+    description: z.string().optional(),
+  }),
+  z.object({
+    kind: z.literal("connect_github_origin"),
+    owner: z.string(),
+    name: z.string(),
+  }),
   z.object({ kind: z.literal("set_release_mode"), mode: ReleaseModeSchema, branch: z.string().nullable().optional() }),
   z.object({ kind: z.literal("set_store_release_mode"), mode: StoreReleaseModeSchema }),
   z.object({ kind: z.literal("set_skill_pack"), pack: z.string(), enabled: z.boolean() }),

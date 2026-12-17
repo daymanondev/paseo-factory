@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.49.0] - 2026-12-17
+
+**Tier 2 Private GitHub Publish / Origin Connect in Setup Proposals, 200k Supervisor Handoff Mark, Fresh-Project Setup Hint & Ceiling Salvage Handover (ADR 0093).**
+
+### Added / Changed
+
+- **Tier 2 `Private`-only GitHub Setup Proposal Actions (`src/factory-setup.ts`, `src/vault-transport.ts`, `plugin/server/factory-setup-runner.ts`, `plugin/server/surface-rpc.ts`, `plugin/server/panel.ts`, `plugin/client/factory/project-panel.tsx`):** Added `publish_github_private` (brand-new `PRIVATE` repo + `--push` with non-blocking tracked sensitive-file warnings) and `connect_github_origin` (attach existing `PRIVATE` repo without pushing), ordered ahead of `set_release_mode`/`set_store_release_mode` with mutual exclusion, idempotent `Retry`, `Setup Proposal`-scoped auto-wake, `ghAuth.owners` + `defaultRepoName` in `supervisor_inspect_factory`, mechanical `owner ∈ ghAuth.owners` allowlist, live cache-bypass re-verification on `Approve & Apply`, non-caching of transient `probeGhOwners` failures, and `PRIVATE` step badges on `Needs you` while keeping `release-fence` and Tier 3 `Public` publish intact.
+- **`Supervisor` Role Contract & `release-fence` Hints (`src/roles-contract.ts`, `src/choke.ts`, `plugin/bin/*.mjs`):** Updated `Supervisor` Factory Operator guidance and `choke.ts` refusal hints to route private GitHub repo setup through `supervisor_setup_factory` within existing prompt byte budgets.
+- **`200k` `Supervisor` Handoff Mark (`plugin/server/handoff-limits.ts`, `CONTEXT.md`, `docs/adr/0093-*`):** Separated `SUPERVISOR_HANDOFF_MARK_TOKENS = 200_000` (`min(200k, 80% window)`) from `Lead` (`min(160k, 65% window)`), reducing premature `Needs you` handoff prompts across Projects while leaving `Lead` quiet-point rotation unchanged.
+- **Fresh-Project Setup Hint, Scout-First `Lead` Law & `200k` Ceiling Salvage (`plugin/server/factory-setup-runner.ts`, `src/roles-contract.ts`, `plugin/server/peer-handoff.ts`):** Added pull-based `freshProjectSetupHint` on `0`-task Projects with `Release`/`Store release` `off`, tightened `LEAD_WAVE_LAWS[0]`, and persisted zero-LLM `Substitute handover` salvage (`peer-handoff-<task>.md`) on zero-progress/read-only `200k` ceiling halts across both live and missing outgoing-agent paths.
+
 ## [0.48.3] - 2026-12-16
 
 **Surface `Store release remote sync` (ADR 0078) Across Role Law, MCP Tool Schemas & Lead Mailbox Reminders.**

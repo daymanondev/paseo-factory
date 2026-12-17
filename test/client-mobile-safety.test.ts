@@ -2741,3 +2741,132 @@ test("ADR 0086: SeatDirectoryPopover adapts to Paseo 0.20 raw bounded canvas and
   assert.equal(globalNavCalls.length, 1);
   assert.deepEqual(globalFallbackCalls, [{ id: "paseo-factory", options: { workspaceId: "   ", location: "workspace" } }]);
 });
+
+test("ADR 0093 M3 mobile safety: SetupProposal visibility badges (PRIVATE / Verified PRIVATE) and yellow sensitive-file warning render read-only under RN-like window", async () => {
+  const { testTheme } = await import("./client-markup.ts");
+  const { createElement } = await import("react");
+
+  const cases = [
+    {
+      name: "publish_github_private with sensitive-file warning",
+      action: {
+        label: 'Publish Private GitHub repo "owner/my-app"',
+        machineWide: false,
+        scope: "project-scoped",
+        status: "pending",
+        visibility: "PRIVATE",
+      },
+      warnings: [
+        "Tracked sensitive file(s) will be pushed to the Private GitHub repo (.env). Review .gitignore or untrack them before approving if unintended.",
+      ],
+      expectedVisibility: "PRIVATE",
+    },
+    {
+      name: "connect_github_origin with verified PRIVATE",
+      action: {
+        label: 'Connect Private GitHub origin "owner/my-app"',
+        machineWide: false,
+        scope: "project-scoped",
+        status: "pending",
+        visibility: "PRIVATE",
+        visibilityVerified: true,
+      },
+      warnings: [],
+      expectedVisibility: "Verified PRIVATE",
+    },
+  ] as const;
+
+  for (const platform of ["ios", "android"] as const) {
+    const { FactoryShell } = await load("plugin/client/factory/shell.tsx", platform);
+    for (const tc of cases) {
+      const panel = modelPanelFixture();
+      panel.needsYou = [
+        {
+          key: `setup-proposal:prop-${platform}`,
+          kind: "setup-proposal",
+          title: "Setup Proposal awaiting approval",
+          detail: "GitHub setup proposal.",
+          action: { kind: "setup-proposal", label: "Approve & Apply" },
+          setupProposal: {
+            id: `prop-${platform}`,
+            actionsHash: "hash-gh-mobile",
+            status: "pending",
+            reason: "GitHub setup proposal.",
+            actions: [tc.action],
+            warnings: [...tc.warnings],
+          },
+        },
+      ];
+      const view = {
+        ...modelPickerFixture,
+        panel,
+        project: { root: "/project", slug: "my-app", missingRoot: false },
+        kpis: { running: 0, needsHuman: 1 },
+        companionTools: [],
+        corePlugin: {},
+        vault: {},
+        skillHub: { projectPacks: [] },
+        daemonError: null,
+      };
+      const calls: Array<{ method: string; input: unknown }> = [];
+      const g = globalThis as Record<string, any>;
+      const prior = g.__factoryClientRpc;
+      g.__factoryClientRpc = async (method: string, input: unknown) => {
+        calls.push({ method, input });
+        if (method === "factory.self.update.status") return { ok: true, current: "0.23.1", latest: "0.23.1", updateAvailable: false };
+        if (method === "factory.snapshot") return { ok: true, view };
+        return { ok: true };
+      };
+      let markup = "";
+      try {
+        markup = await mountUnderNativeWindow(async (createRoot, container, act) => {
+          const root = createRoot(container);
+          goNative();
+          try {
+            await act(() =>
+              root.render(
+                createElement(FactoryShell, {
+                  key: `${platform}-${tc.expectedVisibility}`,
+                  theme: testTheme,
+                  dir: "/project",
+                  layout: { compact: true, platform },
+                }),
+              ),
+            );
+            return container.innerHTML;
+          } finally {
+            await act(() => root.unmount());
+          }
+        });
+      } finally {
+        g.__factoryClientRpc = prior;
+      }
+
+      const { JSDOM } = (await import(["jsdom"].join(""))) as { JSDOM: new (html: string) => { window: any } };
+      const parsedDom = new JSDOM(`<!doctype html><div>${markup}</div>`);
+      try {
+        const card = parsedDom.window.document.querySelector('[data-testid="factory-setup-proposal"]') as HTMLElement | null;
+        assert.ok(card, `${platform} (${tc.name}) renders Setup Proposal`);
+        assert.equal(card.querySelectorAll("button").length, 0, `${platform} (${tc.name}) renders zero buttons`);
+        const visBadge = card.querySelector('[data-testid="factory-setup-proposal-action-0-visibility"]') as HTMLElement | null;
+        assert.ok(visBadge, `${platform} (${tc.name}) renders visibility badge`);
+        assert.equal(visBadge.textContent, tc.expectedVisibility);
+        const badgeStyle = visBadge.getAttribute("data-style") ?? "";
+        assert.ok(badgeStyle.includes("#337e58"), `${platform} (${tc.name}) visibility badge uses ok green`);
+        const warningEl = card.querySelector('[data-testid="factory-setup-proposal-warning"]') as HTMLElement | null;
+        if (tc.warnings.length > 0) {
+          assert.ok(warningEl, `${platform} (${tc.name}) renders sensitive-file warning`);
+          assert.match(warningEl.textContent ?? "", /Tracked sensitive file\(s\) will be pushed to the Private GitHub repo/);
+          const warnStyle = warningEl.getAttribute("data-style") ?? "";
+          assert.ok(warnStyle.includes("#8f6802"), `${platform} (${tc.name}) warning uses wait yellow`);
+        } else {
+          assert.equal(warningEl, null);
+        }
+        assert.match(card.textContent ?? "", /Approve on Paseo Desktop\./);
+        assert.equal(calls.some((c) => c.method.startsWith("factory.setup_proposal.")), false);
+      } finally {
+        parsedDom.window.close();
+      }
+    }
+  }
+});

@@ -7,19 +7,25 @@
  */
 
 /**
- * The unknown-window caps (ADR 0057 §7). Raised in v0.8.2 at the Owner's
- * request: Supervisor and Lead 128k → 160k, Peer 160k → 200k. A model whose
- * window is known still hands off at 65% (Supervisor/Lead) / 80% (Peer) of it
- * when that is lower, so the extraction turn always has room.
+ * The unknown-window caps (ADR 0057 §7; amended by ADR 0093): Lead 160k,
+ * Supervisor and Peer 200k. A model whose window is known still hands off at
+ * 65% (Lead) / 80% (Supervisor/Peer) of it when that is lower, so the
+ * extraction turn always has room.
  */
+export const SUPERVISOR_HANDOFF_MARK_TOKENS = 200_000;
 export const LEAD_ROTATE_TOKENS = 160_000;
 export const PEER_CONTEXT_MARK_TOKENS = 200_000;
 
 /** One mark for both the runtime trigger and the Owner's context bar. */
 export function handoffMarkTokens(role: "supervisor" | "lead" | "peer", maxTokens?: number | null): number {
-  const cap = role === "peer" ? PEER_CONTEXT_MARK_TOKENS : LEAD_ROTATE_TOKENS;
+  const cap =
+    role === "lead"
+      ? LEAD_ROTATE_TOKENS
+      : role === "supervisor"
+        ? SUPERVISOR_HANDOFF_MARK_TOKENS
+        : PEER_CONTEXT_MARK_TOKENS;
   if (typeof maxTokens !== "number" || !Number.isFinite(maxTokens) || maxTokens <= 0) return cap;
-  return Math.min(cap, Math.floor(maxTokens * (role === "peer" ? 0.8 : 0.65)));
+  return Math.min(cap, Math.floor(maxTokens * (role === "lead" ? 0.65 : 0.8)));
 }
 
 /**
