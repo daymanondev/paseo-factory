@@ -8,9 +8,9 @@
  * Day-0 Android upload keystores, waking Lead via mailbox, and managing the
  * Vault-only `Store notebook`.
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type {
   StoreReleaseAction,
@@ -57,7 +57,11 @@ import { assertContainedProjectFile } from "./core/vault-containment.ts";
 import { readPreferredVaultManifest } from "./core/vault-materialization.ts";
 import { commitApprovedStoreAssetsOnRoot, type CommitStoreAssetsResult } from "./core/workspace.ts";
 import { listDaemonPlugins, type DaemonPluginItem } from "./daemon-cli.ts";
-import { checkRepoReleaseIntegrity } from "./release.ts";
+import {
+  checkRepoReleaseIntegrity,
+  readConfiguredScreenshotOutputDir,
+  TRUSTED_STORE_RELEASE_SYNC_COMMIT_SUBJECT,
+} from "./release.ts";
 
 export type StoreReleasePlatformTarget = "android" | "ios";
 
@@ -790,16 +794,29 @@ async function validateStoreReleasePreconditions(
 
   let syncedRemote: { branch: string; commit: string } | undefined;
   if (input.action === "stage" || input.action === "submit" || isRemoteStoreAssetsResume || isRemoteAssetsStart) {
+    let preCommitBlockedPaths: string[] | undefined;
+    if (!isRemoteStoreAssetsResume) {
+      const preCommit = autoCommitStoreReleaseOutputsOnRoot(input.projectRoot, {
+        paseoHome: input.paseoHome,
+      });
+      if (!preCommit.ok && preCommit.blockedPaths && preCommit.blockedPaths.length > 0) {
+        preCommitBlockedPaths = preCommit.blockedPaths;
+      }
+    }
     const integrity = await checkRepoReleaseIntegrity({
       factory: input.factory,
       projectRoot: input.projectRoot,
       runner: vaultRunner,
     });
     if (!integrity.ok) {
+      const blockedSuffix =
+        integrity.code === "root-dirty" && preCommitBlockedPaths && preCommitBlockedPaths.length > 0
+          ? ` Blocked paths: ${preCommitBlockedPaths.join(", ")}.`
+          : "";
       const message =
         isRemoteStoreAssetsResume && integrity.code === "root-dirty"
           ? `${integrity.message} Approve in Store Asset Studio or clean unrelated dirty files on <project-root> before resuming.`
-          : integrity.message;
+          : `${integrity.message}${blockedSuffix}`;
       return { ok: false, result: failStoreRelease(integrity.code, message) };
     }
     if (executionTarget === "github-actions") {
@@ -1985,6 +2002,15 @@ async function settleStoreReleaseRun(params: {
 
   // Day-0 Android keystore write-back on both `paused-hole` (day0-store-init) and `completed`
   const keystoreWriteBackNote = await maybeWriteBackAndroidKeystore(input, stdoutObj, vaultRunner);
+  const postCommitRes = autoCommitStoreReleaseOutputsOnRoot(input.projectRoot, {
+    paseoHome: input.paseoHome,
+  });
+  const postCommitNote =
+    postCommitRes.ok && postCommitRes.committed
+      ? `Store release auto-commit: committed ${postCommitRes.commitSha.slice(0, 7)} (${postCommitRes.committedPaths.length} file(s))`
+      : !postCommitRes.ok
+        ? `Store release auto-commit skipped (${postCommitRes.reason}): ${postCommitRes.message}`
+        : undefined;
 
   if (stdoutObj?.status === "paused-hole") {
     const pausedHole = stdoutObj.pausedAtHole;
@@ -2078,6 +2104,7 @@ async function settleStoreReleaseRun(params: {
         ? [`Resolution spec: ${JSON.stringify(pausedHole.resolutionSpec)}`]
         : []),
       ...(keystoreWriteBackNote ? [`Vault write-back: ${keystoreWriteBackNote}`] : []),
+      ...(postCommitNote ? [postCommitNote] : []),
       nextGuidance,
     ];
     await input.notifyLead?.({
@@ -2115,6 +2142,7 @@ async function settleStoreReleaseRun(params: {
         `[Store release completed] action=${action} runId=${settledRunId} platforms=${settledPlatforms.join(",") || "default"}`,
         ...completionDigest,
         ...(keystoreWriteBackNote ? [`Vault write-back: ${keystoreWriteBackNote}`] : []),
+        ...(postCommitNote ? [postCommitNote] : []),
         `Next: Update per-app Store notebook card if appropriate and report completion to Supervisor.`,
       ].join("\n"),
     });
@@ -2138,6 +2166,7 @@ async function settleStoreReleaseRun(params: {
   const upstreamIssuePath = failure?.upstreamIssuePath;
   const diagnosticTail = failure?.logTail ?? trimDiagnosticTail(out.stderr || out.stdout);
 
+  const failureVaultAndCommitNote = [keystoreWriteBackNote, postCommitNote].filter(Boolean).join(" · ") || undefined;
   await recordAndNotifyStoreReleaseFailure({
     input,
     action,
@@ -2148,7 +2177,7 @@ async function settleStoreReleaseRun(params: {
     ...(hint !== undefined ? { hint } : {}),
     ...(upstreamIssuePath !== undefined ? { upstreamIssuePath } : {}),
     diagnosticTail,
-    ...(keystoreWriteBackNote !== undefined ? { keystoreWriteBackNote } : {}),
+    ...(failureVaultAndCommitNote !== undefined ? { keystoreWriteBackNote: failureVaultAndCommitNote } : {}),
   });
   return undefined;
 }
@@ -2585,28 +2614,85 @@ function readExpoAppJsonIconPaths(projectRoot: string): string[] {
   return out;
 }
 
+function collectConfiguredScreenshotOutputPngPaths(projectRoot: string): string[] {
+  const dirRel = readConfiguredScreenshotOutputDir(projectRoot);
+  if (dirRel === null) return [];
+  const dirAbs = join(projectRoot, dirRel);
+  const collected = new Set<string>();
+  const walk = (absDir: string, relPrefix: string, depth: number): void => {
+    if (depth > 8 || !existsSync(absDir)) return;
+    let entries;
+    try {
+      entries = readdirSync(absDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const childAbs = join(absDir, entry.name);
+      try {
+        if (lstatSync(childAbs).isSymbolicLink()) continue;
+      } catch {
+        continue;
+      }
+      const nextRel = `${relPrefix}/${entry.name}`;
+      if (entry.isDirectory()) {
+        walk(childAbs, nextRel, depth + 1);
+      } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".png")) {
+        collected.add(nextRel);
+      }
+    }
+  };
+  walk(dirAbs, dirRel, 0);
+
+  // Include deleted or renamed tracked PNGs under dirRel so deletions/renames also commit cleanly.
+  const gitStatus = spawnSync("git", ["status", "--porcelain", "--", dirRel], {
+    cwd: projectRoot,
+    encoding: "utf8",
+    timeout: 5_000,
+  });
+  if (gitStatus.status === 0 && typeof gitStatus.stdout === "string") {
+    for (const rawLine of gitStatus.stdout.split(/\r?\n/)) {
+      if (rawLine.trim() === "") continue;
+      const raw = rawLine.slice(3).trim();
+      const parts = raw.includes(" -> ") ? raw.split(" -> ").map((p) => p.trim()) : [raw];
+      for (const part of parts) {
+        const clean = part.replace(/^"(.*)"$/, "$1").replace(/\\/g, "/");
+        if (clean.startsWith(`${dirRel}/`) && clean.toLowerCase().endsWith(".png")) {
+          collected.add(clean);
+        }
+      }
+    }
+  }
+  return [...collected];
+}
+
 function collectStudioAllowedPathsForSafetyNet(
-  paseoHome: string,
+  paseoHome: string | undefined,
   projectRoot: string,
   studioConfig: Record<string, unknown>,
 ): string[] {
   const allowed = new Set<string>();
   const canonicalRoot = normalizeFsPath(projectRoot);
-  const eventsDir = join(paseoHome, "release-lab", STUDIO_EVENTS_DIR_NAME);
-  for (const dir of [eventsDir, join(eventsDir, STUDIO_EVENTS_PROCESSED_DIR_NAME)]) {
-    let entries: string[];
-    try {
-      entries = readdirSync(dir).filter((name) => name.endsWith(".json") && !name.startsWith("."));
-    } catch {
-      continue;
+  if (paseoHome !== undefined && paseoHome.trim() !== "") {
+    const eventsDir = join(paseoHome, "release-lab", STUDIO_EVENTS_DIR_NAME);
+    for (const dir of [eventsDir, join(eventsDir, STUDIO_EVENTS_PROCESSED_DIR_NAME)]) {
+      let entries: string[];
+      try {
+        entries = readdirSync(dir).filter((name) => name.endsWith(".json") && !name.startsWith("."));
+      } catch {
+        continue;
+      }
+      for (const file of entries) {
+        const raw = readJsonObject(join(dir, file));
+        const evt = parseStudioEventRecord(raw);
+        if (evt === null) continue;
+        if (normalizeFsPath(evt.projectRoot) !== canonicalRoot) continue;
+        for (const rel of evt.writtenFiles) allowed.add(rel);
+      }
     }
-    for (const file of entries) {
-      const raw = readJsonObject(join(dir, file));
-      const evt = parseStudioEventRecord(raw);
-      if (evt === null) continue;
-      if (normalizeFsPath(evt.projectRoot) !== canonicalRoot) continue;
-      for (const rel of evt.writtenFiles) allowed.add(rel);
-    }
+  }
+  for (const rel of collectConfiguredScreenshotOutputPngPaths(projectRoot)) {
+    allowed.add(rel);
   }
 
   const brand = isPlainRecord(studioConfig.brand) ? studioConfig.brand : null;
@@ -2635,6 +2721,36 @@ function collectStudioAllowedPathsForSafetyNet(
     }
   }
   return [...allowed];
+}
+
+/**
+ * Fail-closed auto-commit for Store release outputs (`.store-release/**`,
+ * `.gitignore`, Studio icon targets, and `toolchain.screenshotOutputDir/*.png`)
+ * on `<project-root>`. Never commits ephemeral build/render outputs or secret
+ * files, and refuses cleanly if any unrelated file is dirty.
+ */
+export function autoCommitStoreReleaseOutputsOnRoot(
+  projectRoot: string,
+  opts?: {
+    paseoHome?: string;
+    excludePaths?: ReadonlySet<string>;
+    commitMessage?: string;
+  },
+): CommitStoreAssetsResult {
+  let studioConfig: Record<string, unknown> = {};
+  const studioConfigPath = join(projectRoot, ".store-release", "asset-studio.json");
+  try {
+    if (assertContainedProjectFile(projectRoot, studioConfigPath, ".store-release/asset-studio.json")) {
+      studioConfig = readJsonObject(studioConfigPath) ?? {};
+    }
+  } catch {
+    studioConfig = {};
+  }
+  const allowedRelPaths = collectStudioAllowedPathsForSafetyNet(opts?.paseoHome, projectRoot, studioConfig);
+  return commitApprovedStoreAssetsOnRoot(projectRoot, allowedRelPaths, {
+    commitMessage: opts?.commitMessage ?? TRUSTED_STORE_RELEASE_SYNC_COMMIT_SUBJECT,
+    ...(opts?.excludePaths ? { excludePaths: opts.excludePaths } : {}),
+  });
 }
 
 function matchRegisteredProjectForStudioEvent(

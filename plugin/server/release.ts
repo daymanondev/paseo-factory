@@ -9,8 +9,8 @@
  * `release_failed` with the failing step and error code so retries can resume
  * safely without re-tagging or re-pushing already-landed commits.
  */
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join, sep } from "node:path";
 import { isSeatMemoryRelativePathAllowed } from "./core/choke.ts";
 import { isReadOnlyPeerDisposition, type LedgerEvent } from "./core/events.ts";
 import type { Factory } from "./core/factory.ts";
@@ -19,6 +19,7 @@ import type { ProjectReleaseMode } from "./core/project-settings.ts";
 import { detectMobilePlatforms } from "./core/store-release-probe.ts";
 import { builtinVaultRunner, isGhMissingError, isGhUnauthenticatedError } from "./core/vault-transport.ts";
 import type { VaultRunner } from "./core/vault-transport.ts";
+import { isDisallowedStoreAssetPath } from "./core/workspace.ts";
 
 export type ReleaseStep = "preconditions" | "tag" | "push-branch" | "push-tag" | "github-release";
 
@@ -197,10 +198,102 @@ export type RepoIntegrityResult =
   | { ok: true; branch: string; commit: string }
   | { ok: false; code: string; message: string };
 
+export const TRUSTED_STORE_RELEASE_SYNC_COMMIT_SUBJECT =
+  "chore(store-release): sync Store release manifest and raw screenshots";
+
 const TRUSTED_STORE_ASSET_COMMIT_SUBJECTS = new Set([
   "chore(store-assets): approve Store Asset Studio assets",
   "chore(store-assets): save Store Asset Studio draft",
+  TRUSTED_STORE_RELEASE_SYNC_COMMIT_SUBJECT,
 ]);
+
+export function normalizeSafeScreenshotOutputDir(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  let normalized = raw.trim().replace(/\\/g, "/");
+  while (normalized.startsWith("./")) normalized = normalized.slice(2);
+  while (normalized.endsWith("/")) normalized = normalized.slice(0, -1);
+  if (
+    normalized === "" ||
+    normalized === "." ||
+    normalized.startsWith("/") ||
+    normalized.includes("\0") ||
+    /^[A-Za-z]:\//.test(normalized)
+  ) {
+    return null;
+  }
+  const segments = normalized.split("/");
+  if (
+    segments.some(
+      (seg) =>
+        seg === "" ||
+        seg === "." ||
+        seg === ".." ||
+        seg === ".git" ||
+        seg === "node_modules",
+    )
+  ) {
+    return null;
+  }
+  if (normalized === ".scratch" || normalized.startsWith(".scratch/")) return null;
+  return normalized;
+}
+
+function isPathContainedInRoot(canonicalRoot: string, candidateAbs: string): boolean {
+  let cursor = candidateAbs;
+  const missing: string[] = [];
+  while (true) {
+    let exists = false;
+    try {
+      const st = lstatSync(cursor);
+      if (st.isSymbolicLink()) return false;
+      exists = true;
+    } catch {
+      exists = false;
+    }
+    if (exists) {
+      let realCursor: string;
+      try {
+        realCursor = realpathSync(cursor);
+      } catch {
+        return false;
+      }
+      if (realCursor !== canonicalRoot && !realCursor.startsWith(canonicalRoot + sep)) {
+        return false;
+      }
+      const resolved = missing.length > 0 ? join(realCursor, ...missing.reverse()) : realCursor;
+      return resolved === canonicalRoot || resolved.startsWith(canonicalRoot + sep);
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) return false;
+    missing.push(cursor.slice(parent.length).replace(/^[/\\]+/, ""));
+    cursor = parent;
+  }
+}
+
+export function readConfiguredScreenshotOutputDir(projectRoot: string): string | null {
+  if (!existsSync(projectRoot)) return null;
+  let canonicalRoot: string;
+  try {
+    canonicalRoot = realpathSync(projectRoot);
+  } catch {
+    return null;
+  }
+  const manifestPath = join(projectRoot, ".store-release", "manifest.json");
+  if (!isPathContainedInRoot(canonicalRoot, manifestPath) || !existsSync(manifestPath)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+      toolchain?: { screenshotOutputDir?: unknown };
+    };
+    const dir = normalizeSafeScreenshotOutputDir(parsed?.toolchain?.screenshotOutputDir);
+    if (dir === null) return null;
+    if (!isPathContainedInRoot(canonicalRoot, join(projectRoot, dir))) return null;
+    return dir;
+  } catch {
+    return null;
+  }
+}
 
 const IOS_APPICONSET_PATTERN = /^(?:.+\/)?AppIcon\.appiconset\/(?:AppIcon-1024\.png|Contents\.json)$/;
 const ANDROID_RES_ICON_PATTERN =
@@ -248,6 +341,7 @@ function readCustomExpoIconPaths(projectRoot: string): ReadonlySet<string> {
 export function isTrustedStoreAssetCommitPath(
   file: string,
   customExpoIconPaths: ReadonlySet<string> = new Set(),
+  screenshotOutputDir: string | null = null,
 ): boolean {
   let normalized = file.trim().replace(/\\/g, "/");
   while (normalized.startsWith("./")) normalized = normalized.slice(2);
@@ -258,12 +352,19 @@ export function isTrustedStoreAssetCommitPath(
   const segments = normalized.split("/");
   if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) return false;
   if (normalized === ".scratch" || normalized.startsWith(".scratch/")) return false;
+  if (isDisallowedStoreAssetPath(normalized)) return false;
   if (normalized === ".gitignore") return true;
   if (normalized === ".store-release" || normalized.startsWith(".store-release/")) return true;
   if (EXPO_ASSETS_PNG_PATTERN.test(normalized)) return true;
   if (normalized.toLowerCase().endsWith(".png") && customExpoIconPaths.has(normalized)) return true;
   if (IOS_APPICONSET_PATTERN.test(normalized)) return true;
   if (ANDROID_RES_ICON_PATTERN.test(normalized)) return true;
+  if (screenshotOutputDir !== null) {
+    const safeDir = normalizeSafeScreenshotOutputDir(screenshotOutputDir);
+    if (safeDir !== null && normalized.toLowerCase().endsWith(".png") && normalized.startsWith(`${safeDir}/`)) {
+      return true;
+    }
+  }
   return false;
 }
 
@@ -327,6 +428,7 @@ export async function checkRepoReleaseIntegrity(input: {
       return { ok: false, code: "head-not-accepted", message: `could not inspect commits since last landing: ${postCommits.message}` };
     }
     const customExpoIconPaths = readCustomExpoIconPaths(input.projectRoot);
+    const configuredScreenshotDir = readConfiguredScreenshotOutputDir(input.projectRoot);
     const commits: Array<{ sha: string; subject: string; files: string[] }> = [];
     let current: { sha: string; subject: string; files: string[] } | undefined;
     for (const rawLine of postCommits.stdout.split(/\r?\n/)) {
@@ -346,12 +448,15 @@ export async function checkRepoReleaseIntegrity(input: {
     for (const commit of commits) {
       if (commit.files.every((file) => isSeatMemoryRelativePathAllowed(file))) continue;
       const trustedSubject = TRUSTED_STORE_ASSET_COMMIT_SUBJECTS.has(commit.subject);
-      if (trustedSubject && commit.files.every((file) => isTrustedStoreAssetCommitPath(file, customExpoIconPaths))) {
+      if (
+        trustedSubject &&
+        commit.files.every((file) => isTrustedStoreAssetCommitPath(file, customExpoIconPaths, configuredScreenshotDir))
+      ) {
         continue;
       }
       for (const file of commit.files) {
         if (trustedSubject) {
-          if (!isTrustedStoreAssetCommitPath(file, customExpoIconPaths)) nonAccepted.push(file);
+          if (!isTrustedStoreAssetCommitPath(file, customExpoIconPaths, configuredScreenshotDir)) nonAccepted.push(file);
         } else if (!isSeatMemoryRelativePathAllowed(file)) {
           nonAccepted.push(file);
         }

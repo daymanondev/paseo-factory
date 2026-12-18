@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.1] - 2026-12-18
+
+**Auto-Commit `local` Store Release Outputs & `toolchain.screenshotOutputDir` Integrity Trust (companion to `factory-release-lab` v0.5.1).**
+
+### Added / Changed
+
+- **Ephemeral & Secret-Safe `commitApprovedStoreAssetsOnRoot` (`src/workspace.ts`, `src/index.ts`, `plugin/server/core/`):** Automatically ignores untracked ephemeral `.store-release/{build,screenshots/framed,screenshots/staged,screenshots/preview}/` directories via `.gitignore` (only after verifying zero blocked files exist, so refusals remain side-effect-free) and refuses credential/keystore files (`*.p8`, `*.keystore`, `service-account*.json`, `google-services.json`, `GoogleService-Info.plist`, `keystore.properties`), plus proactive fallback to `Paseo Factory <factory@paseo.local>` when repo git identity is unconfigured.
+- **`local` Store Release Auto-Commit & `checkRepoReleaseIntegrity` Continuity (`plugin/server/release.ts`, `plugin/server/store-release.ts`, `plugin/server/commands.ts`):** Added `TRUSTED_STORE_RELEASE_SYNC_COMMIT_SUBJECT` (`chore(store-release): sync Store release manifest and raw screenshots`), `readConfiguredScreenshotOutputDir` containment checks, and `autoCommitStoreReleaseOutputsOnRoot` wired before/after `lead_store_release` (`validateStoreReleasePreconditions` & `settleStoreReleaseRun`) and before `executeAcceptance` (`lead_merge`) so sequential `local` iOS/Android runs and Peer merges never deadlock on `root-dirty` or `head-not-accepted`.
+- **Tests & Docs (`test/store-assets-commit.test.ts`, `test/store-release.test.ts`, `CONTEXT.md`):** Added regression coverage for ephemeral/secret exclusions, `toolchain.screenshotOutputDir` `.png` integrity verification, and sequential `local` iOS → Android `stage` + `executeAcceptance` without manual `git commit`.
+
 ## [0.50.0] - 2026-12-17
 
 **Closed-Loop Store Asset Studio Handoff, Fail-Closed Root Auto-Commit & Automatic `Supervisor` Resume (ADR 0094, companion to `factory-release-lab` v0.5.0).**

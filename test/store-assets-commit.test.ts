@@ -1,14 +1,19 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   commitApprovedStoreAssetsOnRoot,
   isSeatMemoryRelativePathAllowed,
 } from "../src/index.ts";
 import { createFactory as createPluginFactory } from "../plugin/server/core/factory.ts";
-import { checkRepoReleaseIntegrity, isTrustedStoreAssetCommitPath } from "../plugin/server/release.ts";
+import {
+  checkRepoReleaseIntegrity,
+  isTrustedStoreAssetCommitPath,
+  readConfiguredScreenshotOutputDir,
+  TRUSTED_STORE_RELEASE_SYNC_COMMIT_SUBJECT,
+} from "../plugin/server/release.ts";
 import { disposeDir, gitCommitAll, gitCommitChanges, makeTempDir } from "./helpers.ts";
 
 function initRepo(t: TestContext): string {
@@ -376,5 +381,105 @@ test("checkRepoReleaseIntegrity fails closed on forged commit subjects, untruste
       assert.equal(res.code, "head-not-accepted");
       assert.match(res.message, /src\/sneaky\.ts/);
     }
+  }
+});
+
+test("commitApprovedStoreAssetsOnRoot excludes ephemeral .store-release/{build,screenshots/framed,staged,preview} via .gitignore without mutating .gitignore on refusal, and rejects secret key files", (t) => {
+  const repo = initRepo(t);
+  mkdirSync(join(repo, ".store-release", "build", "GoalPartner.xcarchive"), { recursive: true });
+  mkdirSync(join(repo, ".store-release", "screenshots", "framed", "en-US", "APP_IPHONE_67"), { recursive: true });
+  writeFileSync(join(repo, ".store-release", "manifest.json"), '{"schemaVersion":1}\n');
+  writeFileSync(join(repo, ".store-release", "build", "App.aab"), "binary-aab\n");
+  writeFileSync(join(repo, ".store-release", "build", "GoalPartner.xcarchive", "Info.plist"), "<plist/>\n");
+  writeFileSync(join(repo, ".store-release", "screenshots", "framed", "en-US", "APP_IPHONE_67", "01.png"), "png\n");
+  writeFileSync(join(repo, "src.ts"), "export const v = 2;\n");
+
+  // Unrelated dirty file present -> fails closed WITHOUT creating or mutating .gitignore
+  const refused = commitApprovedStoreAssetsOnRoot(repo);
+  assert.equal(refused.ok, false);
+  if (!refused.ok) {
+    assert.equal(refused.reason, "unrelated-dirty-files");
+    assert.deepEqual(refused.blockedPaths, ["src.ts"]);
+  }
+  assert.equal(existsSync(join(repo, ".gitignore")), false, ".gitignore must not be touched on refusal");
+
+  // Revert unrelated file -> auto-ignores ephemeral dirs in .gitignore and commits only .gitignore + manifest.json
+  execFileSync("git", ["checkout", "--", "src.ts"], { cwd: repo });
+  const committed = commitApprovedStoreAssetsOnRoot(repo);
+  assert.equal(committed.ok, true);
+  assert.equal(committed.committed, true);
+  if (committed.ok && committed.committed) {
+    assert.deepEqual(committed.committedPaths.slice().sort(), [".gitignore", ".store-release/manifest.json"]);
+  }
+  const gitignore = readFileSync(join(repo, ".gitignore"), "utf8");
+  assert.match(gitignore, /^\.store-release\/build\/$/m);
+  assert.match(gitignore, /^\.store-release\/screenshots\/framed\/$/m);
+  const tracked = gitStdout(repo, ["ls-files"]);
+  assert.equal(tracked.includes("App.aab"), false);
+  assert.equal(tracked.includes("GoalPartner.xcarchive"), false);
+  assert.equal(tracked.includes("screenshots/framed"), false);
+  assert.equal(gitStdout(repo, ["status", "--porcelain"]), "");
+
+  // Credential files under .store-release/ must be refused fail-closed
+  writeFileSync(join(repo, ".store-release", "AuthKey_TEST.p8"), "SECRET\n");
+  const refusedKey = commitApprovedStoreAssetsOnRoot(repo);
+  assert.equal(refusedKey.ok, false);
+  if (!refusedKey.ok) {
+    assert.equal(refusedKey.reason, "unrelated-dirty-files");
+    assert.deepEqual(refusedKey.blockedPaths, [".store-release/AuthKey_TEST.p8"]);
+  }
+});
+
+test("checkRepoReleaseIntegrity trusts TRUSTED_STORE_RELEASE_SYNC_COMMIT_SUBJECT with toolchain.screenshotOutputDir PNGs and rejects non-PNGs or unsafe screenshotOutputDir", async (t) => {
+  const repo = initRepo(t);
+  mkdirSync(join(repo, ".store-release"), { recursive: true });
+  mkdirSync(join(repo, "store-assets", "screenshots"), { recursive: true });
+  writeFileSync(
+    join(repo, ".store-release", "manifest.json"),
+    JSON.stringify({ schemaVersion: 1, toolchain: { screenshotOutputDir: "store-assets/screenshots" } }, null, 2),
+  );
+  writeFileSync(join(repo, "store-assets", "screenshots", "01-splash.png"), "png-v1\n");
+  gitCommitChanges(repo, "seed manifest and screenshots");
+
+  const { factory } = landAcceptedWave(t, repo, "T-STORE-SYNC-OK");
+  await factory.accept({ task: "T-STORE-SYNC-OK", attempt: 1, accepted_by: "lead" });
+
+  writeFileSync(
+    join(repo, ".store-release", "manifest.json"),
+    JSON.stringify({ schemaVersion: 1, toolchain: { screenshotOutputDir: "store-assets/screenshots" }, updated: true }, null, 2),
+  );
+  writeFileSync(join(repo, "store-assets", "screenshots", "01-splash.png"), "png-v2\n");
+  writeFileSync(join(repo, "store-assets", "screenshots", "02-home.png"), "png-new\n");
+  const syncCommit = commitApprovedStoreAssetsOnRoot(
+    repo,
+    ["store-assets/screenshots/01-splash.png", "store-assets/screenshots/02-home.png"],
+    { commitMessage: TRUSTED_STORE_RELEASE_SYNC_COMMIT_SUBJECT },
+  );
+  assert.equal(syncCommit.ok, true);
+  assert.equal(syncCommit.committed, true);
+
+  const okIntegrity = await checkRepoReleaseIntegrity({ factory, projectRoot: repo });
+  assert.equal(okIntegrity.ok, true, okIntegrity.ok ? "ok" : okIntegrity.message);
+
+  // Non-PNG inside screenshotOutputDir or ephemeral build artifact under trusted subject must fail closed
+  writeFileSync(join(repo, "store-assets", "screenshots", "evil.ts"), "export const x = 1;\n");
+  gitCommitChanges(repo, TRUSTED_STORE_RELEASE_SYNC_COMMIT_SUBJECT);
+  const badExt = await checkRepoReleaseIntegrity({ factory, projectRoot: repo });
+  assert.equal(badExt.ok, false);
+  if (!badExt.ok) {
+    assert.equal(badExt.code, "head-not-accepted");
+    assert.match(badExt.message, /store-assets\/screenshots\/evil\.ts/);
+  }
+
+  // Unsafe screenshotOutputDir values are rejected
+  assert.equal(isTrustedStoreAssetCommitPath("src/app.png", new Set(), "."), false);
+  assert.equal(isTrustedStoreAssetCommitPath(".scratch/shot.png", new Set(), ".scratch"), false);
+  assert.equal(isTrustedStoreAssetCommitPath("escape/shot.png", new Set(), "../escape"), false);
+  for (const unsafeDir of [".", "../escape", ".scratch/shots", "/abs"]) {
+    writeFileSync(
+      join(repo, ".store-release", "manifest.json"),
+      JSON.stringify({ schemaVersion: 1, toolchain: { screenshotOutputDir: unsafeDir } }),
+    );
+    assert.equal(readConfiguredScreenshotOutputDir(repo), null, `must reject unsafe dir ${unsafeDir}`);
   }
 });

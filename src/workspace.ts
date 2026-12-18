@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { execFileSync } from "node:child_process";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { cpSync, existsSync, lstatSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { isFactoryInfrastructureProcess } from "./process-policy.ts";
@@ -143,9 +143,58 @@ export type CommitStoreAssetsResult =
 
 export interface CommitStoreAssetsOptions {
   commitMessage?: string;
+  excludePaths?: ReadonlySet<string>;
 }
 
 const DEFAULT_STORE_ASSETS_COMMIT_MESSAGE = "chore(store-assets): approve Store Asset Studio assets";
+
+export const EPHEMERAL_STORE_RELEASE_DIRS = [
+  ".store-release/build",
+  ".store-release/screenshots/framed",
+  ".store-release/screenshots/staged",
+  ".store-release/screenshots/preview",
+] as const;
+
+const FORBIDDEN_STORE_ASSET_SECRET_PATTERN =
+  /\.(?:jks|keystore|p8|p12|key|pem|mobileprovision)$|(?:^|\/)(?:service-account[^/]*\.json|google-services\.json|GoogleService-Info\.plist|keystore\.properties)$/i;
+
+/** Returns true for ephemeral `.store-release/` render/build outputs or credential files that must never be committed. */
+export function isDisallowedStoreAssetPath(normalizedPath: string): boolean {
+  for (const dir of EPHEMERAL_STORE_RELEASE_DIRS) {
+    if (normalizedPath === dir || normalizedPath.startsWith(`${dir}/`)) return true;
+  }
+  return FORBIDDEN_STORE_ASSET_SECRET_PATTERN.test(normalizedPath);
+}
+
+function matchingEphemeralStoreReleaseDir(normalizedPath: string): (typeof EPHEMERAL_STORE_RELEASE_DIRS)[number] | null {
+  for (const dir of EPHEMERAL_STORE_RELEASE_DIRS) {
+    if (normalizedPath === dir || normalizedPath.startsWith(`${dir}/`)) return dir;
+  }
+  return null;
+}
+
+function ensureRootGitignoreEntries(projectRoot: string, entries: readonly string[]): boolean {
+  if (entries.length === 0) return false;
+  const gitignorePath = join(projectRoot, ".gitignore");
+  const existingRaw = existsSync(gitignorePath) ? readFileSync(gitignorePath, "utf8") : "";
+  const eol = existingRaw.includes("\r\n") ? "\r\n" : "\n";
+  const normalizeEntry = (line: string) => line.trim().replace(/^\/+/, "").replace(/\/+$/, "");
+  const existingNormalized = new Set(
+    existingRaw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !line.startsWith("#"))
+      .map(normalizeEntry),
+  );
+  const missing = entries.filter((entry) => !existingNormalized.has(normalizeEntry(entry)));
+  if (missing.length === 0) return false;
+  let prefix = existingRaw;
+  if (prefix.length > 0 && !prefix.endsWith("\n")) {
+    prefix += eol;
+  }
+  writeFileSync(gitignorePath, `${prefix}${missing.join(eol)}${eol}`, "utf8");
+  return true;
+}
 
 /**
  * Trusted server-side auto-commit for Store Asset Studio exports on
@@ -215,7 +264,19 @@ export function commitApprovedStoreAssetsOnRoot(
     const pathsToCommit: string[] = [];
     const pathsToAdd: string[] = [];
     const blockedPaths: string[] = [];
+    const ephemeralUntrackedDirs = new Set<string>();
     for (const line of lines) {
+      if (line.startsWith("?? ")) {
+        const clean = line.slice(3).trim().replace(/^"(.*)"$/, "$1");
+        const norm = normalizeSafeRepoRelativePath(clean);
+        if (norm !== null && !FORBIDDEN_STORE_ASSET_SECRET_PATTERN.test(norm)) {
+          const ephDir = matchingEphemeralStoreReleaseDir(norm);
+          if (ephDir !== null) {
+            ephemeralUntrackedDirs.add(`${ephDir}/`);
+            continue;
+          }
+        }
+      }
       const raw = line.slice(3).trim();
       const isRename = raw.includes(" -> ");
       const parts = isRename ? raw.split(" -> ").map((p) => p.trim()) : [raw];
@@ -226,6 +287,8 @@ export function commitApprovedStoreAssetsOnRoot(
         const norm = normalizeSafeRepoRelativePath(clean);
         const allowed =
           norm !== null &&
+          !isDisallowedStoreAssetPath(norm) &&
+          !opts?.excludePaths?.has(norm) &&
           (norm === ".gitignore" ||
             norm === ".store-release" ||
             norm.startsWith(".store-release/") ||
@@ -253,6 +316,17 @@ export function commitApprovedStoreAssetsOnRoot(
       }
     }
 
+    if (ephemeralUntrackedDirs.size > 0) {
+      if (opts?.excludePaths?.has(".gitignore")) {
+        blockedPaths.push(".gitignore");
+      } else {
+        const gitignorePath = join(projectRoot, ".gitignore");
+        if (existsSync(gitignorePath) && lstatSync(gitignorePath).isSymbolicLink()) {
+          blockedPaths.push(".gitignore");
+        }
+      }
+    }
+
     if (blockedPaths.length > 0) {
       const uniqueBlocked = [...new Set(blockedPaths)];
       return {
@@ -262,6 +336,14 @@ export function commitApprovedStoreAssetsOnRoot(
         blockedPaths: uniqueBlocked,
         message: cap(`refused store asset auto-commit: unrelated dirty files (${uniqueBlocked.slice(0, 5).join(", ")})`),
       };
+    }
+
+    if (ephemeralUntrackedDirs.size > 0) {
+      const gitignoreUpdated = ensureRootGitignoreEntries(projectRoot, [...ephemeralUntrackedDirs].sort());
+      if (gitignoreUpdated) {
+        pathsToCommit.push(".gitignore");
+        pathsToAdd.push(".gitignore");
+      }
     }
 
     const uniqueCommitPaths = [...new Set(pathsToCommit)];
@@ -303,8 +385,25 @@ export function commitApprovedStoreAssetsOnRoot(
     const customMsg = opts?.commitMessage?.trim();
     const commitMessage =
       customMsg !== undefined && customMsg !== "" ? customMsg : DEFAULT_STORE_ASSETS_COMMIT_MESSAGE;
-    let committed = gitIn(projectRoot, ["commit", "-m", commitMessage, "--", ...uniqueCommitPaths]);
-    if (committed.status !== 0) {
+    const hasConfiguredAuthor =
+      (process.env.GIT_AUTHOR_NAME?.trim() ||
+        gitIn(projectRoot, ["config", "--get", "user.name"]).stdout.trim()) !== "" &&
+      (process.env.GIT_AUTHOR_EMAIL?.trim() ||
+        gitIn(projectRoot, ["config", "--get", "user.email"]).stdout.trim()) !== "";
+    let committed = hasConfiguredAuthor
+      ? gitIn(projectRoot, ["commit", "-m", commitMessage, "--", ...uniqueCommitPaths])
+      : gitIn(projectRoot, [
+          "-c",
+          "user.name=Paseo Factory",
+          "-c",
+          "user.email=factory@paseo.local",
+          "commit",
+          "-m",
+          commitMessage,
+          "--",
+          ...uniqueCommitPaths,
+        ]);
+    if (hasConfiguredAuthor && committed.status !== 0) {
       committed = gitIn(projectRoot, [
         "-c",
         "user.name=Paseo Factory",

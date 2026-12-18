@@ -4,6 +4,8 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFactory } from "../plugin/server/core/factory.ts";
+import { prepareTaskWorktree } from "../plugin/server/core/workspace.ts";
+import { executeAcceptance } from "../plugin/server/commands.ts";
 import { createFactoryRegistry } from "../plugin/server/projects.ts";
 import { ensureProjectRegistered } from "../plugin/server/core/project.ts";
 import { writeProductRegistration } from "../plugin/server/core/products.ts";
@@ -4420,4 +4422,132 @@ test("ADR 0094: consumeStudioEventsSweep processes approved, changes-requested, 
   assert.equal(badRes.errors, 1);
   assert.equal(existsSync(join(eventsDir, "processed", "studio-006-bad.json")), true);
   assert.equal(parseStudioEventRecord({ id: "x", kind: "approved" }), null);
+});
+
+test("local stage-release auto-commits pre-existing and runner-generated .store-release/manifest.json + toolchain.screenshotOutputDir PNGs across sequential iOS -> Android stage and executeAcceptance without manual git commit", async (t) => {
+  const dir = makeTempDir("store-release-local-autocommit-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const repoDir = makeMobileRepo(dir, ["android", "ios"]);
+  mkdirSync(join(repoDir, ".store-release"), { recursive: true });
+  mkdirSync(join(repoDir, "store-assets", "screenshots"), { recursive: true });
+  writeFileSync(
+    join(repoDir, ".store-release", "manifest.json"),
+    JSON.stringify({ schemaVersion: 1, platforms: ["android", "ios"], toolchain: { screenshotOutputDir: "store-assets/screenshots" } }, null, 2),
+  );
+  writeFileSync(join(repoDir, "store-assets", "screenshots", "01-splash.png"), "raw-v0\n");
+  gitCommitAll(repoDir, "seed store-release manifest and screenshots");
+
+  const project = ensureProjectRegistered(stateDir, repoDir);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+
+  acceptCommitOnRepo(factory, repoDir, "T-LOCAL-AUTOCOMMIT");
+  await factory.accept({ task: "T-LOCAL-AUTOCOMMIT", attempt: 1, accepted_by: "lead" });
+  installFakeRunnerPlugin(paseoHome);
+  writeVaultStoreEnv(paseoHome, {
+    ASC_KEY_PATH: "/tmp/synth-asc.p8",
+    ASC_KEY_ID: "KEY123",
+    ASC_ISSUER: "ISSUER456",
+    APPLE_TEAM_ID: "TEAM789",
+    GPLAY_KEY_PATH: "/tmp/synth-gplay.json",
+  });
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "auto-staging" });
+
+  // Simulate exact goal-partner state: 7 dirty files left from an earlier local Phase 2-3 run
+  writeFileSync(
+    join(repoDir, ".store-release", "manifest.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      platforms: ["android", "ios"],
+      toolchain: { screenshotOutputDir: "store-assets/screenshots" },
+      compliance: { supportUrl: "https://daymanondev.github.io/privacy/goal-partner/support/" },
+    }, null, 2),
+  );
+  writeFileSync(join(repoDir, "store-assets", "screenshots", "01-splash.png"), "raw-v1\n");
+  writeFileSync(join(repoDir, "store-assets", "screenshots", "02-home.png"), "raw-v1-new\n");
+
+  const leadNotices: Array<{ slug: string; text: string }> = [];
+  const iosStage = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    platforms: ["ios"],
+    listPlugins: async () => ({ ok: false as const, reason: "offline" }),
+    notifyLead: (n) => {
+      leadNotices.push(n);
+    },
+    runner: async () => {
+      // Simulate runner mutating raw PNGs and creating ephemeral build/framed outputs
+      writeFileSync(join(repoDir, "store-assets", "screenshots", "01-splash.png"), "raw-v2-ios\n");
+      mkdirSync(join(repoDir, ".store-release", "build", "GoalPartner.xcarchive"), { recursive: true });
+      writeFileSync(join(repoDir, ".store-release", "build", "GoalPartner.xcarchive", "Info.plist"), "<plist/>\n");
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({ id: "run-local-ios", playbook: "stage-release", status: "completed", platforms: ["ios"] }),
+        stderr: "",
+      };
+    },
+  });
+  assert.equal(iosStage.ok, true, iosStage.ok ? "ok" : iosStage.message);
+  if (iosStage.ok && "settled" in iosStage) await iosStage.settled;
+  assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: repoDir, encoding: "utf8" }).trim(), "");
+  assert.equal(
+    execFileSync("git", ["log", "-1", "--pretty=%s"], { cwd: repoDir, encoding: "utf8" }).trim(),
+    "chore(store-release): sync Store release manifest and raw screenshots",
+  );
+  assert.equal(
+    execFileSync("git", ["ls-files", ".store-release/build"], { cwd: repoDir, encoding: "utf8" }).trim(),
+    "",
+  );
+
+  // Immediately run sequential Android stage without any manual git commit
+  const androidStage = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: repoDir,
+    action: "stage",
+    platforms: ["android"],
+    listPlugins: async () => ({ ok: false as const, reason: "offline" }),
+    runner: async () => {
+      writeFileSync(join(repoDir, "store-assets", "screenshots", "01-splash.png"), "raw-v3-android\n");
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({ id: "run-local-android", playbook: "stage-release", status: "completed", platforms: ["android"] }),
+        stderr: "",
+      };
+    },
+  });
+  assert.equal(androidStage.ok, true, androidStage.ok ? "ok" : androidStage.message);
+  if (androidStage.ok && "settled" in androidStage) await androidStage.settled;
+  assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: repoDir, encoding: "utf8" }).trim(), "");
+
+  // Dirty raw PNG on root again, then accept a Peer task touching README.md via executeAcceptance (lead_merge)
+  writeFileSync(join(repoDir, "store-assets", "screenshots", "01-splash.png"), "raw-v4-dirty\n");
+  const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+  const wt = prepareTaskWorktree({ stateDir, workspace: repoDir, task: "T-MERGE-CLEAN", base: baseSha });
+  assert.equal(wt.ok, true);
+  if (!wt.ok) return;
+  writeFileSync(join(wt.path, "README.md"), "# Updated by Peer\n");
+  execFileSync("git", ["add", "README.md"], { cwd: wt.path });
+  execFileSync("git", ["commit", "-m", "docs: peer update"], { cwd: wt.path });
+  const peerSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: wt.path, encoding: "utf8" }).trim();
+  factory.setContract({ task: "T-MERGE-CLEAN", workspace: repoDir, gate: "true", artifact: "README.md", scope: ["README.md"], base: baseSha });
+  factory.requestSpawn({ task: "T-MERGE-CLEAN", provider: "pi/zai/glm-5.3", arity: 1, worktree: wt.path });
+  const claim = await factory.claim({ task: "T-MERGE-CLEAN", sha: peerSha, handoff: { outcome: "complete", scope: "README.md", verification: "ok", unknowns: "none" } });
+  assert.equal(claim.verdict, "green");
+  const accepted = await executeAcceptance(
+    factory,
+    { task: "T-MERGE-CLEAN", attempt: claim.attempt },
+    { authority: "lead", home: paseoHome, cleanup: async () => ({}) as never },
+  );
+  assert.equal(accepted.landing, "landed");
+  assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: repoDir, encoding: "utf8" }).trim(), "");
 });

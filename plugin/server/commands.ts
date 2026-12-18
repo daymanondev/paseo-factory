@@ -11,6 +11,7 @@ import { cleanupDaemonWorkspacesAndProjectsViaWs } from "./daemon-cli.ts";
 import { projectStateDir, readProjectRegistration, resolveProject, writeProjectRegistration } from "./core/project.ts";
 import { clearPluginArchiveMarker, clearRevivablePeer, markPluginArchiveMarker } from "./core/revivable-seats.ts";
 import { changedFiles, commitSeatMemoryOnRoot, deleteTaskWorktreeBranch, removeTaskWorktree, type LandingResult } from "./core/workspace.ts";
+import { autoCommitStoreReleaseOutputsOnRoot } from "./store-release.ts";
 import { inferRoleFromProviderId } from "./roles.ts";
 import { boundTaskPeers, peerIsRunning } from "./task-peers.ts";
 import { existsSync, readdirSync, rmSync } from "node:fs";
@@ -40,6 +41,10 @@ export async function executeAcceptance(
         if (diff.ok) excludePaths = new Set(diff.files);
       }
       commitSeatMemoryOnRoot(contract.workspace, excludePaths);
+      autoCommitStoreReleaseOutputsOnRoot(contract.workspace, {
+        ...(deps.home !== undefined ? { paseoHome: deps.home } : {}),
+        ...(excludePaths !== undefined ? { excludePaths } : {}),
+      });
     }
     const event = await factory.accept({ ...input, authority: deps.authority });
     if (contract !== undefined) {
