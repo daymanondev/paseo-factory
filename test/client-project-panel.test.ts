@@ -2198,10 +2198,56 @@ test("FactoryShell wires storeReleaseRead and storeReleaseWrite RPCs and index.c
 
   const entries = readFileSync(join(repoRoot, "plugin/client/factory/entries.tsx"), "utf8");
   assert.match(entries, /openReleaseLab/);
+  assert.match(entries, /openReleaseLab\(dir \?\? undefined\)/);
 
   const indexClient = readFileSync(join(repoRoot, "plugin/index.client.tsx"), "utf8");
   assert.match(indexClient, /openReleaseLab/);
   assert.match(indexClient, /factory-release-lab/);
+  assert.match(indexClient, /tab:\s*"runs"/);
+  assert.match(indexClient, /projectRoot/);
+});
+
+test("StoreReleaseCard condenses multi-line xcodebuild/ASC diagnostics and shortens upstream issue paths to basename", async () => {
+  const verboseMessage = [
+    "e that the archive's dSYM folder includes a DWARF file.",
+    "warning: exportArchive Upload Symbols Failed. The archive did not include a dSYM for React.framework.",
+    "warning: exportArchive Upload Symbols Failed. The archive did not include a dSYM for hermesvm.framework.",
+    "--- key diagnostics ---",
+    "** EXPORT FAILED **",
+    "error: exportArchive Account credentials have expired. Open Xcode's Accounts settings.",
+  ].join("\n");
+  const html = await render(makePanel(), {
+    initialUi: { tab: "project" },
+    storeRelease: makeStoreRelease({
+      isMobile: true,
+      mode: "on-request",
+      platforms: ["ios"],
+      vault: { ascKey: true, appleTeamId: true, gplayJson: true },
+      lastRun: {
+        id: "rel-verbose-1",
+        playbook: "stage-release",
+        status: "failed",
+        platforms: ["ios"],
+        createdAt: new Date(Date.now() - 180_000).toISOString(),
+        updatedAt: new Date(Date.now() - 60_000).toISOString(),
+        completedAt: new Date(Date.now() - 60_000).toISOString(),
+        error: verboseMessage,
+        failure: {
+          failureClass: "tool-bug",
+          platform: "ios",
+          phase: "phase-6-upload-and-staging",
+          code: "xcode-export-failed",
+          message: verboseMessage,
+          upstreamIssuePath: "/Users/andrewpham/.paseo/release-lab/upstream-issues/09-tool-bug-phase-4.md",
+        },
+      },
+    }),
+  });
+  const lastHtml = elementOf(html, "factory-panel-store-release-last");
+  assert.match(lastHtml, /error: exportArchive Account credentials have expired/);
+  assert.doesNotMatch(lastHtml, /Upload Symbols Failed/);
+  assert.match(lastHtml, /Upstream issue: 09-tool-bug-phase-4\.md/);
+  assert.doesNotMatch(lastHtml, /\/Users\/andrewpham\/\.paseo/);
 });
 
 test("Store Release card renders Owner-only mode selector chips, busy/disabled state, feedback banner, and preserves mobile read-only discipline", async () => {

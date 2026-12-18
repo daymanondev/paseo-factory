@@ -833,6 +833,7 @@ export function FactoryOverviewView({
   onInspectLog,
   onOpenAgent,
   onOpenWorkspace,
+  onOpenReleaseLab,
   onOpenUrl,
   onTogglePause,
   pausePending = false,
@@ -860,6 +861,7 @@ export function FactoryOverviewView({
   onInspectLog?: (entry: GateQueueEntryView) => void;
   onOpenAgent?: (agentId: string) => void;
   onOpenWorkspace?: (workspaceId: string) => void;
+  onOpenReleaseLab?: (projectSlug: string) => void;
   onOpenUrl?: (url: string) => void;
   onTogglePause?: () => void;
   pausePending?: boolean;
@@ -1154,6 +1156,9 @@ export function FactoryOverviewView({
                         mobile={mobile}
                         allowButtons
                         testID={`factory-overview-store-release-stepper-${entry.projectSlug}`}
+                        {...(onOpenReleaseLab === undefined
+                          ? {}
+                          : { onOpenReleaseLab: () => onOpenReleaseLab(entry.projectSlug) })}
                         {...(onOpenUrl === undefined ? {} : { onOpenUrl })}
                       />
                     </View>
@@ -1639,6 +1644,15 @@ export function OverviewScreen({
         }}
         reopeningSeatKeys={reopeningSeatKeys}
         onOpenWorkspace={openWorkspacePanel}
+        {...(openScreen === undefined
+          ? {}
+          : {
+              onOpenReleaseLab: (projectSlug: string) =>
+                openScreen({
+                  screenId: "factory-release-lab",
+                  params: { tab: "runs", projectSlug },
+                }),
+            })}
         onOpenUrl={(url) => { void openExternalUrl(url); }}
       />
       <ProductModal

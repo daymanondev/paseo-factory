@@ -140,6 +140,32 @@ function StoreReleaseRow({
   );
 }
 
+function cleanStoreFailureHeadline(raw: string): string {
+  const marker = "--- key diagnostics ---";
+  const markerIdx = raw.lastIndexOf(marker);
+  const focused = markerIdx !== -1 ? raw.slice(markerIdx + marker.length) : raw;
+  const nonEnv = focused
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !/^Runner (?:env|host):/i.test(line));
+  const lines =
+    nonEnv.length > 1
+      ? nonEnv.filter((line) => !/^\*\*\s*(?:EXPORT|ARCHIVE)\s+FAILED\s*\*\*$/i.test(line))
+      : nonEnv;
+  if (lines.length === 0) return raw.trim().slice(0, 200);
+  const chosen =
+    lines.find((line) =>
+      /^(?:error:|fatal:|FAILURE:|Exception\b|\*\*\s*[A-Z ]+FAILED\s*\*\*)/i.test(line),
+    ) ??
+    lines.find((line) => !/^warning:/i.test(line)) ??
+    lines[0]!;
+  const cleaned = chosen
+    .replace(/\.?\s*Expected one of:\s*['"`].*$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length > 200 ? `${cleaned.slice(0, 199)}…` : cleaned;
+}
+
 function LatestRunDetail({
   theme,
   palette,
@@ -159,11 +185,14 @@ function LatestRunDetail({
   inlinePrefix?: string;
   onOpenUrl?: (url: string) => void;
 }) {
-  const failureText =
+  const rawFailureText =
     lastRun?.failure !== null && lastRun?.failure !== undefined
-      ? `${lastRun.failure.failureClass} · ${lastRun.failure.code}: ${lastRun.failure.message}`
-      : lastRun?.error ?? null;
+      ? `${lastRun.failure.failureClass} · ${lastRun.failure.code}: ${cleanStoreFailureHeadline(lastRun.failure.message)}`
+      : lastRun?.error !== null && lastRun?.error !== undefined
+        ? cleanStoreFailureHeadline(lastRun.error)
+        : null;
   const upstreamPath = lastRun?.failure?.upstreamIssuePath;
+  const upstreamBasename = upstreamPath ? (upstreamPath.split(/[\\/]/).pop() ?? upstreamPath) : null;
   return (
     <View style={{ gap: SPACING[1] }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: SPACING[1.5] }}>
@@ -197,11 +226,15 @@ function LatestRunDetail({
           {...(onOpenUrl === undefined ? {} : { onOpenUrl })}
         />
       ) : null}
-      {failureText !== null ? (
-        <Text style={{ ...text(theme, "meta"), color: palette.bad }}>{failureText}</Text>
+      {rawFailureText !== null ? (
+        <Text style={{ ...text(theme, "meta"), color: palette.bad }} numberOfLines={2}>
+          {rawFailureText}
+        </Text>
       ) : null}
-      {upstreamPath ? (
-        <Text style={text(theme, "meta")}>{`Upstream issue: ${upstreamPath}`}</Text>
+      {upstreamBasename ? (
+        <Text style={text(theme, "meta")} numberOfLines={1}>
+          {`Upstream issue: ${upstreamBasename}`}
+        </Text>
       ) : null}
     </View>
   );

@@ -53,9 +53,15 @@ export default function contribute(client: PluginClientContext) {
           {...(mobile
             ? {}
             : {
-                openReleaseLab: () => {
+                openReleaseLab: (projectRoot) => {
                   if (typeof (client as { openScreen?: unknown }).openScreen === "function") {
-                    client.openScreen({ screenId: "factory-release-lab" });
+                    client.openScreen({
+                      screenId: "factory-release-lab",
+                      params: {
+                        tab: "runs",
+                        ...(projectRoot ? { projectRoot } : {}),
+                      },
+                    });
                     return;
                   }
                   client.openPanel?.("factory-release-lab", { workspaceId: props.workspaceId, location: "workspace" });

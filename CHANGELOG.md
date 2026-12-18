@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.2] - 2026-12-18
+
+**Project-Scoped `Release Lab` Deep-Link & Clean Store Failure Diagnostics (companion to `factory-release-lab` v0.6.0).**
+
+### Added / Changed
+
+- **Project-Scoped `Release Lab` Deep-Linking (`plugin/index.client.tsx`, `plugin/client/factory/entries.tsx`, `overview-screen.tsx`):** Threaded `params: { tab: "runs", projectRoot | projectSlug }` into `client.openScreen({ screenId: "factory-release-lab", ... })` from both `FactoryPanel` (`StoreReleaseCard` / `NeedsYou`) and `FactoryOverviewView` (`Store releases` strip) so opening `Release Lab` jumps straight to the target Project's `Runs` tab.
+- **Clean Store Failure Headlines on `StoreReleaseCard` (`plugin/client/factory/store-release-card.tsx`, `test/client-project-panel.test.ts`):** Added `cleanStoreFailureHeadline` to extract root-cause lines after `--- key diagnostics ---` (filtering `warning:` preambles, `Runner env:`/`Runner host:` blocks, and ASC enum floods) bounded to 2 lines, and shortened `Upstream issue:` lines to the ticket basename.
+
 ## [0.50.1] - 2026-12-18
 
 **Auto-Commit `local` Store Release Outputs & `toolchain.screenshotOutputDir` Integrity Trust (companion to `factory-release-lab` v0.5.1).**
