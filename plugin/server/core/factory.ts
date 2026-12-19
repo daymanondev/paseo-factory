@@ -1634,7 +1634,7 @@ export function createFactory(options: FactoryOptions): Factory {
         throw new FactoryError("invalid-contract", "watch marks the pass ON — omit it, or set it to exactly true");
       }
       if (disposition !== undefined && !(PEER_DISPOSITIONS as readonly string[]).includes(disposition)) {
-        throw new FactoryError("invalid-contract", "disposition must be exactly one of engineer|architect|reviewer|scout — omit it for the engineer default");
+        throw new FactoryError("invalid-contract", "disposition must be exactly one of engineer|designer|architect|reviewer|scout — omit it for the engineer default");
       }
       if (timeoutSeconds !== undefined && !isValidContractTimeoutSeconds(timeoutSeconds)) {
         const rendered = typeof timeoutSeconds === "number" && !Number.isFinite(timeoutSeconds)

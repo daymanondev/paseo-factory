@@ -48,7 +48,7 @@ const ORDERED_SECTIONS = [
   "## 5. Output Schema",
 ] as const;
 
-const DISPOSITIONS: readonly PeerDisposition[] = ["engineer", "scout", "architect", "reviewer"];
+const DISPOSITIONS: readonly PeerDisposition[] = ["engineer", "designer", "scout", "architect", "reviewer"];
 
 const FORBIDDEN_TOPOLOGY_TERMS = [
   /\bOwner\b/,
@@ -431,6 +431,12 @@ test("APPEND_SYSTEM.md stays disposition-neutral while each scoped Peer surface 
     }
     if (disposition === "engineer") {
       assert.ok(!scoped.includes("read-only-disposition-fence"), "engineer omits read-only fence");
+      assert.ok(!scoped.includes("Design-in-Code & Anti-Slop"), "engineer omits designer constraints");
+    } else if (disposition === "designer") {
+      assert.ok(!scoped.includes("read-only-disposition-fence"), "designer omits read-only fence");
+      assert.ok(!scoped.includes("--runInBand"), "designer omits engineer serial-runner clause");
+      assert.ok(scoped.includes("frontend-design"), "designer footer/workflow surfaces frontend-design");
+      assert.ok(!scoped.includes("Commit completed work"), "designer omits engineer commit phrasing");
     } else {
       assert.ok(!scoped.includes("--runInBand"), `${disposition} omits engineer serial-runner clause`);
       assert.ok(!scoped.includes("Commit completed work"), `${disposition} omits engineer commit instruction`);
@@ -459,7 +465,7 @@ test("Peer disposition guidance, driver renderBrief, and peerHandoffContinuation
       [`contract:${disposition}`, contract],
     ] as const) {
       assertTopologyBlind(surface, label);
-      if (disposition !== "engineer") {
+      if (disposition !== "engineer" && disposition !== "designer") {
         assert.ok(!surface.includes("--sha"), `${label} must omit --sha`);
         assert.ok(!surface.includes("for the committed HEAD"), `${label} must omit committed-HEAD claim phrasing`);
       }

@@ -1925,8 +1925,8 @@ test("Lead contract carries the canonical LEAD.md laws — neutral Briefs, Spec-
     assert.match(surface, /never pre-solve signatures/);
     assert.match(surface, /Spec-vs-Code Ruling/);
     assert.match(surface, /rule one reading with reason or dispatch `architect` first — never pass both readings/i);
-    assert.match(surface, /Set `disposition` \(`scout`\|`architect`\|`engineer`\|`reviewer`\) on `lead_set_contract`/);
-    for (const disposition of ["scout", "architect", "engineer", "reviewer"]) {
+    assert.match(surface, /Set `disposition` \(`scout`\|`architect`\|`engineer`\|`designer`\|`reviewer`\) on `lead_set_contract`/);
+    for (const disposition of ["scout", "architect", "engineer", "designer", "reviewer"]) {
       assert.ok(surface.includes(`\`${disposition}\``), `the Lead vocabulary names the ${disposition} disposition`);
     }
     assert.match(surface, /Challenge Reconciliation/);
@@ -1987,7 +1987,7 @@ test("role surfaces teach bounded serial waves, closure, and structured challeng
     assert.doesNotMatch(surface, /Parallel dispatch \(up to 3 Tasks\)/);
     for (const law of [/Serial Waves/, /~120K/, /single-task dispatch only for isolated fixes/i,
       /never pass multi-subsystem.*Task/i, /index\.html/,
-      /Contract current wave only/i, /<= 1 writable `engineer` Peer\/Project/i,
+      /Contract current wave only/i, /<= 1 writable Peer \(`engineer`\|`designer`\)\/Project/i,
       /Bounded Outcome/, /Contract Boundary & Regression Invariants/,
       /Excluded \/ Deferred to Later Waves/, /Verification/,
       /git show --stat/, /git diff/, /lead_merge/, /land final wave before reporting/,
@@ -2988,7 +2988,7 @@ test("ADR 0068 role contracts enforce single writable Peer per Project, serial t
   ]) {
     assert.doesNotMatch(surface, /Parallel dispatch \(up to 3 Tasks\)/);
     assert.doesNotMatch(surface, /the full cumulative Gate runs before Claim/i);
-    assert.match(surface, /<= 1 writable `engineer` Peer\/Project/i);
+    assert.match(surface, /<= 1 writable Peer \(`engineer`\|`designer`\)\/Project/i);
     assert.match(surface, /read-only `scout`\/`architect`\/`reviewer` may run concurrently/i);
     assert.match(surface, /sequential/i);
     assert.match(surface, /--runInBand.*--no-file-parallelism.*--test-concurrency=1/);

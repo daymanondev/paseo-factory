@@ -111,7 +111,7 @@ var EVENT_NAMES = [
   "store_release_completed",
   "store_release_failed"
 ];
-var PEER_DISPOSITIONS = ["engineer", "architect", "reviewer", "scout"];
+var PEER_DISPOSITIONS = ["engineer", "designer", "architect", "reviewer", "scout"];
 var PEER_HANDOFF_OUTCOMES = ["complete", "partial", "blocked", "reopen"];
 var MAX_REOPEN_CONDITIONS = 8;
 var MAX_REOPEN_CONDITION_CHARS = 240;
@@ -1403,7 +1403,7 @@ var EVENT_NAMES = [
   "store_release_completed",
   "store_release_failed"
 ];
-var PEER_DISPOSITIONS = ["engineer", "architect", "reviewer", "scout"];
+var PEER_DISPOSITIONS = ["engineer", "designer", "architect", "reviewer", "scout"];
 var PEER_HANDOFF_OUTCOMES = ["complete", "partial", "blocked", "reopen"];
 var MAX_REOPEN_CONDITIONS = 8;
 var MAX_REOPEN_CONDITION_CHARS = 240;
@@ -2168,7 +2168,7 @@ var sharedTools = {
       type: "object",
       properties: {
         task: { type: "string", description: "Unique Task ID (letters, digits, '.', '_', '-')." },
-        gate: { type: "string", description: "Gate command to verify the Task's outcome and regression invariants. Mandatory for the engineer disposition; optional (defaults to empty) for scout | architect | reviewer (ADR 0054)." },
+        gate: { type: "string", description: "Gate command to verify the Task's outcome and regression invariants. Mandatory for writable dispositions (engineer | designer); optional (defaults to empty) for scout | architect | reviewer (ADR 0054)." },
         artifact: { type: "string", description: "Optional workspace-relative deliverable file path that must exist and be non-empty when specified. Refused on read-only dispositions." },
         scope: { type: "array", items: { type: "string" }, description: "Workspace-relative allowed paths. Normalized to empty on read-only dispositions." },
         base: { type: "string", description: "Optional base commit SHA." },
@@ -2188,7 +2188,7 @@ var sharedTools = {
           items: { type: "string" },
           description: "Optional list of concrete premise/scope conditions under which the Peer should challenge or reopen this Contract via `agent_ask` (rendered prominently as `Reopen if:` in the Peer brief; max 8 items, <= 240 chars each)."
         },
-        disposition: { type: "string", enum: ["engineer", "architect", "reviewer", "scout"], description: "The Peer's SLP disposition (ADR 0053; defaults to engineer when omitted)." },
+        disposition: { type: "string", enum: ["engineer", "designer", "architect", "reviewer", "scout"], description: "The Peer's SLP disposition (ADR 0053, ADR 0096; defaults to engineer when omitted; use designer for pure visual/UX/Store-asset waves)." },
         timeoutSeconds: {
           type: "integer",
           minimum: MIN_CONTRACT_TIMEOUT_SECONDS,
@@ -2203,7 +2203,7 @@ var sharedTools = {
   },
   lead_spawn_agent: {
     name: "lead_spawn_agent",
-    description: "Allocate isolated Task worktrees (`<projectStateDir>/worktrees/<task>` on branch `factory/<task>`) and dispatch working Agent(s) for the contracted Task(s). Enforces at most one active writable `engineer` Peer per Project at a time (read-only `scout` | `architect` | `reviewer` Peers may run concurrently). After calling this tool, end your turn immediately and wait for the completion report.",
+    description: "Allocate isolated Task worktrees (`<projectStateDir>/worktrees/<task>` on branch `factory/<task>`) and dispatch working Agent(s) for the contracted Task(s). Enforces at most one active writable Peer (`engineer` | `designer`) per Project at a time (read-only `scout` | `architect` | `reviewer` Peers may run concurrently). After calling this tool, end your turn immediately and wait for the completion report.",
     inputSchema: {
       type: "object",
       properties: {
@@ -2553,7 +2553,7 @@ var sharedTools = {
       type: "object",
       properties: {
         task: { type: "string", description: "Optional Task ID (defaults to your bound correlation Task)." },
-        commit: { type: "string", description: "Git commit SHA the Claim attests \u2014 mandatory for engineer-disposition Tasks; for the read-only dispositions (scout | architect | reviewer) it is optional and defaults to `git rev-parse HEAD` in the Task worktree at admission." },
+        commit: { type: "string", description: "Git commit SHA the Claim attests \u2014 mandatory for writable dispositions (engineer | designer); for the read-only dispositions (scout | architect | reviewer) it is optional and defaults to `git rev-parse HEAD` in the Task worktree at admission." },
         outcome: { type: "string", enum: ["complete", "partial", "blocked", "reopen"], description: "6-Field Handoff: where the work stands (ADR 0053)." },
         scope: { type: "string", description: "6-Field Handoff: files changed or read, with paths." },
         verification: { type: "string", description: "6-Field Handoff: commands run, real output summary, and what was deliberately skipped." },
@@ -3109,6 +3109,12 @@ var PEER_DISPOSITION_CONTRACTS = {
     workflow: "Iterate with fast targeted slice checks using explicit timeouts; catch any failed `git commit` by exit code (a SHA alone proves nothing). Commit completed work, call `paseo-factory_agent_claim` / `agent_claim`, and end your turn immediately when `queued` (automated verification runs asynchronously and sleeps your session at zero tokens). If the gate or brief is broken/stale, never weaken or skip tests \u2014 call `agent_ask` (`gate_mismatch` or `reopen_premise`).",
     outputRule: '`engineer` requires a committed `commit` SHA for `outcome: "complete"`; `reopen`, `blocked`, or `partial` hand back without running full verification (no commit SHA required for `reopen` / `blocked`).'
   },
+  designer: {
+    roleTitle: "independent product & brand designer",
+    constraints: "Design-in-Code & Anti-Slop: Craft bespoke HTML/CSS/SVG/UI tokens grounded in the product's real subject \u2014 one clear focal point, intentional typography, tactile depth, accessible contrast. Never ship flat `<rect>` clipart, uniform ALL-CAPS-eyebrow slide headers, wrong-locale/error raw screens, or blind clipping crops. Never write unit tests for visual taste, touch business logic outside `Contract.scope`, or pre-run the full cumulative Gate before `agent_claim`.",
+    workflow: "Open `frontend-design` (plus `mobile-store-release`/`open-design` when relevant) and inspect all real raw screenshots/screens FIRST. Plan domain palette/type/archetypes, build bespoke templates/artboards in code, render previews, and visually self-critique full-res PNGs (60pt silhouette, crop edges, locale match, declutter) before `git commit` (check exit code) and `agent_claim`; end turn when `queued`. Call `agent_ask` on broken premises or missing assets.",
+    outputRule: '`designer` requires a committed `commit` SHA for `outcome: "complete"`, with `verification` naming the full-res rendered PNGs visually inspected; `reopen`, `blocked`, or `partial` hand back without full verification.'
+  },
   scout: {
     roleTitle: "independent scout",
     constraints: `Read-Only Fence: ${READ_ONLY_DISPOSITION_FENCE} \u2014 edit no files, make no commits, keep the worktree clean at HEAD, and omit \`commit\` and sha on \`agent_claim\`.`,
@@ -3124,7 +3130,7 @@ var PEER_DISPOSITION_CONTRACTS = {
   reviewer: {
     roleTitle: "independent reviewer",
     constraints: `Read-Only Fence: ${READ_ONLY_DISPOSITION_FENCE} \u2014 edit no files, make no commits, keep the worktree clean at HEAD, and omit \`commit\` and sha on \`agent_claim\`.`,
-    workflow: "Evaluate strictly against the Outcome, Spec/Invariants, and Diff/Commit; verify every claim directly against code, diffs, and real test output.",
+    workflow: "Evaluate strictly against the Outcome, Spec/Invariants, and Diff/Commit; verify every claim directly against code, diffs, and real test output. On UI, Open Design, or Store Asset tasks, inspect full-res rendered PNGs alongside any contact sheet and fail flat primitive clipart, uniform template headers, clipped crops, low contrast, or wrong-locale/error screens as blocking defects.",
     outputRule: `Omit commit and sha; \`verification\` and \`unknowns\` must carry \`reviewer\` evidence: ${READ_ONLY_DISPOSITION_EVIDENCE.reviewer}.`
   }
 };
@@ -3132,6 +3138,9 @@ function renderPeerDispositionGuidance(disposition) {
   const effective = disposition ?? "engineer";
   if (effective === "engineer") {
     return 'Disposition guidance (engineer): implement and test inside this isolated Task worktree; catch a failed `git commit` by exit code (a SHA alone proves nothing). Calling `agent_claim` (`factory-claim`) with `outcome: "complete"` requires a committed SHA; `reopen`, `blocked`, or `partial` bypasses full verification without burning an attempt (no commit SHA required for `reopen` or `blocked`).';
+  }
+  if (effective === "designer") {
+    return 'Disposition guidance (designer): design in code inside this isolated Task worktree; inspect all raw inputs first, open `frontend-design`, render and visually self-critique full-res preview PNGs before committing (catch a failed `git commit` by exit code). Calling `agent_claim` (`factory-claim`) with `outcome: "complete"` requires a committed SHA; `reopen`, `blocked`, or `partial` bypasses full verification without burning an attempt.';
   }
   if (effective === "scout") {
     return `Disposition guidance (scout): establish repository facts read-only (${READ_ONLY_DISPOSITION_FENCE}) \u2014 edit no files, make no commits, no commit sha; return ${READ_ONLY_DISPOSITION_EVIDENCE.scout}.`;
@@ -3180,6 +3189,9 @@ function peerHandoffContinuationFooter(disposition) {
   const effectiveDisposition = disposition ?? "engineer";
   const evidence = readOnlyDispositionEvidence(effectiveDisposition);
   if (evidence === void 0) {
+    if (effectiveDisposition === "designer") {
+      return `Continue design-in-code inside the Task worktree: inspect raw inputs, open \`frontend-design\`, render and visually self-critique full-res preview PNGs (do not pre-run the full cumulative Gate before claiming). Commit, call \`agent_claim\` (or \`factory-claim\`) for the committed HEAD so automated verification runs asynchronously, and end your turn immediately when queued. ${PEER_PREMISE_CHECK_REMINDER}`;
+    }
     return `Run fast targeted modular slice tests sequentially with isolated fixtures and explicit timeouts while iterating (never invoke multi-worker bundlers or native compilers inside unit tests, and do not pre-run the full cumulative Gate before claiming). Commit, call \`agent_claim\` (or \`factory-claim\`) for the committed HEAD so automated verification runs asynchronously, and end your turn immediately when queued. ${PEER_PREMISE_CHECK_REMINDER}`;
   }
   return `This succession is Read-Only (disposition ${effectiveDisposition}): ${READ_ONLY_DISPOSITION_FENCE} \u2014 the worktree must stay clean at HEAD; never commit, never edit files. Call \`agent_claim\` (or \`factory-claim\`) with no commit and no sha, supplying \`outcome\`, \`scope\`, \`verification\`, and \`unknowns\` carrying your ${effectiveDisposition} evidence: ${evidence}, then end your turn. ${PEER_PREMISE_CHECK_REMINDER}`;
@@ -3207,8 +3219,16 @@ PATH="${pathValue}" first.`;
 function formatRequiredSkillsLine(skills) {
   return `Required skills to open first: ${skills.join(", ")} (read ~/.agents/skills/<skill>/SKILL.md or .agents/skills/<skill>/SKILL.md before starting)`;
 }
-function formatSkillDisciplineLine(packs) {
-  return packs !== void 0 && packs.length > 0 ? `Skill discipline (${packs.join(", ")} pack active): apply tdd and open only the specific skill(s) in <available_skills> relevant to this task's slice \u2014 never bulk-read unrelated SKILL.md files.` : "Skill discipline: apply tdd and open only the specific skill(s) in <available_skills> relevant to this task's slice \u2014 never bulk-read unrelated SKILL.md files.";
+var DRIVER_DESIGNER_BRIEF_TEMPLATE = `Do the assigned design-in-code work on branch \`<branch>\`. Open relevant design skills, inspect all raw visual inputs first, render and visually self-critique full-res preview PNGs before claiming (never pre-run the full cumulative Gate); when done: commit, run
+\`git rev-parse HEAD\`, then \`factory-claim --task <task-id> --sha <sha>\`, and end your turn immediately once \`queued\` (automated verification runs asynchronously).
+If the result is RED: read the note line, fix, make a NEW commit, claim
+again with the new sha. Never weaken linters or gates just to make them green.
+
+Your shells under the daemon start without git/node/npm on PATH \u2014 export
+PATH="<path>" first.`;
+function formatSkillDisciplineLine(packs, disposition) {
+  const habit = disposition === "designer" ? "frontend-design" : "tdd";
+  return packs !== void 0 && packs.length > 0 ? `Skill discipline (${packs.join(", ")} pack active): apply ${habit} and open only the specific skill(s) in <available_skills> relevant to this task's slice \u2014 never bulk-read unrelated SKILL.md files.` : `Skill discipline: apply ${habit} and open only the specific skill(s) in <available_skills> relevant to this task's slice \u2014 never bulk-read unrelated SKILL.md files.`;
 }
 function buildDriverRepokeText(task, rule) {
   return `Your permit ask for task ${task} was denied (rule ${rule}). The turn ended without a Claim. Continue by a route that needs no denied permission and make your Claim \u2014 or call \`agent_ask\` with the blocking constraint instead of guessing.`;
@@ -3240,8 +3260,10 @@ function buildDriverPeerPrompt(input) {
   const branch = input.branch ?? input.task;
   const effectiveDisposition = typeof input.disposition === "string" && input.disposition !== "" ? input.disposition : "engineer";
   const readOnlyDisposition = asReadOnlyDisposition(effectiveDisposition);
-  const body = readOnlyDisposition !== void 0 ? driverReadOnlyBriefBody(input.task, input.pathValue, readOnlyDisposition) : DRIVER_BRIEF_TEMPLATE.replaceAll("<branch>", branch).replaceAll("<task-id>", input.task).replace('PATH="<path>" first.', `PATH="${input.pathValue}" first.`);
-  const guidance = renderPeerDispositionGuidance(readOnlyDisposition ?? "engineer");
+  const body = readOnlyDisposition !== void 0 ? driverReadOnlyBriefBody(input.task, input.pathValue, readOnlyDisposition) : (effectiveDisposition === "designer" ? DRIVER_DESIGNER_BRIEF_TEMPLATE : DRIVER_BRIEF_TEMPLATE).replaceAll("<branch>", branch).replaceAll("<task-id>", input.task).replace('PATH="<path>" first.', `PATH="${input.pathValue}" first.`);
+  const guidance = renderPeerDispositionGuidance(
+    readOnlyDisposition ?? (effectiveDisposition === "designer" ? "designer" : "engineer")
+  );
   let brief = `${body}
 
 ${guidance}`;
@@ -3292,11 +3314,12 @@ function buildBridgePeerPrompt(input) {
   }
   const artifactClause = typeof input.artifact === "string" && input.artifact.trim() !== "" ? `produce artifact ${input.artifact} and ` : "";
   const readOnlyDisposition = asReadOnlyDisposition(input.disposition);
+  const effectiveWritableDisposition = input.disposition === "designer" ? "designer" : "engineer";
   const readOnlyEvidence = readOnlyDisposition !== void 0 ? READ_ONLY_DISPOSITION_EVIDENCE[readOnlyDisposition] : void 0;
   promptParts.push(
-    readOnlyEvidence === void 0 ? `Execute task ${input.task}: ${artifactClause}run fast slice checks during TDD (never pre-run the full cumulative Gate), commit on branch factory/${input.task}, call agent_claim (automated verification runs asynchronously), and end your turn immediately once \`queued\`.` : `Execute task ${input.task}: this session is Read-Only (disposition ${readOnlyDisposition}) \u2014 ${READ_ONLY_DISPOSITION_FENCE}; never commit, never edit files. Call agent_claim with no commit and no sha, supplying \`outcome\`, \`scope\`, \`verification\`, and \`unknowns\` carrying your ${readOnlyDisposition} evidence: ${readOnlyEvidence}.`
+    readOnlyEvidence === void 0 ? effectiveWritableDisposition === "designer" ? `Execute task ${input.task}: ${artifactClause}inspect all raw visual inputs, design in code with \`frontend-design\`, render and visually self-critique full-res preview PNGs (never pre-run the full cumulative Gate), commit on branch factory/${input.task}, call agent_claim (automated verification runs asynchronously), and end your turn immediately once \`queued\`.` : `Execute task ${input.task}: ${artifactClause}run fast slice checks during TDD (never pre-run the full cumulative Gate), commit on branch factory/${input.task}, call agent_claim (automated verification runs asynchronously), and end your turn immediately once \`queued\`.` : `Execute task ${input.task}: this session is Read-Only (disposition ${readOnlyDisposition}) \u2014 ${READ_ONLY_DISPOSITION_FENCE}; never commit, never edit files. Call agent_claim with no commit and no sha, supplying \`outcome\`, \`scope\`, \`verification\`, and \`unknowns\` carrying your ${readOnlyDisposition} evidence: ${readOnlyEvidence}.`
   );
-  promptParts.push(renderPeerDispositionGuidance(readOnlyDisposition ?? "engineer"));
+  promptParts.push(renderPeerDispositionGuidance(readOnlyDisposition ?? effectiveWritableDisposition));
   const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
   if (linkedBlock !== "") {
     promptParts.push(linkedBlock);
@@ -3357,12 +3380,12 @@ function enrichSpoolPeerPrompt(input) {
       prefix.push(formatRequiredSkillsLine(contract.skills));
     }
   } else if (!hasRequiredSkills && !hasSkillDiscipline) {
-    prefix.push(formatSkillDisciplineLine(skillPacks));
+    prefix.push(formatSkillDisciplineLine(skillPacks, contract.disposition));
   }
   if (contract.description !== void 0 && contract.description.trim() !== "" && !/(?:^|\n\n)Task(?:\s*\([^)]+\))?:/.test(outsideDesc)) {
     prefix.push(`Task (${task}): ${contract.description.trim()}`);
   }
-  if (isReadOnlyPeerDisposition(contract.disposition) && !/(?:^|\n\n)Disposition:\s*/.test(outsideDesc)) {
+  if (contract.disposition !== void 0 && contract.disposition !== "engineer" && !/(?:^|\n\n)Disposition:\s*/.test(outsideDesc)) {
     prefix.push(`Disposition: ${contract.disposition}`);
   }
   if (contract.scope !== void 0 && contract.scope.length > 0 && !/(?:^|\n\n)Allowed scope:\s*/.test(outsideDesc)) {
@@ -4823,7 +4846,7 @@ async function handleToolCall(name, rawArgs) {
     const artifact =
       typeof args.artifact === "string" && args.artifact.trim() !== "" ? args.artifact.trim() : undefined;
     const disposition =
-      typeof args.disposition === "string" && ["engineer", "architect", "reviewer", "scout"].includes(args.disposition)
+      typeof args.disposition === "string" && ["engineer", "designer", "architect", "reviewer", "scout"].includes(args.disposition)
         ? args.disposition
         : undefined;
     // ADR 0054 §2: the gate requirement is disposition-aware and judged by the

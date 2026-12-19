@@ -34,7 +34,7 @@ import {
   selectRoundRobinTools,
 } from "./codemode-discovery.ts";
 import { readCorrelations, type SeatCorrelationRecord } from "./correlations.ts";
-import { isReadOnlyPeerDisposition, type PeerDisposition } from "./events.ts";
+import { isReadOnlyPeerDisposition, PEER_DISPOSITIONS, type PeerDisposition } from "./events.ts";
 import {
   NATIVE_PASSTHROUGH_MCPS,
   READ_ONLY_HELPER_MCPS,
@@ -102,7 +102,7 @@ const WRITE_VERB_PREFIX =
 export const WRITE_VERB_RE = new RegExp(`^${WRITE_VERB_PREFIX}[_-]`, "i");
 const CAMEL_WRITE_VERB_RE = new RegExp(`^${WRITE_VERB_PREFIX}[A-Z]`);
 
-const VALID_DISPOSITIONS = new Set<PeerDisposition>(["engineer", "scout", "architect", "reviewer"]);
+const VALID_DISPOSITIONS = new Set<PeerDisposition>(PEER_DISPOSITIONS);
 
 const PARENT_ENV_KEYS = [
   "PASEO_FACTORY_CORRELATION",

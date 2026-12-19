@@ -12,7 +12,7 @@ import {
   agyHelperMcpServerName,
   resolveAgyPluginsDir,
 } from "./agy-home.ts";
-import type { PeerDisposition } from "./events.ts";
+import { PEER_DISPOSITIONS, type PeerDisposition } from "./events.ts";
 import {
   NATIVE_PASSTHROUGH_MCPS,
   discoverHelperMcps,
@@ -71,7 +71,7 @@ export function parseAgyToolInput(rawInput: unknown): Record<string, unknown> {
     : {};
 }
 
-const VALID_DISPOSITIONS = new Set<PeerDisposition>(["engineer", "scout", "architect", "reviewer"]);
+const VALID_DISPOSITIONS = new Set<PeerDisposition>(PEER_DISPOSITIONS);
 const SKILL_DIR_PATTERN =
   /(?:^|[\\/])(?:\.claude|\.agents|\.codex|\.pi[\\/]agent|\.gemini[\\/](?:config|antigravity(?:[\\/]builtin)?))[\\/]skills[\\/]([^\\/]+)(?:[\\/]|$)/;
 

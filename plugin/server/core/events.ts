@@ -104,12 +104,12 @@ export const EVENT_NAMES = [
 export type EventName = (typeof EVENT_NAMES)[number];
 
 /**
- * The four SLP Peer dispositions (ADR 0053 §3) — the Contract's optional role
- * stamp. Omitted reads as `"engineer"` everywhere the field is consumed; the
- * read-only three (`architect`, `reviewer`, `scout`) are fenced from writing
- * and close without a branch merge (tickets 04/05).
+ * The five SLP Peer dispositions (ADR 0053 §3, ADR 0096) — the Contract's optional role
+ * stamp. Omitted reads as `"engineer"` everywhere the field is consumed; `"designer"` is
+ * writable for pure visual/UX/Store-asset waves; the read-only three (`architect`,
+ * `reviewer`, `scout`) are fenced from writing and close without a branch merge.
  */
-export const PEER_DISPOSITIONS = ["engineer", "architect", "reviewer", "scout"] as const;
+export const PEER_DISPOSITIONS = ["engineer", "designer", "architect", "reviewer", "scout"] as const;
 export type PeerDisposition = (typeof PEER_DISPOSITIONS)[number];
 
 /**

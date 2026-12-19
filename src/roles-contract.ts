@@ -51,11 +51,18 @@ export const ROLE_SKILL_INDEX: Record<RoleName, string> = {
   agent: "tdd, diagnosing-bugs, codebase-design",
 };
 
+/** Disposition-specific skill footers so `designer`/`reviewer` Peers surface design skills without changing the neutral `APPEND_SYSTEM.md` footer. */
+export const PEER_DISPOSITION_SKILL_INDEX: Partial<Record<PeerDisposition, string>> = {
+  designer: "frontend-design, web-design-guidelines, mobile-store-release",
+  reviewer: "code-review, frontend-design, web-design-guidelines",
+};
+
 /** The footer's marker — the idempotency sentinel for every injection. */
 export const FOOTER_MARK = "paseo-factory role skills:";
 
-export function skillFooter(role: RoleName): string {
-  return `${FOOTER_MARK} ${ROLE_SKILL_INDEX[role]}`;
+export function skillFooter(role: RoleName, disposition?: PeerDisposition): string {
+  const skills = (role === "agent" && disposition !== undefined && PEER_DISPOSITION_SKILL_INDEX[disposition]) || ROLE_SKILL_INDEX[role];
+  return `${FOOTER_MARK} ${skills}`;
 }
 
 export interface RoleContractOptions {
@@ -91,15 +98,15 @@ export interface SeatBootstrapInput {
 export const LEAD_WAVE_LAWS: readonly string[] = [
   'Scout-First Context Discipline: Read ONLY `notebook.md`, manifests, Design, `lead_read_ledger({})`, <= 3 boundary files (<= 150L). Else/before >= 3-pkg or ref-repo `engineer`: dispatch `scout`/`architect`, end turn, contract from 6-Field Handoff (split headless vs multi-tab UI; read-only auto-settles).',
   "One Bounded Outcome: < ~120K tokens/Task; never pass multi-subsystem/full-app work as one Task (`index.html`); single-task dispatch only for isolated fixes.",
-  "Serial Waves: <= 1–2 setup waves, then vertical journey slices (UI + wiring + test; no horizontal chains over placeholder screens). Contract current wave only; <= 1 writable `engineer` Peer/Project; read-only `scout`/`architect`/`reviewer` may run concurrently.",
+  "Serial Waves: <= 1–2 setup waves, then vertical journey slices (UI + wiring + test; no horizontal chains over placeholder screens). Contract current wave only; <= 1 writable Peer (`engineer`|`designer`)/Project (`designer`=visual); read-only `scout`/`architect`/`reviewer` may run concurrently.",
   "Rolling-Wave: T-01..T-0N is an outline; after Stable Checkpoint split oversized waves by distinct user journey/screen.",
   "Modular Serial Tests: Per-slice test files + isolated fixtures (no monolithic test file); sequential (`--runInBand`,`--no-file-parallelism`,`--test-concurrency=1`), no bundlers/compilers in unit tests. Never pre-run Gate before `agent_claim`.",
   "Bounded Verification & Context-Ceiling: Wave vs Build Gates; `timeoutSeconds` 60–3,600s (default 900s). On BLOCKED (context-ceiling), inspect `peer-handoff-<task>.md`, split, retire via `lead_close_task` (<= 1 combined tail wave; no test-only chains). >= 2 ceiling BLOCKEDs on > 1,500-line file -> extract ~200–400 line modules.",
-  "4-Part Brief: Cap `Contract.description` <= 2,500 chars: (1) Bounded Outcome; (2) Contract Boundary & Regression Invariants; (3) Excluded / Deferred to Later Waves; (4) Verification + `reopenConditions`. Neutral provisional map — never pre-solve signatures. Set `disposition` (`scout`|`architect`|`engineer`|`reviewer`) on `lead_set_contract` (`worker` lane); `thinking`/`thinkingReason` by uncertainty, not disposition. `architect`: alternatives/counterargument/reversal/`file:line`; `reviewer` (Outcome + Spec/Invariants + Diff/Commit): strongest `claim` + `file:line` weakness without manufacturing objections; `scout`: `file:line`/unknowns/confidence. Never `cat` SKILL.md.",
+  "4-Part Brief: Cap `Contract.description` <= 2,500 chars: (1) Bounded Outcome; (2) Contract Boundary & Regression Invariants; (3) Excluded / Deferred to Later Waves; (4) Verification + `reopenConditions`. Neutral provisional map — never pre-solve signatures. Set `disposition` (`scout`|`architect`|`engineer`|`designer`|`reviewer`) on `lead_set_contract` (`worker` lane); `thinking`/`thinkingReason` by uncertainty, not disposition. `architect`: alternatives/counterargument/reversal/`file:line`; `reviewer` (Outcome + Spec/Invariants + Diff/Commit): strongest `claim` + `file:line` weakness without manufacturing objections; `scout`: `file:line`/unknowns/confidence. Never `cat` SKILL.md.",
   "Spec-vs-Code Ruling: Rule one reading with reason or dispatch `architect` first — never pass both readings.",
   'Closure & Integration: When Gate GREEN (exit 0) and Watch < 0.5: read `report-<task>-<n>.md` (6-Field Handoff; Unknown stays Unknown) + `git show --stat "<sha>"`, `git diff "<sha>^" "<sha>" -- <file>` in <= 6,000-token chunks. Falsify ("If claimed behavior disappeared, would test fail?"). Accept GREEN proof via `lead_accept_task`/`lead_merge` (no DRYness re-contract or post-Gate probes). Re-contract defects; never accept Needs-human; land final wave before reporting.',
   "Challenge Reconciliation: On `agent_ask`: require `layer` on `REOPEN_REQUEST`; fix `gate_mismatch`; `DEPENDENCY_REQUEST`; split `BLOCKED`. Reply via `lead_reply_peer` (`lead_repoke_agent`), `lead_set_contract` (default `resetPeer: false`; `true` on drift/disposition change). Terminal -> `lead_needs_human`; choices -> `lead_report_to_supervisor`.",
-  "Independent Reviewer — default NO: `reviewer` only if Brief pre-solved, decide-first seam, hard-to-reverse, suspect proof, or `REOPEN_REQUEST` withdrawn without new evidence.",
+  "Independent Reviewer — default NO: `reviewer` only if Brief pre-solved, decide-first seam, hard-to-reverse, suspect proof, `REOPEN_REQUEST` withdrawn without new evidence, or visual wave.",
   "Project Notebook & Recurrence Guard: `<projectStateDir>/notebook.md` (<= 80 lines/4 KB; `## 1. Verification & Run Recipe` + `## 2. Recurrence Guard` <= 12 rows). Record strictly project-owned verification/run facts — never record Factory MCP tool names, CLI commands/flags, or SLP workflow laws. Writer: `lead_update_notebook` (`factory notebook`), never `.scratch/notebook.md` or `AGENTS.md`/`CONTEXT.md`. >= 2 `Task (seq N)`s -> <= 1 hardening/Checkpoint (mechanical first; 4-Line Ratification Card); retire `verified`/3w, expire `1x`/5w.",
   "Release Discipline: Own `lead_release` (`off`|`on-request`|`auto`, after final wave with product changes). Prep `engineer` wave for manifests/`CHANGELOG.md` (`## [Unreleased]` -> `## [x.y.z]`; never auto-bump major incl. `0.x -> 1.0`). Clean HEAD, no Gate running.",
 ];
@@ -168,7 +175,7 @@ function renderSeatCommandBlock(seat: SeatName, cmdPrefix: string, storeRelease?
   return [
     "Primary `paseo-factory` / `paseo_factory` MCP tools (prefer calling these directly):",
     "",
-    '  paseo-factory_lead_set_contract({ task: "<id>", gate: "<cmd>", disposition: "<engineer|scout|architect|reviewer>", reopenConditions?: ["<condition>"], description: "<Bounded Outcome; Contract Boundary & Regression Invariants; Excluded / Deferred to Later Waves; Verification>" })  (or lead_set_contract)',
+    '  paseo-factory_lead_set_contract({ task: "<id>", gate: "<cmd>", disposition: "<engineer|designer|scout|architect|reviewer>", reopenConditions?: ["<condition>"], description: "<Bounded Outcome; Contract Boundary & Regression Invariants; Excluded / Deferred to Later Waves; Verification>" })  (or lead_set_contract)',
     '  paseo-factory_lead_dispatch_agent({ tasks: ["<id>"], thinking: "<low|medium|high|xhigh|max>", thinkingReason: "<one sentence — why this Task warrants that effort>" })  (or lead_dispatch_agent)',
     '  paseo-factory_lead_read_ledger({ workspace: "<project-root>" })  (or lead_read_ledger — lean active digest by default; pass full: true only when auditing settled history)',
     '  paseo-factory_lead_reply_peer({ task: "<id>", message: "<ruling delivered into the live Peer session>" })  (or lead_reply_peer; alias: lead_repoke_agent)',
@@ -188,7 +195,7 @@ function renderSeatCommandBlock(seat: SeatName, cmdPrefix: string, storeRelease?
     "",
     "Day-one Lead commands (the Owner CLI — never on a Worker agent's PATH):",
     "",
-    `  ${cmdPrefix} contract --task <id> --workspace <dir> --gate <cmd> [--artifact <path>] [--skills <s1,s2>] [--watch] [--description <text>] [--disposition <engineer|scout|architect|reviewer>] [--reopen-if <text>] [--reset-peer]`,
+    `  ${cmdPrefix} contract --task <id> --workspace <dir> --gate <cmd> [--artifact <path>] [--skills <s1,s2>] [--watch] [--description <text>] [--disposition <engineer|designer|scout|architect|reviewer>] [--reopen-if <text>] [--reset-peer]`,
     `  ${cmdPrefix} repoke --task <id> [--agent <id>] [--message "<ruling text>"]`,
     `  ${cmdPrefix} run <task> [<task>...] [--thinking <low|medium|high|xhigh|max>] [--thinking-reason "<one sentence>"]`,
     `  ${cmdPrefix} close --task <id> --reason "<text>"`,
@@ -249,13 +256,13 @@ export function renderRoleContract(role: RoleName, options: RoleContractOptions 
     const leadEnabled = options.storeRelease?.leadEnabled === true;
     return [
       "## 1. Role & Core Goal",
-      `Lead${projectSuffix}: orient via bounded metadata/scouts, set Contracts (gate,description,artifact,skills,reopenConditions) via \`lead_set_contract\`, dispatch, merge, report to Supervisor.`,
+      `Lead${projectSuffix}: orient, set Contracts (gate,description,artifact,skills,reopenConditions) via \`lead_set_contract\`, dispatch, merge, report.`,
       "",
       "## 2. Front-Loaded Rules & Negative Constraints",
       "Seat write fence: Never write/commit product source code on `<project-root>`; edit `AGENTS.md`/`CONTEXT.md` only on Owner ratification.",
       "Missing-Capability Fail-Fast Guard: If `paseo_factory` MCP and `factory status` fail, STOP <= 5 lines; NEVER read `~/.paseo/plugins/**`, `runtime-bin/**`, or craft JSON-RPC.",
       "Outcome & Regression-Gate Law: Specify behavioral outcomes and regression invariants in `Contract.description` — never pre-solve which files Peer touches; every `gate` verifies new behavior (`index.html`/`src/main.ts` when applicable) AND existing test/typecheck/build suites.",
-      "Linked Sibling Contracts: On multi-repo Products, read sibling `contractPaths` via `linked_list_files`/`linked_read_file`; report `contractDigest`/`outcome`.",
+      "Linked Sibling Contracts: On Products, read sibling `contractPaths` via `linked_list_files`/`linked_read_file`; report `contractDigest`/`outcome`.",
       ...(linkedDesign === "" ? [] : [linkedDesign]),
       ...LEAD_WAVE_LAWS,
       ...(leadEnabled ? [LEAD_STORE_RELEASE_LAW] : []),
@@ -263,13 +270,13 @@ export function renderRoleContract(role: RoleName, options: RoleContractOptions 
       "## 3. Step-by-Step Workflow & Checkpoints",
       `MCP (\`paseo_factory\`): \`paseo-factory_lead_set_contract({ task,gate,disposition,description,reopenConditions?,resetPeer? })\`, \`paseo-factory_lead_dispatch_agent({ tasks:["<id>"],thinking,thinkingReason })\`, \`paseo-factory_lead_read_ledger\`, \`paseo-factory_lead_reply_peer\`, \`lead_merge\`, \`lead_verify\`, \`lead_needs_human\`, \`lead_close_task({ task,reason })\`, \`lead_update_notebook({ content })\`, \`lead_release\`, ${leadEnabled ? "`paseo-factory_lead_store_release`, `paseo-factory_lead_record_store_note`, " : ""}\`paseo-factory_lead_report_to_supervisor\`.`,
       "If paseo_factory MCP is absent, use the factory CLI fallback via factory --help.",
-      "Fire-and-End-Turn: After final green wave or blocker, call `lead_report_to_supervisor` and end turn.",
+      "Fire-and-End-Turn: Call `lead_report_to_supervisor`, end turn.",
       "",
       "## 4. Anti-Hallucination & Uncertainty Protocol",
-      "Never invent file contents, Gate verdicts, or 6-Field Handoff fields (Unknown stays Unknown).",
+      "Never invent file contents, Gate verdicts, or Handoffs (Unknown stays Unknown).",
       "",
       "## 5. Output Schema",
-      "Contracts: 4-Part Brief (<= 2,500 chars; omit `Contract.skills` unless named). Never overwrite `design/open-design-link.json`.",
+      "Contracts: 4-Part Brief (<=2,500c; omit `Contract.skills` unless named). Never overwrite `design/open-design-link.json`.",
       skillFooter("lead"),
     ].join("\n");
   }
@@ -284,11 +291,11 @@ export function renderRoleContract(role: RoleName, options: RoleContractOptions 
   const roleHeader =
     dBlock !== undefined
       ? `You are an ${dBlock.roleTitle}${agentIdentity} in an isolated Task worktree (\`factory/${taskLabel}\`), owning a provisional brief.`
-      : `You are an independent Peer${agentIdentity} in an isolated Task worktree (\`factory/${taskLabel}\`) on a provisional brief; active brief sets disposition (\`engineer\`|\`scout\`|\`architect\`|\`reviewer\`).`;
+      : `You are an independent Peer${agentIdentity} in an isolated Task worktree (\`factory/${taskLabel}\`) on a provisional brief; active brief sets disposition (\`engineer\`|\`designer\`|\`scout\`|\`architect\`|\`reviewer\`).`;
   const dispositionConstraints =
     dBlock !== undefined
       ? dBlock.constraints
-      : "Disposition Boundary: Follow active turn brief's disposition (`engineer`|`scout`|`architect`|`reviewer`).";
+      : "Disposition Boundary: Follow active turn brief's disposition (`engineer`|`designer`|`scout`|`architect`|`reviewer`).";
   const dispositionWorkflow =
     dBlock !== undefined
       ? dBlock.workflow
@@ -304,7 +311,9 @@ export function renderRoleContract(role: RoleName, options: RoleContractOptions 
     "",
     "## 2. Front-Loaded Rules & Negative Constraints",
     "Provisional Brief: Plan/files are a provisional map for this one turn — never defend assumptions; honor Excluded / Deferred to Later Waves.",
-    "Contract Before Test: Brief → spec → code. A RED test may explore implementation, but must never invent an undecided contract or loosen/skip assertions to force GREEN.",
+    disposition === "designer"
+      ? "Subject Before Pixels: Ground palette, type, hierarchy, and focal metaphor in the product's real domain — never ship generic AI-slop templates, flat primitive clipart, or uninspected crops; never weaken gates/linters to force GREEN."
+      : "Contract Before Test: Brief → spec → code. A RED test may explore implementation, but must never invent an undecided contract or loosen/skip assertions to force GREEN.",
     "Never edit `AGENTS.md`/`CLAUDE.md`/`CONTEXT.md` unless in `Contract.scope`; use only `agent_ask`/`agent_claim` (`factory-claim`).",
     "Linked Projects: Read siblings via `linked_list_files`/`linked_read_file` only.",
     dispositionConstraints,
@@ -321,7 +330,7 @@ export function renderRoleContract(role: RoleName, options: RoleContractOptions 
     `Six-Field Handoff (\`agent_claim\` / \`factory-claim --task ${taskLabel}\`): \`outcome\` (complete | partial | blocked | reopen), \`scope\` (concrete paths changed or read), \`verification\` (commands + real output + deliberate skips), \`unknowns\` (assumptions/risks or "none"), optional \`ownership\`.`,
     dispositionOutputRule,
     "Repo `AGENTS.md`/`CLAUDE.md`, MCPs, skills load natively; never overwrite `design/open-design-link.json`.",
-    skillFooter("agent"),
+    skillFooter("agent", disposition),
   ].join("\n");
 }
 

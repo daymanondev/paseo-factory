@@ -62,6 +62,15 @@ export const PEER_DISPOSITION_CONTRACTS: Readonly<Record<PeerDisposition, PeerDi
     outputRule:
       "`engineer` requires a committed `commit` SHA for `outcome: \"complete\"`; `reopen`, `blocked`, or `partial` hand back without running full verification (no commit SHA required for `reopen` / `blocked`).",
   },
+  designer: {
+    roleTitle: "independent product & brand designer",
+    constraints:
+      "Design-in-Code & Anti-Slop: Craft bespoke HTML/CSS/SVG/UI tokens grounded in the product's real subject — one clear focal point, intentional typography, tactile depth, accessible contrast. Never ship flat `<rect>` clipart, uniform ALL-CAPS-eyebrow slide headers, wrong-locale/error raw screens, or blind clipping crops. Never write unit tests for visual taste, touch business logic outside `Contract.scope`, or pre-run the full cumulative Gate before `agent_claim`.",
+    workflow:
+      "Open `frontend-design` (plus `mobile-store-release`/`open-design` when relevant) and inspect all real raw screenshots/screens FIRST. Plan domain palette/type/archetypes, build bespoke templates/artboards in code, render previews, and visually self-critique full-res PNGs (60pt silhouette, crop edges, locale match, declutter) before `git commit` (check exit code) and `agent_claim`; end turn when `queued`. Call `agent_ask` on broken premises or missing assets.",
+    outputRule:
+      "`designer` requires a committed `commit` SHA for `outcome: \"complete\"`, with `verification` naming the full-res rendered PNGs visually inspected; `reopen`, `blocked`, or `partial` hand back without full verification.",
+  },
   scout: {
     roleTitle: "independent scout",
     constraints: `Read-Only Fence: ${READ_ONLY_DISPOSITION_FENCE} — edit no files, make no commits, keep the worktree clean at HEAD, and omit \`commit\` and sha on \`agent_claim\`.`,
@@ -80,7 +89,7 @@ export const PEER_DISPOSITION_CONTRACTS: Readonly<Record<PeerDisposition, PeerDi
     roleTitle: "independent reviewer",
     constraints: `Read-Only Fence: ${READ_ONLY_DISPOSITION_FENCE} — edit no files, make no commits, keep the worktree clean at HEAD, and omit \`commit\` and sha on \`agent_claim\`.`,
     workflow:
-      "Evaluate strictly against the Outcome, Spec/Invariants, and Diff/Commit; verify every claim directly against code, diffs, and real test output.",
+      "Evaluate strictly against the Outcome, Spec/Invariants, and Diff/Commit; verify every claim directly against code, diffs, and real test output. On UI, Open Design, or Store Asset tasks, inspect full-res rendered PNGs alongside any contact sheet and fail flat primitive clipart, uniform template headers, clipped crops, low contrast, or wrong-locale/error screens as blocking defects.",
     outputRule: `Omit commit and sha; \`verification\` and \`unknowns\` must carry \`reviewer\` evidence: ${READ_ONLY_DISPOSITION_EVIDENCE.reviewer}.`,
   },
 };
@@ -93,6 +102,9 @@ export function renderPeerDispositionGuidance(disposition?: PeerDisposition): st
   const effective: PeerDisposition = disposition ?? "engineer";
   if (effective === "engineer") {
     return "Disposition guidance (engineer): implement and test inside this isolated Task worktree; catch a failed `git commit` by exit code (a SHA alone proves nothing). Calling `agent_claim` (`factory-claim`) with `outcome: \"complete\"` requires a committed SHA; `reopen`, `blocked`, or `partial` bypasses full verification without burning an attempt (no commit SHA required for `reopen` or `blocked`).";
+  }
+  if (effective === "designer") {
+    return "Disposition guidance (designer): design in code inside this isolated Task worktree; inspect all raw inputs first, open `frontend-design`, render and visually self-critique full-res preview PNGs before committing (catch a failed `git commit` by exit code). Calling `agent_claim` (`factory-claim`) with `outcome: \"complete\"` requires a committed SHA; `reopen`, `blocked`, or `partial` bypasses full verification without burning an attempt.";
   }
   if (effective === "scout") {
     return `Disposition guidance (scout): establish repository facts read-only (${READ_ONLY_DISPOSITION_FENCE}) — edit no files, make no commits, no commit sha; return ${READ_ONLY_DISPOSITION_EVIDENCE.scout}.`;
@@ -197,6 +209,9 @@ export function repokeCompletionFooter(task: string, contract: ContractSnapshotI
       gate.trim() === ""
         ? "automated verification runs asynchronously"
         : `automated verification runs \`${gate}\` asynchronously`;
+    if (disposition === "designer") {
+      return `Continue inside your Task worktree on branch factory/${task}, render and visually self-critique full-res preview PNGs (never pre-run the full cumulative Gate), commit your changes, call \`paseo-factory_agent_claim\` (or \`agent_claim\`), and end your turn immediately once \`queued\`; ${verificationClause}. ${PEER_PREMISE_CHECK_REMINDER}`;
+    }
     return `Continue inside your Task worktree on branch factory/${task}, run fast slice checks during TDD (never pre-run the full cumulative Gate), commit your changes, call \`paseo-factory_agent_claim\` (or \`agent_claim\`), and end your turn immediately once \`queued\`; ${verificationClause}. ${PEER_PREMISE_CHECK_REMINDER}`;
   }
   const gateClause = gate.trim() === "" ? ":" : `, run the gate \`${gate}\` read-only,`;
@@ -216,6 +231,9 @@ export function peerHandoffContinuationFooter(disposition: PeerDisposition | und
   const effectiveDisposition = disposition ?? "engineer";
   const evidence = readOnlyDispositionEvidence(effectiveDisposition);
   if (evidence === undefined) {
+    if (effectiveDisposition === "designer") {
+      return `Continue design-in-code inside the Task worktree: inspect raw inputs, open \`frontend-design\`, render and visually self-critique full-res preview PNGs (do not pre-run the full cumulative Gate before claiming). Commit, call \`agent_claim\` (or \`factory-claim\`) for the committed HEAD so automated verification runs asynchronously, and end your turn immediately when queued. ${PEER_PREMISE_CHECK_REMINDER}`;
+    }
     return `Run fast targeted modular slice tests sequentially with isolated fixtures and explicit timeouts while iterating (never invoke multi-worker bundlers or native compilers inside unit tests, and do not pre-run the full cumulative Gate before claiming). Commit, call \`agent_claim\` (or \`factory-claim\`) for the committed HEAD so automated verification runs asynchronously, and end your turn immediately when queued. ${PEER_PREMISE_CHECK_REMINDER}`;
   }
   return `This succession is Read-Only (disposition ${effectiveDisposition}): ${READ_ONLY_DISPOSITION_FENCE} — the worktree must stay clean at HEAD; never commit, never edit files. Call \`agent_claim\` (or \`factory-claim\`) with no commit and no sha, supplying \`outcome\`, \`scope\`, \`verification\`, and \`unknowns\` carrying your ${effectiveDisposition} evidence: ${evidence}, then end your turn. ${PEER_PREMISE_CHECK_REMINDER}`;

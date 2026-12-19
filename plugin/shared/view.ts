@@ -155,7 +155,7 @@ export const TaskViewSchema = z.object({
   usageModel: z.string().nullable().optional(),
   needsHumanReason: z.string().nullable(),
   /** The Peer's SLP disposition from the Contract (ADR 0053 §3); `engineer` when the Contract names none. */
-  disposition: z.enum(["engineer", "architect", "reviewer", "scout"]).optional(),
+  disposition: z.enum(["engineer", "designer", "architect", "reviewer", "scout"]).optional(),
   /** Choke counts for the Evidence Pills: allowed / denied / git blocks. */
   choke: z.object({ allowed: z.number().int(), denied: z.number().int(), blocked: z.number().int() }),
   attempts: z.array(AttemptViewSchema),
@@ -700,7 +700,7 @@ export const PanelPeerRowSchema = z.object({
   task: z.string(),
   /** `Peer · T-08` — the name the Owner reads. */
   title: z.string(),
-  disposition: z.enum(["engineer", "architect", "reviewer", "scout"]),
+  disposition: z.enum(["engineer", "designer", "architect", "reviewer", "scout"]),
   statusLabel: z.string(),
   tone: PanelToneSchema,
   model: z.string().nullable(),
@@ -977,7 +977,7 @@ export type OverviewProjectSeatSummary = z.infer<typeof OverviewProjectSeatSumma
 export const OverviewProjectPeerSummarySchema = z.object({
   agentId: z.string(),
   task: z.string(),
-  disposition: z.enum(["engineer", "architect", "reviewer", "scout"]),
+  disposition: z.enum(["engineer", "designer", "architect", "reviewer", "scout"]),
   statusLabel: z.string(),
   tone: PanelToneSchema,
   revivable: z.boolean().optional(),

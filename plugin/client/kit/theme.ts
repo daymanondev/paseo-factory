@@ -62,13 +62,13 @@ export const FACTORY_PALETTE = {
     supervisor: "#a798d7", lead: "#5fa8cc", peer: "#5db3ba",
     ok: "#68b78d", wait: "#cd9a22", move: "#de54c1", bad: "#fe5462", idle: "#6c767b",
     thinking: ["#6c767b", "#5489a4", "#6185cc", "#9776e5", "#de54c1", "#fe5462"],
-    disposition: { engineer: "#6185cc", architect: "#9776e5", scout: "#5db3ba", reviewer: "#de54c1" },
+    disposition: { engineer: "#6185cc", designer: "#f08c42", architect: "#9776e5", scout: "#5db3ba", reviewer: "#de54c1" },
   },
   light: {
     supervisor: "#7459b4", lead: "#2f7899", peer: "#287a81",
     ok: "#337e58", wait: "#8f6802", move: "#b23a98", bad: "#c8253d", idle: "#677176",
     thinking: ["#677176", "#3d8eb3", "#4f6fc0", "#7459b4", "#b23a98", "#c8253d"],
-    disposition: { engineer: "#4f6fc0", architect: "#7459b4", scout: "#287a81", reviewer: "#b23a98" },
+    disposition: { engineer: "#4f6fc0", designer: "#c8641e", architect: "#7459b4", scout: "#287a81", reviewer: "#b23a98" },
   },
 } as const;
 

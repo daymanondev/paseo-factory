@@ -719,8 +719,8 @@ if (command === "contract") {
       return trimmed;
     });
   }
-  if (v.disposition !== undefined && !["engineer", "architect", "reviewer", "scout"].includes(v.disposition)) {
-    fail("contract: --disposition must be one of engineer|architect|reviewer|scout — omit it for the engineer default");
+  if (v.disposition !== undefined && !["engineer", "designer", "architect", "reviewer", "scout"].includes(v.disposition)) {
+    fail("contract: --disposition must be one of engineer|designer|architect|reviewer|scout — omit it for the engineer default");
   }
   let timeoutSeconds;
   if (v["timeout-seconds"] !== undefined) {
@@ -738,7 +738,7 @@ if (command === "contract") {
   // read-only three (scout|architect|reviewer) may omit it (default "").
   const gateOptional = ["architect", "reviewer", "scout"].includes(v.disposition ?? "");
   if (typeof v.gate !== "string" && !gateOptional) {
-    fail("contract: --gate is required for the engineer disposition — the read-only dispositions (scout|architect|reviewer) may omit it");
+    fail("contract: --gate is required for writable dispositions (engineer|designer) — the read-only dispositions (scout|architect|reviewer) may omit it");
   }
   if (parsed.positionals.length > 0) fail(`contract: unexpected positional "${parsed.positionals[0]}"`);
 

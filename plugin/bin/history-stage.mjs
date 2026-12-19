@@ -55,7 +55,7 @@ var EVENT_NAMES = [
   "store_release_completed",
   "store_release_failed"
 ];
-var PEER_DISPOSITIONS = ["engineer", "architect", "reviewer", "scout"];
+var PEER_DISPOSITIONS = ["engineer", "designer", "architect", "reviewer", "scout"];
 var PEER_HANDOFF_OUTCOMES = ["complete", "partial", "blocked", "reopen"];
 var MAX_REOPEN_CONDITIONS = 8;
 var MAX_REOPEN_CONDITION_CHARS = 240;

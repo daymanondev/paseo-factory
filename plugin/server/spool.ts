@@ -4296,7 +4296,7 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
           });
           if (writableConflict !== undefined) {
             const holders = writableConflict.agentIds.length > 0 ? ` (${writableConflict.agentIds.join(", ")})` : "";
-            const message = `Project ${spawnSlug} already has a live unsettled writable Peer${holders} on task ${writableConflict.task}; at most one active writable engineer Peer is allowed per Project at a time (settle, accept, or close ${writableConflict.task} first, or dispatch a read-only disposition: scout | architect | reviewer).`;
+            const message = `Project ${spawnSlug} already has a live unsettled writable Peer${holders} on task ${writableConflict.task}; at most one active writable Peer (engineer | designer) is allowed per Project at a time (settle, accept, or close ${writableConflict.task} first, or dispatch a read-only disposition: scout | architect | reviewer).`;
             const event = factory.ledger.append({
               event: "spawn_refused",
               task: request.task,

@@ -84,7 +84,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
       type: "object",
       properties: {
         task: { type: "string", description: "Unique Task ID (letters, digits, '.', '_', '-')." },
-        gate: { type: "string", description: "Gate command to verify the Task's outcome and regression invariants. Mandatory for the engineer disposition; optional (defaults to empty) for scout | architect | reviewer (ADR 0054)." },
+        gate: { type: "string", description: "Gate command to verify the Task's outcome and regression invariants. Mandatory for writable dispositions (engineer | designer); optional (defaults to empty) for scout | architect | reviewer (ADR 0054)." },
         artifact: { type: "string", description: "Optional workspace-relative deliverable file path that must exist and be non-empty when specified. Refused on read-only dispositions." },
         scope: { type: "array", items: { type: "string" }, description: "Workspace-relative allowed paths. Normalized to empty on read-only dispositions." },
         base: { type: "string", description: "Optional base commit SHA." },
@@ -105,7 +105,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
           description:
             "Optional list of concrete premise/scope conditions under which the Peer should challenge or reopen this Contract via `agent_ask` (rendered prominently as `Reopen if:` in the Peer brief; max 8 items, <= 240 chars each).",
         },
-        disposition: { type: "string", enum: ["engineer", "architect", "reviewer", "scout"], description: "The Peer's SLP disposition (ADR 0053; defaults to engineer when omitted)." },
+        disposition: { type: "string", enum: ["engineer", "designer", "architect", "reviewer", "scout"], description: "The Peer's SLP disposition (ADR 0053, ADR 0096; defaults to engineer when omitted; use designer for pure visual/UX/Store-asset waves)." },
         timeoutSeconds: {
           type: "integer",
           minimum: MIN_CONTRACT_TIMEOUT_SECONDS,
@@ -121,7 +121,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
   lead_spawn_agent: {
     name: "lead_spawn_agent",
     description:
-      "Allocate isolated Task worktrees (`<projectStateDir>/worktrees/<task>` on branch `factory/<task>`) and dispatch working Agent(s) for the contracted Task(s). Enforces at most one active writable `engineer` Peer per Project at a time (read-only `scout` | `architect` | `reviewer` Peers may run concurrently). After calling this tool, end your turn immediately and wait for the completion report.",
+      "Allocate isolated Task worktrees (`<projectStateDir>/worktrees/<task>` on branch `factory/<task>`) and dispatch working Agent(s) for the contracted Task(s). Enforces at most one active writable Peer (`engineer` | `designer`) per Project at a time (read-only `scout` | `architect` | `reviewer` Peers may run concurrently). After calling this tool, end your turn immediately and wait for the completion report.",
     inputSchema: {
       type: "object",
       properties: {
@@ -488,7 +488,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
       type: "object",
       properties: {
         task: { type: "string", description: "Optional Task ID (defaults to your bound correlation Task)." },
-        commit: { type: "string", description: "Git commit SHA the Claim attests — mandatory for engineer-disposition Tasks; for the read-only dispositions (scout | architect | reviewer) it is optional and defaults to `git rev-parse HEAD` in the Task worktree at admission." },
+        commit: { type: "string", description: "Git commit SHA the Claim attests — mandatory for writable dispositions (engineer | designer); for the read-only dispositions (scout | architect | reviewer) it is optional and defaults to `git rev-parse HEAD` in the Task worktree at admission." },
         outcome: { type: "string", enum: ["complete", "partial", "blocked", "reopen"], description: "6-Field Handoff: where the work stands (ADR 0053)." },
         scope: { type: "string", description: "6-Field Handoff: files changed or read, with paths." },
         verification: { type: "string", description: "6-Field Handoff: commands run, real output summary, and what was deliberately skipped." },

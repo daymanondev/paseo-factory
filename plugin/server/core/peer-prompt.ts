@@ -61,11 +61,20 @@ export function formatRequiredSkillsLine(skills: readonly string[]): string {
   return `Required skills to open first: ${skills.join(", ")} (read ~/.agents/skills/<skill>/SKILL.md or .agents/skills/<skill>/SKILL.md before starting)`;
 }
 
+const DRIVER_DESIGNER_BRIEF_TEMPLATE = `Do the assigned design-in-code work on branch \`<branch>\`. Open relevant design skills, inspect all raw visual inputs first, render and visually self-critique full-res preview PNGs before claiming (never pre-run the full cumulative Gate); when done: commit, run
+\`git rev-parse HEAD\`, then \`factory-claim --task <task-id> --sha <sha>\`, and end your turn immediately once \`queued\` (automated verification runs asynchronously).
+If the result is RED: read the note line, fix, make a NEW commit, claim
+again with the new sha. Never weaken linters or gates just to make them green.
+
+Your shells under the daemon start without git/node/npm on PATH — export
+PATH="<path>" first.`;
+
 /** Lightweight skill-pack discipline line when Contract omits explicit skills. */
-export function formatSkillDisciplineLine(packs?: readonly string[]): string {
+export function formatSkillDisciplineLine(packs?: readonly string[], disposition?: PeerDisposition | string): string {
+  const habit = disposition === "designer" ? "frontend-design" : "tdd";
   return packs !== undefined && packs.length > 0
-    ? `Skill discipline (${packs.join(", ")} pack active): apply tdd and open only the specific skill(s) in <available_skills> relevant to this task's slice — never bulk-read unrelated SKILL.md files.`
-    : "Skill discipline: apply tdd and open only the specific skill(s) in <available_skills> relevant to this task's slice — never bulk-read unrelated SKILL.md files.";
+    ? `Skill discipline (${packs.join(", ")} pack active): apply ${habit} and open only the specific skill(s) in <available_skills> relevant to this task's slice — never bulk-read unrelated SKILL.md files.`
+    : `Skill discipline: apply ${habit} and open only the specific skill(s) in <available_skills> relevant to this task's slice — never bulk-read unrelated SKILL.md files.`;
 }
 
 /**
@@ -136,10 +145,13 @@ export function buildDriverPeerPrompt(input: DriverPeerPromptInput): string {
   const body =
     readOnlyDisposition !== undefined
       ? driverReadOnlyBriefBody(input.task, input.pathValue, readOnlyDisposition)
-      : DRIVER_BRIEF_TEMPLATE.replaceAll("<branch>", branch)
+      : (effectiveDisposition === "designer" ? DRIVER_DESIGNER_BRIEF_TEMPLATE : DRIVER_BRIEF_TEMPLATE)
+          .replaceAll("<branch>", branch)
           .replaceAll("<task-id>", input.task)
           .replace('PATH="<path>" first.', `PATH="${input.pathValue}" first.`);
-  const guidance = renderPeerDispositionGuidance(readOnlyDisposition ?? "engineer");
+  const guidance = renderPeerDispositionGuidance(
+    readOnlyDisposition ?? (effectiveDisposition === "designer" ? "designer" : "engineer"),
+  );
   let brief = `${body}\n\n${guidance}`;
   if (input.description !== undefined && input.description !== null) {
     brief = `Task: ${input.description}\n\n${brief}`;
@@ -192,14 +204,17 @@ export function buildBridgePeerPrompt(input: BridgePeerPromptInput): string {
       ? `produce artifact ${input.artifact} and `
       : "";
   const readOnlyDisposition = asReadOnlyDisposition(input.disposition);
+  const effectiveWritableDisposition = input.disposition === "designer" ? "designer" : "engineer";
   const readOnlyEvidence =
     readOnlyDisposition !== undefined ? READ_ONLY_DISPOSITION_EVIDENCE[readOnlyDisposition] : undefined;
   promptParts.push(
     readOnlyEvidence === undefined
-      ? `Execute task ${input.task}: ${artifactClause}run fast slice checks during TDD (never pre-run the full cumulative Gate), commit on branch factory/${input.task}, call agent_claim (automated verification runs asynchronously), and end your turn immediately once \`queued\`.`
+      ? effectiveWritableDisposition === "designer"
+        ? `Execute task ${input.task}: ${artifactClause}inspect all raw visual inputs, design in code with \`frontend-design\`, render and visually self-critique full-res preview PNGs (never pre-run the full cumulative Gate), commit on branch factory/${input.task}, call agent_claim (automated verification runs asynchronously), and end your turn immediately once \`queued\`.`
+        : `Execute task ${input.task}: ${artifactClause}run fast slice checks during TDD (never pre-run the full cumulative Gate), commit on branch factory/${input.task}, call agent_claim (automated verification runs asynchronously), and end your turn immediately once \`queued\`.`
       : `Execute task ${input.task}: this session is Read-Only (disposition ${readOnlyDisposition}) — ${READ_ONLY_DISPOSITION_FENCE}; never commit, never edit files. Call agent_claim with no commit and no sha, supplying \`outcome\`, \`scope\`, \`verification\`, and \`unknowns\` carrying your ${readOnlyDisposition} evidence: ${readOnlyEvidence}.`,
   );
-  promptParts.push(renderPeerDispositionGuidance(readOnlyDisposition ?? "engineer"));
+  promptParts.push(renderPeerDispositionGuidance(readOnlyDisposition ?? effectiveWritableDisposition));
   const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
   if (linkedBlock !== "") {
     promptParts.push(linkedBlock);
@@ -282,7 +297,7 @@ export function enrichSpoolPeerPrompt(input: EnrichSpoolPeerPromptInput): string
       prefix.push(formatRequiredSkillsLine(contract.skills));
     }
   } else if (!hasRequiredSkills && !hasSkillDiscipline) {
-    prefix.push(formatSkillDisciplineLine(skillPacks));
+    prefix.push(formatSkillDisciplineLine(skillPacks, contract.disposition));
   }
 
   if (
@@ -293,7 +308,7 @@ export function enrichSpoolPeerPrompt(input: EnrichSpoolPeerPromptInput): string
     prefix.push(`Task (${task}): ${contract.description.trim()}`);
   }
 
-  if (isReadOnlyPeerDisposition(contract.disposition) && !/(?:^|\n\n)Disposition:\s*/.test(outsideDesc)) {
+  if (contract.disposition !== undefined && contract.disposition !== "engineer" && !/(?:^|\n\n)Disposition:\s*/.test(outsideDesc)) {
     prefix.push(`Disposition: ${contract.disposition}`);
   }
 

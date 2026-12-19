@@ -1086,8 +1086,8 @@ test("lead_set_contract carries disposition and resetPeer end-to-end (ADR 0053):
   const contractTool = tools.find((tool) => tool.name === "lead_set_contract")!;
   assert.deepEqual(
     (contractTool.inputSchema.properties.disposition as { enum?: string[] })?.enum,
-    ["engineer", "architect", "reviewer", "scout"],
-    "the disposition property carries the four-value enum",
+    ["engineer", "designer", "architect", "reviewer", "scout"],
+    "the disposition property carries the five-value enum",
   );
   assert.equal((contractTool.inputSchema.properties.resetPeer as { type?: string })?.type, "boolean", "the resetPeer property is a boolean");
 

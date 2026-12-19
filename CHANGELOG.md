@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-12-19
+
+**Writable `designer` Peer Disposition & Full-Resolution Visual Critique Loop (ADR 0096, companion to `factory-release-lab` v0.8.0).**
+
+### Added / Changed
+
+- **5th `PeerDisposition`: writable `"designer"` (`src/events.ts`, `src/factory.ts`, `src/mcp/shared.ts`, `src/agy-capability-policy.ts`, `src/helper-codemode.ts`, `plugin/bin/{bridge,factory}.mjs`, `plugin/server/spool.ts`, `plugin/shared/view.ts`, `plugin/client/kit/theme.ts`):** Added `"designer"` as a writable, Gate-verified, single-active-writable-Peer disposition running on the existing `worker` lane (no new Seat or model lane) for pure visual waves: Store Asset Studio (`Store assets prep`), zero-to-one `open-design` / `DESIGN.md`, and pure UI/visual polish without business/backend logic edits. Added `designer` badge colors (`#f08c42` dark / `#c8641e` light).
+- **Disposition-Scoped Design Prompts & Visual `reviewer` Criteria (`src/disposition-prompt.ts`, `src/peer-prompt.ts`, `src/roles-contract.ts`):** Added `PEER_DISPOSITION_CONTRACTS.designer` (Design-in-Code, anti-slop rules, mandatory full raw-PNG inspection first, full-res preview self-critique, zero visual-taste unit tests), `PEER_DISPOSITION_SKILL_INDEX` (`frontend-design, web-design-guidelines, mobile-store-release` for `designer`; `code-review, frontend-design, web-design-guidelines` for `reviewer`), and full-res PNG visual critique rules on `reviewer`. Fixed `buildDriverPeerPrompt`, `buildBridgePeerPrompt`, `enrichSpoolPeerPrompt`, and `formatSkillDisciplineLine` so `"designer"` never falls back to `"engineer"` guidance or `"apply tdd"`. Updated `LEAD_WAVE_LAWS` while staying under strict 95%-headroom UTF-8 budgets and keeping Pi's shared `APPEND_SYSTEM.md` disposition-neutral.
+- **Upgraded `Store assets prep` Directive (`plugin/server/surface-rpc.ts`):** Switched creative wave to `disposition: "designer"` (`skills: ["frontend-design", "mobile-store-release"]`), mandated inspecting ALL raw screenshots, authoring `*.icon.html` tactile artboards and bespoke `customThemeId` themes, and required both `designer` and read-only `reviewer` to inspect `store-simulation-sheet.png` **plus every full-resolution slide PNG (`fullResSlidePaths`) and `sharedRawLocaleFallbacks`**.
+- **Docs & Sync (`CONTEXT.md`, `docs/adr/0096-*.md`):** Documented ADR 0096 (amending ADR 0053, ADR 0074, and ADR 0095) and regenerated all plugin core and policy bundles.
+
 ## [0.51.0] - 2026-12-19
 
 **Store Asset Studio v4 — `Store art direction`, `Story deck` Archetypes & Independent `reviewer` Vision Critique Loop (ADR 0095, companion to `factory-release-lab` v0.7.0).**

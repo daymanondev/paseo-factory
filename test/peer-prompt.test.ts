@@ -22,7 +22,7 @@ import { renderBrief, repokeText } from "../plugin/bin/driver.mjs";
 const TOPOLOGY_LEAK_RE = /\b(Owner|Supervisor|Driver|Factory CLI|GateQueue|Gate queue|agent_escalate_blocker)\b/;
 
 test("R5.1 driver.mjs renderBrief and repokeText delegate to src/peer-prompt.ts and stay topology-blind", () => {
-  for (const disposition of ["engineer", "scout", "architect", "reviewer"] as const) {
+  for (const disposition of ["engineer", "designer", "scout", "architect", "reviewer"] as const) {
     const expected = buildDriverPeerPrompt({
       task: "T-1",
       pathValue: "/usr/bin:/bin",
@@ -35,7 +35,12 @@ test("R5.1 driver.mjs renderBrief and repokeText delegate to src/peer-prompt.ts 
     const actual = renderBrief("T-1", "/usr/bin:/bin", "Implement feature", ["tdd"], "factory/T-1", disposition, ["missing fixture"]);
     assert.equal(actual, expected);
     assert.doesNotMatch(actual, TOPOLOGY_LEAK_RE);
-    if (disposition !== "engineer") {
+    if (disposition === "designer") {
+      assert.ok(actual.includes("Disposition: designer"));
+      assert.ok(actual.includes("Disposition guidance (designer):"));
+      assert.ok(actual.includes("full-res preview PNGs"));
+      assert.ok(!actual.includes("Disposition guidance (engineer):"));
+    } else if (disposition !== "engineer") {
       assert.ok(actual.includes(READ_ONLY_DISPOSITION_FENCE));
       assert.ok(actual.includes(READ_ONLY_DISPOSITION_EVIDENCE[disposition]));
       assert.doesNotMatch(actual, /--sha\b/);
@@ -63,6 +68,19 @@ test("R5.1 buildBridgePeerPrompt formats engineer and read-only prompts consiste
   assert.ok(eng.includes("Reopen if: API mismatch"));
   assert.ok(eng.endsWith(PEER_PREMISE_CHECK_REMINDER));
   assert.doesNotMatch(eng, TOPOLOGY_LEAK_RE);
+
+  const des = buildBridgePeerPrompt({
+    task: "T-DES",
+    description: "Author Store Asset Studio theme",
+    disposition: "designer",
+    scope: [".store-release/"],
+  });
+  assert.ok(des.includes("Disposition: designer"));
+  assert.ok(des.includes("Disposition guidance (designer):"));
+  assert.ok(des.includes("frontend-design"));
+  assert.ok(!des.includes("Disposition guidance (engineer):"));
+  assert.doesNotMatch(des, TOPOLOGY_LEAK_RE);
+  assert.match(formatSkillDisciplineLine(undefined, "designer"), /apply frontend-design/);
 
   for (const disp of ["scout", "architect", "reviewer"] as const) {
     const ro = buildBridgePeerPrompt({
