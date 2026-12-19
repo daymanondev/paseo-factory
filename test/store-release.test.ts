@@ -3885,6 +3885,11 @@ test("surface-rpc storeReleaseAssetsPrep dispatches vacant and live Supervisors 
   assert.match(sentMessages[0]?.text ?? "", /100% of `manifest\.locales`/);
   assert.match(sentMessages[0]?.text ?? "", /zero placeholder boilerplate/i);
   assert.match(sentMessages[0]?.text ?? "", /Store release mode is currently off/);
+  assert.match(sentMessages[0]?.text ?? "", /art-direction\.json/);
+  assert.match(sentMessages[0]?.text ?? "", /\*\.icon\.html/);
+  assert.match(sentMessages[0]?.text ?? "", /studio-preview --strict/);
+  assert.match(sentMessages[0]?.text ?? "", /store-simulation-sheet\.png/);
+  assert.match(sentMessages[0]?.text ?? "", /reviewer.*--out \/tmp\/preview-/);
 
   // 3. Live Supervisor in mode: "on-request" -> reuses same agent and sends action: "assets" guidance
   setProjectStoreReleaseSettings(stateDir, mobileProj.slug, { mode: "on-request" });
@@ -4347,7 +4352,7 @@ test("ADR 0094: consumeStudioEventsSweep processes approved, changes-requested, 
   assert.match(supervisorNotices[2]!.text, /\.store-release\/brand\/export\//);
   assert.match(supervisorNotices[2]!.text, /Do NOT resume automatically/);
 
-  // 4. changes-requested -> auto-commits draft with draft commit message + wakes Supervisor with note/context
+  // 4. changes-requested -> auto-commits draft with draft commit message + wakes Supervisor with note/context + archetype
   writeFileSync(join(repoDir, ".store-release", "asset-studio.json"), JSON.stringify({ approved: false, draft: true }), "utf8");
   writeEvent("studio-004.json", {
     schemaVersion: 1,
@@ -4361,7 +4366,7 @@ test("ADR 0094: consumeStudioEventsSweep processes approved, changes-requested, 
     unwiredTargets: [],
     copyWarnings: [],
     note: "Make slide 2 Vietnamese headline shorter",
-    context: { tab: "screenshots", locale: "vi-VN", slideId: "slide-2" },
+    context: { tab: "screenshots", locale: "vi-VN", slideId: "slide-2", archetype: "ui-callout" },
     createdAt: "2026-12-17T01:03:00Z",
   });
   await consumeStudioEventsSweep({
@@ -4374,6 +4379,7 @@ test("ADR 0094: consumeStudioEventsSweep processes approved, changes-requested, 
   assert.equal(supervisorNotices.length, 4);
   assert.match(supervisorNotices[3]!.text, /Make slide 2 Vietnamese headline shorter/);
   assert.match(supervisorNotices[3]!.text, /tab=screenshots, locale=vi-VN, slideId=slide-2/);
+  assert.match(supervisorNotices[3]!.text, /^- Slide archetype: ui-callout$/m);
   assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: repoDir, encoding: "utf8" }).trim(), "");
   assert.equal(
     execFileSync("git", ["log", "-1", "--pretty=%s"], { cwd: repoDir, encoding: "utf8" }).trim(),
@@ -4550,4 +4556,39 @@ test("local stage-release auto-commits pre-existing and runner-generated .store-
   );
   assert.equal(accepted.landing, "landed");
   assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: repoDir, encoding: "utf8" }).trim(), "");
+});
+
+test("v4 inspectStoreAssetsStatus returns draft for art-direction.json and *.icon.html candidates, and parseStudioEventRecord preserves archetype", (t) => {
+  const dir = makeTempDir("store-assets-v4-probe-");
+  disposeDir(t, dir);
+
+  const artRepo = join(dir, "art-only");
+  mkdirSync(join(artRepo, ".store-release"), { recursive: true });
+  assert.equal(inspectStoreAssetsStatus(artRepo), "not-set");
+  writeFileSync(join(artRepo, ".store-release", "art-direction.json"), JSON.stringify({ schemaVersion: 1 }), "utf8");
+  assert.equal(inspectStoreAssetsStatus(artRepo), "draft");
+
+  const iconHtmlRepo = join(dir, "icon-html-only");
+  mkdirSync(join(iconHtmlRepo, ".store-release", "brand", "candidates"), { recursive: true });
+  assert.equal(inspectStoreAssetsStatus(iconHtmlRepo), "not-set");
+  writeFileSync(join(iconHtmlRepo, ".store-release", "brand", "candidates", "01-clay.icon.html"), "<html></html>", "utf8");
+  assert.equal(inspectStoreAssetsStatus(iconHtmlRepo), "draft");
+
+  writeFileSync(join(iconHtmlRepo, ".store-release", "asset-studio.json"), JSON.stringify({ approved: true }), "utf8");
+  assert.equal(inspectStoreAssetsStatus(iconHtmlRepo), "approved");
+
+  const parsed = parseStudioEventRecord({
+    schemaVersion: 1,
+    id: "evt-archetype-1",
+    kind: "changes-requested",
+    projectRoot: artRepo,
+    projectSlug: "art-only",
+    executionTarget: "local",
+    writtenFiles: [".store-release/asset-studio.json"],
+    unwiredTargets: [],
+    copyWarnings: [],
+    context: { archetype: "bento-grid" },
+    createdAt: "2026-12-18T00:00:00Z",
+  });
+  assert.equal(parsed?.context?.archetype, "bento-grid");
 });

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   DEFAULT_STORE_RELEASE_STALE_MS,
   formatStoreReleasePhaseLabel,
+  inspectStoreAssetsStatus,
   readLatestStoreReleaseRun,
   reconcileStoreReleaseRunStatus,
 } from "../plugin/server/core/store-release-probe.ts";
@@ -478,6 +479,25 @@ test("readLatestStoreReleaseRun and foldPanel project store-assets-approval meta
       runId: "run-asset-1",
     });
     assert.equal(noLiveSeat.needsYou[0]?.secondaryAction, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("inspectStoreAssetsStatus detects v4 draft states from art-direction.json and *.icon.html candidates", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sr-v4-assets-status-"));
+  try {
+    assert.equal(inspectStoreAssetsStatus(dir), "not-set");
+
+    mkdirSync(join(dir, ".store-release", "brand", "candidates"), { recursive: true });
+    writeFileSync(join(dir, ".store-release", "brand", "candidates", "01-tactile.icon.html"), "<div/>", "utf8");
+    assert.equal(inspectStoreAssetsStatus(dir), "draft");
+
+    rmSync(join(dir, ".store-release", "brand", "candidates", "01-tactile.icon.html"));
+    assert.equal(inspectStoreAssetsStatus(dir), "not-set");
+
+    writeFileSync(join(dir, ".store-release", "art-direction.json"), '{"schemaVersion":1}\n', "utf8");
+    assert.equal(inspectStoreAssetsStatus(dir), "draft");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

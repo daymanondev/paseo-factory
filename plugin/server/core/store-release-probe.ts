@@ -990,11 +990,14 @@ export function inspectStoreAssetsStatus(projectRoot: string): StoreAssetsStatus
       const parsed = readJsonObject(configPath);
       return parsed?.approved === true ? "approved" : "draft";
     }
+    const artDirectionPath = join(resolved, ".store-release", "art-direction.json");
     const candidatesDir = join(resolved, ".store-release", "brand", "candidates");
     const templatesDir = join(resolved, ".store-release", "studio", "templates");
     const rawDir = join(resolved, ".store-release", "screenshots", "raw");
     if (
+      existsSync(artDirectionPath) ||
       dirHasFileWithSuffix(candidatesDir, ".svg") ||
+      dirHasFileWithSuffix(candidatesDir, ".icon.html") ||
       dirHasCustomStudioTheme(templatesDir) ||
       dirHasPngFilesRecursive(rawDir)
     ) {

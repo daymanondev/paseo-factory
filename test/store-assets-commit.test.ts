@@ -483,3 +483,59 @@ test("checkRepoReleaseIntegrity trusts TRUSTED_STORE_RELEASE_SYNC_COMMIT_SUBJECT
     assert.equal(readConfiguredScreenshotOutputDir(repo), null, `must reject unsafe dir ${unsafeDir}`);
   }
 });
+
+test("v4 Store Asset Studio allowlist commits art-direction, 2D tactile icon artboards, custom archetype themes, per-locale raw PNGs & callouts while excluding preview/simulation sheets", async (t) => {
+  const repo = initRepo(t);
+  const { factory } = landAcceptedWave(t, repo, "T-V4-ALLOW");
+  await factory.accept({ task: "T-V4-ALLOW", attempt: 1, accepted_by: "lead" });
+
+  const trackedV4Paths = [
+    ".store-release/art-direction.json",
+    ".store-release/asset-studio.json",
+    ".store-release/brand/candidates/01-tactile.icon.html",
+    ".store-release/brand/candidates/candidates.json",
+    ".store-release/studio/templates/editorial-v4/theme.json",
+    ".store-release/studio/templates/editorial-v4/slide.html",
+    ".store-release/studio/templates/editorial-v4/slides/ui-callout.html",
+    ".store-release/studio/templates/editorial-v4/feature-graphic.html",
+    ".store-release/screenshots/raw/vi-VN/01-home.png",
+    ".store-release/screenshots/callouts/receipt-card.png",
+  ];
+  for (const rel of trackedV4Paths) {
+    mkdirSync(join(repo, rel, ".."), { recursive: true });
+    writeFileSync(join(repo, rel), rel.endsWith(".json") ? '{"approved":true}\n' : `fixture:${rel}\n`);
+    assert.equal(isTrustedStoreAssetCommitPath(rel), true, `expected v4 path ${rel} to be trusted`);
+  }
+
+  // Ephemeral v4 outputs (including store-simulation-sheet.png) must be excluded and gitignored.
+  const ephemeralV4Paths = [
+    ".store-release/build/App.aab",
+    ".store-release/screenshots/framed/vi-VN/01-home.png",
+    ".store-release/screenshots/staged/en-US/01-home.png",
+    ".store-release/screenshots/preview/store-simulation-sheet.png",
+  ];
+  for (const rel of ephemeralV4Paths) {
+    mkdirSync(join(repo, rel, ".."), { recursive: true });
+    writeFileSync(join(repo, rel), "ephemeral-bytes\n");
+    assert.equal(isTrustedStoreAssetCommitPath(rel), false, `expected ephemeral path ${rel} to be excluded`);
+  }
+
+  const commitRes = commitApprovedStoreAssetsOnRoot(repo);
+  assert.equal(commitRes.ok, true, commitRes.ok ? "ok" : commitRes.message);
+  assert.equal(commitRes.committed, true);
+  if (commitRes.ok && commitRes.committed) {
+    assert.deepEqual(
+      commitRes.committedPaths.slice().sort(),
+      [".gitignore", ...trackedV4Paths].sort(),
+    );
+  }
+  const gitignore = readFileSync(join(repo, ".gitignore"), "utf8");
+  assert.match(gitignore, /^\.store-release\/screenshots\/preview\/$/m);
+  assert.match(gitignore, /^\.store-release\/screenshots\/staged\/$/m);
+  const trackedFiles = gitStdout(repo, ["ls-files"]);
+  assert.equal(trackedFiles.includes("store-simulation-sheet.png"), false);
+  assert.equal(gitStdout(repo, ["status", "--porcelain"]), "");
+
+  const integrity = await checkRepoReleaseIntegrity({ factory, projectRoot: repo });
+  assert.equal(integrity.ok, true, integrity.ok ? "ok" : integrity.message);
+});

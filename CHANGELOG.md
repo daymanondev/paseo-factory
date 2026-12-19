@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.51.0] - 2026-12-19
+
+**Store Asset Studio v4 — `Store art direction`, `Story deck` Archetypes & Independent `reviewer` Vision Critique Loop (ADR 0095, companion to `factory-release-lab` v0.7.0).**
+
+### Added / Changed
+
+- **v4 `Store assets prep` Directive & Vision Critique Loop (`plugin/server/surface-rpc.ts`, `plugin/server/store-release.ts`):** Updated `storeReleaseAssetsPrep` to run a structured two-step creative wave: `Lead` -> `engineer` Peer (`.store-release/art-direction.json`, clean story-driven captures with no Splash/Login/Auth/Permission on Slides 1–2, `*.icon.html` 2D Tactile Artboards + `Story deck` custom themes, and `studio-preview --strict` Gate) -> independent read-only `reviewer` Peer multimodal vision audit of `store-simulation-sheet.png` (max 1 bounded polish wave) before `lead_store_release({ action: "assets" })`; relays `archetype` on `changes-requested` Studio events while keeping `src/roles-contract.ts` untouched within `ROLE_PROMPT_BYTE_BUDGETS`.
+- **v4 Asset Status Detection & Integrity Coverage (`src/store-release-probe.ts`, `plugin/server/core/store-release-probe.ts`, `test/store-assets-commit.test.ts`, `test/store-release.test.ts`, `test/store-release-progress.test.ts`, `test/release.test.ts`):** Extended `inspectStoreAssetsStatus` to detect `.store-release/art-direction.json` and `brand/candidates/*.icon.html`, and verified `Store asset auto-commit` / `checkRepoReleaseIntegrity` allowlists for v4 creative files while excluding gitignored `screenshots/preview/store-simulation-sheet.png`.
+- **Docs & Playbook (`CONTEXT.md`, `docs/adr/0095-*.md`):** Documented Store Asset Studio v4 domain vocabulary and ADR 0095 (amending ADR 0088 & ADR 0094).
+
 ## [0.50.2] - 2026-12-18
 
 **Project-Scoped `Release Lab` Deep-Link & Clean Store Failure Diagnostics (companion to `factory-release-lab` v0.6.0).**

@@ -2397,6 +2397,7 @@ export interface StudioEventContext {
   tab?: "brand" | "screenshots";
   locale?: string;
   slideId?: string;
+  archetype?: string;
   config?: Record<string, unknown>;
 }
 
@@ -2499,14 +2500,16 @@ function parseStudioEventContext(raw: unknown): StudioEventContext | undefined {
   const tab = raw.tab === "brand" || raw.tab === "screenshots" ? raw.tab : undefined;
   const locale = nonEmptyString(raw.locale);
   const slideId = nonEmptyString(raw.slideId);
+  const archetype = nonEmptyString(raw.archetype);
   const config = isPlainRecord(raw.config) ? raw.config : undefined;
-  if (tab === undefined && locale === undefined && slideId === undefined && config === undefined) {
+  if (tab === undefined && locale === undefined && slideId === undefined && archetype === undefined && config === undefined) {
     return undefined;
   }
   return {
     ...(tab !== undefined ? { tab } : {}),
     ...(locale !== undefined ? { locale } : {}),
     ...(slideId !== undefined ? { slideId } : {}),
+    ...(archetype !== undefined ? { archetype } : {}),
     ...(config !== undefined ? { config } : {}),
   };
 }
@@ -2812,6 +2815,7 @@ function buildStudioEventWakeupText(params: {
       `[Store Asset Studio changes requested] project=${project.slug}${event.runId !== undefined ? ` runId=${event.runId}` : ""} eventId=${event.id}`,
       `Owner note: ${event.note ?? "(no note provided)"}`,
       ...(ctxParts.length > 0 ? [`Context: ${ctxParts.join(", ")}`] : []),
+      ...(event.context?.archetype !== undefined ? [`- Slide archetype: ${event.context.archetype}`] : []),
       ...(copyWarningsLine !== undefined ? [copyWarningsLine] : []),
       `Draft state on <project-root>: ${commitSummary}.`,
     ];
