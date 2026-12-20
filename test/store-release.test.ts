@@ -4592,3 +4592,263 @@ test("v4 inspectStoreAssetsStatus returns draft for art-direction.json and *.ico
   });
   assert.equal(parsed?.context?.archetype, "bento-grid");
 });
+
+test("ADR 0099 parseStudioEventRecord validates iconWiring and consumeStudioEventsSweep dispatches automatic Launcher icon wiring wave", async (t) => {
+  const dir = makeTempDir("store-assets-icon-wiring-");
+  disposeDir(t, dir);
+
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(dir, "state");
+  const repoDir = join(dir, "print-connect-ios");
+  mkdirSync(join(repoDir, ".store-release"), { recursive: true });
+  mkdirSync(join(paseoHome, "release-lab", "runs"), { recursive: true });
+  mkdirSync(join(paseoHome, "release-lab", "studio-events"), { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+
+  execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
+  writeFileSync(join(repoDir, "README.md"), "# PrintConnect\n", "utf8");
+  execFileSync("git", ["add", "."], { cwd: repoDir });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir });
+
+  const project = ensureProjectRegistered(stateDir, repoDir);
+  assert.ok(project.ok);
+  writeFileSync(
+    join(paseoHome, "release-lab", "runs", "rel-ios-1.json"),
+    JSON.stringify({
+      id: "rel-ios-1",
+      playbook: "screenshot-studio",
+      projectSlug: project.slug,
+      projectRoot: repoDir,
+      status: "paused-hole",
+      phases: [
+        {
+          id: "phase-3-e2e-and-screenshots",
+          state: "paused-hole",
+          hole: { kind: "store-assets-approval", payload: {} },
+        },
+      ],
+    }),
+    "utf8",
+  );
+
+  // 1. parseStudioEventRecord accepts valid iconWiring and drops malformed iconWiring
+  const validParsed = parseStudioEventRecord({
+    schemaVersion: 1,
+    id: "evt-w-valid",
+    kind: "approved",
+    projectRoot: repoDir,
+    projectSlug: project.slug,
+    executionTarget: "github-actions",
+    writtenFiles: [".store-release/asset-studio.json"],
+    unwiredTargets: [],
+    iconWiring: {
+      required: true,
+      bundleHash: "0123456789abcdef",
+      platforms: ["ios", "ios"],
+      exportDir: "/tmp/exports/0123456789abcdef",
+      manifestPath: "/tmp/exports/0123456789abcdef/manifest.json",
+    },
+    copyWarnings: [],
+    createdAt: "2026-12-20T08:00:00Z",
+  });
+  assert.deepEqual(validParsed?.iconWiring, {
+    required: true,
+    bundleHash: "0123456789abcdef",
+    platforms: ["ios"],
+    exportDir: "/tmp/exports/0123456789abcdef",
+    manifestPath: "/tmp/exports/0123456789abcdef/manifest.json",
+  });
+
+  const invalidParsed = parseStudioEventRecord({
+    schemaVersion: 1,
+    id: "evt-w-invalid",
+    kind: "approved",
+    projectRoot: repoDir,
+    projectSlug: project.slug,
+    executionTarget: "github-actions",
+    writtenFiles: [".store-release/asset-studio.json"],
+    unwiredTargets: [],
+    iconWiring: {
+      required: true,
+      bundleHash: "BAD_HASH",
+      platforms: ["ios"],
+    },
+    copyWarnings: [],
+    createdAt: "2026-12-20T08:00:00Z",
+  });
+  assert.equal(invalidParsed?.iconWiring, undefined);
+
+  const eventsDir = join(paseoHome, "release-lab", "studio-events");
+  const notices: Array<{ projectSlug: string; requestId: string; text: string }> = [];
+  const writeEvt = (name: string, payload: unknown) =>
+    writeFileSync(join(eventsDir, name), JSON.stringify(payload, null, 2), "utf8");
+
+  // 2. github-actions + iconWiring.required=true + clean auto-commit -> automatic wiring wave + resume (NOT blocked!)
+  writeFileSync(join(repoDir, ".store-release", "asset-studio.json"), JSON.stringify({ approved: true }), "utf8");
+  writeEvt("studio-w-gh.json", {
+    schemaVersion: 1,
+    id: "studio-w-gh",
+    kind: "approved",
+    projectRoot: repoDir,
+    projectSlug: project.slug,
+    runId: "rel-ios-1",
+    executionTarget: "github-actions",
+    writtenFiles: [".store-release/asset-studio.json"],
+    unwiredTargets: [],
+    iconWiring: {
+      required: true,
+      bundleHash: "abcdef0123456789",
+      platforms: ["ios"],
+      exportDir: "/host/studio-exports/print-connect-ios/abcdef0123456789",
+      manifestPath: "/host/studio-exports/print-connect-ios/abcdef0123456789/manifest.json",
+    },
+    copyWarnings: [],
+    resumedLocally: false,
+    createdAt: "2026-12-20T08:01:00Z",
+  });
+  await consumeStudioEventsSweep({
+    paseoHome,
+    stateDir,
+    notifySupervisor: async (n) => {
+      notices.push(n);
+    },
+  });
+  assert.equal(notices.length, 1);
+  assert.match(notices[0]!.text, /\[Store Asset Studio approved — icon wiring required\]/);
+  assert.doesNotMatch(notices[0]!.text, /Do NOT resume automatically/);
+  assert.match(notices[0]!.text, /supervisor_dispatch_lead/);
+  assert.match(notices[0]!.text, /App Launcher Icon ONLY/);
+  assert.match(notices[0]!.text, /brand\.launcherIconWiring/);
+  assert.match(notices[0]!.text, /resumeRunId: "rel-ios-1"/);
+  assert.match(notices[0]!.text, /target: "assets"/);
+  assert.match(notices[0]!.text, /lead_store_release\(\{ action: "resume"/);
+
+  // 3. local + iconWiring.required=true + resumedLocally=false -> automatic wiring wave before resume
+  writeEvt("studio-w-local.json", {
+    schemaVersion: 1,
+    id: "studio-w-local",
+    kind: "approved",
+    projectRoot: repoDir,
+    projectSlug: project.slug,
+    runId: "rel-ios-1",
+    executionTarget: "local",
+    writtenFiles: [".store-release/asset-studio.json"],
+    unwiredTargets: [],
+    iconWiring: {
+      required: true,
+      bundleHash: "1111222233334444",
+      platforms: ["ios"],
+      exportDir: "/host/studio-exports/print-connect-ios/1111222233334444",
+    },
+    copyWarnings: [],
+    resumedLocally: false,
+    createdAt: "2026-12-20T08:02:00Z",
+  });
+  await consumeStudioEventsSweep({
+    paseoHome,
+    stateDir,
+    notifySupervisor: async (n) => {
+      notices.push(n);
+    },
+  });
+  assert.equal(notices.length, 2);
+  assert.match(notices[1]!.text, /\[Store Asset Studio approved — icon wiring required\]/);
+  assert.match(notices[1]!.text, /executionTarget=local/);
+  assert.match(notices[1]!.text, /resumeRunId: "rel-ios-1"/);
+
+  // 4. iconWiring.required=false -> fast-path immediate resume with 0 Peer wiring wave
+  writeEvt("studio-w-false.json", {
+    schemaVersion: 1,
+    id: "studio-w-false",
+    kind: "approved",
+    projectRoot: repoDir,
+    projectSlug: project.slug,
+    runId: "rel-ios-1",
+    executionTarget: "github-actions",
+    writtenFiles: [".store-release/asset-studio.json"],
+    unwiredTargets: [],
+    iconWiring: {
+      required: false,
+      bundleHash: "1111222233334444",
+      platforms: ["ios"],
+    },
+    copyWarnings: [],
+    resumedLocally: false,
+    createdAt: "2026-12-20T08:03:00Z",
+  });
+  await consumeStudioEventsSweep({
+    paseoHome,
+    stateDir,
+    notifySupervisor: async (n) => {
+      notices.push(n);
+    },
+  });
+  assert.equal(notices.length, 3);
+  assert.match(notices[2]!.text, /^\[Store Asset Studio approved\] /);
+  assert.doesNotMatch(notices[2]!.text, /Launcher icon wiring wave/);
+  assert.match(notices[2]!.text, /resumeRunId: "rel-ios-1"/);
+
+  // 5. iconWiring.required=true + unrelated dirty file -> still fails closed!
+  writeFileSync(join(repoDir, "dirty.swift"), "// uncommitted\n", "utf8");
+  writeFileSync(join(repoDir, ".store-release", "asset-studio.json"), JSON.stringify({ approved: true, rev: 2 }), "utf8");
+  writeEvt("studio-w-dirty.json", {
+    schemaVersion: 1,
+    id: "studio-w-dirty",
+    kind: "approved",
+    projectRoot: repoDir,
+    projectSlug: project.slug,
+    runId: "rel-ios-1",
+    executionTarget: "github-actions",
+    writtenFiles: [".store-release/asset-studio.json"],
+    unwiredTargets: [],
+    iconWiring: {
+      required: true,
+      bundleHash: "5555666677778888",
+      platforms: ["ios"],
+      exportDir: "/host/studio-exports/print-connect-ios/5555666677778888",
+    },
+    copyWarnings: [],
+    resumedLocally: false,
+    createdAt: "2026-12-20T08:04:00Z",
+  });
+  await consumeStudioEventsSweep({
+    paseoHome,
+    stateDir,
+    notifySupervisor: async (n) => {
+      notices.push(n);
+    },
+  });
+  assert.equal(notices.length, 4);
+  assert.match(notices[3]!.text, /\[Store Asset Studio approved — blocked\]/);
+  assert.match(notices[3]!.text, /Blocked paths on <project-root>: dirty\.swift/);
+  assert.match(notices[3]!.text, /Do NOT resume automatically/);
+  rmSync(join(repoDir, "dirty.swift"), { force: true });
+
+  // 6. Legacy event with unwiredTargets=["android"] and no iconWiring -> preserves legacy blocked behavior
+  writeEvt("studio-w-legacy.json", {
+    schemaVersion: 1,
+    id: "studio-w-legacy",
+    kind: "approved",
+    projectRoot: repoDir,
+    projectSlug: project.slug,
+    runId: "rel-ios-1",
+    executionTarget: "github-actions",
+    writtenFiles: [".store-release/asset-studio.json"],
+    unwiredTargets: ["android"],
+    copyWarnings: [],
+    resumedLocally: false,
+    createdAt: "2026-12-20T08:05:00Z",
+  });
+  await consumeStudioEventsSweep({
+    paseoHome,
+    stateDir,
+    notifySupervisor: async (n) => {
+      notices.push(n);
+    },
+  });
+  assert.equal(notices.length, 5);
+  assert.match(notices[4]!.text, /Unwired native icon targets: android/);
+  assert.match(notices[4]!.text, /Do NOT resume automatically/);
+});

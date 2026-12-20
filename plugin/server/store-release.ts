@@ -2401,6 +2401,14 @@ export interface StudioEventContext {
   config?: Record<string, unknown>;
 }
 
+export interface StudioEventIconWiringRecord {
+  required: boolean;
+  bundleHash: string;
+  platforms: Array<"ios" | "android">;
+  exportDir?: string;
+  manifestPath?: string;
+}
+
 export interface StudioEventRecord {
   schemaVersion: 1;
   id: string;
@@ -2411,6 +2419,7 @@ export interface StudioEventRecord {
   executionTarget: "local" | "github-actions";
   writtenFiles: string[];
   unwiredTargets: Array<"ios" | "android">;
+  iconWiring?: StudioEventIconWiringRecord;
   copyWarnings: StudioCopyWarning[];
   syncAppLauncherIcon?: boolean;
   resumedLocally?: boolean;
@@ -2514,6 +2523,33 @@ function parseStudioEventContext(raw: unknown): StudioEventContext | undefined {
   };
 }
 
+function parseStudioEventIconWiring(raw: unknown): StudioEventIconWiringRecord | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  if (typeof raw.required !== "boolean") return undefined;
+  const bundleHash = nonEmptyString(raw.bundleHash);
+  if (bundleHash === undefined || !/^[0-9a-f]{16,64}$/.test(bundleHash)) return undefined;
+  if (!Array.isArray(raw.platforms)) return undefined;
+  const platformsSet = new Set<"ios" | "android">();
+  for (const entry of raw.platforms) {
+    if (entry === "ios" || entry === "android") platformsSet.add(entry);
+  }
+  if (platformsSet.size === 0) return undefined;
+  const cleanHostPath = (val: unknown): string | undefined => {
+    const s = nonEmptyString(val);
+    if (s === undefined || s.includes("\0")) return undefined;
+    return s;
+  };
+  const exportDir = cleanHostPath(raw.exportDir);
+  const manifestPath = cleanHostPath(raw.manifestPath);
+  return {
+    required: raw.required,
+    bundleHash,
+    platforms: [...platformsSet],
+    ...(exportDir !== undefined ? { exportDir } : {}),
+    ...(manifestPath !== undefined ? { manifestPath } : {}),
+  };
+}
+
 /** Parses and validates a `StudioEvent` JSON payload from `<paseoHome>/release-lab/studio-events/`. */
 export function parseStudioEventRecord(raw: unknown): StudioEventRecord | null {
   if (!isPlainRecord(raw)) return null;
@@ -2540,6 +2576,7 @@ export function parseStudioEventRecord(raw: unknown): StudioEventRecord | null {
     }
   }
   const copyWarnings = parseStudioCopyWarnings(raw.copyWarnings);
+  const iconWiring = parseStudioEventIconWiring(raw.iconWiring);
   const syncAppLauncherIcon = typeof raw.syncAppLauncherIcon === "boolean" ? raw.syncAppLauncherIcon : undefined;
   const resumedLocally = typeof raw.resumedLocally === "boolean" ? raw.resumedLocally : undefined;
   const note = typeof raw.note === "string" && raw.note.trim() !== "" ? raw.note.trim() : undefined;
@@ -2556,6 +2593,7 @@ export function parseStudioEventRecord(raw: unknown): StudioEventRecord | null {
     executionTarget,
     writtenFiles: [...writtenFilesSet],
     unwiredTargets: [...unwiredSet],
+    ...(iconWiring !== undefined ? { iconWiring } : {}),
     copyWarnings,
     ...(syncAppLauncherIcon !== undefined ? { syncAppLauncherIcon } : {}),
     ...(resumedLocally !== undefined ? { resumedLocally } : {}),
@@ -2835,27 +2873,17 @@ function buildStudioEventWakeupText(params: {
   }
 
   // event.kind === "approved"
-  const isBlocked = !commitRes.ok || event.unwiredTargets.length > 0;
-  if (isBlocked) {
+  if (!commitRes.ok) {
     const lines = [
       `[Store Asset Studio approved — blocked] project=${project.slug}${event.runId !== undefined ? ` runId=${event.runId}` : ""} eventId=${event.id}`,
+      `Auto-commit blocked: ${commitRes.message}`,
     ];
-    if (!commitRes.ok) {
-      lines.push(`Auto-commit blocked: ${commitRes.message}`);
-      if (commitRes.blockedPaths && commitRes.blockedPaths.length > 0) {
-        lines.push(`Blocked paths on <project-root>: ${commitRes.blockedPaths.join(", ")}`);
-      }
-    } else {
-      lines.push(`Assets on <project-root>: ${commitSummary}.`);
-    }
-    if (event.unwiredTargets.length > 0) {
-      lines.push(
-        `Unwired native icon targets: ${event.unwiredTargets.join(", ")}. Studio wrote fallback icons under .store-release/brand/export/ because the native target layout was not automatically wired.`,
-      );
+    if (commitRes.blockedPaths && commitRes.blockedPaths.length > 0) {
+      lines.push(`Blocked paths on <project-root>: ${commitRes.blockedPaths.join(", ")}`);
     }
     if (copyWarningsLine !== undefined) lines.push(copyWarningsLine);
     lines.push(
-      "Action: Do NOT resume automatically. Explain these exact blockers to the Owner and ask how they want to proceed (clean blocked paths or wire `.store-release/brand/export/` icons).",
+      "Action: Do NOT resume automatically. Explain these exact blockers to the Owner and ask how they want to proceed (clean blocked paths before resuming).",
     );
     return lines.join("\n");
   }
@@ -2864,9 +2892,45 @@ function buildStudioEventWakeupText(params: {
     event.runId !== undefined ? readStoreReleaseRunHoleInfo(paseoHome, event.runId) : null;
   const isPausedOnStoreAssets =
     event.runId !== undefined && runHole !== null && runHole.holeKind === "store-assets-approval";
+  const dispatchTarget = runHole?.playbook === "screenshot-studio" ? "assets" : "staging";
+
+  // New canonical host-side Brand export bundle contract (ADR 0099):
+  // automatically dispatch Lead -> Peer wiring wave without pausing to ask the Owner.
+  if (event.iconWiring?.required === true) {
+    const wiring = event.iconWiring;
+    const platformsJson = JSON.stringify(wiring.platforms);
+    const shouldResumeAfterWire = isPausedOnStoreAssets && event.resumedLocally !== true;
+    const dispatchStoreReleaseArg = shouldResumeAfterWire
+      ? `, storeRelease: { target: ${JSON.stringify(dispatchTarget)}, resumeRunId: ${JSON.stringify(event.runId!)}, resolution: { approved: true } }`
+      : "";
+    const resumeClause = shouldResumeAfterWire
+      ? ` Immediately after the wiring wave passes Gate and lands cleanly on <project-root>, Lead calls \`lead_store_release({ action: "resume", runId: ${JSON.stringify(event.runId!)}, resolution: { approved: true } })\` and posts a concise confirmation to the Owner.`
+      : ` Once the wiring wave passes Gate and lands cleanly on <project-root>, post a concise confirmation to the Owner (do NOT call resume).`;
+    const lines = [
+      `[Store Asset Studio approved — icon wiring required] project=${project.slug}${event.runId !== undefined ? ` runId=${event.runId}` : ""} executionTarget=${event.executionTarget} eventId=${event.id}`,
+      `Assets on <project-root>: ${commitSummary}.`,
+      `Brand export bundle: ${wiring.exportDir ?? "(missing exportDir)"} (manifest: ${wiring.manifestPath ?? "manifest.json"}, bundleHash=${wiring.bundleHash}, platforms=${wiring.platforms.join(",")}).`,
+      ...(copyWarningsLine !== undefined ? [copyWarningsLine] : []),
+      `Action: Immediately dispatch Lead via \`supervisor_dispatch_lead({ message: "Wire approved App Launcher Icon bundle from ${wiring.exportDir ?? "<exportDir>"} into native/Expo targets (Launcher icon wiring wave), record brand.launcherIconWiring in .store-release/asset-studio.json, verify via Gate, and land cleanly.${shouldResumeAfterWire ? ` Then call lead_store_release({ action: \\"resume\\", runId: \\"${event.runId!}\\", resolution: { approved: true } }).` : ""}", workspace: ${JSON.stringify(project.root)}${dispatchStoreReleaseArg} })\` for ONE bounded \`engineer\` wave (\`skills: ["mobile-store-release"]\`). Strict scope: wire **App Launcher Icon ONLY** for ${platformsJson} (Expo \`app.json\`/\`app.config.*\` + committed \`ios/\`/\`android/\` if bare/prebuild; pure or nested Native iOS \`AppIcon.appiconset\` + \`Contents.json\` removing orphaned renamed icon files; Native Android \`res/drawable-nodpi\` + \`mipmap-anydpi-v26\` + legacy \`mipmap-*\` / flavors; Flutter/other) — do NOT touch splash screens, notification icons, extension icons, or in-app UI logos. Record \`brand.launcherIconWiring: { bundleHash: "${wiring.bundleHash}", platforms: ${platformsJson}, wiredPaths: [<repo-relative wired files>], wiredAt: "<ISO-8601>" }\` in \`.store-release/asset-studio.json\`.${resumeClause} Only escalate to the Owner if Peer/Gate fails or cannot safely resolve a target conflict.`,
+    ];
+    return lines.join("\n");
+  }
+
+  // Legacy fallback compatibility for older factory-release-lab events without iconWiring.
+  if (event.unwiredTargets.length > 0) {
+    const lines = [
+      `[Store Asset Studio approved — blocked] project=${project.slug}${event.runId !== undefined ? ` runId=${event.runId}` : ""} eventId=${event.id}`,
+      `Assets on <project-root>: ${commitSummary}.`,
+      `Unwired native icon targets: ${event.unwiredTargets.join(", ")}. Studio wrote fallback icons under .store-release/brand/export/ because the native target layout was not automatically wired.`,
+    ];
+    if (copyWarningsLine !== undefined) lines.push(copyWarningsLine);
+    lines.push(
+      "Action: Do NOT resume automatically. Explain these exact blockers to the Owner and ask how they want to proceed (clean blocked paths or wire `.store-release/brand/export/` icons).",
+    );
+    return lines.join("\n");
+  }
 
   if (isPausedOnStoreAssets && event.resumedLocally !== true) {
-    const dispatchTarget = runHole.playbook === "screenshot-studio" ? "assets" : "staging";
     const lines = [
       `[Store Asset Studio approved] project=${project.slug} runId=${event.runId} executionTarget=${event.executionTarget} eventId=${event.id}`,
       `Assets on <project-root>: ${commitSummary}.`,

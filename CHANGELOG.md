@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.55.0] - 2026-12-20
+
+**Canonical Host-Side Brand Export Bundle & Automatic Launcher Icon Wiring Wave (ADR 0099, amends ADR 0088 & ADR 0094; companion to `factory-release-lab` v0.11.0).**
+
+### Added / Changed
+
+- **`StudioEvent.iconWiring` & Closed-Loop `Launcher icon wiring wave` (`plugin/server/store-release.ts`, `CONTEXT.md`, `docs/adr/0099-*.md`):** Added `StudioEventIconWiringRecord` and `parseStudioEventIconWiring()`. When `StudioEvent.kind === "approved"` auto-commits cleanly and `iconWiring.required === true`, `buildStudioEventWakeupText()` now dispatches `Supervisor → Lead →` one bounded `engineer` wave (`skills: ["mobile-store-release"]`) strictly scoped to **App Launcher Icon ONLY** (recording `brand.launcherIconWiring`, verifying via Gate, landing cleanly, and auto-resuming any paused `store-assets-approval` run across both `local` and `github-actions`). Preserves fail-closed blocking on dirty unrelated files, legacy `unwiredTargets` backward compatibility, and zero prompt-budget changes in `src/roles-contract.ts`.
+
 ## [0.54.0] - 2026-12-20
 
 **UI-Anchored Glance Visual Critique Law (ADR 0098, amends ADR 0097; companion to `factory-release-lab` v0.10.0).**
