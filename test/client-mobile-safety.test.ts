@@ -1983,7 +1983,7 @@ test("OpenDesignControl unified mode runs a single status poll in FactoryShell, 
         });
         assert.equal(statusCalls, 1, "unified OpenDesignControl fires a single status RPC (no duplicate card+menu poll)");
         assert.ok(byId("factory-open-design-studio"));
-        assert.equal(byId("factory-open-design-studio")?.textContent, "Open Studio");
+        assert.equal(byId("factory-open-design-studio")?.textContent, "Open Design Studio");
         assert.equal(byId("factory-open-design-sync")?.textContent, "Sync");
         assert.ok(byId("factory-open-design-change"));
         assert.ok(byId("factory-open-design-unlink"));
@@ -2010,12 +2010,12 @@ test("OpenDesignControl unified mode runs a single status poll in FactoryShell, 
           await new Promise<void>((r) => setTimeout(r, 15));
         });
         assert.equal(byId("factory-open-design-sync")?.textContent, "Update available — Sync");
-        assert.equal(container.querySelector('[data-modal-title="Link Open Design project"]'), null);
+        assert.equal(container.querySelector('[data-modal-title="Import from Open Design"]'), null);
         await act(async () => {
           byId("factory-open-design-change")!.click();
           await new Promise<void>((r) => setTimeout(r, 15));
         });
-        assert.ok(container.querySelector('[data-modal-title="Link Open Design project"]'), "picker modal mounts when picking is true");
+        assert.ok(container.querySelector('[data-modal-title="Import from Open Design"]'), "picker modal mounts when picking is true");
       } finally { await act(() => root.unmount()); }
     });
   } finally { g.__factoryClientRpc = prior; }

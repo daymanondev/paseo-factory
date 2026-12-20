@@ -2,18 +2,610 @@
 
 // src/helper-mcp-cli.ts
 import { spawn } from "node:child_process";
-import { readFileSync as readFileSync8 } from "node:fs";
+import { readFileSync as readFileSync9 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { parseArgs } from "node:util";
 
 // src/agy-home.ts
-import { chmodSync as chmodSync2, copyFileSync as copyFileSync2, existsSync as existsSync6, mkdirSync as mkdirSync5, readdirSync as readdirSync5, readFileSync as readFileSync7, rmSync as rmSync3, statSync as statSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { chmodSync as chmodSync2, copyFileSync as copyFileSync2, existsSync as existsSync7, mkdirSync as mkdirSync6, readdirSync as readdirSync6, readFileSync as readFileSync8, rmSync as rmSync4, statSync as statSync3, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir2, tmpdir } from "node:os";
-import { dirname as dirname5, isAbsolute as isAbsolute4, join as join7, relative as relative2, resolve as resolve5, sep as sep2 } from "node:path";
+import { dirname as dirname6, isAbsolute as isAbsolute4, join as join8, relative as relative2, resolve as resolve6, sep as sep3 } from "node:path";
 
 // src/open-design/open-design.ts
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync as existsSync2, mkdirSync as mkdirSync2, readdirSync as readdirSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { dirname as dirname2, join as join2, resolve as resolve2 } from "node:path";
+
+// src/design-studio/brand-style.ts
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
+var BRAND_STYLE_ARCHETYPE_IDS = [
+  "playful-gamified",
+  "enterprise-precision",
+  "expressive-creative",
+  "tactile-utility",
+  "editorial-calm",
+  "bold-social",
+  "minimal-modern",
+  "custom"
+];
+var DESIGN_STYLE_REL_PATH = "design/brand-style.json";
+var DESIGN_STATE_REL_PATH = "design/design-state.json";
+var BRAND_STYLE_ARCHETYPES = [
+  {
+    id: "playful-gamified",
+    label: "Playful & Gamified",
+    examples: "Duolingo, Habitica, language & habit apps",
+    summary: "Joyful, chunky 3D-lip buttons, rounded shapes, bold friendly silhouettes, and encouraging microcopy.",
+    palette: {
+      canvas: "#F7FBF3",
+      surface: "#FFFFFF",
+      primaryInk: "#1F2933",
+      mutedInk: "#5C6B73",
+      accent: "#58CC02",
+      secondaryAccent: "#1CB0F6",
+      mode: "light"
+    },
+    typography: {
+      displayFont: "baloo-2",
+      bodyFont: "nunito",
+      scale: "playful-rounded"
+    },
+    shapeAndDepth: {
+      radiusScale: "chunky",
+      elevationStyle: "tactile-3d",
+      borderStyle: "chunky-lip"
+    },
+    iconLanguage: {
+      style: "mascot-or-sticker",
+      strokeOrFill: "bold-filled-2d-with-thick-outline",
+      motifNotes: "Rounded expressive emblem or mascot silhouette with crisp white rim highlight and chunky bottom shadow."
+    },
+    voiceAndTone: {
+      tone: "Upbeat, warm, encouraging",
+      microcopyRules: "Celebrate small wins in 2-5 short words; keep momentum playful and direct.",
+      forbiddenPatterns: ["dry corporate jargon", "dense wall-of-text paragraphs"]
+    },
+    lintProfile: {
+      allowVibrantGradients: true,
+      allowPlayfulSurfaces: true,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "matte-clay",
+      headlineFont: "baloo-2",
+      bodyFont: "nunito",
+      headlineScale: "geometric-bold"
+    }
+  },
+  {
+    id: "enterprise-precision",
+    label: "Enterprise Precision",
+    examples: "MS Teams, Jira, Linear, B2B SaaS",
+    summary: "Structured, trustworthy, high-clarity grids with crisp 1px hairlines and calm neutral surfaces.",
+    palette: {
+      canvas: "#F8FAFC",
+      surface: "#FFFFFF",
+      primaryInk: "#0F172A",
+      mutedInk: "#475569",
+      accent: "#2563EB",
+      secondaryAccent: "#0F766E",
+      mode: "light"
+    },
+    typography: {
+      displayFont: "inter",
+      bodyFont: "inter",
+      monoFont: "jetbrains-mono",
+      scale: "display-tight"
+    },
+    shapeAndDepth: {
+      radiusScale: "balanced",
+      elevationStyle: "hairline",
+      borderStyle: "hairline"
+    },
+    iconLanguage: {
+      style: "geometric-precision",
+      strokeOrFill: "crisp-monoline-or-duotone",
+      motifNotes: "Clean aligned geometric shapes; restrained 2-tone palette that reads crisply at 24pt and 60pt."
+    },
+    voiceAndTone: {
+      tone: "Clear, dependable, concise",
+      microcopyRules: "Lead with concrete action verbs, status, and tabular numbers.",
+      forbiddenPatterns: ["slang", "excessive exclamation marks", "neon gimmick copy"]
+    },
+    lintProfile: {
+      allowVibrantGradients: false,
+      allowPlayfulSurfaces: false,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "frosted-glass",
+      headlineFont: "inter",
+      bodyFont: "inter",
+      headlineScale: "display-tight"
+    }
+  },
+  {
+    id: "expressive-creative",
+    label: "Expressive Creative",
+    examples: "Canva, Figma, AI/media & design tools",
+    summary: "High-contrast color chapters, bold expressive display typography, and dynamic spatial layering.",
+    palette: {
+      canvas: "#0E0F14",
+      surface: "#171923",
+      primaryInk: "#F8FAFC",
+      mutedInk: "#94A3B8",
+      accent: "#FF4D8D",
+      secondaryAccent: "#00D4FF",
+      mode: "adaptive"
+    },
+    typography: {
+      displayFont: "bricolage-grotesque",
+      bodyFont: "plus-jakarta-sans",
+      scale: "geometric-bold"
+    },
+    shapeAndDepth: {
+      radiusScale: "soft",
+      elevationStyle: "soft-shadow",
+      borderStyle: "bold-outline"
+    },
+    iconLanguage: {
+      style: "layered-expressive",
+      strokeOrFill: "bold-layered-color-shapes",
+      motifNotes: "Asymmetric bold mark with vivid intentional color blocking and crisp negative space."
+    },
+    voiceAndTone: {
+      tone: "Inspiring, energetic, sharp",
+      microcopyRules: "Frame outcomes around creation and velocity in punchy verbs.",
+      forbiddenPatterns: ["bland generic boilerplate", "timid muted hierarchy"]
+    },
+    lintProfile: {
+      allowVibrantGradients: true,
+      allowPlayfulSurfaces: true,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "studio-gradient",
+      headlineFont: "bricolage-grotesque",
+      bodyFont: "plus-jakarta-sans",
+      headlineScale: "geometric-bold"
+    }
+  },
+  {
+    id: "tactile-utility",
+    label: "Tactile Utility",
+    examples: "Flighty, PrintConnect, POS & hardware tools",
+    summary: "Physical craft cues (paper, metal, bevels), rapid scannability, and rugged reliability.",
+    palette: {
+      canvas: "#F6F3EC",
+      surface: "#FFFFFF",
+      primaryInk: "#15221E",
+      mutedInk: "#55645E",
+      accent: "#0F766E",
+      secondaryAccent: "#D97706",
+      mode: "adaptive"
+    },
+    typography: {
+      displayFont: "be-vietnam-pro",
+      bodyFont: "plus-jakarta-sans",
+      monoFont: "jetbrains-mono",
+      scale: "display-tight"
+    },
+    shapeAndDepth: {
+      radiusScale: "balanced",
+      elevationStyle: "soft-shadow",
+      borderStyle: "hairline"
+    },
+    iconLanguage: {
+      style: "physical-instrument",
+      strokeOrFill: "tactile-2d-bevel-silhouette",
+      motifNotes: "Grounded in real hardware or paper metaphor with specular rim lighting."
+    },
+    voiceAndTone: {
+      tone: "Direct, trustworthy, practical",
+      microcopyRules: "Highlight speed, offline reliability, and real-world task completion.",
+      forbiddenPatterns: ["fluffy metaphors unrelated to utility", "vague AI slogans"]
+    },
+    lintProfile: {
+      allowVibrantGradients: false,
+      allowPlayfulSurfaces: false,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "paper-press",
+      headlineFont: "be-vietnam-pro",
+      bodyFont: "plus-jakarta-sans",
+      headlineScale: "display-tight"
+    }
+  },
+  {
+    id: "editorial-calm",
+    label: "Editorial Calm",
+    examples: "Notion, Headspace, reading, wellness & personal finance",
+    summary: "Warm breathing room, serene paper/linen surfaces, and refined serif-plus-sans hierarchy.",
+    palette: {
+      canvas: "#FBF9F4",
+      surface: "#FFFFFF",
+      primaryInk: "#1C241E",
+      mutedInk: "#616C64",
+      accent: "#214F3D",
+      secondaryAccent: "#B4654A",
+      mode: "light"
+    },
+    typography: {
+      displayFont: "lora",
+      bodyFont: "plus-jakarta-sans",
+      scale: "editorial-serif"
+    },
+    shapeAndDepth: {
+      radiusScale: "soft",
+      elevationStyle: "flat",
+      borderStyle: "none"
+    },
+    iconLanguage: {
+      style: "warm-minimal-symbol",
+      strokeOrFill: "soft-organic-filled-2d",
+      motifNotes: "Balanced calm silhouette over warm linen or sage tonal background."
+    },
+    voiceAndTone: {
+      tone: "Calm, thoughtful, human",
+      microcopyRules: "Keep lines unhurried, reassuring, and uncluttered with generous whitespace.",
+      forbiddenPatterns: ["aggressive countdown hype", "ALL-CAPS shouting"]
+    },
+    lintProfile: {
+      allowVibrantGradients: false,
+      allowPlayfulSurfaces: false,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "warm-linen",
+      headlineFont: "lora",
+      bodyFont: "plus-jakarta-sans",
+      headlineScale: "editorial-serif"
+    }
+  },
+  {
+    id: "bold-social",
+    label: "Bold Social",
+    examples: "Truth or Dare, party, community & entertainment apps",
+    summary: "High-energy saturated contrast, large punchy cards, and instant thumb-zone excitement.",
+    palette: {
+      canvas: "#140D24",
+      surface: "#21163A",
+      primaryInk: "#FFFDF7",
+      mutedInk: "#C4B5FD",
+      accent: "#FF5C35",
+      secondaryAccent: "#FACC15",
+      mode: "dark"
+    },
+    typography: {
+      displayFont: "plus-jakarta-sans",
+      bodyFont: "be-vietnam-pro",
+      scale: "geometric-bold"
+    },
+    shapeAndDepth: {
+      radiusScale: "chunky",
+      elevationStyle: "tactile-3d",
+      borderStyle: "bold-outline"
+    },
+    iconLanguage: {
+      style: "high-contrast-pop",
+      strokeOrFill: "glossy-enamel-2d-emblem",
+      motifNotes: "Unmistakable bold glyph or pop emblem tuned for vivid contrast on Home Screens."
+    },
+    voiceAndTone: {
+      tone: "Lively, social, punchy",
+      microcopyRules: "Short energetic hooks built for group moments and instant tapping.",
+      forbiddenPatterns: ["stiff enterprise wording", "dense multi-sentence cards"]
+    },
+    lintProfile: {
+      allowVibrantGradients: true,
+      allowPlayfulSurfaces: true,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "lacquer-enamel",
+      headlineFont: "plus-jakarta-sans",
+      bodyFont: "be-vietnam-pro",
+      headlineScale: "geometric-bold"
+    }
+  },
+  {
+    id: "minimal-modern",
+    label: "Minimal Modern",
+    examples: "Apple utilities, Stripe-style clean tools",
+    summary: "Ultra-clean restraint, single accent focus, crisp monochrome hierarchy, and zero decoration clutter.",
+    palette: {
+      canvas: "#FAFAFA",
+      surface: "#FFFFFF",
+      primaryInk: "#09090B",
+      mutedInk: "#71717A",
+      accent: "#18181B",
+      mode: "adaptive"
+    },
+    typography: {
+      displayFont: "inter",
+      bodyFont: "inter",
+      scale: "display-tight"
+    },
+    shapeAndDepth: {
+      radiusScale: "sharp",
+      elevationStyle: "hairline",
+      borderStyle: "hairline"
+    },
+    iconLanguage: {
+      style: "swiss-monogram-or-mark",
+      strokeOrFill: "clean-geometric-single-mark",
+      motifNotes: "Simple confident mark with generous padding and strong figure-ground contrast."
+    },
+    voiceAndTone: {
+      tone: "Quiet, precise, effortless",
+      microcopyRules: "Cut every superfluous word; let layout and hierarchy speak.",
+      forbiddenPatterns: ["decorative badges", "redundant explanatory paragraphs"]
+    },
+    lintProfile: {
+      allowVibrantGradients: false,
+      allowPlayfulSurfaces: false,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "paper-press",
+      headlineFont: "inter",
+      bodyFont: "inter",
+      headlineScale: "display-tight"
+    }
+  },
+  {
+    id: "custom",
+    label: "Custom Style",
+    examples: "Bespoke app personality",
+    summary: "Define custom palette, typography, shape/depth, and voice rules tailored to a unique brand.",
+    palette: {
+      canvas: "#F8FAFC",
+      surface: "#FFFFFF",
+      primaryInk: "#0F172A",
+      mutedInk: "#64748B",
+      accent: "#2563EB",
+      mode: "adaptive"
+    },
+    typography: {
+      displayFont: "be-vietnam-pro",
+      bodyFont: "plus-jakarta-sans",
+      scale: "display-tight"
+    },
+    shapeAndDepth: {
+      radiusScale: "balanced",
+      elevationStyle: "soft-shadow",
+      borderStyle: "hairline"
+    },
+    iconLanguage: {
+      style: "custom",
+      strokeOrFill: "bespoke",
+      motifNotes: "Follow customNotes and brand references."
+    },
+    voiceAndTone: {
+      tone: "Brand-defined",
+      microcopyRules: "Follow customNotes.",
+      forbiddenPatterns: []
+    },
+    lintProfile: {
+      allowVibrantGradients: true,
+      allowPlayfulSurfaces: true,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "studio-gradient",
+      headlineFont: "be-vietnam-pro",
+      bodyFont: "plus-jakarta-sans",
+      headlineScale: "display-tight"
+    }
+  }
+];
+function getBrandArchetype(id) {
+  const found = BRAND_STYLE_ARCHETYPES.find((a) => a.id === id);
+  return found ?? BRAND_STYLE_ARCHETYPES.find((a) => a.id === "tactile-utility");
+}
+function isBrandStyleArchetypeId(value) {
+  return typeof value === "string" && BRAND_STYLE_ARCHETYPE_IDS.includes(value);
+}
+var HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+function isHexColor(value) {
+  return typeof value === "string" && HEX_COLOR_RE.test(value.trim());
+}
+function parseBrandStyleProfile(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+  const obj = raw;
+  if (obj.schemaVersion !== 1 || !isBrandStyleArchetypeId(obj.archetype)) return void 0;
+  if (obj.source !== "inferred" && obj.source !== "owner") return void 0;
+  if (typeof obj.locked !== "boolean") return void 0;
+  const pal = obj.palette;
+  if (!pal || typeof pal !== "object") return void 0;
+  if (!isHexColor(pal.canvas) || !isHexColor(pal.surface) || !isHexColor(pal.primaryInk) || !isHexColor(pal.mutedInk) || !isHexColor(pal.accent)) {
+    return void 0;
+  }
+  const mode = pal.mode === "light" || pal.mode === "dark" || pal.mode === "adaptive" ? pal.mode : "adaptive";
+  const typo = obj.typography;
+  if (!typo || typeof typo !== "object") return void 0;
+  if (typeof typo.displayFont !== "string" || !typo.displayFont.trim()) return void 0;
+  if (typeof typo.bodyFont !== "string" || !typo.bodyFont.trim()) return void 0;
+  const scale = typo.scale === "display-tight" || typo.scale === "editorial-serif" || typo.scale === "geometric-bold" || typo.scale === "playful-rounded" ? typo.scale : getBrandArchetype(obj.archetype).typography.scale;
+  const profile = {
+    schemaVersion: 1,
+    archetype: obj.archetype,
+    source: obj.source,
+    locked: obj.locked,
+    palette: {
+      canvas: pal.canvas,
+      surface: pal.surface,
+      primaryInk: pal.primaryInk,
+      mutedInk: pal.mutedInk,
+      accent: pal.accent,
+      ...isHexColor(pal.secondaryAccent) ? { secondaryAccent: pal.secondaryAccent } : {},
+      mode
+    },
+    typography: {
+      displayFont: typo.displayFont.trim(),
+      bodyFont: typo.bodyFont.trim(),
+      ...typeof typo.monoFont === "string" && typo.monoFont.trim() ? { monoFont: typo.monoFont.trim() } : {},
+      scale
+    },
+    updatedAt: typeof obj.updatedAt === "string" && obj.updatedAt.trim() ? obj.updatedAt.trim() : (/* @__PURE__ */ new Date()).toISOString()
+  };
+  if (obj.shapeAndDepth && typeof obj.shapeAndDepth === "object" && !Array.isArray(obj.shapeAndDepth)) {
+    const s = obj.shapeAndDepth;
+    const spec = getBrandArchetype(obj.archetype).shapeAndDepth;
+    profile.shapeAndDepth = {
+      radiusScale: s.radiusScale === "sharp" || s.radiusScale === "balanced" || s.radiusScale === "soft" || s.radiusScale === "chunky" ? s.radiusScale : spec.radiusScale,
+      elevationStyle: s.elevationStyle === "flat" || s.elevationStyle === "hairline" || s.elevationStyle === "soft-shadow" || s.elevationStyle === "tactile-3d" || s.elevationStyle === "glass" ? s.elevationStyle : spec.elevationStyle,
+      borderStyle: s.borderStyle === "none" || s.borderStyle === "hairline" || s.borderStyle === "chunky-lip" || s.borderStyle === "bold-outline" ? s.borderStyle : spec.borderStyle
+    };
+  }
+  if (obj.iconLanguage && typeof obj.iconLanguage === "object" && !Array.isArray(obj.iconLanguage)) {
+    const i = obj.iconLanguage;
+    if (typeof i.style === "string" && typeof i.strokeOrFill === "string" && typeof i.motifNotes === "string") {
+      profile.iconLanguage = {
+        style: i.style.slice(0, 120),
+        strokeOrFill: i.strokeOrFill.slice(0, 120),
+        motifNotes: i.motifNotes.slice(0, 400)
+      };
+    }
+  }
+  if (obj.voiceAndTone && typeof obj.voiceAndTone === "object" && !Array.isArray(obj.voiceAndTone)) {
+    const v = obj.voiceAndTone;
+    if (typeof v.tone === "string" && typeof v.microcopyRules === "string") {
+      profile.voiceAndTone = {
+        tone: v.tone.slice(0, 120),
+        microcopyRules: v.microcopyRules.slice(0, 400),
+        forbiddenPatterns: Array.isArray(v.forbiddenPatterns) ? v.forbiddenPatterns.filter((x) => typeof x === "string").slice(0, 12) : []
+      };
+    }
+  }
+  if (typeof obj.customNotes === "string" && obj.customNotes.trim()) {
+    profile.customNotes = obj.customNotes.trim().slice(0, 800);
+  }
+  return profile;
+}
+function parseDesignPinComment(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+  const obj = raw;
+  if (typeof obj.id !== "string" || !obj.id.trim() || obj.id.length > 80) return void 0;
+  if (typeof obj.screenId !== "string" || !obj.screenId.trim() || obj.screenId.length > 120) return void 0;
+  if (obj.viewport !== "mobile" && obj.viewport !== "tablet" && obj.viewport !== "desktop") return void 0;
+  if (typeof obj.state !== "string" || !obj.state.trim() || obj.state.length > 60) return void 0;
+  if (typeof obj.xPct !== "number" || !Number.isFinite(obj.xPct)) return void 0;
+  if (typeof obj.yPct !== "number" || !Number.isFinite(obj.yPct)) return void 0;
+  if (typeof obj.note !== "string" || !obj.note.trim()) return void 0;
+  return {
+    id: obj.id.trim(),
+    screenId: obj.screenId.trim(),
+    viewport: obj.viewport,
+    state: obj.state.trim(),
+    xPct: Math.max(0, Math.min(100, Number(obj.xPct.toFixed(2)))),
+    yPct: Math.max(0, Math.min(100, Number(obj.yPct.toFixed(2)))),
+    note: obj.note.trim().slice(0, 800),
+    createdAt: typeof obj.createdAt === "string" && obj.createdAt.trim() ? obj.createdAt.trim() : (/* @__PURE__ */ new Date()).toISOString(),
+    ...typeof obj.resolved === "boolean" ? { resolved: obj.resolved } : {}
+  };
+}
+function parseDesignStudioState(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+  const obj = raw;
+  if (obj.schemaVersion !== 1) return void 0;
+  if (obj.source !== "factory-native" && obj.source !== "open-design-link") return void 0;
+  if (obj.status !== "draft" && obj.status !== "approved") return void 0;
+  const revision = typeof obj.revision === "number" && Number.isInteger(obj.revision) && obj.revision >= 0 ? obj.revision : 1;
+  const state = {
+    schemaVersion: 1,
+    source: obj.source,
+    status: obj.status,
+    revision
+  };
+  if (typeof obj.approvedCommit === "string" && /^[0-9a-f]{7,40}$/i.test(obj.approvedCommit.trim())) {
+    state.approvedCommit = obj.approvedCommit.trim();
+  }
+  if (typeof obj.approvedDigest === "string" && obj.approvedDigest.trim()) {
+    state.approvedDigest = obj.approvedDigest.trim();
+  }
+  if (typeof obj.approvedAt === "string" && obj.approvedAt.trim()) {
+    state.approvedAt = obj.approvedAt.trim();
+  }
+  if (obj.adoptionMode === "new" || obj.adoptionMode === "incremental-adopt" || obj.adoptionMode === "full-adopt" || obj.adoptionMode === "open-design-adopt") {
+    state.adoptionMode = obj.adoptionMode;
+  }
+  if (typeof obj.summary === "string" && obj.summary.trim()) {
+    state.summary = obj.summary.trim().slice(0, 600);
+  }
+  if (Array.isArray(obj.changedScreens)) {
+    state.changedScreens = obj.changedScreens.filter((item) => {
+      if (!item || typeof item !== "object") return false;
+      const e = item;
+      return typeof e.id === "string" && e.id.trim().length > 0 && (e.change === "new" || e.change === "modified" || e.change === "unchanged");
+    }).map((item) => ({ id: item.id.trim(), change: item.change }));
+  }
+  if (Array.isArray(obj.pins)) {
+    state.pins = obj.pins.map((pin) => parseDesignPinComment(pin)).filter((pin) => pin !== void 0).slice(0, 100);
+  }
+  if (typeof obj.lastRequestChangesAt === "string" && obj.lastRequestChangesAt.trim()) {
+    state.lastRequestChangesAt = obj.lastRequestChangesAt.trim();
+  }
+  if (typeof obj.lastChangeNote === "string" && obj.lastChangeNote.trim()) {
+    state.lastChangeNote = obj.lastChangeNote.trim().slice(0, 1e3);
+  }
+  return state;
+}
+function assertContainedDesignFile(root, relPath) {
+  const canonicalRoot = existsSync(root) ? realpathSync(root) : resolve(root);
+  const full = resolve(canonicalRoot, relPath);
+  if (full !== canonicalRoot && !full.startsWith(canonicalRoot + sep)) {
+    throw new Error(`Design file escapes project root: ${relPath}`);
+  }
+  const designDir = join(canonicalRoot, "design");
+  if (existsSync(designDir) && lstatSync(designDir).isSymbolicLink()) {
+    throw new Error("design/ must not be a symlink");
+  }
+  if (existsSync(full) && lstatSync(full).isSymbolicLink()) {
+    throw new Error(`${relPath} must not be a symlink`);
+  }
+  return full;
+}
+function readBrandStyle(root) {
+  let filePath;
+  try {
+    filePath = assertContainedDesignFile(root, DESIGN_STYLE_REL_PATH);
+  } catch {
+    return void 0;
+  }
+  if (!existsSync(filePath)) return void 0;
+  try {
+    return parseBrandStyleProfile(JSON.parse(readFileSync(filePath, "utf8")));
+  } catch {
+    return void 0;
+  }
+}
+function readDesignState(root) {
+  let filePath;
+  try {
+    filePath = assertContainedDesignFile(root, DESIGN_STATE_REL_PATH);
+  } catch {
+    return void 0;
+  }
+  if (!existsSync(filePath)) return void 0;
+  try {
+    return parseDesignStudioState(JSON.parse(readFileSync(filePath, "utf8")));
+  } catch {
+    return void 0;
+  }
+}
+
+// src/open-design/open-design.ts
 var OPEN_DESIGN_DIRECTIONS = [
   { id: "editorial-monocle", colors: ["#f7f8f4", "#214f3d", "#162019", "#e9f0e5"], typography: "Georgia display; system UI sans", craft: "Generous breathing room, warm paper and sage tonal surfaces" },
   { id: "modern-minimal", colors: ["#fafafa", "#09090b", "#e4e4e7"], typography: "System sans; tabular numerals", craft: "Crisp monochrome, hairline borders and precision grids" },
@@ -22,27 +614,27 @@ var OPEN_DESIGN_DIRECTIONS = [
   { id: "brutalist-experimental", colors: ["#ffffff", "#000000", "#dedede"], typography: "Bold editorial display; system sans", craft: "High contrast editorial grids and bold structural rules" }
 ];
 var OPEN_DESIGN_CONTRACT = `Open Design UX contract:
-Bind one direction or installed Brand Design System in DESIGN.md, styles.css :root tokens and mockups/design-manifest.json. Embedded directions: ${OPEN_DESIGN_DIRECTIONS.map((d) => `${d.id}: ${d.colors.join(", ")}; ${d.typography}; ${d.craft}`).join("\n")}.
+Bind one direction, Brand Style Archetype (design/brand-style.json), or installed Brand Design System in DESIGN.md, styles.css :root tokens, mockups/design-manifest.json, and design/design-state.json. Embedded directions: ${OPEN_DESIGN_DIRECTIONS.map((d) => `${d.id}: ${d.colors.join(", ")}; ${d.typography}; ${d.craft}`).join("\n")}.
 One primary action per screen in thumb zone. Decompose journeys into focused steps with choice chips, radio cards, bottom sheets and SVG charts. Use drenched hero surfaces, borderless soft tonal surfaces, consistent system/editorial font pairings, 44px touch targets, visible focus and reduced motion. Card paragraphs stay within 280 visible characters.
 For mobile, start from the complete staged .od-frames/iphone.html, android.html or neutral.html shell and place product content in .phone-content. Preserve hardware chrome, safe areas and separate --phone-* tokens. Use .od-frames/layout.css (@layer od-layout). Desktop/responsive web pages are their own product surface. Reserve space for fixed navigation and scroll content internally.
 Deliver mockups/index.html (interactive), screens.html (story-grouped Flow Board with .frame-connection arrows and a System & Edge States group), styles.css, app.js, screens.css, screens-data.js and design-manifest.json {directionId or designSystemId, tokens, journeyGroups, screens, componentPatterns}. Expand journeys into as many focused screens as needed. EXPERIENCE.md declares Core Screens with ## Screen: kebab-case-id, Surface: mobile | desktop | responsive, primary journey and state behaviors.
 Prototype routing reads ?screen=<id>&state=<state>, reflects root dataset.screen/state and handles scrum:set-state messages. Preserve app navigation for contextual empty/loading/error/offline/permission-denied states. Keep screen/state controls in the outer Studio. Use product language and SVG icons; keep internal spec identifiers in documentation.
 Record actual offline Chromium evidence in browser.json: network: disabled, consoleErrors: [], pageErrors: [], viewports with screen, width/height, scrollWidth/clientWidth and SHA-256 PNG screenshot path/hash. Capture screens-board (screens-board.png) and every Core Screen at its declared surface (Mobile 390x844, Desktop 1280x800, responsive both). Record passing keyboard populated checks for each Core Screen and all five system states through edge screens/state handlers, or the legacy six-state matrix. Record detector {tool: open-design, passed: true, nonAdvisoryCount: 0, viewportsChecked, findings}. Derive it from factory open-design lint --dir <mockupsDir> and actual viewport checks; never invent results. Dev consumes the approved manifest, DESIGN.md, styles.css and screens.html; UI Dev and QA supply the same offline evidence before sign-off.`;
 function inspectOpenDesignHost(environment = process.env) {
-  const resourceRoot = environment.OPEN_DESIGN_RESOURCE_ROOT ?? (process.platform === "win32" ? join(environment.LOCALAPPDATA ?? "", "Programs/Open Design/resources/open-design") : "/Applications/Open Design.app/Contents/Resources/open-design");
-  const available = existsSync(resourceRoot);
-  const cli = join(dirname(resourceRoot), "app/prebundled/daemon/daemon-cli.mjs");
-  const catalog = join(resourceRoot, "design-systems");
-  const designSystems = existsSync(catalog) ? readdirSync(catalog).filter((id) => existsSync(join(catalog, id, "tokens.css")) && existsSync(join(catalog, id, "DESIGN.md"))).sort().map((id) => ({ id, directory: join(catalog, id), tokens: join(catalog, id, "tokens.css"), design: join(catalog, id, "DESIGN.md"), usage: join(catalog, id, "USAGE.md"), components: join(catalog, id, "components.manifest.json") })) : [];
-  const binary = process.platform === "darwin" ? resolve(resourceRoot, "../../MacOS/Open Design") : process.platform === "win32" ? resolve(resourceRoot, "../../Open Design.exe") : process.execPath;
-  return { binary: existsSync(binary) ? binary : process.execPath, available: available || !!environment.OPEN_DESIGN_DAEMON_URL, resourceRoot: available ? resourceRoot : null, daemonUrl: environment.OPEN_DESIGN_DAEMON_URL ?? null, cli: existsSync(cli) ? cli : null, designSystems };
+  const resourceRoot = environment.OPEN_DESIGN_RESOURCE_ROOT ?? (process.platform === "win32" ? join2(environment.LOCALAPPDATA ?? "", "Programs/Open Design/resources/open-design") : "/Applications/Open Design.app/Contents/Resources/open-design");
+  const available = existsSync2(resourceRoot);
+  const cli = join2(dirname2(resourceRoot), "app/prebundled/daemon/daemon-cli.mjs");
+  const catalog = join2(resourceRoot, "design-systems");
+  const designSystems = existsSync2(catalog) ? readdirSync2(catalog).filter((id) => existsSync2(join2(catalog, id, "tokens.css")) && existsSync2(join2(catalog, id, "DESIGN.md"))).sort().map((id) => ({ id, directory: join2(catalog, id), tokens: join2(catalog, id, "tokens.css"), design: join2(catalog, id, "DESIGN.md"), usage: join2(catalog, id, "USAGE.md"), components: join2(catalog, id, "components.manifest.json") })) : [];
+  const binary = process.platform === "darwin" ? resolve2(resourceRoot, "../../MacOS/Open Design") : process.platform === "win32" ? resolve2(resourceRoot, "../../Open Design.exe") : process.execPath;
+  return { binary: existsSync2(binary) ? binary : process.execPath, available: available || !!environment.OPEN_DESIGN_DAEMON_URL, resourceRoot: available ? resourceRoot : null, daemonUrl: environment.OPEN_DESIGN_DAEMON_URL ?? null, cli: existsSync2(cli) ? cli : null, designSystems };
 }
 
 // src/helper-mcp-sync.ts
 import { createHash as createHash3 } from "node:crypto";
-import { existsSync as existsSync5, accessSync, constants, readdirSync as readdirSync4, readFileSync as readFileSync6, lstatSync as lstatSync2, mkdirSync as mkdirSync4, rmSync as rmSync2, symlinkSync } from "node:fs";
+import { existsSync as existsSync6, accessSync, constants, readdirSync as readdirSync5, readFileSync as readFileSync7, lstatSync as lstatSync3, mkdirSync as mkdirSync5, rmSync as rmSync3, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename as basename3, delimiter, dirname as dirname4, isAbsolute as isAbsolute3, join as join6, resolve as resolve4 } from "node:path";
+import { basename as basename3, delimiter, dirname as dirname5, isAbsolute as isAbsolute3, join as join7, resolve as resolve5 } from "node:path";
 
 // src/events.ts
 var READ_ONLY_PEER_DISPOSITIONS = ["architect", "reviewer", "scout"];
@@ -52,11 +644,11 @@ function isReadOnlyPeerDisposition(disposition) {
 
 // src/helper-mcp-store.ts
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync as mkdirSync2, readFileSync, renameSync, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
-import { dirname as dirname2 } from "node:path";
+import { chmodSync, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { dirname as dirname3 } from "node:path";
 function readHelperJson(path, strict = false) {
   try {
-    const value = JSON.parse(readFileSync(path, "utf8"));
+    const value = JSON.parse(readFileSync2(path, "utf8"));
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected a JSON object");
     return value;
   } catch (error) {
@@ -65,22 +657,22 @@ function readHelperJson(path, strict = false) {
   }
 }
 function writeHelperJson(path, value) {
-  mkdirSync2(dirname2(path), { recursive: true, mode: 448 });
+  mkdirSync3(dirname3(path), { recursive: true, mode: 448 });
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
-    writeFileSync2(temporary, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
+    writeFileSync3(temporary, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
     renameSync(temporary, path);
     chmodSync(path, 384);
   } finally {
-    rmSync(temporary, { force: true });
+    rmSync2(temporary, { force: true });
   }
 }
 
 // src/project.ts
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync as existsSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync2, readdirSync as readdirSync2, realpathSync, statSync, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
-import { isAbsolute, basename, join as join2, parse, resolve as resolve2 } from "node:path";
+import { copyFileSync, existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync3, readdirSync as readdirSync3, realpathSync as realpathSync2, statSync, unlinkSync, writeFileSync as writeFileSync4 } from "node:fs";
+import { isAbsolute, basename, join as join3, parse, resolve as resolve3 } from "node:path";
 
 // src/errors.ts
 var FactoryError = class extends Error {
@@ -114,10 +706,10 @@ function resolveProject(cwd) {
   if (root === "" || commonDirRaw === "") {
     return { ok: false, reason: `git did not answer --show-toplevel --git-common-dir for ${cwd}` };
   }
-  const commonDirAbs = isAbsolute(commonDirRaw) ? commonDirRaw : resolve2(cwd, commonDirRaw);
+  const commonDirAbs = isAbsolute(commonDirRaw) ? commonDirRaw : resolve3(cwd, commonDirRaw);
   let gitCommonDir;
   try {
-    gitCommonDir = realpathSync(commonDirAbs);
+    gitCommonDir = realpathSync2(commonDirAbs);
   } catch {
     return { ok: false, reason: `the git common dir ${commonDirAbs} of ${root} does not exist on disk` };
   }
@@ -126,11 +718,11 @@ function resolveProject(cwd) {
 }
 
 // src/project-settings.ts
-import { join as join4 } from "node:path";
+import { join as join5 } from "node:path";
 
 // src/json-store.ts
 import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
-import { readFileSync as readFileSync3 } from "node:fs";
+import { readFileSync as readFileSync4 } from "node:fs";
 
 // src/constants.ts
 var DEFAULT_CONTRACT_TIMEOUT_SECONDS = 900;
@@ -145,7 +737,7 @@ var context = new AsyncLocalStorage();
 // src/json-store.ts
 function readOptionalJson(path, code = "state-json-invalid") {
   try {
-    return JSON.parse(readFileSync3(path, "utf8"));
+    return JSON.parse(readFileSync4(path, "utf8"));
   } catch (error) {
     if (error.code === "ENOENT") return void 0;
     throw new FactoryError(code, `${code}: ${path}: ${String(error)}`);
@@ -154,8 +746,8 @@ function readOptionalJson(path, code = "state-json-invalid") {
 var mutation = new AsyncLocalStorage2();
 
 // src/open-design/open-design-link-state.ts
-import { existsSync as existsSync3, readFileSync as readFileSync4 } from "node:fs";
-import { join as join3 } from "node:path";
+import { existsSync as existsSync4, readFileSync as readFileSync5 } from "node:fs";
+import { join as join4 } from "node:path";
 
 // src/safe-id.ts
 function safeId(value) {
@@ -188,6 +780,9 @@ function isValidMcpName(value) {
 }
 
 // src/open-design/open-design-link-state.ts
+function openDesignBundleReady(root) {
+  return existsSync4(join4(root, "design/index.html")) || existsSync4(join4(root, "design/screens.html"));
+}
 function parseOpenDesignLink(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
   const link = value;
@@ -197,7 +792,7 @@ function parseOpenDesignLink(value) {
 function readOpenDesignLink(root) {
   let value;
   try {
-    value = JSON.parse(readFileSync4(join3(root, "design/open-design-link.json"), "utf8"));
+    value = JSON.parse(readFileSync5(join4(root, "design/open-design-link.json"), "utf8"));
   } catch (e) {
     if (e instanceof SyntaxError || e.code === "ENOENT") return void 0;
     throw e;
@@ -210,7 +805,7 @@ var PROJECT_RELEASE_MODES = ["off", "on-request", "auto"];
 var PROJECT_STORE_RELEASE_MODES = ["off", "on-request", "auto-staging"];
 function projectSettingsPath(state, slug) {
   if (!safeId(slug)) throw new FactoryError("invalid-project-slug", slug);
-  return join4(state, "projects", slug, "project-settings.json");
+  return join5(state, "projects", slug, "project-settings.json");
 }
 var isStringArray = (value) => Array.isArray(value) && value.every((item) => typeof item === "string");
 var ASCII_CONTROL_RE = /[\u0000-\u001f\u007f]/;
@@ -272,8 +867,8 @@ function readProjectSettings(state, slug) {
 
 // src/repo-capabilities.ts
 import { createHash as createHash2 } from "node:crypto";
-import { existsSync as existsSync4, lstatSync, readdirSync as readdirSync3, readFileSync as readFileSync5, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
-import { basename as basename2, dirname as dirname3, isAbsolute as isAbsolute2, join as join5, relative, resolve as resolve3, sep } from "node:path";
+import { existsSync as existsSync5, lstatSync as lstatSync2, readdirSync as readdirSync4, readFileSync as readFileSync6, realpathSync as realpathSync3, statSync as statSync2 } from "node:fs";
+import { basename as basename2, dirname as dirname4, isAbsolute as isAbsolute2, join as join6, relative, resolve as resolve4, sep as sep2 } from "node:path";
 var ASCII_CONTROL_RE2 = /[\u0000-\u001f\u007f]/;
 function isPlainObject2(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -304,9 +899,9 @@ function computeRepoMcpSha256(entry) {
 }
 function resolveRealRoot(projectRoot) {
   if (!projectRoot || projectRoot.trim() === "") return null;
-  const resolvedRoot = resolve3(projectRoot);
+  const resolvedRoot = resolve4(projectRoot);
   try {
-    const realRoot = realpathSync2(resolvedRoot);
+    const realRoot = realpathSync3(resolvedRoot);
     if (!statSync2(realRoot).isDirectory()) return null;
     return { resolvedRoot, realRoot };
   } catch {
@@ -332,16 +927,16 @@ function isValidRepoMcpName(name) {
   return isValidMcpName(name);
 }
 function parseRepoMcpFile(resolvedRoot, realRoot, sourceFile) {
-  const candidate = join5(resolvedRoot, sourceFile);
+  const candidate = join6(resolvedRoot, sourceFile);
   try {
-    lstatSync(candidate);
+    lstatSync2(candidate);
   } catch (error) {
     const code = error.code;
     return { ok: false, missing: code === "ENOENT" };
   }
   let realCandidate;
   try {
-    realCandidate = realpathSync2(candidate);
+    realCandidate = realpathSync3(candidate);
     if (!isWithinRoot(realRoot, realCandidate)) return { ok: false, missing: false };
     if (!statSync2(realCandidate).isFile()) return { ok: false, missing: false };
   } catch {
@@ -349,7 +944,7 @@ function parseRepoMcpFile(resolvedRoot, realRoot, sourceFile) {
   }
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync5(realCandidate, "utf8"));
+    parsed = JSON.parse(readFileSync6(realCandidate, "utf8"));
   } catch {
     return { ok: false, missing: false };
   }
@@ -422,13 +1017,13 @@ function inspectRepoMcps(projectRoot) {
   if (!projectRoot || projectRoot.trim() === "") {
     return { entries: [], rawNames: [], hasInvalidFile: false, hasSkippedEntries: false };
   }
-  const resolvedRoot = resolve3(projectRoot);
+  const resolvedRoot = resolve4(projectRoot);
   const root = resolveRealRoot(projectRoot);
   if (!root) {
     let hasInvalidFile2 = false;
     for (const sourceFile of [".mcp.json", ".pi/mcp.json"]) {
       try {
-        lstatSync(join5(resolvedRoot, sourceFile));
+        lstatSync2(join6(resolvedRoot, sourceFile));
         hasInvalidFile2 = true;
       } catch (error) {
         if (error.code !== "ENOENT") {
@@ -603,13 +1198,13 @@ function setOwn(record, key, value) {
 }
 function paths(options) {
   const userHome = options.userHome ?? homedir();
-  return { userHome, peerHome: options.roleHome ?? join6(options.stateDir, "pi-agent/agent"), pi: options.piAgentDir ?? join6(userHome, ".pi/agent"), ag: join6(userHome, ".gemini/antigravity/mcp_oauth_tokens.json") };
+  return { userHome, peerHome: options.roleHome ?? join7(options.stateDir, "pi-agent/agent"), pi: options.piAgentDir ?? join7(userHome, ".pi/agent"), ag: join7(userHome, ".gemini/antigravity/mcp_oauth_tokens.json") };
 }
 function helperOAuthPath(agentDir, name) {
-  return join6(agentDir, "mcp-oauth", `sha256-${createHash3("sha256").update(name).digest("hex")}`, "tokens.json");
+  return join7(agentDir, "mcp-oauth", `sha256-${createHash3("sha256").update(name).digest("hex")}`, "tokens.json");
 }
 function helperMcpSecretsPath(stateDir) {
-  return join6(stateDir, "helper-mcp-secrets.json");
+  return join7(stateDir, "helper-mcp-secrets.json");
 }
 function readHelperMcpSecrets(stateDir, strict = false) {
   const raw = readHelperJson(helperMcpSecretsPath(stateDir), strict);
@@ -668,21 +1263,21 @@ function credentialScore(entry, options) {
   return Object.entries(entry.env ?? {}).filter(([k, v]) => /KEY|TOKEN|SECRET|PASSWORD|OPENAPI_MCP_HEADERS/.test(k) && expand(v).trim()).length + Object.values(entry.headers ?? {}).filter((v) => expand(v).trim()).length + (entry.url?.includes("ApiKey=") ? 1 : 0) + (hasStaticOverride(ownGet(staticSecrets, entry.name)) ? 20 : 0) + (valid(ownGet(oauthBundles, entry.name)) ? 10 : 0);
 }
 function discoverHelperMcps(options) {
-  const p = paths(options), persisted = readHelperJson(join6(options.stateDir, "helper-mcps.json"));
+  const p = paths(options), persisted = readHelperJson(join7(options.stateDir, "helper-mcps.json"));
   const staticSecrets = readHelperMcpSecrets(options.stateDir);
   const sources = [];
   if (!options.piOnly) {
-    const primary = join6(p.userHome, ".gemini/config/mcp_config.json");
-    sources.push(["antigravity", asPlainObject(readHelperJson(existsSync5(primary) ? primary : join6(p.userHome, ".gemini/antigravity/mcp_config.json")).mcpServers)]);
+    const primary = join7(p.userHome, ".gemini/config/mcp_config.json");
+    sources.push(["antigravity", asPlainObject(readHelperJson(existsSync6(primary) ? primary : join7(p.userHome, ".gemini/antigravity/mcp_config.json")).mcpServers)]);
   }
-  sources.push(["pi", asPlainObject(readHelperJson(join6(p.pi, "mcp.json")).mcpServers)]);
-  if (!options.piOnly) sources.push(["claude", asPlainObject(readHelperJson(join6(p.userHome, ".claude.json")).mcpServers)]);
+  sources.push(["pi", asPlainObject(readHelperJson(join7(p.pi, "mcp.json")).mcpServers)]);
+  if (!options.piOnly) sources.push(["claude", asPlainObject(readHelperJson(join7(p.userHome, ".claude.json")).mcpServers)]);
   const stored = Array.isArray(persisted.servers) ? Object.fromEntries(
     persisted.servers.filter((s) => isPlainRecord(s) && isValidMcpName(s.name)).map((s) => [s.name, s])
   ) : asPlainObject(persisted.mcpServers);
   const host = inspectOpenDesignHost();
   if (host.cli) sources.push(["factory", { "open-design": { command: host.binary, args: [host.cli, "mcp"], env: { ELECTRON_RUN_AS_NODE: "1" }, enabled: false } }]);
-  if (existsSync5(join6(p.userHome, ".agents/skills/expo-overview/SKILL.md"))) sources.push(["factory", { "expo-mcp": { url: "https://mcp.expo.dev/mcp", oauthRequired: true, enabled: false } }]);
+  if (existsSync6(join7(p.userHome, ".agents/skills/expo-overview/SKILL.md"))) sources.push(["factory", { "expo-mcp": { url: "https://mcp.expo.dev/mcp", oauthRequired: true, enabled: false } }]);
   sources.push(["factory", stored]);
   const merged = /* @__PURE__ */ new Map(), disabled = /* @__PURE__ */ new Set(), currentPiNames = /* @__PURE__ */ new Set();
   for (const [source, servers2] of sources) for (const [alias, raw] of Object.entries(servers2)) {
@@ -718,14 +1313,14 @@ function discoverHelperMcps(options) {
     if (!entry.enabled && source !== "factory") disabled.add(name);
     merged.set(name, previous ? { ...credentialScore(entry, options) > credentialScore(previous, options) ? entry : previous, sources: [.../* @__PURE__ */ new Set([...previous.sources, ...entry.sources])] } : entry);
   }
-  const zaiKey = readHelperJson(join6(p.pi, "auth.json")).zai?.key;
+  const zaiKey = readHelperJson(join7(p.pi, "auth.json")).zai?.key;
   if (typeof zaiKey === "string" && zaiKey.trim()) {
     currentPiNames.add("zai-vision");
     const prev = merged.get("zai-vision");
     merged.set("zai-vision", { targetProviders: [...ALL_HELPER_TARGET_PROVIDERS], vaultSync: false, name: "zai-vision", transport: "stdio", command: "npx", args: ["-y", "@z_ai/mcp-server"], enabled: true, status: "unreachable", authMode: "none", ...prev, env: { ...prev?.env, Z_AI_API_KEY: zaiKey.trim(), Z_AI_MODE: prev?.env?.Z_AI_MODE ?? "ZAI" }, sources: [.../* @__PURE__ */ new Set([...prev?.sources ?? [], "pi"])], timeout: 300 });
   }
   if (!currentPiNames.has("exa")) {
-    const key = readHelperJson(join6(p.pi, "web-search.json")).exaApiKey ?? readHelperJson(join6(dirname4(p.pi), "web-search.json")).exaApiKey;
+    const key = readHelperJson(join7(p.pi, "web-search.json")).exaApiKey ?? readHelperJson(join7(dirname5(p.pi), "web-search.json")).exaApiKey;
     if (typeof key === "string" && key.trim()) {
       currentPiNames.add("exa");
       merged.set("exa", {
@@ -759,10 +1354,10 @@ function discoverHelperMcps(options) {
   }) };
 }
 function readHelperOAuth(options, servers) {
-  const p = paths(options), ag = options.piOnly ? {} : readHelperJson(p.ag), saved = readHelperJson(join6(options.stateDir, "helper-mcp-oauth.json"));
+  const p = paths(options), ag = options.piOnly ? {} : readHelperJson(p.ag), saved = readHelperJson(join7(options.stateDir, "helper-mcp-oauth.json"));
   const otherPiTokens = [p.pi, p.peerHome].flatMap((agentDir) => {
     try {
-      return readdirSync4(join6(agentDir, "mcp-oauth")).filter((n) => /^sha256-[a-f0-9]+$/.test(n)).map((n) => readHelperJson(join6(agentDir, "mcp-oauth", n, "tokens.json")));
+      return readdirSync5(join7(agentDir, "mcp-oauth")).filter((n) => /^sha256-[a-f0-9]+$/.test(n)).map((n) => readHelperJson(join7(agentDir, "mcp-oauth", n, "tokens.json")));
     } catch {
       return [];
     }
@@ -837,14 +1432,14 @@ function valid(bundle) {
   return Boolean(bundle?.tokens?.accessToken) && (bundle?.tokens?.expiresAt === void 0 || Number.isFinite(bundle.tokens.expiresAt) && bundle.tokens.expiresAt > Date.now() / 1e3);
 }
 function candidateBinDirs(userHome = homedir()) {
-  const nvmRoot = join6(userHome, ".nvm/versions/node");
+  const nvmRoot = join7(userHome, ".nvm/versions/node");
   let nvmDirs = [];
   try {
-    nvmDirs = readdirSync4(nvmRoot).sort().reverse().map((v) => join6(nvmRoot, v, "bin"));
+    nvmDirs = readdirSync5(nvmRoot).sort().reverse().map((v) => join7(nvmRoot, v, "bin"));
   } catch {
     nvmDirs = [];
   }
-  return [.../* @__PURE__ */ new Set([...(process.env.PATH ?? "").split(delimiter).filter(Boolean), dirname4(process.execPath), ...nvmDirs, "/opt/homebrew/bin", "/usr/local/bin", join6(userHome, ".local/bin")])];
+  return [.../* @__PURE__ */ new Set([...(process.env.PATH ?? "").split(delimiter).filter(Boolean), dirname5(process.execPath), ...nvmDirs, "/opt/homebrew/bin", "/usr/local/bin", join7(userHome, ".local/bin")])];
 }
 function normalizeCommand(command, userHome = homedir()) {
   if (!command || !isAbsolute3(command) && !command.includes("/")) return command;
@@ -859,7 +1454,7 @@ function normalizeCommand(command, userHome = homedir()) {
 }
 function commandExists(command, userHome = homedir()) {
   if (!command) return false;
-  return (isAbsolute3(command) || command.includes("/") ? [command] : candidateBinDirs(userHome).map((p) => join6(p, command))).some((p) => {
+  return (isAbsolute3(command) || command.includes("/") ? [command] : candidateBinDirs(userHome).map((p) => join7(p, command))).some((p) => {
     try {
       accessSync(p, constants.X_OK);
       return true;
@@ -941,16 +1536,16 @@ function classify(entry, bundle, userHome = homedir(), staticSecret) {
   };
 }
 function isolateHelperOAuthDirectory(options, managedNames = []) {
-  const target = join6(paths(options).peerHome, "mcp-oauth");
+  const target = join7(paths(options).peerHome, "mcp-oauth");
   const unlink = (path) => {
     try {
-      if (lstatSync2(path).isSymbolicLink()) rmSync2(path);
+      if (lstatSync3(path).isSymbolicLink()) rmSync3(path);
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
   };
   unlink(target);
-  mkdirSync4(target, { recursive: true, mode: 448 });
+  mkdirSync5(target, { recursive: true, mode: 448 });
   let discoveredWrapped = [];
   try {
     discoveredWrapped = discoverHelperMcps(options).servers.filter((s) => !isNativePassthroughMcp(s.name)).map((s) => s.name);
@@ -958,33 +1553,33 @@ function isolateHelperOAuthDirectory(options, managedNames = []) {
     discoveredWrapped = [];
   }
   const managed = new Set([
-    ...Object.keys(readHelperJson(join6(options.stateDir, "helper-mcp-oauth.json"), true)),
+    ...Object.keys(readHelperJson(join7(options.stateDir, "helper-mcp-oauth.json"), true)),
     ...Object.keys(readHelperMcpSecrets(options.stateDir)),
     ...discoveredWrapped,
     ...managedNames
-  ].map((name) => basename3(dirname4(helperOAuthPath("", name)))));
-  for (const name of managed) unlink(join6(target, name));
-  const source = join6(paths(options).pi, "mcp-oauth");
+  ].map((name) => basename3(dirname5(helperOAuthPath("", name)))));
+  for (const name of managed) unlink(join7(target, name));
+  const source = join7(paths(options).pi, "mcp-oauth");
   let entries = [];
   try {
-    entries = readdirSync4(source);
+    entries = readdirSync5(source);
   } catch {
   }
   for (const name of entries.filter((name2) => /^sha256-[a-f0-9]+$/.test(name2) && !managed.has(name2))) {
-    const destination = join6(target, name);
+    const destination = join7(target, name);
     try {
-      lstatSync2(destination);
+      lstatSync3(destination);
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
-      symlinkSync(join6(source, name), destination);
+      symlinkSync(join7(source, name), destination);
     }
   }
 }
 function stripPeerOAuthDir(peerHome, name) {
-  rmSync2(dirname4(helperOAuthPath(peerHome, name)), { recursive: true, force: true });
+  rmSync3(dirname5(helperOAuthPath(peerHome, name)), { recursive: true, force: true });
 }
 function materializeHelperOAuth(options, bundles) {
-  const oauthPath = join6(options.stateDir, "helper-mcp-oauth.json");
+  const oauthPath = join7(options.stateDir, "helper-mcp-oauth.json");
   const stored = readHelperJson(oauthPath, true);
   const secrets = readHelperMcpSecrets(options.stateDir);
   const peerHome = paths(options).peerHome;
@@ -1165,8 +1760,8 @@ async function probeHelperMcps(servers, bundles = {}, secrets = {}) {
 }
 var lastSyncTimes = /* @__PURE__ */ new Map();
 async function syncUnlocked(options) {
-  readHelperJson(join6(options.stateDir, "helper-mcp-oauth.json"), true);
-  readHelperJson(join6(options.stateDir, "helper-mcps.json"), true);
+  readHelperJson(join7(options.stateDir, "helper-mcp-oauth.json"), true);
+  readHelperJson(join7(options.stateDir, "helper-mcps.json"), true);
   const secrets = readHelperMcpSecrets(options.stateDir, true);
   const catalog = discoverHelperMcps(options), bundles = readHelperOAuth(options, catalog.servers.filter((s) => s.enabled));
   const refreshWindow = options.refreshWindowSeconds ?? 300;
@@ -1177,8 +1772,8 @@ async function syncUnlocked(options) {
   materializeHelperOAuth(options, bundles);
   const refreshedCatalog = discoverHelperMcps(options);
   const servers = options.probe ? await probeHelperMcps(refreshedCatalog.servers, bundles, secrets) : refreshedCatalog.servers;
-  const stored = readHelperJson(join6(options.stateDir, "helper-mcps.json"), true);
-  writeHelperJson(join6(options.stateDir, "helper-mcps.json"), { ...stored, servers, ...options.probe ? { health: Object.fromEntries(servers.map((s) => [s.name, { fingerprint: fingerprint(s, ownGet(bundles, s.name), ownGet(secrets, s.name)), at: Date.now(), status: s.status, statusDetail: s.statusDetail }])) } : {} });
+  const stored = readHelperJson(join7(options.stateDir, "helper-mcps.json"), true);
+  writeHelperJson(join7(options.stateDir, "helper-mcps.json"), { ...stored, servers, ...options.probe ? { health: Object.fromEntries(servers.map((s) => [s.name, { fingerprint: fingerprint(s, ownGet(bundles, s.name), ownGet(secrets, s.name)), at: Date.now(), status: s.status, statusDetail: s.statusDetail }])) } : {} });
   provisionHelperMcpConfig(options);
   lastSyncTimes.set(options.stateDir, Date.now());
   return { servers };
@@ -1188,7 +1783,7 @@ function asPlainObject(value) {
 }
 function readJsonPlainObject(path) {
   try {
-    return asPlainObject(JSON.parse(readFileSync6(path, "utf8")));
+    return asPlainObject(JSON.parse(readFileSync7(path, "utf8")));
   } catch {
     return {};
   }
@@ -1198,18 +1793,18 @@ function detectProjectHelperMcps(projectRoot, projectSettings) {
   if (Boolean(projectSettings?.openDesignLink)) {
     detected.push("open-design");
   }
-  if (!projectRoot || !existsSync5(projectRoot)) {
+  if (!projectRoot || !existsSync6(projectRoot)) {
     return detected;
   }
   let entries;
   try {
-    entries = readdirSync4(projectRoot, { withFileTypes: true });
+    entries = readdirSync5(projectRoot, { withFileTypes: true });
   } catch {
     return detected;
   }
   const entryNames = entries.map((e) => e.name);
-  const pkg = readJsonPlainObject(join6(projectRoot, "package.json"));
-  const appJson = readJsonPlainObject(join6(projectRoot, "app.json"));
+  const pkg = readJsonPlainObject(join7(projectRoot, "package.json"));
+  const appJson = readJsonPlainObject(join7(projectRoot, "app.json"));
   const deps = {
     ...asPlainObject(pkg.dependencies),
     ...asPlainObject(pkg.devDependencies),
@@ -1278,7 +1873,7 @@ function resolveProjectHelperMcps(options) {
   return enabled;
 }
 function provisionHelperMcpConfig(options) {
-  const path = join6(paths(options).peerHome, "mcp.json"), config = readHelperJson(path, true);
+  const path = join7(paths(options).peerHome, "mcp.json"), config = readHelperJson(path, true);
   const mcpServers = resolveRoleScopedMcpServers({ ...options, role: "agent", pi: true });
   if (isPlainRecord(config.mcpServers) && Object.hasOwn(config.mcpServers, "paseo_factory")) mcpServers.paseo_factory = config.mcpServers.paseo_factory;
   writeHelperJson(path, { ...config, mcpServers });
@@ -1294,7 +1889,7 @@ function resolveRoleScopedMcpServers(options) {
   }
   const nodePath = options.nodePath ?? process.execPath;
   const args = [
-    join6(options.stateDir, "runtime-bin", "helper-codemode.mjs"),
+    join7(options.stateDir, "runtime-bin", "helper-codemode.mjs"),
     "--state-dir",
     options.stateDir,
     "--role",
@@ -1396,11 +1991,11 @@ function resolvePeerHelperMcpPartitions(options) {
       };
     }
     const extraRoots = [];
-    const seenRoots = /* @__PURE__ */ new Set([resolve4(normalizedRoot)]);
+    const seenRoots = /* @__PURE__ */ new Set([resolve5(normalizedRoot)]);
     for (const candidate of [options.worktreeRoot, ...options.extraRepoRoots ?? []]) {
       const trimmed = candidate?.trim();
       if (!trimmed) continue;
-      const resolvedRoot = resolve4(trimmed);
+      const resolvedRoot = resolve5(trimmed);
       if (seenRoots.has(resolvedRoot)) continue;
       seenRoots.add(resolvedRoot);
       extraRoots.push(trimmed);
@@ -1480,7 +2075,7 @@ async function setHelperMcpStaticToken(options, name, input) {
     setOwn(secrets, name, nextSecret);
     writeHelperJson(helperMcpSecretsPath(options.stateDir), { servers: secrets });
     stripPeerOAuthDir(paths(options).peerHome, name);
-    const mcpsPath = join6(options.stateDir, "helper-mcps.json");
+    const mcpsPath = join7(options.stateDir, "helper-mcps.json");
     const stored = readHelperJson(mcpsPath, true);
     const health = { ...isPlainRecord(stored.health) ? stored.health : {} };
     delete health[name];
@@ -1517,14 +2112,14 @@ async function clearHelperMcpAuth(options, name) {
       delete secrets[name];
       writeHelperJson(helperMcpSecretsPath(options.stateDir), { servers: secrets });
     }
-    const oauthPath = join6(options.stateDir, "helper-mcp-oauth.json");
+    const oauthPath = join7(options.stateDir, "helper-mcp-oauth.json");
     const storedOAuth = readHelperJson(oauthPath, true);
     if (isPlainRecord(storedOAuth) && Object.hasOwn(storedOAuth, name)) {
       delete storedOAuth[name];
       writeHelperJson(oauthPath, storedOAuth);
     }
     stripPeerOAuthDir(paths(options).peerHome, name);
-    const mcpsPath = join6(options.stateDir, "helper-mcps.json");
+    const mcpsPath = join7(options.stateDir, "helper-mcps.json");
     const storedMcps = readHelperJson(mcpsPath, true);
     if (isPlainRecord(storedMcps.health) && Object.hasOwn(storedMcps.health, name)) {
       const health = { ...storedMcps.health };
@@ -1545,11 +2140,11 @@ async function saveFactoryOAuthBundle(options, name, bundle) {
       delete secrets[name];
       writeHelperJson(helperMcpSecretsPath(options.stateDir), { servers: secrets });
     }
-    const oauthPath = join6(options.stateDir, "helper-mcp-oauth.json");
+    const oauthPath = join7(options.stateDir, "helper-mcp-oauth.json");
     readHelperJson(oauthPath, true);
     const factoryBundle = { ...bundle, origin: "factory", lastRefreshError: void 0 };
     materializeHelperOAuth(options, { [name]: factoryBundle });
-    const mcpsPath = join6(options.stateDir, "helper-mcps.json");
+    const mcpsPath = join7(options.stateDir, "helper-mcps.json");
     const storedMcps = readHelperJson(mcpsPath, true);
     const health = { ...isPlainRecord(storedMcps.health) ? storedMcps.health : {} };
     delete health[name];
@@ -1591,13 +2186,33 @@ var EXPO_SKILL_SOURCES = EXPO_SKILLS.map((name) => ({ name, source: "expo/skills
 // src/linked-design.ts
 function linkedDesignSpecification(root, recorded, role) {
   const link = (root ? readOpenDesignLink(root) : void 0) ?? recorded;
-  if (!link) return "";
-  const visualBoundary = role === "lead" ? "Visual-Evidence & Screenshot Boundary: Accept from text only (report-<task>-<n>.md 6-Field Handoff, git show --stat, git diff, Gate results). Lead NEVER loads *.png/*.jpg/*.webp (e.g. evidence-*/) because inline images persist and hit provider image caps. Delegate UI parity to a fresh read-only Peer (reviewer or scout) in Task worktree; decide from claim + file:line (blocking vs non-blocking).\n" : "";
-  return `Open Design Linked Specification (design/)
-${link.projectName} \xB7 ${link.screenCount} screens (authoritative UI/UX spec, two halves).
-Design catalog (the ONLY design/ files a Lead reads): design/design-manifest.json, design/screens-data.js, design/app-data.js, design/screens.html \u2014 a decomposition input, not a build spec (name screens by id/flow from design/screens-data.js).
-Design source (a Lead NEVER reads; bind by reference in Peer contracts): design/index.html, design/app.js, design/styles.css, design/screens.css (Peers read full design/ in Task worktree).
-${visualBoundary}`;
+  const brandStyle = root ? readBrandStyle(root) : void 0;
+  const designState = root ? readDesignState(root) : void 0;
+  const bundleReady = root ? openDesignBundleReady(root) : false;
+  if (!link && !brandStyle && !designState && !bundleReady) return "";
+  const lines = [];
+  if (link) {
+    lines.push(`Open Design Linked Specification (design/)`);
+    lines.push(`${link.projectName} \xB7 ${link.screenCount} screens (authoritative UI/UX spec, two halves).`);
+  } else if (bundleReady || designState) {
+    lines.push(`Factory Design Studio Specification (design/)`);
+    lines.push(`Factory-native design specification (two halves).`);
+  }
+  if (brandStyle) {
+    const lockTag = brandStyle.locked ? "LOCKED \u2014 do not change archetype" : brandStyle.source;
+    lines.push(`Brand Style: ${brandStyle.archetype} (${lockTag}) \xB7 accent ${brandStyle.palette.accent} \xB7 display ${brandStyle.typography.displayFont}`);
+  }
+  if (designState?.status === "draft") {
+    lines.push(`Design Gate: status=draft (awaiting Owner approval in Factory Design Studio before engineer implementation)`);
+  }
+  if (link || bundleReady) {
+    lines.push(`Design catalog (the ONLY design/ files a Lead reads): design/design-manifest.json, design/screens-data.js, design/app-data.js, design/screens.html \u2014 a decomposition input, not a build spec (name screens by id/flow from design/screens-data.js).`);
+    lines.push(`Design source (a Lead NEVER reads; bind by reference in Peer contracts): design/index.html, design/app.js, design/styles.css, design/screens.css (Peers read full design/ in Task worktree).`);
+    if (role === "lead") {
+      lines.push(`Visual-Evidence & Screenshot Boundary: Accept from text only (report-<task>-<n>.md 6-Field Handoff, git show --stat, git diff, Gate results). Lead NEVER loads *.png/*.jpg/*.webp (e.g. evidence-*/) because inline images persist and hit provider image caps. Delegate UI parity to a fresh read-only Peer (reviewer or scout) in Task worktree; decide from claim + file:line (blocking vs non-blocking).`);
+    }
+  }
+  return lines.join("\n") + "\n";
 }
 
 // src/disposition-prompt.ts
@@ -1800,32 +2415,32 @@ function isElectronNodeBinary(execPath) {
 // src/agy-home.ts
 var AGY_HELPER_CODEMODE_KEY = "helper_codemode";
 function isTempDirPath(p) {
-  const resolved = resolve5(p);
-  const sysTmp = resolve5(tmpdir());
+  const resolved = resolve6(p);
+  const sysTmp = resolve6(tmpdir());
   return resolved.startsWith(`${sysTmp}/`) || resolved.startsWith("/tmp/") || resolved.startsWith("/private/tmp/") || resolved.startsWith("/var/folders/") || resolved.startsWith("/private/var/folders/");
 }
 function defaultRepoBinDir() {
   try {
-    const here = dirname5(new URL(import.meta.url).pathname);
-    const candidate1 = resolve5(here, "../plugin/bin");
-    if (existsSync6(candidate1)) return candidate1;
-    const candidate2 = resolve5(here, "../../bin");
-    if (existsSync6(candidate2)) return candidate2;
+    const here = dirname6(new URL(import.meta.url).pathname);
+    const candidate1 = resolve6(here, "../plugin/bin");
+    if (existsSync7(candidate1)) return candidate1;
+    const candidate2 = resolve6(here, "../../bin");
+    if (existsSync7(candidate2)) return candidate2;
   } catch {
   }
   return "";
 }
 function resolveNewestManagedCheckout(recordedPath, paseoHome) {
-  const homes = paseoHome ? [paseoHome] : [resolve5(recordedPath, "../../../..")];
+  const homes = paseoHome ? [paseoHome] : [resolve6(recordedPath, "../../../..")];
   for (const home of homes) {
-    const managedRoot = join7(home, "plugins", "paseo-factory");
+    const managedRoot = join8(home, "plugins", "paseo-factory");
     const rel = relative2(managedRoot, recordedPath);
     if (rel === "" || rel.startsWith("..") || isAbsolute4(rel)) continue;
-    const parts = rel.split(sep2);
-    const subpath = parts.slice(1).join(sep2);
+    const parts = rel.split(sep3);
+    const subpath = parts.slice(1).join(sep3);
     let entries;
     try {
-      entries = readdirSync5(managedRoot, { withFileTypes: true });
+      entries = readdirSync6(managedRoot, { withFileTypes: true });
     } catch {
       continue;
     }
@@ -1833,9 +2448,9 @@ function resolveNewestManagedCheckout(recordedPath, paseoHome) {
     let bestMtime = -1;
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-      const versionDir = join7(managedRoot, entry.name);
-      const candidate = subpath !== "" ? join7(versionDir, subpath) : versionDir;
-      if (!existsSync6(candidate)) continue;
+      const versionDir = join8(managedRoot, entry.name);
+      const candidate = subpath !== "" ? join8(versionDir, subpath) : versionDir;
+      if (!existsSync7(candidate)) continue;
       let mtime = 0;
       try {
         mtime = Math.max(statSync3(versionDir).mtimeMs, statSync3(candidate).mtimeMs);
@@ -1854,31 +2469,31 @@ function resolveNewestManagedCheckout(recordedPath, paseoHome) {
 function resolvePluginBinDir(stateDir, pluginDir) {
   if (pluginDir !== void 0) {
     const resolved = resolveNewestManagedCheckout(pluginDir);
-    if (existsSync6(join7(resolved, "bin"))) {
-      return join7(resolved, "bin");
+    if (existsSync7(join8(resolved, "bin"))) {
+      return join8(resolved, "bin");
     }
   }
   const configCandidates = [
-    resolve5(stateDir, "../..", "config.json"),
-    join7(homedir2(), ".paseo-factory", "config.json"),
-    join7(homedir2(), ".paseo", "config.json")
+    resolve6(stateDir, "../..", "config.json"),
+    join8(homedir2(), ".paseo-factory", "config.json"),
+    join8(homedir2(), ".paseo", "config.json")
   ];
   for (const configPath of configCandidates) {
     try {
-      if (!existsSync6(configPath)) continue;
-      const cfg = JSON.parse(readFileSync7(configPath, "utf8"));
+      if (!existsSync7(configPath)) continue;
+      const cfg = JSON.parse(readFileSync8(configPath, "utf8"));
       const recordedPath = cfg.plugins?.["paseo-factory"]?.path;
       if (typeof recordedPath === "string") {
-        const resolved = resolveNewestManagedCheckout(recordedPath, dirname5(configPath));
-        if (existsSync6(join7(resolved, "bin"))) {
-          return join7(resolved, "bin");
+        const resolved = resolveNewestManagedCheckout(recordedPath, dirname6(configPath));
+        if (existsSync7(join8(resolved, "bin"))) {
+          return join8(resolved, "bin");
         }
       }
     } catch {
     }
   }
-  const stagedRuntimeBin = join7(stateDir, "runtime-bin");
-  if (existsSync6(join7(stagedRuntimeBin, "bridge.mjs"))) {
+  const stagedRuntimeBin = join8(stateDir, "runtime-bin");
+  if (existsSync7(join8(stagedRuntimeBin, "bridge.mjs"))) {
     return stagedRuntimeBin;
   }
   return defaultRepoBinDir();
@@ -1892,7 +2507,7 @@ function factoryBinImportClosure(sourceBinDir, entries) {
     if (seen.has(name)) continue;
     let text;
     try {
-      text = readFileSync7(join7(sourceBinDir, name), "utf8");
+      text = readFileSync8(join8(sourceBinDir, name), "utf8");
     } catch {
       continue;
     }
@@ -1902,27 +2517,27 @@ function factoryBinImportClosure(sourceBinDir, entries) {
   return [...seen];
 }
 function ensureFactoryBinScripts(stateDir, pluginDir) {
-  const binDir = join7(stateDir, "bin");
-  mkdirSync5(binDir, { recursive: true });
+  const binDir = join8(stateDir, "bin");
+  mkdirSync6(binDir, { recursive: true });
   const sourceBinDir = resolvePluginBinDir(stateDir, pluginDir);
-  const bridgeBinPath = join7(binDir, "bridge.mjs");
-  const agyHookBinPath = join7(binDir, "agy-pre-tool-hook.mjs");
-  const helperCodemodeBinPath = join7(stateDir, "runtime-bin", "helper-codemode.mjs");
+  const bridgeBinPath = join8(binDir, "bridge.mjs");
+  const agyHookBinPath = join8(binDir, "agy-pre-tool-hook.mjs");
+  const helperCodemodeBinPath = join8(stateDir, "runtime-bin", "helper-codemode.mjs");
   if (sourceBinDir !== "") {
     for (const name of factoryBinImportClosure(sourceBinDir, ["bridge.mjs", "agy-pre-tool-hook.mjs"])) {
-      const dest = join7(binDir, name);
-      copyFileSync2(join7(sourceBinDir, name), dest);
+      const dest = join8(binDir, name);
+      copyFileSync2(join8(sourceBinDir, name), dest);
       chmodSync2(dest, 493);
     }
-    const stagedRuntimeBin = join7(stateDir, "runtime-bin");
-    if (resolve5(sourceBinDir) !== resolve5(stagedRuntimeBin)) {
+    const stagedRuntimeBin = join8(stateDir, "runtime-bin");
+    if (resolve6(sourceBinDir) !== resolve6(stagedRuntimeBin)) {
       try {
-        const mjsFiles = readdirSync5(sourceBinDir).filter((name) => name.endsWith(".mjs"));
+        const mjsFiles = readdirSync6(sourceBinDir).filter((name) => name.endsWith(".mjs"));
         if (mjsFiles.length > 0) {
-          mkdirSync5(stagedRuntimeBin, { recursive: true });
+          mkdirSync6(stagedRuntimeBin, { recursive: true });
           for (const name of mjsFiles) {
-            const srcFile = join7(sourceBinDir, name);
-            const destFile = join7(stagedRuntimeBin, name);
+            const srcFile = join8(sourceBinDir, name);
+            const destFile = join8(stagedRuntimeBin, name);
             copyFileSync2(srcFile, destFile);
             chmodSync2(destFile, 493);
           }
@@ -1942,12 +2557,12 @@ function resolveAgyPluginsDir(options) {
     return envDir.trim();
   }
   if (typeof options.userHome === "string" && options.userHome.trim() !== "") {
-    return join7(options.userHome.trim(), ".gemini", "config", "plugins");
+    return join8(options.userHome.trim(), ".gemini", "config", "plugins");
   }
   if (isTempDirPath(options.stateDir)) {
-    return join7(options.stateDir, "agy-plugins");
+    return join8(options.stateDir, "agy-plugins");
   }
-  return join7(homedir2(), ".gemini", "config", "plugins");
+  return join8(homedir2(), ".gemini", "config", "plugins");
 }
 function agyHelperMcpKey(name) {
   return `helper_${name.replace(/[^A-Za-z0-9_-]/g, "_")}`;
@@ -1956,8 +2571,8 @@ function provisionAgyPlugin(options) {
   const nodePath = options.nodePath ?? process.execPath;
   const { bridgeBinPath, agyHookBinPath, helperCodemodeBinPath } = ensureFactoryBinScripts(options.stateDir, options.pluginDir);
   const pluginsRoot = resolveAgyPluginsDir(options);
-  const pluginDir = join7(pluginsRoot, "paseo-factory");
-  mkdirSync5(pluginDir, { recursive: true });
+  const pluginDir = join8(pluginsRoot, "paseo-factory");
+  mkdirSync6(pluginDir, { recursive: true });
   const pluginJson = {
     name: "paseo-factory",
     version: "0.0.26",
@@ -2006,8 +2621,8 @@ function provisionAgyPlugin(options) {
   }
   const mcpConfigJson = { mcpServers };
   const quoted = (s) => /\s/.test(s) ? `"${s}"` : s;
-  const hookLauncher = join7(pluginDir, "hook-launcher.cjs");
-  writeFileSync4(hookLauncher, `const { spawnSync } = require('node:child_process');
+  const hookLauncher = join8(pluginDir, "hook-launcher.cjs");
+  writeFileSync5(hookLauncher, `const { spawnSync } = require('node:child_process');
 const r = spawnSync(${JSON.stringify(nodePath)}, [${JSON.stringify(agyHookBinPath)}], { stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
 if (r.error) { console.error(r.error.message); process.exit(1); }
 process.exit(r.status ?? 1);
@@ -2029,17 +2644,17 @@ process.exit(r.status ?? 1);
       ]
     }
   };
-  const mcpConfigPath = join7(pluginDir, "mcp_config.json");
-  writeFileSync4(join7(pluginDir, "plugin.json"), `${JSON.stringify(pluginJson, null, 2)}
+  const mcpConfigPath = join8(pluginDir, "mcp_config.json");
+  writeFileSync5(join8(pluginDir, "plugin.json"), `${JSON.stringify(pluginJson, null, 2)}
 `);
   if (options.perSessionMcp) {
-    rmSync3(mcpConfigPath, { force: true });
+    rmSync4(mcpConfigPath, { force: true });
   } else {
-    writeFileSync4(mcpConfigPath, `${JSON.stringify(mcpConfigJson, null, 2)}
+    writeFileSync5(mcpConfigPath, `${JSON.stringify(mcpConfigJson, null, 2)}
 `, { mode: 384 });
     chmodSync2(mcpConfigPath, 384);
   }
-  writeFileSync4(join7(pluginDir, "hooks.json"), `${JSON.stringify(hooksJson, null, 2)}
+  writeFileSync5(join8(pluginDir, "hooks.json"), `${JSON.stringify(hooksJson, null, 2)}
 `);
   return pluginDir;
 }
@@ -2122,8 +2737,8 @@ async function startFactoryOAuthFlow(options) {
     }
   }
   let resolveWait;
-  const waitPromise = new Promise((resolve6) => {
-    resolveWait = resolve6;
+  const waitPromise = new Promise((resolve7) => {
+    resolveWait = resolve7;
   });
   const expectedState = randomBytes(16).toString("hex");
   const { verifier, challenge } = pkcePair();
@@ -2215,9 +2830,9 @@ async function startFactoryOAuthFlow(options) {
       finishSession(record2, "failed", { error: message });
     }
   });
-  await new Promise((resolve6, reject) => {
+  await new Promise((resolve7, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve6());
+    server.listen(0, "127.0.0.1", () => resolve7());
   });
   const addr = server.address();
   if (!addr || typeof addr === "string") {
@@ -2296,7 +2911,7 @@ async function readStdinToken() {
   if (process.stdin.isTTY) {
     throw new Error(`Provide --token-env <VAR> or pipe the token on stdin (e.g. printf '%s' "$TOKEN" | factory helper-mcp set-token <name> --stdin)`);
   }
-  return readFileSync8(0, "utf8").trim();
+  return readFileSync9(0, "utf8").trim();
 }
 function openBrowserBestEffort(url) {
   const cmd = process.platform === "darwin" ? "open" : process.platform === "linux" ? "xdg-open" : null;

@@ -1,5 +1,5 @@
 import { HandoffProgressSchema } from "./handoff.ts";
-import { OpenDesignProjectLinkSchema } from "./view.ts";
+import { BrandStyleArchetypeSchema, OpenDesignProjectLinkSchema } from "./view.ts";
 /**
  * The Factory surface's RPC contracts (v0.0.13, ADR 0009 §2/§4) — the one
  * vocabulary both halves import. Every method name is `factory.*` (the
@@ -965,6 +965,85 @@ export const openDesignStatus = defineRpc({ name: 'factory.open_design.status', 
 export const openDesignSync = defineRpc({ name: 'factory.open_design.sync', input: z.object({ projectRoot: z.string(), projectId: z.string().optional(), bundle: OpenDesignBundleSchema.optional(), syncRequestId: z.string().optional(), expectedDigest: z.string().optional() }), output: z.union([z.object({ ok: z.literal(true), link: OpenDesignProjectLinkSchema }), Failure]) });
 export const openDesignUnlink = defineRpc({ name: 'factory.open_design.unlink', input: z.object({ projectRoot: z.string() }), output: z.union([z.object({ ok: z.literal(true) }), Failure]) });
 export const openDesignPreview = defineRpc({ name: 'factory.open_design.preview', input: z.object({ projectRoot: z.string(), operation: z.enum(['preview.url', 'preview.bundle']).optional() }), output: z.union([z.object({ ok: z.literal(true), bundle: z.unknown().optional(), url: z.string().optional(), urls: z.array(z.string()).optional() }), Failure]) });
+
+export const designStudioStatus = defineRpc({
+  name: 'factory.design_studio.status',
+  input: z.object({ projectRoot: z.string() }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      source: z.enum(['none', 'factory-native', 'open-design-link']),
+      status: z.enum(['not-set', 'draft', 'approved']),
+      bundleReady: z.boolean(),
+      brandStyle: z.unknown().nullable(),
+      designState: z.unknown().nullable(),
+      archetypes: z.array(z.unknown()),
+      openDesignLink: OpenDesignProjectLinkSchema.nullable(),
+      approvedCommit: z.string().nullable(),
+    }),
+    Failure,
+  ]),
+});
+
+export const designStudioSetStyle = defineRpc({
+  name: 'factory.design_studio.set_style',
+  input: z.object({
+    projectRoot: z.string(),
+    archetype: BrandStyleArchetypeSchema,
+    locked: z.boolean(),
+    customNotes: z.string().max(800).optional(),
+    palette: z.record(z.string(), z.unknown()).optional(),
+    typography: z.record(z.string(), z.unknown()).optional(),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      brandStyle: z.unknown(),
+      commitSha: z.string().optional(),
+    }),
+    Failure,
+  ]),
+});
+
+export const designStudioAdoptOpenDesign = defineRpc({
+  name: 'factory.design_studio.adopt_open_design',
+  input: z.object({
+    projectRoot: z.string(),
+    archetype: BrandStyleArchetypeSchema.optional(),
+    lockStyle: z.boolean().optional(),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      brandStyle: z.unknown(),
+      designState: z.unknown(),
+      commitSha: z.string().optional(),
+    }),
+    Failure,
+  ]),
+});
+
+export const designStudioPrep = defineRpc({
+  name: 'factory.design_studio.prep',
+  input: z.object({
+    projectRoot: z.string(),
+    mode: z.enum(['new', 'adopt-incremental', 'adopt-full', 'feature-update']),
+    brief: z.string().max(2000).optional(),
+    archetype: BrandStyleArchetypeSchema.optional(),
+    lockStyle: z.boolean().optional(),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      agentId: z.string(),
+      created: z.boolean(),
+      slug: z.string(),
+      projectRoot: z.string(),
+      mode: z.enum(['new', 'adopt-incremental', 'adopt-full', 'feature-update']),
+    }),
+    Failure,
+  ]),
+});
 
 export const skillsImport = defineRpc({
   name: 'factory.skills.import', input: z.object({ id: z.string().min(1) }),

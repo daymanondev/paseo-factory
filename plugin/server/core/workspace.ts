@@ -496,6 +496,194 @@ export function commitApprovedStoreAssetsOnRoot(
   }
 }
 
+export const DEFAULT_DESIGN_STUDIO_COMMIT_MESSAGE = "chore(design): update Factory Design Studio files";
+
+/**
+ * Safely auto-commits dirty/untracked files strictly inside `design/` on
+ * `<project-root>` for Factory Design Studio (`approve`, `request-changes`,
+ * `brand-style`, `adopt`, `discard-draft`). Fails closed without staging or
+ * committing if ANY file outside `design/` (or any `.scratch/**` / secret path)
+ * is dirty.
+ */
+export function commitDesignStudioFilesOnRoot(
+  projectRoot: string,
+  opts?: { commitMessage?: string },
+): CommitStoreAssetsResult {
+  try {
+    const tracked = gitIn(projectRoot, ["status", "--porcelain", "--untracked-files=no"]);
+    if (tracked.error !== undefined || tracked.status !== 0) {
+      return {
+        ok: false,
+        committed: false,
+        reason: "git-error",
+        message: cap(`could not inspect tracked status: ${firstLine(tracked.stderr ?? tracked.error?.message ?? "")}`),
+      };
+    }
+    const expanded = gitIn(projectRoot, [
+      "status",
+      "--porcelain",
+      "--untracked-files=all",
+      "--",
+      ":(top,glob)**",
+      ...untrackedExcludePathspecs(),
+    ]);
+    if (expanded.error !== undefined || expanded.status !== 0) {
+      return {
+        ok: false,
+        committed: false,
+        reason: "git-error",
+        message: cap(`could not inspect untracked status: ${firstLine(expanded.stderr ?? expanded.error?.message ?? "")}`),
+      };
+    }
+
+    const untracked = expanded.stdout.split("\n").filter((line) => line.startsWith("?? "));
+    const lines = [tracked.stdout.trimEnd(), ...untracked]
+      .filter(Boolean)
+      .join("\n")
+      .split("\n")
+      .filter((line) => line.trim() !== "" && !isUntrackedInstallArtifact(line));
+    if (lines.length === 0) {
+      const headSha = headCommitSync(projectRoot);
+      return {
+        ok: true,
+        committed: false,
+        reason: "nothing-to-commit",
+        ...(headSha !== undefined ? { headSha } : {}),
+      };
+    }
+
+    const pathsToCommit: string[] = [];
+    const pathsToAdd: string[] = [];
+    const blockedPaths: string[] = [];
+    for (const line of lines) {
+      const raw = line.slice(3).trim();
+      const isRename = raw.includes(" -> ");
+      const parts = isRename ? raw.split(" -> ").map((p) => p.trim()) : [raw];
+      const normalizedParts: string[] = [];
+      let lineAllowed = true;
+      for (const part of parts) {
+        const clean = part.replace(/^"(.*)"$/, "$1");
+        const norm = normalizeSafeRepoRelativePath(clean);
+        const allowed =
+          norm !== null &&
+          !FORBIDDEN_STORE_ASSET_SECRET_PATTERN.test(norm) &&
+          !norm.startsWith(".scratch/") &&
+          norm !== ".scratch" &&
+          (norm === "design" || norm.startsWith("design/"));
+        if (!allowed) {
+          lineAllowed = false;
+          blockedPaths.push(norm ?? clean);
+        } else {
+          const full = join(projectRoot, norm);
+          if (existsSync(full) && lstatSync(full).isSymbolicLink()) {
+            lineAllowed = false;
+            blockedPaths.push(norm);
+          } else {
+            normalizedParts.push(norm);
+          }
+        }
+      }
+      if (lineAllowed && normalizedParts.length > 0) {
+        for (const norm of normalizedParts) {
+          pathsToCommit.push(norm);
+          if (existsSync(join(projectRoot, norm)) || !isRename) {
+            pathsToAdd.push(norm);
+          }
+        }
+      }
+    }
+
+    if (blockedPaths.length > 0) {
+      const uniqueBlocked = [...new Set(blockedPaths)];
+      return {
+        ok: false,
+        committed: false,
+        reason: "unrelated-dirty-files",
+        blockedPaths: uniqueBlocked,
+        message: cap(`refused design studio auto-commit: unrelated dirty files (${uniqueBlocked.slice(0, 5).join(", ")})`),
+      };
+    }
+
+    const uniqueCommitPaths = [...new Set(pathsToCommit)];
+    const uniqueAddPaths = [...new Set(pathsToAdd)];
+    if (uniqueCommitPaths.length === 0) {
+      const headSha = headCommitSync(projectRoot);
+      return {
+        ok: true,
+        committed: false,
+        reason: "nothing-to-commit",
+        ...(headSha !== undefined ? { headSha } : {}),
+      };
+    }
+
+    const added = gitIn(projectRoot, ["add", "-A", "--", ...uniqueAddPaths]);
+    if (added.error !== undefined || added.status !== 0) {
+      return {
+        ok: false,
+        committed: false,
+        reason: "git-error",
+        message: cap(`git add failed for design files: ${firstLine(added.stderr ?? added.error?.message ?? "")}`),
+      };
+    }
+
+    const diffCached = gitIn(projectRoot, ["diff", "--cached", "--quiet", "--", ...uniqueCommitPaths]);
+    if (diffCached.status === 0) {
+      const headSha = headCommitSync(projectRoot);
+      return {
+        ok: true,
+        committed: false,
+        reason: "nothing-to-commit",
+        ...(headSha !== undefined ? { headSha } : {}),
+      };
+    }
+
+    const commitMessage = opts?.commitMessage?.trim() || DEFAULT_DESIGN_STUDIO_COMMIT_MESSAGE;
+    const committed = gitIn(projectRoot, [
+      "-c",
+      "user.name=Paseo Factory",
+      "-c",
+      "user.email=factory@paseo.local",
+      "commit",
+      "--only",
+      "-m",
+      commitMessage,
+      "--",
+      ...uniqueCommitPaths,
+    ]);
+    if (committed.error !== undefined || committed.status !== 0) {
+      return {
+        ok: false,
+        committed: false,
+        reason: "git-error",
+        message: cap(`git commit failed for design files: ${firstLine(committed.stderr ?? committed.error?.message ?? "")}`),
+      };
+    }
+
+    const commitSha = headCommitSync(projectRoot);
+    if (commitSha === undefined) {
+      return {
+        ok: false,
+        committed: false,
+        reason: "git-error",
+        message: "git commit succeeded but HEAD could not be resolved",
+      };
+    }
+    return {
+      ok: true,
+      committed: true,
+      commitSha,
+      committedPaths: uniqueCommitPaths,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      committed: false,
+      reason: "git-error",
+      message: cap(`design studio auto-commit error: ${gitDetail(err)}`),
+    };
+  }
+}
+
 /**
  * Auto-commits dirty or untracked whitelisted Seat memory/docs (`AGENTS.md`,
  * `CLAUDE.md`, `CONTEXT.md`, `GLOSSARY.md`, `.gitignore`, `.worktreeinclude`,

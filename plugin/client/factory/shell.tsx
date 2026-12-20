@@ -9,7 +9,7 @@ import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
-import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, lanesSet, lanesReset, lanesSetBatch, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, peerResume, peerHandBack, seatReopen, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, helperMcpsSetProject, helperMcpsResetProject, helperMcpsApproveRepo, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, storeReleaseStudioOpen, storeReleaseAssetsPrep, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, docsAlignmentRun, snapshot, overview, productSetMemberContract, productSetPrimary, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultInspectProjects, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
+import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, lanesSet, lanesReset, lanesSetBatch, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, peerResume, peerHandBack, seatReopen, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, openDesignPreview, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, helperMcpsSetProject, helperMcpsResetProject, helperMcpsApproveRepo, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, storeReleaseStudioOpen, storeReleaseAssetsPrep, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, docsAlignmentRun, snapshot, overview, productSetMemberContract, productSetPrimary, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultInspectProjects, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
 import { GH_LOGIN_CMD } from "./github-release-card.tsx";
 import type { GitHubPublishSubmitInput, ReleaseCardFeedback } from "./github-release-card.tsx";
 import { isSafeStudioUrl } from "./store-release-card.tsx";
@@ -96,6 +96,7 @@ export function FactoryShell({
   const onboardingStartCall = useRpc(onboardingStart);
   const onboardingStatusCall = useRpc(onboardingStatus);
   const openDesignSyncCall = useRpc(openDesignSync);
+  const openDesignPreviewCall = useRpc(openDesignPreview);
   const projectResetCall = useRpc(projectReset);
   const projectRotateCall = useRpc(projectRotate);
   const projectDeleteCall = useRpc(projectDelete);
@@ -813,6 +814,16 @@ export function FactoryShell({
     if (projectRoot === undefined || mobile) return;
     void act("Sync Open Design", () => openDesignSyncCall({ projectRoot }));
   };
+  const openDesignStudio = (): void => {
+    if (projectRoot === undefined || mobile) return;
+    void act("Open Design Studio", async () => {
+      const response = await openDesignPreviewCall({ projectRoot, operation: "preview.url" });
+      if (!response.ok) return response;
+      const target = response.url ?? response.urls?.[0];
+      if (target) await openExternalUrl(target);
+      return { ok: true as const };
+    });
+  };
   const resetProject = (): void => {
     if (projectRoot === undefined) return;
     void act("Reset Project", () => projectResetCall({ projectRoot }));
@@ -1434,7 +1445,7 @@ export function FactoryShell({
             mobile={mobile}
             now={now}
             daemonError={view.daemonError}
-            actions={{ openAgent, installPrerequisites, handoffStart: startHandoff, handoffReplaceNow: replaceHandoff, handoffCancel: cancelHandoff, handoffRetry: retryHandoff, viewHandover, startSupervisor, reopenSeat, syncOpenDesign, adoptSupervisor, saveSeatModel, setMachineDefault, applyProfile: applyProjectProfile, toggleSkillPack: toggleProjectSkillPack, resetSkillPacks: resetProjectSkillPacks, ...(!mobile ? { setProjectHelperMcp, resetProjectHelperMcps, approveRepoHelperMcp, onSetProductMemberContract: setProductMemberContract, onSetProductPrimary: setProductPrimary } : {}), saveProfile: saveProjectProfile, resetProjectLanes, cancelGateQueueItem, resumePeer, handBackPeerToLead, approveSetupProposal, declineSetupProposal, dismissSetupProposal, manageSkillPacks: () => { if (!mobile) openSettings?.(); }, busy: busy || activePluginAct !== null }}
+            actions={{ openAgent, installPrerequisites, handoffStart: startHandoff, handoffReplaceNow: replaceHandoff, handoffCancel: cancelHandoff, handoffRetry: retryHandoff, viewHandover, startSupervisor, reopenSeat, syncOpenDesign, openDesignStudio, adoptSupervisor, saveSeatModel, setMachineDefault, applyProfile: applyProjectProfile, toggleSkillPack: toggleProjectSkillPack, resetSkillPacks: resetProjectSkillPacks, ...(!mobile ? { setProjectHelperMcp, resetProjectHelperMcps, approveRepoHelperMcp, onSetProductMemberContract: setProductMemberContract, onSetProductPrimary: setProductPrimary } : {}), saveProfile: saveProjectProfile, resetProjectLanes, cancelGateQueueItem, resumePeer, handBackPeerToLead, approveSetupProposal, declineSetupProposal, dismissSetupProposal, manageSkillPacks: () => { if (!mobile) openSettings?.(); }, busy: busy || activePluginAct !== null }}
             openDesignActions={
               !mobile && view.project !== null && view.project.missingRoot !== true ? (
                 <OpenDesignControl

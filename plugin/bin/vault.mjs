@@ -2598,8 +2598,8 @@ function mergeSkillPackStores(local, remote, preferRemote = false) {
 }
 
 // src/helper-mcp-vault.ts
-import { rmSync as rmSync5 } from "node:fs";
-import { dirname as dirname10, join as join12 } from "node:path";
+import { rmSync as rmSync6 } from "node:fs";
+import { dirname as dirname11, join as join13 } from "node:path";
 
 // src/helper-mcp-store.ts
 import { randomUUID as randomUUID4 } from "node:crypto";
@@ -2628,8 +2628,600 @@ function writeHelperJson(path, value) {
 }
 
 // src/open-design/open-design.ts
-import { existsSync as existsSync4, mkdirSync as mkdirSync7, readdirSync as readdirSync5, writeFileSync as writeFileSync5 } from "node:fs";
-import { dirname as dirname8, join as join8, resolve as resolve5 } from "node:path";
+import { existsSync as existsSync5, mkdirSync as mkdirSync8, readdirSync as readdirSync6, writeFileSync as writeFileSync6 } from "node:fs";
+import { dirname as dirname9, join as join9, resolve as resolve6 } from "node:path";
+
+// src/design-studio/brand-style.ts
+import {
+  existsSync as existsSync4,
+  lstatSync as lstatSync2,
+  mkdirSync as mkdirSync7,
+  readdirSync as readdirSync5,
+  readFileSync as readFileSync10,
+  realpathSync as realpathSync6,
+  rmSync as rmSync4,
+  writeFileSync as writeFileSync5
+} from "node:fs";
+import { dirname as dirname8, join as join8, resolve as resolve5, sep as sep2 } from "node:path";
+var BRAND_STYLE_ARCHETYPE_IDS = [
+  "playful-gamified",
+  "enterprise-precision",
+  "expressive-creative",
+  "tactile-utility",
+  "editorial-calm",
+  "bold-social",
+  "minimal-modern",
+  "custom"
+];
+var DESIGN_STYLE_REL_PATH = "design/brand-style.json";
+var DESIGN_STATE_REL_PATH = "design/design-state.json";
+var BRAND_STYLE_ARCHETYPES = [
+  {
+    id: "playful-gamified",
+    label: "Playful & Gamified",
+    examples: "Duolingo, Habitica, language & habit apps",
+    summary: "Joyful, chunky 3D-lip buttons, rounded shapes, bold friendly silhouettes, and encouraging microcopy.",
+    palette: {
+      canvas: "#F7FBF3",
+      surface: "#FFFFFF",
+      primaryInk: "#1F2933",
+      mutedInk: "#5C6B73",
+      accent: "#58CC02",
+      secondaryAccent: "#1CB0F6",
+      mode: "light"
+    },
+    typography: {
+      displayFont: "baloo-2",
+      bodyFont: "nunito",
+      scale: "playful-rounded"
+    },
+    shapeAndDepth: {
+      radiusScale: "chunky",
+      elevationStyle: "tactile-3d",
+      borderStyle: "chunky-lip"
+    },
+    iconLanguage: {
+      style: "mascot-or-sticker",
+      strokeOrFill: "bold-filled-2d-with-thick-outline",
+      motifNotes: "Rounded expressive emblem or mascot silhouette with crisp white rim highlight and chunky bottom shadow."
+    },
+    voiceAndTone: {
+      tone: "Upbeat, warm, encouraging",
+      microcopyRules: "Celebrate small wins in 2-5 short words; keep momentum playful and direct.",
+      forbiddenPatterns: ["dry corporate jargon", "dense wall-of-text paragraphs"]
+    },
+    lintProfile: {
+      allowVibrantGradients: true,
+      allowPlayfulSurfaces: true,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "matte-clay",
+      headlineFont: "baloo-2",
+      bodyFont: "nunito",
+      headlineScale: "geometric-bold"
+    }
+  },
+  {
+    id: "enterprise-precision",
+    label: "Enterprise Precision",
+    examples: "MS Teams, Jira, Linear, B2B SaaS",
+    summary: "Structured, trustworthy, high-clarity grids with crisp 1px hairlines and calm neutral surfaces.",
+    palette: {
+      canvas: "#F8FAFC",
+      surface: "#FFFFFF",
+      primaryInk: "#0F172A",
+      mutedInk: "#475569",
+      accent: "#2563EB",
+      secondaryAccent: "#0F766E",
+      mode: "light"
+    },
+    typography: {
+      displayFont: "inter",
+      bodyFont: "inter",
+      monoFont: "jetbrains-mono",
+      scale: "display-tight"
+    },
+    shapeAndDepth: {
+      radiusScale: "balanced",
+      elevationStyle: "hairline",
+      borderStyle: "hairline"
+    },
+    iconLanguage: {
+      style: "geometric-precision",
+      strokeOrFill: "crisp-monoline-or-duotone",
+      motifNotes: "Clean aligned geometric shapes; restrained 2-tone palette that reads crisply at 24pt and 60pt."
+    },
+    voiceAndTone: {
+      tone: "Clear, dependable, concise",
+      microcopyRules: "Lead with concrete action verbs, status, and tabular numbers.",
+      forbiddenPatterns: ["slang", "excessive exclamation marks", "neon gimmick copy"]
+    },
+    lintProfile: {
+      allowVibrantGradients: false,
+      allowPlayfulSurfaces: false,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "frosted-glass",
+      headlineFont: "inter",
+      bodyFont: "inter",
+      headlineScale: "display-tight"
+    }
+  },
+  {
+    id: "expressive-creative",
+    label: "Expressive Creative",
+    examples: "Canva, Figma, AI/media & design tools",
+    summary: "High-contrast color chapters, bold expressive display typography, and dynamic spatial layering.",
+    palette: {
+      canvas: "#0E0F14",
+      surface: "#171923",
+      primaryInk: "#F8FAFC",
+      mutedInk: "#94A3B8",
+      accent: "#FF4D8D",
+      secondaryAccent: "#00D4FF",
+      mode: "adaptive"
+    },
+    typography: {
+      displayFont: "bricolage-grotesque",
+      bodyFont: "plus-jakarta-sans",
+      scale: "geometric-bold"
+    },
+    shapeAndDepth: {
+      radiusScale: "soft",
+      elevationStyle: "soft-shadow",
+      borderStyle: "bold-outline"
+    },
+    iconLanguage: {
+      style: "layered-expressive",
+      strokeOrFill: "bold-layered-color-shapes",
+      motifNotes: "Asymmetric bold mark with vivid intentional color blocking and crisp negative space."
+    },
+    voiceAndTone: {
+      tone: "Inspiring, energetic, sharp",
+      microcopyRules: "Frame outcomes around creation and velocity in punchy verbs.",
+      forbiddenPatterns: ["bland generic boilerplate", "timid muted hierarchy"]
+    },
+    lintProfile: {
+      allowVibrantGradients: true,
+      allowPlayfulSurfaces: true,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "studio-gradient",
+      headlineFont: "bricolage-grotesque",
+      bodyFont: "plus-jakarta-sans",
+      headlineScale: "geometric-bold"
+    }
+  },
+  {
+    id: "tactile-utility",
+    label: "Tactile Utility",
+    examples: "Flighty, PrintConnect, POS & hardware tools",
+    summary: "Physical craft cues (paper, metal, bevels), rapid scannability, and rugged reliability.",
+    palette: {
+      canvas: "#F6F3EC",
+      surface: "#FFFFFF",
+      primaryInk: "#15221E",
+      mutedInk: "#55645E",
+      accent: "#0F766E",
+      secondaryAccent: "#D97706",
+      mode: "adaptive"
+    },
+    typography: {
+      displayFont: "be-vietnam-pro",
+      bodyFont: "plus-jakarta-sans",
+      monoFont: "jetbrains-mono",
+      scale: "display-tight"
+    },
+    shapeAndDepth: {
+      radiusScale: "balanced",
+      elevationStyle: "soft-shadow",
+      borderStyle: "hairline"
+    },
+    iconLanguage: {
+      style: "physical-instrument",
+      strokeOrFill: "tactile-2d-bevel-silhouette",
+      motifNotes: "Grounded in real hardware or paper metaphor with specular rim lighting."
+    },
+    voiceAndTone: {
+      tone: "Direct, trustworthy, practical",
+      microcopyRules: "Highlight speed, offline reliability, and real-world task completion.",
+      forbiddenPatterns: ["fluffy metaphors unrelated to utility", "vague AI slogans"]
+    },
+    lintProfile: {
+      allowVibrantGradients: false,
+      allowPlayfulSurfaces: false,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "paper-press",
+      headlineFont: "be-vietnam-pro",
+      bodyFont: "plus-jakarta-sans",
+      headlineScale: "display-tight"
+    }
+  },
+  {
+    id: "editorial-calm",
+    label: "Editorial Calm",
+    examples: "Notion, Headspace, reading, wellness & personal finance",
+    summary: "Warm breathing room, serene paper/linen surfaces, and refined serif-plus-sans hierarchy.",
+    palette: {
+      canvas: "#FBF9F4",
+      surface: "#FFFFFF",
+      primaryInk: "#1C241E",
+      mutedInk: "#616C64",
+      accent: "#214F3D",
+      secondaryAccent: "#B4654A",
+      mode: "light"
+    },
+    typography: {
+      displayFont: "lora",
+      bodyFont: "plus-jakarta-sans",
+      scale: "editorial-serif"
+    },
+    shapeAndDepth: {
+      radiusScale: "soft",
+      elevationStyle: "flat",
+      borderStyle: "none"
+    },
+    iconLanguage: {
+      style: "warm-minimal-symbol",
+      strokeOrFill: "soft-organic-filled-2d",
+      motifNotes: "Balanced calm silhouette over warm linen or sage tonal background."
+    },
+    voiceAndTone: {
+      tone: "Calm, thoughtful, human",
+      microcopyRules: "Keep lines unhurried, reassuring, and uncluttered with generous whitespace.",
+      forbiddenPatterns: ["aggressive countdown hype", "ALL-CAPS shouting"]
+    },
+    lintProfile: {
+      allowVibrantGradients: false,
+      allowPlayfulSurfaces: false,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "warm-linen",
+      headlineFont: "lora",
+      bodyFont: "plus-jakarta-sans",
+      headlineScale: "editorial-serif"
+    }
+  },
+  {
+    id: "bold-social",
+    label: "Bold Social",
+    examples: "Truth or Dare, party, community & entertainment apps",
+    summary: "High-energy saturated contrast, large punchy cards, and instant thumb-zone excitement.",
+    palette: {
+      canvas: "#140D24",
+      surface: "#21163A",
+      primaryInk: "#FFFDF7",
+      mutedInk: "#C4B5FD",
+      accent: "#FF5C35",
+      secondaryAccent: "#FACC15",
+      mode: "dark"
+    },
+    typography: {
+      displayFont: "plus-jakarta-sans",
+      bodyFont: "be-vietnam-pro",
+      scale: "geometric-bold"
+    },
+    shapeAndDepth: {
+      radiusScale: "chunky",
+      elevationStyle: "tactile-3d",
+      borderStyle: "bold-outline"
+    },
+    iconLanguage: {
+      style: "high-contrast-pop",
+      strokeOrFill: "glossy-enamel-2d-emblem",
+      motifNotes: "Unmistakable bold glyph or pop emblem tuned for vivid contrast on Home Screens."
+    },
+    voiceAndTone: {
+      tone: "Lively, social, punchy",
+      microcopyRules: "Short energetic hooks built for group moments and instant tapping.",
+      forbiddenPatterns: ["stiff enterprise wording", "dense multi-sentence cards"]
+    },
+    lintProfile: {
+      allowVibrantGradients: true,
+      allowPlayfulSurfaces: true,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "lacquer-enamel",
+      headlineFont: "plus-jakarta-sans",
+      bodyFont: "be-vietnam-pro",
+      headlineScale: "geometric-bold"
+    }
+  },
+  {
+    id: "minimal-modern",
+    label: "Minimal Modern",
+    examples: "Apple utilities, Stripe-style clean tools",
+    summary: "Ultra-clean restraint, single accent focus, crisp monochrome hierarchy, and zero decoration clutter.",
+    palette: {
+      canvas: "#FAFAFA",
+      surface: "#FFFFFF",
+      primaryInk: "#09090B",
+      mutedInk: "#71717A",
+      accent: "#18181B",
+      mode: "adaptive"
+    },
+    typography: {
+      displayFont: "inter",
+      bodyFont: "inter",
+      scale: "display-tight"
+    },
+    shapeAndDepth: {
+      radiusScale: "sharp",
+      elevationStyle: "hairline",
+      borderStyle: "hairline"
+    },
+    iconLanguage: {
+      style: "swiss-monogram-or-mark",
+      strokeOrFill: "clean-geometric-single-mark",
+      motifNotes: "Simple confident mark with generous padding and strong figure-ground contrast."
+    },
+    voiceAndTone: {
+      tone: "Quiet, precise, effortless",
+      microcopyRules: "Cut every superfluous word; let layout and hierarchy speak.",
+      forbiddenPatterns: ["decorative badges", "redundant explanatory paragraphs"]
+    },
+    lintProfile: {
+      allowVibrantGradients: false,
+      allowPlayfulSurfaces: false,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "paper-press",
+      headlineFont: "inter",
+      bodyFont: "inter",
+      headlineScale: "display-tight"
+    }
+  },
+  {
+    id: "custom",
+    label: "Custom Style",
+    examples: "Bespoke app personality",
+    summary: "Define custom palette, typography, shape/depth, and voice rules tailored to a unique brand.",
+    palette: {
+      canvas: "#F8FAFC",
+      surface: "#FFFFFF",
+      primaryInk: "#0F172A",
+      mutedInk: "#64748B",
+      accent: "#2563EB",
+      mode: "adaptive"
+    },
+    typography: {
+      displayFont: "be-vietnam-pro",
+      bodyFont: "plus-jakarta-sans",
+      scale: "display-tight"
+    },
+    shapeAndDepth: {
+      radiusScale: "balanced",
+      elevationStyle: "soft-shadow",
+      borderStyle: "hairline"
+    },
+    iconLanguage: {
+      style: "custom",
+      strokeOrFill: "bespoke",
+      motifNotes: "Follow customNotes and brand references."
+    },
+    voiceAndTone: {
+      tone: "Brand-defined",
+      microcopyRules: "Follow customNotes.",
+      forbiddenPatterns: []
+    },
+    lintProfile: {
+      allowVibrantGradients: true,
+      allowPlayfulSurfaces: true,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "studio-gradient",
+      headlineFont: "be-vietnam-pro",
+      bodyFont: "plus-jakarta-sans",
+      headlineScale: "display-tight"
+    }
+  }
+];
+function getBrandArchetype(id) {
+  const found = BRAND_STYLE_ARCHETYPES.find((a) => a.id === id);
+  return found ?? BRAND_STYLE_ARCHETYPES.find((a) => a.id === "tactile-utility");
+}
+function isBrandStyleArchetypeId(value) {
+  return typeof value === "string" && BRAND_STYLE_ARCHETYPE_IDS.includes(value);
+}
+var HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+function isHexColor(value) {
+  return typeof value === "string" && HEX_COLOR_RE.test(value.trim());
+}
+function parseBrandStyleProfile(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+  const obj = raw;
+  if (obj.schemaVersion !== 1 || !isBrandStyleArchetypeId(obj.archetype)) return void 0;
+  if (obj.source !== "inferred" && obj.source !== "owner") return void 0;
+  if (typeof obj.locked !== "boolean") return void 0;
+  const pal = obj.palette;
+  if (!pal || typeof pal !== "object") return void 0;
+  if (!isHexColor(pal.canvas) || !isHexColor(pal.surface) || !isHexColor(pal.primaryInk) || !isHexColor(pal.mutedInk) || !isHexColor(pal.accent)) {
+    return void 0;
+  }
+  const mode = pal.mode === "light" || pal.mode === "dark" || pal.mode === "adaptive" ? pal.mode : "adaptive";
+  const typo = obj.typography;
+  if (!typo || typeof typo !== "object") return void 0;
+  if (typeof typo.displayFont !== "string" || !typo.displayFont.trim()) return void 0;
+  if (typeof typo.bodyFont !== "string" || !typo.bodyFont.trim()) return void 0;
+  const scale = typo.scale === "display-tight" || typo.scale === "editorial-serif" || typo.scale === "geometric-bold" || typo.scale === "playful-rounded" ? typo.scale : getBrandArchetype(obj.archetype).typography.scale;
+  const profile = {
+    schemaVersion: 1,
+    archetype: obj.archetype,
+    source: obj.source,
+    locked: obj.locked,
+    palette: {
+      canvas: pal.canvas,
+      surface: pal.surface,
+      primaryInk: pal.primaryInk,
+      mutedInk: pal.mutedInk,
+      accent: pal.accent,
+      ...isHexColor(pal.secondaryAccent) ? { secondaryAccent: pal.secondaryAccent } : {},
+      mode
+    },
+    typography: {
+      displayFont: typo.displayFont.trim(),
+      bodyFont: typo.bodyFont.trim(),
+      ...typeof typo.monoFont === "string" && typo.monoFont.trim() ? { monoFont: typo.monoFont.trim() } : {},
+      scale
+    },
+    updatedAt: typeof obj.updatedAt === "string" && obj.updatedAt.trim() ? obj.updatedAt.trim() : (/* @__PURE__ */ new Date()).toISOString()
+  };
+  if (obj.shapeAndDepth && typeof obj.shapeAndDepth === "object" && !Array.isArray(obj.shapeAndDepth)) {
+    const s = obj.shapeAndDepth;
+    const spec = getBrandArchetype(obj.archetype).shapeAndDepth;
+    profile.shapeAndDepth = {
+      radiusScale: s.radiusScale === "sharp" || s.radiusScale === "balanced" || s.radiusScale === "soft" || s.radiusScale === "chunky" ? s.radiusScale : spec.radiusScale,
+      elevationStyle: s.elevationStyle === "flat" || s.elevationStyle === "hairline" || s.elevationStyle === "soft-shadow" || s.elevationStyle === "tactile-3d" || s.elevationStyle === "glass" ? s.elevationStyle : spec.elevationStyle,
+      borderStyle: s.borderStyle === "none" || s.borderStyle === "hairline" || s.borderStyle === "chunky-lip" || s.borderStyle === "bold-outline" ? s.borderStyle : spec.borderStyle
+    };
+  }
+  if (obj.iconLanguage && typeof obj.iconLanguage === "object" && !Array.isArray(obj.iconLanguage)) {
+    const i = obj.iconLanguage;
+    if (typeof i.style === "string" && typeof i.strokeOrFill === "string" && typeof i.motifNotes === "string") {
+      profile.iconLanguage = {
+        style: i.style.slice(0, 120),
+        strokeOrFill: i.strokeOrFill.slice(0, 120),
+        motifNotes: i.motifNotes.slice(0, 400)
+      };
+    }
+  }
+  if (obj.voiceAndTone && typeof obj.voiceAndTone === "object" && !Array.isArray(obj.voiceAndTone)) {
+    const v = obj.voiceAndTone;
+    if (typeof v.tone === "string" && typeof v.microcopyRules === "string") {
+      profile.voiceAndTone = {
+        tone: v.tone.slice(0, 120),
+        microcopyRules: v.microcopyRules.slice(0, 400),
+        forbiddenPatterns: Array.isArray(v.forbiddenPatterns) ? v.forbiddenPatterns.filter((x) => typeof x === "string").slice(0, 12) : []
+      };
+    }
+  }
+  if (typeof obj.customNotes === "string" && obj.customNotes.trim()) {
+    profile.customNotes = obj.customNotes.trim().slice(0, 800);
+  }
+  return profile;
+}
+function parseDesignPinComment(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+  const obj = raw;
+  if (typeof obj.id !== "string" || !obj.id.trim() || obj.id.length > 80) return void 0;
+  if (typeof obj.screenId !== "string" || !obj.screenId.trim() || obj.screenId.length > 120) return void 0;
+  if (obj.viewport !== "mobile" && obj.viewport !== "tablet" && obj.viewport !== "desktop") return void 0;
+  if (typeof obj.state !== "string" || !obj.state.trim() || obj.state.length > 60) return void 0;
+  if (typeof obj.xPct !== "number" || !Number.isFinite(obj.xPct)) return void 0;
+  if (typeof obj.yPct !== "number" || !Number.isFinite(obj.yPct)) return void 0;
+  if (typeof obj.note !== "string" || !obj.note.trim()) return void 0;
+  return {
+    id: obj.id.trim(),
+    screenId: obj.screenId.trim(),
+    viewport: obj.viewport,
+    state: obj.state.trim(),
+    xPct: Math.max(0, Math.min(100, Number(obj.xPct.toFixed(2)))),
+    yPct: Math.max(0, Math.min(100, Number(obj.yPct.toFixed(2)))),
+    note: obj.note.trim().slice(0, 800),
+    createdAt: typeof obj.createdAt === "string" && obj.createdAt.trim() ? obj.createdAt.trim() : (/* @__PURE__ */ new Date()).toISOString(),
+    ...typeof obj.resolved === "boolean" ? { resolved: obj.resolved } : {}
+  };
+}
+function parseDesignStudioState(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+  const obj = raw;
+  if (obj.schemaVersion !== 1) return void 0;
+  if (obj.source !== "factory-native" && obj.source !== "open-design-link") return void 0;
+  if (obj.status !== "draft" && obj.status !== "approved") return void 0;
+  const revision = typeof obj.revision === "number" && Number.isInteger(obj.revision) && obj.revision >= 0 ? obj.revision : 1;
+  const state = {
+    schemaVersion: 1,
+    source: obj.source,
+    status: obj.status,
+    revision
+  };
+  if (typeof obj.approvedCommit === "string" && /^[0-9a-f]{7,40}$/i.test(obj.approvedCommit.trim())) {
+    state.approvedCommit = obj.approvedCommit.trim();
+  }
+  if (typeof obj.approvedDigest === "string" && obj.approvedDigest.trim()) {
+    state.approvedDigest = obj.approvedDigest.trim();
+  }
+  if (typeof obj.approvedAt === "string" && obj.approvedAt.trim()) {
+    state.approvedAt = obj.approvedAt.trim();
+  }
+  if (obj.adoptionMode === "new" || obj.adoptionMode === "incremental-adopt" || obj.adoptionMode === "full-adopt" || obj.adoptionMode === "open-design-adopt") {
+    state.adoptionMode = obj.adoptionMode;
+  }
+  if (typeof obj.summary === "string" && obj.summary.trim()) {
+    state.summary = obj.summary.trim().slice(0, 600);
+  }
+  if (Array.isArray(obj.changedScreens)) {
+    state.changedScreens = obj.changedScreens.filter((item) => {
+      if (!item || typeof item !== "object") return false;
+      const e = item;
+      return typeof e.id === "string" && e.id.trim().length > 0 && (e.change === "new" || e.change === "modified" || e.change === "unchanged");
+    }).map((item) => ({ id: item.id.trim(), change: item.change }));
+  }
+  if (Array.isArray(obj.pins)) {
+    state.pins = obj.pins.map((pin) => parseDesignPinComment(pin)).filter((pin) => pin !== void 0).slice(0, 100);
+  }
+  if (typeof obj.lastRequestChangesAt === "string" && obj.lastRequestChangesAt.trim()) {
+    state.lastRequestChangesAt = obj.lastRequestChangesAt.trim();
+  }
+  if (typeof obj.lastChangeNote === "string" && obj.lastChangeNote.trim()) {
+    state.lastChangeNote = obj.lastChangeNote.trim().slice(0, 1e3);
+  }
+  return state;
+}
+function assertContainedDesignFile(root, relPath) {
+  const canonicalRoot = existsSync4(root) ? realpathSync6(root) : resolve5(root);
+  const full = resolve5(canonicalRoot, relPath);
+  if (full !== canonicalRoot && !full.startsWith(canonicalRoot + sep2)) {
+    throw new Error(`Design file escapes project root: ${relPath}`);
+  }
+  const designDir = join8(canonicalRoot, "design");
+  if (existsSync4(designDir) && lstatSync2(designDir).isSymbolicLink()) {
+    throw new Error("design/ must not be a symlink");
+  }
+  if (existsSync4(full) && lstatSync2(full).isSymbolicLink()) {
+    throw new Error(`${relPath} must not be a symlink`);
+  }
+  return full;
+}
+function readBrandStyle(root) {
+  let filePath;
+  try {
+    filePath = assertContainedDesignFile(root, DESIGN_STYLE_REL_PATH);
+  } catch {
+    return void 0;
+  }
+  if (!existsSync4(filePath)) return void 0;
+  try {
+    return parseBrandStyleProfile(JSON.parse(readFileSync10(filePath, "utf8")));
+  } catch {
+    return void 0;
+  }
+}
+function readDesignState(root) {
+  let filePath;
+  try {
+    filePath = assertContainedDesignFile(root, DESIGN_STATE_REL_PATH);
+  } catch {
+    return void 0;
+  }
+  if (!existsSync4(filePath)) return void 0;
+  try {
+    return parseDesignStudioState(JSON.parse(readFileSync10(filePath, "utf8")));
+  } catch {
+    return void 0;
+  }
+}
+
+// src/open-design/open-design.ts
 var OPEN_DESIGN_DIRECTIONS = [
   { id: "editorial-monocle", colors: ["#f7f8f4", "#214f3d", "#162019", "#e9f0e5"], typography: "Georgia display; system UI sans", craft: "Generous breathing room, warm paper and sage tonal surfaces" },
   { id: "modern-minimal", colors: ["#fafafa", "#09090b", "#e4e4e7"], typography: "System sans; tabular numerals", craft: "Crisp monochrome, hairline borders and precision grids" },
@@ -2638,34 +3230,37 @@ var OPEN_DESIGN_DIRECTIONS = [
   { id: "brutalist-experimental", colors: ["#ffffff", "#000000", "#dedede"], typography: "Bold editorial display; system sans", craft: "High contrast editorial grids and bold structural rules" }
 ];
 var OPEN_DESIGN_CONTRACT = `Open Design UX contract:
-Bind one direction or installed Brand Design System in DESIGN.md, styles.css :root tokens and mockups/design-manifest.json. Embedded directions: ${OPEN_DESIGN_DIRECTIONS.map((d) => `${d.id}: ${d.colors.join(", ")}; ${d.typography}; ${d.craft}`).join("\n")}.
+Bind one direction, Brand Style Archetype (design/brand-style.json), or installed Brand Design System in DESIGN.md, styles.css :root tokens, mockups/design-manifest.json, and design/design-state.json. Embedded directions: ${OPEN_DESIGN_DIRECTIONS.map((d) => `${d.id}: ${d.colors.join(", ")}; ${d.typography}; ${d.craft}`).join("\n")}.
 One primary action per screen in thumb zone. Decompose journeys into focused steps with choice chips, radio cards, bottom sheets and SVG charts. Use drenched hero surfaces, borderless soft tonal surfaces, consistent system/editorial font pairings, 44px touch targets, visible focus and reduced motion. Card paragraphs stay within 280 visible characters.
 For mobile, start from the complete staged .od-frames/iphone.html, android.html or neutral.html shell and place product content in .phone-content. Preserve hardware chrome, safe areas and separate --phone-* tokens. Use .od-frames/layout.css (@layer od-layout). Desktop/responsive web pages are their own product surface. Reserve space for fixed navigation and scroll content internally.
 Deliver mockups/index.html (interactive), screens.html (story-grouped Flow Board with .frame-connection arrows and a System & Edge States group), styles.css, app.js, screens.css, screens-data.js and design-manifest.json {directionId or designSystemId, tokens, journeyGroups, screens, componentPatterns}. Expand journeys into as many focused screens as needed. EXPERIENCE.md declares Core Screens with ## Screen: kebab-case-id, Surface: mobile | desktop | responsive, primary journey and state behaviors.
 Prototype routing reads ?screen=<id>&state=<state>, reflects root dataset.screen/state and handles scrum:set-state messages. Preserve app navigation for contextual empty/loading/error/offline/permission-denied states. Keep screen/state controls in the outer Studio. Use product language and SVG icons; keep internal spec identifiers in documentation.
 Record actual offline Chromium evidence in browser.json: network: disabled, consoleErrors: [], pageErrors: [], viewports with screen, width/height, scrollWidth/clientWidth and SHA-256 PNG screenshot path/hash. Capture screens-board (screens-board.png) and every Core Screen at its declared surface (Mobile 390x844, Desktop 1280x800, responsive both). Record passing keyboard populated checks for each Core Screen and all five system states through edge screens/state handlers, or the legacy six-state matrix. Record detector {tool: open-design, passed: true, nonAdvisoryCount: 0, viewportsChecked, findings}. Derive it from factory open-design lint --dir <mockupsDir> and actual viewport checks; never invent results. Dev consumes the approved manifest, DESIGN.md, styles.css and screens.html; UI Dev and QA supply the same offline evidence before sign-off.`;
 function inspectOpenDesignHost(environment = process.env) {
-  const resourceRoot = environment.OPEN_DESIGN_RESOURCE_ROOT ?? (process.platform === "win32" ? join8(environment.LOCALAPPDATA ?? "", "Programs/Open Design/resources/open-design") : "/Applications/Open Design.app/Contents/Resources/open-design");
-  const available = existsSync4(resourceRoot);
-  const cli = join8(dirname8(resourceRoot), "app/prebundled/daemon/daemon-cli.mjs");
-  const catalog = join8(resourceRoot, "design-systems");
-  const designSystems = existsSync4(catalog) ? readdirSync5(catalog).filter((id) => existsSync4(join8(catalog, id, "tokens.css")) && existsSync4(join8(catalog, id, "DESIGN.md"))).sort().map((id) => ({ id, directory: join8(catalog, id), tokens: join8(catalog, id, "tokens.css"), design: join8(catalog, id, "DESIGN.md"), usage: join8(catalog, id, "USAGE.md"), components: join8(catalog, id, "components.manifest.json") })) : [];
-  const binary = process.platform === "darwin" ? resolve5(resourceRoot, "../../MacOS/Open Design") : process.platform === "win32" ? resolve5(resourceRoot, "../../Open Design.exe") : process.execPath;
-  return { binary: existsSync4(binary) ? binary : process.execPath, available: available || !!environment.OPEN_DESIGN_DAEMON_URL, resourceRoot: available ? resourceRoot : null, daemonUrl: environment.OPEN_DESIGN_DAEMON_URL ?? null, cli: existsSync4(cli) ? cli : null, designSystems };
+  const resourceRoot = environment.OPEN_DESIGN_RESOURCE_ROOT ?? (process.platform === "win32" ? join9(environment.LOCALAPPDATA ?? "", "Programs/Open Design/resources/open-design") : "/Applications/Open Design.app/Contents/Resources/open-design");
+  const available = existsSync5(resourceRoot);
+  const cli = join9(dirname9(resourceRoot), "app/prebundled/daemon/daemon-cli.mjs");
+  const catalog = join9(resourceRoot, "design-systems");
+  const designSystems = existsSync5(catalog) ? readdirSync6(catalog).filter((id) => existsSync5(join9(catalog, id, "tokens.css")) && existsSync5(join9(catalog, id, "DESIGN.md"))).sort().map((id) => ({ id, directory: join9(catalog, id), tokens: join9(catalog, id, "tokens.css"), design: join9(catalog, id, "DESIGN.md"), usage: join9(catalog, id, "USAGE.md"), components: join9(catalog, id, "components.manifest.json") })) : [];
+  const binary = process.platform === "darwin" ? resolve6(resourceRoot, "../../MacOS/Open Design") : process.platform === "win32" ? resolve6(resourceRoot, "../../Open Design.exe") : process.execPath;
+  return { binary: existsSync5(binary) ? binary : process.execPath, available: available || !!environment.OPEN_DESIGN_DAEMON_URL, resourceRoot: available ? resourceRoot : null, daemonUrl: environment.OPEN_DESIGN_DAEMON_URL ?? null, cli: existsSync5(cli) ? cli : null, designSystems };
 }
 
 // src/helper-mcp-sync.ts
 import { createHash as createHash4 } from "node:crypto";
-import { existsSync as existsSync6, accessSync, constants, readdirSync as readdirSync6, readFileSync as readFileSync11, lstatSync as lstatSync2, mkdirSync as mkdirSync8, rmSync as rmSync4, symlinkSync } from "node:fs";
+import { existsSync as existsSync7, accessSync, constants, readdirSync as readdirSync7, readFileSync as readFileSync12, lstatSync as lstatSync3, mkdirSync as mkdirSync9, rmSync as rmSync5, symlinkSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { basename as basename7, delimiter, dirname as dirname9, isAbsolute as isAbsolute5, join as join11, resolve as resolve6 } from "node:path";
+import { basename as basename7, delimiter, dirname as dirname10, isAbsolute as isAbsolute5, join as join12, resolve as resolve7 } from "node:path";
 
 // src/project-settings.ts
-import { join as join10 } from "node:path";
+import { join as join11 } from "node:path";
 
 // src/open-design/open-design-link-state.ts
-import { existsSync as existsSync5, readFileSync as readFileSync10 } from "node:fs";
-import { join as join9 } from "node:path";
+import { existsSync as existsSync6, readFileSync as readFileSync11 } from "node:fs";
+import { join as join10 } from "node:path";
+function openDesignBundleReady(root) {
+  return existsSync6(join10(root, "design/index.html")) || existsSync6(join10(root, "design/screens.html"));
+}
 function parseOpenDesignLink(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
   const link = value;
@@ -2675,7 +3270,7 @@ function parseOpenDesignLink(value) {
 function readOpenDesignLink(root) {
   let value;
   try {
-    value = JSON.parse(readFileSync10(join9(root, "design/open-design-link.json"), "utf8"));
+    value = JSON.parse(readFileSync11(join10(root, "design/open-design-link.json"), "utf8"));
   } catch (e) {
     if (e instanceof SyntaxError || e.code === "ENOENT") return void 0;
     throw e;
@@ -2688,7 +3283,7 @@ var PROJECT_RELEASE_MODES = ["off", "on-request", "auto"];
 var PROJECT_STORE_RELEASE_MODES = ["off", "on-request", "auto-staging"];
 function projectSettingsPath(state, slug) {
   if (!safeId(slug)) throw new FactoryError("invalid-project-slug", slug);
-  return join10(state, "projects", slug, "project-settings.json");
+  return join11(state, "projects", slug, "project-settings.json");
 }
 var isStringArray = (value) => Array.isArray(value) && value.every((item) => typeof item === "string");
 var ASCII_CONTROL_RE = /[\u0000-\u001f\u007f]/;
@@ -2910,13 +3505,13 @@ function setOwn(record2, key, value) {
 }
 function paths(options) {
   const userHome = options.userHome ?? homedir2();
-  return { userHome, peerHome: options.roleHome ?? join11(options.stateDir, "pi-agent/agent"), pi: options.piAgentDir ?? join11(userHome, ".pi/agent"), ag: join11(userHome, ".gemini/antigravity/mcp_oauth_tokens.json") };
+  return { userHome, peerHome: options.roleHome ?? join12(options.stateDir, "pi-agent/agent"), pi: options.piAgentDir ?? join12(userHome, ".pi/agent"), ag: join12(userHome, ".gemini/antigravity/mcp_oauth_tokens.json") };
 }
 function helperOAuthPath(agentDir, name) {
-  return join11(agentDir, "mcp-oauth", `sha256-${createHash4("sha256").update(name).digest("hex")}`, "tokens.json");
+  return join12(agentDir, "mcp-oauth", `sha256-${createHash4("sha256").update(name).digest("hex")}`, "tokens.json");
 }
 function helperMcpSecretsPath(stateDir) {
-  return join11(stateDir, "helper-mcp-secrets.json");
+  return join12(stateDir, "helper-mcp-secrets.json");
 }
 function readHelperMcpSecrets(stateDir, strict = false) {
   const raw = readHelperJson(helperMcpSecretsPath(stateDir), strict);
@@ -2962,21 +3557,21 @@ function credentialScore(entry, options) {
   return Object.entries(entry.env ?? {}).filter(([k, v]) => /KEY|TOKEN|SECRET|PASSWORD|OPENAPI_MCP_HEADERS/.test(k) && expand(v).trim()).length + Object.values(entry.headers ?? {}).filter((v) => expand(v).trim()).length + (entry.url?.includes("ApiKey=") ? 1 : 0) + (hasStaticOverride(ownGet(staticSecrets, entry.name)) ? 20 : 0) + (valid(ownGet(oauthBundles, entry.name)) ? 10 : 0);
 }
 function discoverHelperMcps(options) {
-  const p = paths(options), persisted = readHelperJson(join11(options.stateDir, "helper-mcps.json"));
+  const p = paths(options), persisted = readHelperJson(join12(options.stateDir, "helper-mcps.json"));
   const staticSecrets = readHelperMcpSecrets(options.stateDir);
   const sources = [];
   if (!options.piOnly) {
-    const primary = join11(p.userHome, ".gemini/config/mcp_config.json");
-    sources.push(["antigravity", asPlainObject(readHelperJson(existsSync6(primary) ? primary : join11(p.userHome, ".gemini/antigravity/mcp_config.json")).mcpServers)]);
+    const primary = join12(p.userHome, ".gemini/config/mcp_config.json");
+    sources.push(["antigravity", asPlainObject(readHelperJson(existsSync7(primary) ? primary : join12(p.userHome, ".gemini/antigravity/mcp_config.json")).mcpServers)]);
   }
-  sources.push(["pi", asPlainObject(readHelperJson(join11(p.pi, "mcp.json")).mcpServers)]);
-  if (!options.piOnly) sources.push(["claude", asPlainObject(readHelperJson(join11(p.userHome, ".claude.json")).mcpServers)]);
+  sources.push(["pi", asPlainObject(readHelperJson(join12(p.pi, "mcp.json")).mcpServers)]);
+  if (!options.piOnly) sources.push(["claude", asPlainObject(readHelperJson(join12(p.userHome, ".claude.json")).mcpServers)]);
   const stored = Array.isArray(persisted.servers) ? Object.fromEntries(
     persisted.servers.filter((s) => isPlainRecord(s) && isValidMcpName(s.name)).map((s) => [s.name, s])
   ) : asPlainObject(persisted.mcpServers);
   const host = inspectOpenDesignHost();
   if (host.cli) sources.push(["factory", { "open-design": { command: host.binary, args: [host.cli, "mcp"], env: { ELECTRON_RUN_AS_NODE: "1" }, enabled: false } }]);
-  if (existsSync6(join11(p.userHome, ".agents/skills/expo-overview/SKILL.md"))) sources.push(["factory", { "expo-mcp": { url: "https://mcp.expo.dev/mcp", oauthRequired: true, enabled: false } }]);
+  if (existsSync7(join12(p.userHome, ".agents/skills/expo-overview/SKILL.md"))) sources.push(["factory", { "expo-mcp": { url: "https://mcp.expo.dev/mcp", oauthRequired: true, enabled: false } }]);
   sources.push(["factory", stored]);
   const merged = /* @__PURE__ */ new Map(), disabled = /* @__PURE__ */ new Set(), currentPiNames = /* @__PURE__ */ new Set();
   for (const [source, servers2] of sources) for (const [alias, raw] of Object.entries(servers2)) {
@@ -3012,14 +3607,14 @@ function discoverHelperMcps(options) {
     if (!entry.enabled && source !== "factory") disabled.add(name);
     merged.set(name, previous ? { ...credentialScore(entry, options) > credentialScore(previous, options) ? entry : previous, sources: [.../* @__PURE__ */ new Set([...previous.sources, ...entry.sources])] } : entry);
   }
-  const zaiKey = readHelperJson(join11(p.pi, "auth.json")).zai?.key;
+  const zaiKey = readHelperJson(join12(p.pi, "auth.json")).zai?.key;
   if (typeof zaiKey === "string" && zaiKey.trim()) {
     currentPiNames.add("zai-vision");
     const prev = merged.get("zai-vision");
     merged.set("zai-vision", { targetProviders: [...ALL_HELPER_TARGET_PROVIDERS], vaultSync: false, name: "zai-vision", transport: "stdio", command: "npx", args: ["-y", "@z_ai/mcp-server"], enabled: true, status: "unreachable", authMode: "none", ...prev, env: { ...prev?.env, Z_AI_API_KEY: zaiKey.trim(), Z_AI_MODE: prev?.env?.Z_AI_MODE ?? "ZAI" }, sources: [.../* @__PURE__ */ new Set([...prev?.sources ?? [], "pi"])], timeout: 300 });
   }
   if (!currentPiNames.has("exa")) {
-    const key = readHelperJson(join11(p.pi, "web-search.json")).exaApiKey ?? readHelperJson(join11(dirname9(p.pi), "web-search.json")).exaApiKey;
+    const key = readHelperJson(join12(p.pi, "web-search.json")).exaApiKey ?? readHelperJson(join12(dirname10(p.pi), "web-search.json")).exaApiKey;
     if (typeof key === "string" && key.trim()) {
       currentPiNames.add("exa");
       merged.set("exa", {
@@ -3053,10 +3648,10 @@ function discoverHelperMcps(options) {
   }) };
 }
 function readHelperOAuth(options, servers) {
-  const p = paths(options), ag = options.piOnly ? {} : readHelperJson(p.ag), saved = readHelperJson(join11(options.stateDir, "helper-mcp-oauth.json"));
+  const p = paths(options), ag = options.piOnly ? {} : readHelperJson(p.ag), saved = readHelperJson(join12(options.stateDir, "helper-mcp-oauth.json"));
   const otherPiTokens = [p.pi, p.peerHome].flatMap((agentDir) => {
     try {
-      return readdirSync6(join11(agentDir, "mcp-oauth")).filter((n) => /^sha256-[a-f0-9]+$/.test(n)).map((n) => readHelperJson(join11(agentDir, "mcp-oauth", n, "tokens.json")));
+      return readdirSync7(join12(agentDir, "mcp-oauth")).filter((n) => /^sha256-[a-f0-9]+$/.test(n)).map((n) => readHelperJson(join12(agentDir, "mcp-oauth", n, "tokens.json")));
     } catch {
       return [];
     }
@@ -3131,14 +3726,14 @@ function valid(bundle) {
   return Boolean(bundle?.tokens?.accessToken) && (bundle?.tokens?.expiresAt === void 0 || Number.isFinite(bundle.tokens.expiresAt) && bundle.tokens.expiresAt > Date.now() / 1e3);
 }
 function candidateBinDirs(userHome = homedir2()) {
-  const nvmRoot = join11(userHome, ".nvm/versions/node");
+  const nvmRoot = join12(userHome, ".nvm/versions/node");
   let nvmDirs = [];
   try {
-    nvmDirs = readdirSync6(nvmRoot).sort().reverse().map((v) => join11(nvmRoot, v, "bin"));
+    nvmDirs = readdirSync7(nvmRoot).sort().reverse().map((v) => join12(nvmRoot, v, "bin"));
   } catch {
     nvmDirs = [];
   }
-  return [.../* @__PURE__ */ new Set([...(process.env.PATH ?? "").split(delimiter).filter(Boolean), dirname9(process.execPath), ...nvmDirs, "/opt/homebrew/bin", "/usr/local/bin", join11(userHome, ".local/bin")])];
+  return [.../* @__PURE__ */ new Set([...(process.env.PATH ?? "").split(delimiter).filter(Boolean), dirname10(process.execPath), ...nvmDirs, "/opt/homebrew/bin", "/usr/local/bin", join12(userHome, ".local/bin")])];
 }
 function normalizeCommand(command, userHome = homedir2()) {
   if (!command || !isAbsolute5(command) && !command.includes("/")) return command;
@@ -3153,7 +3748,7 @@ function normalizeCommand(command, userHome = homedir2()) {
 }
 function commandExists(command, userHome = homedir2()) {
   if (!command) return false;
-  return (isAbsolute5(command) || command.includes("/") ? [command] : candidateBinDirs(userHome).map((p) => join11(p, command))).some((p) => {
+  return (isAbsolute5(command) || command.includes("/") ? [command] : candidateBinDirs(userHome).map((p) => join12(p, command))).some((p) => {
     try {
       accessSync(p, constants.X_OK);
       return true;
@@ -3235,16 +3830,16 @@ function classify(entry, bundle, userHome = homedir2(), staticSecret) {
   };
 }
 function isolateHelperOAuthDirectory(options, managedNames = []) {
-  const target = join11(paths(options).peerHome, "mcp-oauth");
+  const target = join12(paths(options).peerHome, "mcp-oauth");
   const unlink = (path) => {
     try {
-      if (lstatSync2(path).isSymbolicLink()) rmSync4(path);
+      if (lstatSync3(path).isSymbolicLink()) rmSync5(path);
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
   };
   unlink(target);
-  mkdirSync8(target, { recursive: true, mode: 448 });
+  mkdirSync9(target, { recursive: true, mode: 448 });
   let discoveredWrapped = [];
   try {
     discoveredWrapped = discoverHelperMcps(options).servers.filter((s) => !isNativePassthroughMcp(s.name)).map((s) => s.name);
@@ -3252,33 +3847,33 @@ function isolateHelperOAuthDirectory(options, managedNames = []) {
     discoveredWrapped = [];
   }
   const managed = new Set([
-    ...Object.keys(readHelperJson(join11(options.stateDir, "helper-mcp-oauth.json"), true)),
+    ...Object.keys(readHelperJson(join12(options.stateDir, "helper-mcp-oauth.json"), true)),
     ...Object.keys(readHelperMcpSecrets(options.stateDir)),
     ...discoveredWrapped,
     ...managedNames
-  ].map((name) => basename7(dirname9(helperOAuthPath("", name)))));
-  for (const name of managed) unlink(join11(target, name));
-  const source = join11(paths(options).pi, "mcp-oauth");
+  ].map((name) => basename7(dirname10(helperOAuthPath("", name)))));
+  for (const name of managed) unlink(join12(target, name));
+  const source = join12(paths(options).pi, "mcp-oauth");
   let entries = [];
   try {
-    entries = readdirSync6(source);
+    entries = readdirSync7(source);
   } catch {
   }
   for (const name of entries.filter((name2) => /^sha256-[a-f0-9]+$/.test(name2) && !managed.has(name2))) {
-    const destination = join11(target, name);
+    const destination = join12(target, name);
     try {
-      lstatSync2(destination);
+      lstatSync3(destination);
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
-      symlinkSync(join11(source, name), destination);
+      symlinkSync(join12(source, name), destination);
     }
   }
 }
 function stripPeerOAuthDir(peerHome, name) {
-  rmSync4(dirname9(helperOAuthPath(peerHome, name)), { recursive: true, force: true });
+  rmSync5(dirname10(helperOAuthPath(peerHome, name)), { recursive: true, force: true });
 }
 function materializeHelperOAuth(options, bundles) {
-  const oauthPath = join11(options.stateDir, "helper-mcp-oauth.json");
+  const oauthPath = join12(options.stateDir, "helper-mcp-oauth.json");
   const stored = readHelperJson(oauthPath, true);
   const secrets = readHelperMcpSecrets(options.stateDir);
   const peerHome = paths(options).peerHome;
@@ -3539,7 +4134,7 @@ function hydrateHelperMcpVault(options, runtime, overwrite) {
   }
   writeHelperJson(stateConfigTarget, { ...nextStored, servers: [...byName.values()], overrides, targets, vaultSync });
   const localStatic = readHelperMcpSecrets(options.stateDir, true);
-  const peerHome = options.roleHome ?? join12(options.stateDir, "pi-agent/agent");
+  const peerHome = options.roleHome ?? join13(options.stateDir, "pi-agent/agent");
   let staticChanged = false;
   if (isPlainRecord2(secrets.staticSecrets)) {
     for (const [name, remoteSecret] of Object.entries(secrets.staticSecrets)) {
@@ -3550,7 +4145,7 @@ function hydrateHelperMcpVault(options, runtime, overwrite) {
       if (overwrite || !hasStaticOverride(currentLocal)) {
         setOwn2(localStatic, name, sanitizedSecret);
         staticChanged = true;
-        rmSync5(dirname10(helperOAuthPath(peerHome, name)), { recursive: true, force: true });
+        rmSync6(dirname11(helperOAuthPath(peerHome, name)), { recursive: true, force: true });
       }
     }
   }
@@ -3580,9 +4175,9 @@ function hydrateHelperMcpVault(options, runtime, overwrite) {
 }
 
 // src/companion-tools.ts
-import { existsSync as existsSync7, mkdirSync as mkdirSync9, mkdtempSync, readdirSync as readdirSync7, symlinkSync as symlinkSync2, rmSync as rmSync6, writeFileSync as writeFileSync6, readFileSync as readFileSync12, copyFileSync as copyFileSync2, realpathSync as realpathSync6 } from "node:fs";
+import { existsSync as existsSync8, mkdirSync as mkdirSync10, mkdtempSync, readdirSync as readdirSync8, symlinkSync as symlinkSync2, rmSync as rmSync7, writeFileSync as writeFileSync7, readFileSync as readFileSync13, copyFileSync as copyFileSync2, realpathSync as realpathSync7 } from "node:fs";
 import { homedir as homedir3, tmpdir } from "node:os";
-import { delimiter as delimiter2, dirname as dirname11, join as join13 } from "node:path";
+import { delimiter as delimiter2, dirname as dirname12, join as join14 } from "node:path";
 
 // src/store-release-probe.ts
 var DEFAULT_STORE_RELEASE_STALE_MS = 90 * 60 * 1e3;
@@ -3593,31 +4188,31 @@ function providerSkillDirectories(userHome) {
     ["Pi", ".pi/agent/skills"],
     ["Claude", ".claude/skills"],
     ["Antigravity", ".gemini/config/skills"],
-    ...["Codex"].filter((name) => existsSync7(join13(userHome, "." + name.toLowerCase()))).map((name) => [name, "." + name.toLowerCase() + "/skills"])
-  ].map(([name, path]) => [name, join13(userHome, path)]));
+    ...["Codex"].filter((name) => existsSync8(join14(userHome, "." + name.toLowerCase()))).map((name) => [name, "." + name.toLowerCase() + "/skills"])
+  ].map(([name, path]) => [name, join14(userHome, path)]));
 }
 function ensureProviderSkillSymlinks(userHome = homedir3()) {
-  const canonical2 = join13(userHome, ".agents/skills");
+  const canonical2 = join14(userHome, ".agents/skills");
   const targets = Object.values(providerSkillDirectories(userHome));
   for (const dir of [canonical2, ...targets]) {
-    if (!existsSync7(dir)) continue;
-    for (const name of readdirSync7(dir)) {
-      if (/^(impeccable|critique$|audit$|polish$|normalize$|harden$|clarify$)/i.test(name)) rmSync6(join13(dir, name), { recursive: true, force: true });
+    if (!existsSync8(dir)) continue;
+    for (const name of readdirSync8(dir)) {
+      if (/^(impeccable|critique$|audit$|polish$|normalize$|harden$|clarify$)/i.test(name)) rmSync7(join14(dir, name), { recursive: true, force: true });
     }
   }
   const linked = [];
-  if (!existsSync7(canonical2)) return { linked };
+  if (!existsSync8(canonical2)) return { linked };
   for (const target of targets) {
-    if (existsSync7(target) && realpathSync6(target) === realpathSync6(canonical2)) continue;
-    mkdirSync9(target, { recursive: true });
-    for (const name of readdirSync7(canonical2)) {
-      const src = join13(canonical2, name), dest = join13(target, name);
-      if (!existsSync7(join13(src, "SKILL.md"))) continue;
+    if (existsSync8(target) && realpathSync7(target) === realpathSync7(canonical2)) continue;
+    mkdirSync10(target, { recursive: true });
+    for (const name of readdirSync8(canonical2)) {
+      const src = join14(canonical2, name), dest = join14(target, name);
+      if (!existsSync8(join14(src, "SKILL.md"))) continue;
       try {
-        if (realpathSync6(src) === realpathSync6(dest)) continue;
+        if (realpathSync7(src) === realpathSync7(dest)) continue;
       } catch {
       }
-      rmSync6(dest, { recursive: true, force: true });
+      rmSync7(dest, { recursive: true, force: true });
       symlinkSync2(src, dest, "dir");
       linked.push(dest);
     }
@@ -3630,18 +4225,38 @@ var EXPO_SKILLS = [...EXPO_STABLE_SKILLS, ...EXPO_EXPERIMENTAL_SKILLS];
 var EXPO_SKILL_SOURCES = EXPO_SKILLS.map((name) => ({ name, source: "expo/skills", sourceUrl: "https://github.com/expo/skills.git", skillPath: `plugins/${name === "expo-migrate-module" ? "expo-experiments" : "expo"}/skills/${name}` }));
 
 // src/lanes.ts
-import { dirname as dirname12, join as join16 } from "node:path";
+import { dirname as dirname13, join as join17 } from "node:path";
 
 // src/linked-design.ts
 function linkedDesignSpecification(root, recorded, role) {
   const link = (root ? readOpenDesignLink(root) : void 0) ?? recorded;
-  if (!link) return "";
-  const visualBoundary = role === "lead" ? "Visual-Evidence & Screenshot Boundary: Accept from text only (report-<task>-<n>.md 6-Field Handoff, git show --stat, git diff, Gate results). Lead NEVER loads *.png/*.jpg/*.webp (e.g. evidence-*/) because inline images persist and hit provider image caps. Delegate UI parity to a fresh read-only Peer (reviewer or scout) in Task worktree; decide from claim + file:line (blocking vs non-blocking).\n" : "";
-  return `Open Design Linked Specification (design/)
-${link.projectName} \xB7 ${link.screenCount} screens (authoritative UI/UX spec, two halves).
-Design catalog (the ONLY design/ files a Lead reads): design/design-manifest.json, design/screens-data.js, design/app-data.js, design/screens.html \u2014 a decomposition input, not a build spec (name screens by id/flow from design/screens-data.js).
-Design source (a Lead NEVER reads; bind by reference in Peer contracts): design/index.html, design/app.js, design/styles.css, design/screens.css (Peers read full design/ in Task worktree).
-${visualBoundary}`;
+  const brandStyle = root ? readBrandStyle(root) : void 0;
+  const designState = root ? readDesignState(root) : void 0;
+  const bundleReady = root ? openDesignBundleReady(root) : false;
+  if (!link && !brandStyle && !designState && !bundleReady) return "";
+  const lines = [];
+  if (link) {
+    lines.push(`Open Design Linked Specification (design/)`);
+    lines.push(`${link.projectName} \xB7 ${link.screenCount} screens (authoritative UI/UX spec, two halves).`);
+  } else if (bundleReady || designState) {
+    lines.push(`Factory Design Studio Specification (design/)`);
+    lines.push(`Factory-native design specification (two halves).`);
+  }
+  if (brandStyle) {
+    const lockTag = brandStyle.locked ? "LOCKED \u2014 do not change archetype" : brandStyle.source;
+    lines.push(`Brand Style: ${brandStyle.archetype} (${lockTag}) \xB7 accent ${brandStyle.palette.accent} \xB7 display ${brandStyle.typography.displayFont}`);
+  }
+  if (designState?.status === "draft") {
+    lines.push(`Design Gate: status=draft (awaiting Owner approval in Factory Design Studio before engineer implementation)`);
+  }
+  if (link || bundleReady) {
+    lines.push(`Design catalog (the ONLY design/ files a Lead reads): design/design-manifest.json, design/screens-data.js, design/app-data.js, design/screens.html \u2014 a decomposition input, not a build spec (name screens by id/flow from design/screens-data.js).`);
+    lines.push(`Design source (a Lead NEVER reads; bind by reference in Peer contracts): design/index.html, design/app.js, design/styles.css, design/screens.css (Peers read full design/ in Task worktree).`);
+    if (role === "lead") {
+      lines.push(`Visual-Evidence & Screenshot Boundary: Accept from text only (report-<task>-<n>.md 6-Field Handoff, git show --stat, git diff, Gate results). Lead NEVER loads *.png/*.jpg/*.webp (e.g. evidence-*/) because inline images persist and hit provider image caps. Delegate UI parity to a fresh read-only Peer (reviewer or scout) in Task worktree; decide from claim + file:line (blocking vs non-blocking).`);
+    }
+  }
+  return lines.join("\n") + "\n";
 }
 
 // src/disposition-prompt.ts
@@ -3839,8 +4454,8 @@ var ROLE_PROMPTS = {
 };
 
 // src/products.ts
-import { existsSync as existsSync8, readdirSync as readdirSync8, rmSync as rmSync7 } from "node:fs";
-import { join as join14 } from "node:path";
+import { existsSync as existsSync9, readdirSync as readdirSync9, rmSync as rmSync8 } from "node:fs";
+import { join as join15 } from "node:path";
 var PRODUCT_SLUG_MAX_CHARS = 64;
 function isPlainObject2(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -3858,16 +4473,16 @@ function assertValidProductSlug(value) {
   return value;
 }
 function productsDir(stateDir) {
-  return join14(stateDir, "products");
+  return join15(stateDir, "products");
 }
 function productDir(stateDir, productSlug) {
-  return join14(productsDir(stateDir), assertValidProductSlug(productSlug));
+  return join15(productsDir(stateDir), assertValidProductSlug(productSlug));
 }
 function productRegistrationPath(stateDir, productSlug) {
-  return join14(productDir(stateDir, productSlug), "product.json");
+  return join15(productDir(stateDir, productSlug), "product.json");
 }
 function productLanesPath(stateDir, productSlug) {
-  return join14(productDir(stateDir, productSlug), "lanes.json");
+  return join15(productDir(stateDir, productSlug), "lanes.json");
 }
 function validateProductMemberDependencies(members) {
   const memberSlugs = /* @__PURE__ */ new Set();
@@ -4062,7 +4677,7 @@ function parseProductRegistration(raw, expectedSlug) {
 }
 function readProductRegistration(stateDir, productSlug) {
   if (!isValidProductSlug(productSlug)) return void 0;
-  const path = join14(productsDir(stateDir), productSlug, "product.json");
+  const path = join15(productsDir(stateDir), productSlug, "product.json");
   let raw;
   try {
     raw = readOptionalJson(path, "product-json-invalid");
@@ -4076,7 +4691,7 @@ function listProductRegistrations(stateDir) {
   const dir = productsDir(stateDir);
   let slugs;
   try {
-    slugs = readdirSync8(dir);
+    slugs = readdirSync9(dir);
   } catch {
     return [];
   }
@@ -4115,17 +4730,17 @@ function findProductByProject(stateDir, projectSlug) {
 }
 
 // src/lane-profiles.ts
-import { existsSync as existsSync9, readFileSync as readFileSync13, rmSync as rmSync8 } from "node:fs";
-import { join as join15 } from "node:path";
+import { existsSync as existsSync10, readFileSync as readFileSync14, rmSync as rmSync9 } from "node:fs";
+import { join as join16 } from "node:path";
 function laneProfilesPath(stateDir) {
-  return join15(stateDir, "profiles.json");
+  return join16(stateDir, "profiles.json");
 }
 function readLaneProfilesFile(stateDir) {
   const path = laneProfilesPath(stateDir);
-  if (!existsSync9(path)) return { profiles: {} };
+  if (!existsSync10(path)) return { profiles: {} };
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync13(path, "utf8"));
+    parsed = JSON.parse(readFileSync14(path, "utf8"));
   } catch {
     throw new FactoryError("profiles-unreadable", `${path} is not valid JSON`);
   }
@@ -4200,7 +4815,7 @@ function mergeLaneProfilesFiles(local, remote, options) {
 var LANE_NAMES = ["supervisor", "lead", "worker", "watch", "freshEyes"];
 var EYE_JSON_LANE = "eye.json";
 function projectLanesPath(stateDir, projectSlug) {
-  return join16(projectStateDir(stateDir, projectSlug), "lanes.json");
+  return join17(projectStateDir(stateDir, projectSlug), "lanes.json");
 }
 function parseLane(value) {
   if (value === EYE_JSON_LANE || /\s/.test(value)) return void 0;
@@ -4258,8 +4873,8 @@ var TOOLLESS_OPENCODE_CONFIG = JSON.stringify({
 });
 
 // src/product-contracts.ts
-import { existsSync as existsSync10, lstatSync as lstatSync4, realpathSync as realpathSync7 } from "node:fs";
-import { isAbsolute as isAbsolute6, join as join17, resolve as resolve8, sep as sep2 } from "node:path";
+import { existsSync as existsSync11, lstatSync as lstatSync5, realpathSync as realpathSync8 } from "node:fs";
+import { isAbsolute as isAbsolute6, join as join18, resolve as resolve9, sep as sep3 } from "node:path";
 var ASCII_CONTROL_RE2 = /[\u0000-\u001f\u007f]/;
 var SECRET_EXTENSIONS = [".pem", ".key", ".p8", ".p12", ".pfx", ".jks", ".keystore"];
 var SECRET_EXACT_BASENAMES = /* @__PURE__ */ new Set([
@@ -4297,8 +4912,8 @@ function isExcludedSecretPath(candidatePath, stateDir) {
   }
   if (stateDir !== void 0 && stateDir.trim() !== "") {
     try {
-      const realState = realpathSafe2(resolve8(stateDir));
-      const resolvedCandidate = resolve8(candidatePath);
+      const realState = realpathSafe2(resolve9(stateDir));
+      const resolvedCandidate = resolve9(candidatePath);
       if (isPathInsideRoot(resolvedCandidate, realState)) return true;
     } catch {
     }
@@ -4351,20 +4966,20 @@ function normalizeContractPaths(rawPaths) {
 }
 function realpathSafe2(target) {
   try {
-    return realpathSync7(target);
+    return realpathSync8(target);
   } catch {
-    return resolve8(target);
+    return resolve9(target);
   }
 }
 function isPathInsideRoot(candidate, realRoot) {
-  const cleanRoot = realRoot.endsWith(sep2) ? realRoot.slice(0, -1) : realRoot;
-  return candidate === cleanRoot || candidate.startsWith(`${cleanRoot}${sep2}`);
+  const cleanRoot = realRoot.endsWith(sep3) ? realRoot.slice(0, -1) : realRoot;
+  return candidate === cleanRoot || candidate.startsWith(`${cleanRoot}${sep3}`);
 }
 
 // src/vault-transport.ts
 import { execFile } from "node:child_process";
-import { existsSync as existsSync11, rmSync as rmSync9, readFileSync as readFileSync14, writeFileSync as writeFileSync7 } from "node:fs";
-import { basename as basename8, isAbsolute as isAbsolute7, join as join18 } from "node:path";
+import { existsSync as existsSync12, rmSync as rmSync10, readFileSync as readFileSync15, writeFileSync as writeFileSync8 } from "node:fs";
+import { basename as basename8, isAbsolute as isAbsolute7, join as join19 } from "node:path";
 var VAULT_FALLBACK_PATH_DIRS = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
 function buildVaultPath(basePath = process.env.PATH ?? "") {
   const segments = basePath.split(":").filter((segment) => segment !== "");
@@ -4374,7 +4989,7 @@ function buildVaultPath(basePath = process.env.PATH ?? "") {
   return segments.join(":");
 }
 function createDefaultVaultRunner() {
-  return (call) => new Promise((resolve9, reject) => {
+  return (call) => new Promise((resolve10, reject) => {
     const childEnv = { ...process.env, ...call.env, GIT_TERMINAL_PROMPT: "0" };
     childEnv.PATH = buildVaultPath(childEnv.PATH);
     execFile(
@@ -4392,7 +5007,7 @@ function createDefaultVaultRunner() {
           reject(new FactoryError("vault-runner-failed", `${call.command} ${call.args.join(" ")}: ${detail}`));
           return;
         }
-        resolve9(stdout);
+        resolve10(stdout);
       }
     );
   });
@@ -4713,21 +5328,21 @@ async function probeCompanionGitAccess(source, options) {
 }
 var VAULT_RUNNER_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
 async function ensureVaultCheckout(runner, config, vaultDir) {
-  if (existsSync11(join18(vaultDir, ".git"))) return;
-  if (existsSync11(vaultDir)) rmSync9(vaultDir, { recursive: true, force: true });
+  if (existsSync12(join19(vaultDir, ".git"))) return;
+  if (existsSync12(vaultDir)) rmSync10(vaultDir, { recursive: true, force: true });
   const remoteUrl = vaultRemoteUrl(config.repo);
   try {
     await runner({ command: "git", args: ["clone", "--branch", config.branch, remoteUrl, vaultDir] });
   } catch (err) {
     if (!isMissingRemoteBranchCloneError(err)) throw err;
-    if (existsSync11(vaultDir)) rmSync9(vaultDir, { recursive: true, force: true });
+    if (existsSync12(vaultDir)) rmSync10(vaultDir, { recursive: true, force: true });
     await runner({ command: "git", args: ["clone", remoteUrl, vaultDir] });
     await runner({ command: "git", args: ["checkout", "-B", config.branch], cwd: vaultDir });
-    const gitConfigPath = join18(vaultDir, ".git", "config");
-    if (existsSync11(gitConfigPath)) {
-      const gitConfig = readFileSync14(gitConfigPath, "utf8");
+    const gitConfigPath = join19(vaultDir, ".git", "config");
+    if (existsSync12(gitConfigPath)) {
+      const gitConfig = readFileSync15(gitConfigPath, "utf8");
       if (!gitConfig.includes(`[branch "${config.branch}"]`)) {
-        writeFileSync7(
+        writeFileSync8(
           gitConfigPath,
           `${gitConfig.endsWith("\n") ? gitConfig : `${gitConfig}
 `}[branch "${config.branch}"]
@@ -4831,21 +5446,21 @@ function stripTrailingNul(text) {
 }
 
 // src/vault-secrets.ts
-import { existsSync as existsSync12, readFileSync as readFileSync15, realpathSync as realpathSync8 } from "node:fs";
+import { existsSync as existsSync13, readFileSync as readFileSync16, realpathSync as realpathSync9 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
-import { dirname as dirname13, isAbsolute as isAbsolute8, join as join19, relative as relative3, sep as sep3 } from "node:path";
+import { dirname as dirname14, isAbsolute as isAbsolute8, join as join20, relative as relative3, sep as sep4 } from "node:path";
 function expandImportPath(rawPath) {
   const trimmed = rawPath.trim();
   if (trimmed === "~") return homedir4();
-  if (trimmed.startsWith("~/")) return join19(homedir4(), trimmed.slice(2));
+  if (trimmed.startsWith("~/")) return join20(homedir4(), trimmed.slice(2));
   return trimmed;
 }
 function readImportFile(rawPath, label) {
   const path = expandImportPath(rawPath);
-  if (!existsSync12(path)) {
+  if (!existsSync13(path)) {
     throw new FactoryError("vault-import-file-not-found", `${label} file not found at "${path}"`);
   }
-  return readFileSync15(path);
+  return readFileSync16(path);
 }
 async function importVaultSecrets(paseoHome, input = {}) {
   const explicitFields = [
@@ -4865,11 +5480,11 @@ async function importVaultSecrets(paseoHome, input = {}) {
     input.storeDefaultsPath
   ];
   const hasExplicit = explicitFields.some((val) => val !== void 0 && val.trim() !== "") || input.storeDefaults !== void 0;
-  const ascKeyPath = hasExplicit ? input.ascKeyPath?.trim() || void 0 : process.env.ASC_KEY_PATH?.trim() && existsSync12(expandImportPath(process.env.ASC_KEY_PATH)) ? process.env.ASC_KEY_PATH.trim() : void 0;
+  const ascKeyPath = hasExplicit ? input.ascKeyPath?.trim() || void 0 : process.env.ASC_KEY_PATH?.trim() && existsSync13(expandImportPath(process.env.ASC_KEY_PATH)) ? process.env.ASC_KEY_PATH.trim() : void 0;
   const ascKeyId = hasExplicit ? input.ascKeyId?.trim() || void 0 : process.env.ASC_KEY_ID?.trim() || void 0;
   const ascIssuer = hasExplicit ? input.ascIssuer?.trim() || void 0 : process.env.ASC_ISSUER?.trim() || void 0;
   const teamId = hasExplicit ? input.teamId?.trim() || void 0 : process.env.APPLE_TEAM_ID?.trim() || void 0;
-  const gplayKeyPath = hasExplicit ? input.gplayKeyPath?.trim() || void 0 : process.env.GPLAY_KEY_PATH?.trim() && existsSync12(expandImportPath(process.env.GPLAY_KEY_PATH)) ? process.env.GPLAY_KEY_PATH.trim() : void 0;
+  const gplayKeyPath = hasExplicit ? input.gplayKeyPath?.trim() || void 0 : process.env.GPLAY_KEY_PATH?.trim() && existsSync13(expandImportPath(process.env.GPLAY_KEY_PATH)) ? process.env.GPLAY_KEY_PATH.trim() : void 0;
   const eyeConfigPath = input.eyeConfigPath?.trim() || void 0;
   let explicitAppKey;
   if (input.appKey !== void 0) {
@@ -4941,9 +5556,9 @@ async function importVaultSecrets(paseoHome, input = {}) {
       let effectiveKeyAlias = keyAlias;
       if (keystorePath !== void 0 && (effectiveStorePass === void 0 || effectiveKeyAlias === void 0)) {
         const expandedKeystore = expandImportPath(keystorePath);
-        const siblingProps = join19(dirname13(expandedKeystore), "keystore.properties");
-        const parentProps = join19(dirname13(expandedKeystore), "..", "keystore.properties");
-        const detectedPropsPath = existsSync12(siblingProps) ? siblingProps : existsSync12(parentProps) ? parentProps : void 0;
+        const siblingProps = join20(dirname14(expandedKeystore), "keystore.properties");
+        const parentProps = join20(dirname14(expandedKeystore), "..", "keystore.properties");
+        const detectedPropsPath = existsSync13(siblingProps) ? siblingProps : existsSync13(parentProps) ? parentProps : void 0;
         if (detectedPropsPath !== void 0) {
           const parsedProps = parseKeystoreProperties(detectedPropsPath);
           if (effectiveStorePass === void 0 && parsedProps.storePassword !== void 0) {
@@ -5020,7 +5635,7 @@ function sealVaultFile(paseoHome, sourcePath, vaultPath, passphrase) {
   return LedgerAdmission.stateMutation(vaultStateDir(paseoHome), () => {
     let plain;
     try {
-      plain = readFileSync15(sourcePath);
+      plain = readFileSync16(sourcePath);
     } catch {
       throw new FactoryError("vault-seal-source-missing", `vault seal: cannot read ${sourcePath}`);
     }
@@ -5033,11 +5648,11 @@ function sealVaultFile(paseoHome, sourcePath, vaultPath, passphrase) {
 }
 function repoRelativeIfInside(projectRoot, candidatePath) {
   try {
-    const rootReal = realpathSync8(projectRoot);
-    const targetReal = realpathSync8(candidatePath);
+    const rootReal = realpathSync9(projectRoot);
+    const targetReal = realpathSync9(candidatePath);
     const rel = relative3(rootReal, targetReal);
     if (rel === "" || rel.startsWith("..") || isAbsolute8(rel)) return null;
-    return rel.split(sep3).join("/");
+    return rel.split(sep4).join("/");
   } catch {
     return null;
   }
@@ -5050,11 +5665,11 @@ async function writeBackAndroidKeystore(paseoHome, input) {
   const expandedKeystore = expandImportPath(input.keystorePath);
   const keystoreBytes = readImportFile(expandedKeystore, "Android release keystore");
   const explicitProps = input.keystorePropertiesPath?.trim() ? expandImportPath(input.keystorePropertiesPath) : void 0;
-  if (explicitProps !== void 0 && !existsSync12(explicitProps)) {
+  if (explicitProps !== void 0 && !existsSync13(explicitProps)) {
     throw new FactoryError("vault-import-file-not-found", `Keystore properties file not found at "${explicitProps}"`);
   }
-  const siblingProps = join19(dirname13(expandedKeystore), "keystore.properties");
-  const propsPath = explicitProps ?? (existsSync12(siblingProps) ? siblingProps : void 0);
+  const siblingProps = join20(dirname14(expandedKeystore), "keystore.properties");
+  const propsPath = explicitProps ?? (existsSync13(siblingProps) ? siblingProps : void 0);
   const propsSigning = propsPath !== void 0 ? parseKeystoreProperties(propsPath) : {};
   const storePassword = input.storePass?.trim() || propsSigning.storePassword;
   const keyPassword = input.keyPass?.trim() || propsSigning.keyPassword || storePassword;
@@ -5068,7 +5683,7 @@ async function writeBackAndroidKeystore(paseoHome, input) {
   const config = loadVaultConfig(paseoHome);
   const passphrase = resolveVaultPassphrase(config?.passphrase);
   const vaultConfigured = (config?.repo?.trim() ?? "") !== "";
-  if (input.syncAfterWriteBack !== false && vaultConfigured && existsSync12(join19(paseoHome, "vault", ".git"))) {
+  if (input.syncAfterWriteBack !== false && vaultConfigured && existsSync13(join20(paseoHome, "vault", ".git"))) {
     await pullVault(paseoHome, { runner: input.runner, mergeLedgers: false });
   }
   const manifest = readPreferredVaultManifest(paseoHome);
@@ -5077,7 +5692,7 @@ async function writeBackAndroidKeystore(paseoHome, input) {
     canonicalAppKey = matchManifestAppKey(manifest, facts) ?? "";
   }
   if (canonicalAppKey === "") {
-    const storeManifestPath = join19(facts.root, ".store-release", "manifest.json");
+    const storeManifestPath = join20(facts.root, ".store-release", "manifest.json");
     const storeManifest = assertContainedProjectFile(facts.root, storeManifestPath, ".store-release/manifest.json") ? readJsonFile(storeManifestPath) : null;
     canonicalAppKey = jsonStringField(storeManifest, "appKey") ?? facts.basename;
   }
@@ -5123,7 +5738,7 @@ async function writeBackAndroidKeystore(paseoHome, input) {
     }
     return written.sort();
   });
-  const materializedFiles = APP_FILE_TARGETS.map((target) => target.projectRel).filter((rel) => existsSync12(join19(facts.root, rel)));
+  const materializedFiles = APP_FILE_TARGETS.map((target) => target.projectRel).filter((rel) => existsSync13(join20(facts.root, rel)));
   let pushed = false;
   let sealedFiles = [];
   if (input.syncAfterWriteBack !== false && vaultConfigured) {
@@ -5148,17 +5763,17 @@ async function writeBackAndroidKeystore(paseoHome, input) {
 // src/vault-materialization.ts
 import { randomUUID as randomUUID5 } from "node:crypto";
 import { execFileSync as execFileSync3 } from "node:child_process";
-import { readFileSync as readFileSync16, mkdirSync as mkdirSync10, chmodSync as chmodSync4, writeFileSync as writeFileSync8, readdirSync as readdirSync9, existsSync as existsSync13, copyFileSync as copyFileSync3, lstatSync as lstatSync5, realpathSync as realpathSync9, statSync as statSync6, renameSync as renameSync3, rmSync as rmSync10 } from "node:fs";
-import { join as join20, basename as basename9, isAbsolute as isAbsolute9, resolve as resolvePath, dirname as dirname14 } from "node:path";
+import { readFileSync as readFileSync17, mkdirSync as mkdirSync11, chmodSync as chmodSync4, writeFileSync as writeFileSync9, readdirSync as readdirSync10, existsSync as existsSync14, copyFileSync as copyFileSync3, lstatSync as lstatSync6, realpathSync as realpathSync10, statSync as statSync6, renameSync as renameSync3, rmSync as rmSync11 } from "node:fs";
+import { join as join21, basename as basename9, isAbsolute as isAbsolute9, resolve as resolvePath, dirname as dirname15 } from "node:path";
 function writeAtomicRuntimeFile(target, data, mode) {
   const temp = `${target}.${process.pid}.${randomUUID5()}.tmp`;
   try {
-    writeFileSync8(temp, data, { mode });
+    writeFileSync9(temp, data, { mode });
     chmodSync4(temp, mode);
     renameSync3(temp, target);
   } catch (err) {
     try {
-      rmSync10(temp, { force: true });
+      rmSync11(temp, { force: true });
     } catch {
     }
     throw err;
@@ -5167,35 +5782,35 @@ function writeAtomicRuntimeFile(target, data, mode) {
 function writeRuntimeFile(paseoHome, vaultPath, data) {
   assertSafeVaultPath(vaultPath);
   if (isProjectDesignVaultPath(vaultPath)) throw new FactoryError("vault-project-design-excluded", "Project designs belong in the Project repository");
-  const runtimeRoot = join20(paseoHome, "vault-runtime");
-  const runtimeRootStat = lstatSync5(runtimeRoot, { throwIfNoEntry: false });
+  const runtimeRoot = join21(paseoHome, "vault-runtime");
+  const runtimeRootStat = lstatSync6(runtimeRoot, { throwIfNoEntry: false });
   if (runtimeRootStat !== void 0) {
     if (runtimeRootStat.isSymbolicLink() || !runtimeRootStat.isDirectory()) {
       throw new FactoryError("vault-invalid-path", `refusing unsafe vault-runtime root for "${vaultPath}"`);
     }
   } else {
-    mkdirSync10(runtimeRoot, { recursive: true });
+    mkdirSync11(runtimeRoot, { recursive: true });
   }
-  const runtimeRootReal = realpathSync9(runtimeRoot);
+  const runtimeRootReal = realpathSync10(runtimeRoot);
   const segments = vaultPath.split("/");
   const isPrivateDir = segments[0] === "secrets" || segments[0] === "store-memory";
   let acc = runtimeRoot;
   let insidePrivate = false;
   for (const segment of segments.slice(0, -1)) {
-    acc = join20(acc, segment);
+    acc = join21(acc, segment);
     insidePrivate = insidePrivate || isPrivateDir;
-    const segStat = lstatSync5(acc, { throwIfNoEntry: false });
+    const segStat = lstatSync6(acc, { throwIfNoEntry: false });
     if (segStat !== void 0) {
-      if (segStat.isSymbolicLink() || !segStat.isDirectory() || !isPathStrictlyInside(runtimeRootReal, realpathSync9(acc))) {
+      if (segStat.isSymbolicLink() || !segStat.isDirectory() || !isPathStrictlyInside(runtimeRootReal, realpathSync10(acc))) {
         throw new FactoryError("vault-invalid-path", `refusing unsafe vault directory for "${vaultPath}"`);
       }
     } else {
-      mkdirSync10(acc, { recursive: true });
+      mkdirSync11(acc, { recursive: true });
     }
     if (insidePrivate) chmodSync4(acc, 448);
   }
-  const target = join20(runtimeRoot, vaultPath);
-  const targetStat = lstatSync5(target, { throwIfNoEntry: false });
+  const target = join21(runtimeRoot, vaultPath);
+  const targetStat = lstatSync6(target, { throwIfNoEntry: false });
   if (targetStat !== void 0 && (targetStat.isSymbolicLink() || !targetStat.isFile())) {
     throw new FactoryError("vault-invalid-path", `refusing unsafe target at "${vaultPath}"`);
   }
@@ -5216,11 +5831,11 @@ function assertSafeVaultAppKey(appKey) {
 function walkFiles(root, skip) {
   const found = [];
   const visit = (dir, rel) => {
-    for (const entry of readdirSync9(dir, { withFileTypes: true })) {
+    for (const entry of readdirSync10(dir, { withFileTypes: true })) {
       const childRel = rel === "" ? entry.name : `${rel}/${entry.name}`;
       if (entry.isDirectory()) {
         if (entry.name === ".git") continue;
-        visit(join20(dir, entry.name), childRel);
+        visit(join21(dir, entry.name), childRel);
       } else if (entry.isFile()) {
         if (skip(childRel)) continue;
         found.push(childRel);
@@ -5264,10 +5879,10 @@ function parseVaultManifest(raw) {
 function readVaultManifestAt(root) {
   const rootReal = assertContainedDirectoryRoot(root, root);
   if (rootReal === null) return {};
-  const manifestReal = assertContainedNonSymlinkEntry(rootReal, join20(rootReal, "vault.manifest.json"), "file", "vault.manifest.json");
+  const manifestReal = assertContainedNonSymlinkEntry(rootReal, join21(rootReal, "vault.manifest.json"), "file", "vault.manifest.json");
   if (manifestReal === null) return {};
   try {
-    return parseVaultManifest(readFileSync16(manifestReal, "utf8"));
+    return parseVaultManifest(readFileSync17(manifestReal, "utf8"));
   } catch (err) {
     if (err instanceof FactoryError && (err.code === "corrupted-vault-manifest" || err.code === "vault-invalid-path")) {
       throw err;
@@ -5278,14 +5893,14 @@ function readVaultManifestAt(root) {
 function readContainedRuntimeVaultManifest(paseoHome) {
   const manifestReal = assertContainedRuntimeEntry(paseoHome, "vault.manifest.json", "file");
   if (manifestReal === null) return {};
-  return parseVaultManifest(readFileSync16(manifestReal, "utf8"));
+  return parseVaultManifest(readFileSync17(manifestReal, "utf8"));
 }
 function readPreferredVaultManifest(paseoHome) {
   const runtimeManifestReal = assertContainedRuntimeEntry(paseoHome, "vault.manifest.json", "file");
   if (runtimeManifestReal !== null) {
-    return parseVaultManifest(readFileSync16(runtimeManifestReal, "utf8"));
+    return parseVaultManifest(readFileSync17(runtimeManifestReal, "utf8"));
   }
-  return readVaultManifestAt(join20(paseoHome, "vault"));
+  return readVaultManifestAt(join21(paseoHome, "vault"));
 }
 function collectCandidateProjectRoots(paseoHome) {
   const stateDir = vaultStateDir(paseoHome);
@@ -5301,7 +5916,7 @@ function inspectProjectRootFacts(root) {
   if (root.trim() === "") return null;
   const resolved = resolveProject(root);
   if (!resolved.ok) return null;
-  const storeManifestPath = join20(resolved.root, ".store-release", "manifest.json");
+  const storeManifestPath = join21(resolved.root, ".store-release", "manifest.json");
   const storeManifest = assertContainedProjectFile(resolved.root, storeManifestPath, ".store-release/manifest.json") ? readJsonFile(storeManifestPath) : null;
   return {
     root: resolved.root,
@@ -5370,7 +5985,7 @@ function normalizeGitRemote(url) {
   return u.toLowerCase();
 }
 function readReleaseLabProjectRoots(paseoHome) {
-  const parsed = readJsonFile(join20(paseoHome, "release-lab", "projects.json"));
+  const parsed = readJsonFile(join21(paseoHome, "release-lab", "projects.json"));
   const roots = [];
   for (const entry of arrayField(parsed, "projects")) {
     const root = jsonStringField(entry, "root");
@@ -5393,7 +6008,7 @@ function gitProbe(cwd, args) {
 }
 function readJsonFile(path) {
   try {
-    const parsed = JSON.parse(readFileSync16(path, "utf8"));
+    const parsed = JSON.parse(readFileSync17(path, "utf8"));
     return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
@@ -5429,7 +6044,7 @@ function ensureLocalGitExcludeAndWorktreeInclude(projectRoot, relPaths) {
 function appendUniqueLines(path, lines) {
   let existing;
   try {
-    existing = readFileSync16(path, "utf8");
+    existing = readFileSync17(path, "utf8");
   } catch {
     existing = "";
   }
@@ -5438,8 +6053,8 @@ function appendUniqueLines(path, lines) {
   if (missing.length === 0) return;
   const base = existing === "" ? "" : existing.endsWith("\n") ? existing : `${existing}
 `;
-  mkdirSync10(dirname14(path), { recursive: true });
-  writeFileSync8(path, `${base}${missing.join("\n")}
+  mkdirSync11(dirname15(path), { recursive: true });
+  writeFileSync9(path, `${base}${missing.join("\n")}
 `);
 }
 var APP_FILE_TARGETS = [
@@ -5457,7 +6072,7 @@ function materializeVaultAppFiles(paseoHome, canonicalAppKey, projectRoot) {
   for (const target of APP_FILE_TARGETS) {
     const sourceReal = assertContainedNonSymlinkEntry(
       appSecretsReal,
-      join20(appSecretsReal, target.vaultFile),
+      join21(appSecretsReal, target.vaultFile),
       "file",
       `secrets/apps/${canonicalAppKey}/${target.vaultFile}`
     );
@@ -5468,14 +6083,14 @@ function materializeVaultAppFiles(paseoHome, canonicalAppKey, projectRoot) {
       if (rendered === null) continue;
       data = Buffer.from(rendered, "utf8");
     } else {
-      data = readFileSync16(sourceReal);
+      data = readFileSync17(sourceReal);
     }
     const destPath = assertContainedProjectWritableTarget(projectRoot, target.projectRel, target.projectRel);
     stagedWrites.push({ projectRel: target.projectRel, destPath, data });
   }
   const written = [];
   for (const entry of stagedWrites) {
-    mkdirSync10(dirname14(entry.destPath), { recursive: true });
+    mkdirSync11(dirname15(entry.destPath), { recursive: true });
     writeAtomicRuntimeFile(entry.destPath, entry.data, 384);
     written.push(entry.projectRel);
   }
@@ -5519,19 +6134,19 @@ function resolveVaultUserHome(paseoHome, explicitUserHome) {
   }
   const resolved = resolvePath(paseoHome);
   if (basename9(resolved).startsWith(".paseo")) {
-    return dirname14(resolved);
+    return dirname15(resolved);
   }
   return resolved;
 }
 function collectVaultSkillsIntoRuntime(paseoHome, explicitUserHome) {
   const userHome = resolveVaultUserHome(paseoHome, explicitUserHome);
-  const agentsSkillsDir = join20(userHome, ".agents", "skills");
-  if (!existsSync13(agentsSkillsDir)) return [];
+  const agentsSkillsDir = join21(userHome, ".agents", "skills");
+  if (!existsSync14(agentsSkillsDir)) return [];
   const collectedSkills = [];
   const visitSkillTree = (dirReal, skillName, relDir, skillRealRoot, visitedDirs) => {
     let entries;
     try {
-      entries = readdirSync9(dirReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+      entries = readdirSync10(dirReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     } catch {
       return;
     }
@@ -5539,14 +6154,14 @@ function collectVaultSkillsIntoRuntime(paseoHome, explicitUserHome) {
       if (entry.name === ".git" || entry.name === "node_modules" || entry.name === ".DS_Store" || entry.name === "__pycache__" || entry.name === ".venv") {
         continue;
       }
-      const fullPath = join20(dirReal, entry.name);
+      const fullPath = join21(dirReal, entry.name);
       const childRel = relDir === "" ? entry.name : `${relDir}/${entry.name}`;
       const entryLabel = `.agents/skills/${skillName}/${childRel}`;
-      const entryLstat = lstatSync5(fullPath, { throwIfNoEntry: false });
+      const entryLstat = lstatSync6(fullPath, { throwIfNoEntry: false });
       if (entryLstat === void 0) continue;
       let entryReal;
       try {
-        entryReal = realpathSync9(fullPath);
+        entryReal = realpathSync10(fullPath);
       } catch {
         throw new FactoryError(
           "vault-invalid-path",
@@ -5579,26 +6194,26 @@ function collectVaultSkillsIntoRuntime(paseoHome, explicitUserHome) {
         nextVisited.add(entryReal);
         visitSkillTree(entryReal, skillName, childRel, skillRealRoot, nextVisited);
       } else if (st.isFile() && st.size <= 512 * 1024) {
-        writeRuntimeFile(paseoHome, `config/skills/${skillName}/${childRel}`, readFileSync16(entryReal));
+        writeRuntimeFile(paseoHome, `config/skills/${skillName}/${childRel}`, readFileSync17(entryReal));
       }
     }
   };
   let skillEntries = [];
   try {
-    skillEntries = readdirSync9(agentsSkillsDir).sort();
+    skillEntries = readdirSync10(agentsSkillsDir).sort();
   } catch {
     return [];
   }
   for (const name of skillEntries) {
     if (name.startsWith(".") || /^impeccable/i.test(name)) continue;
-    const skillDir = join20(agentsSkillsDir, name);
+    const skillDir = join21(agentsSkillsDir, name);
     const skillLabel = `.agents/skills/${name}`;
-    const topLstat = lstatSync5(skillDir, { throwIfNoEntry: false });
+    const topLstat = lstatSync6(skillDir, { throwIfNoEntry: false });
     if (topLstat === void 0) continue;
     let skillRealRoot;
     if (topLstat.isSymbolicLink()) {
       try {
-        skillRealRoot = realpathSync9(skillDir);
+        skillRealRoot = realpathSync10(skillDir);
       } catch {
         throw new FactoryError(
           "vault-invalid-path",
@@ -5623,7 +6238,7 @@ function collectVaultSkillsIntoRuntime(paseoHome, explicitUserHome) {
     } else {
       if (!topLstat.isDirectory()) continue;
       try {
-        skillRealRoot = realpathSync9(skillDir);
+        skillRealRoot = realpathSync10(skillDir);
       } catch {
         throw new FactoryError(
           "vault-invalid-path",
@@ -5631,14 +6246,14 @@ function collectVaultSkillsIntoRuntime(paseoHome, explicitUserHome) {
         );
       }
     }
-    if (lstatSync5(join20(skillRealRoot, "SKILL.md"), { throwIfNoEntry: false }) === void 0) continue;
+    if (lstatSync6(join21(skillRealRoot, "SKILL.md"), { throwIfNoEntry: false }) === void 0) continue;
     visitSkillTree(skillRealRoot, name, "", skillRealRoot, /* @__PURE__ */ new Set([skillRealRoot]));
     collectedSkills.push(name);
   }
   if (collectedSkills.length > 0) {
-    const lockPath = join20(userHome, ".agents", ".skill-lock.json");
-    if (existsSync13(lockPath)) {
-      writeRuntimeFile(paseoHome, "config/skill-lock.json", readFileSync16(lockPath));
+    const lockPath = join21(userHome, ".agents", ".skill-lock.json");
+    if (existsSync14(lockPath)) {
+      writeRuntimeFile(paseoHome, "config/skill-lock.json", readFileSync17(lockPath));
     }
     const companionManifest = {
       schemaVersion: 1,
@@ -5665,7 +6280,7 @@ function materializeVaultSkillsFromRuntime(paseoHome, overwriteConfigs = false, 
       ".agents/.skill-lock.json",
       { rootLabel: userHome }
     );
-    return overwriteConfigs || !existsSync13(destLockPath) ? { src: runtimeLockReal, dest: destLockPath } : null;
+    return overwriteConfigs || !existsSync14(destLockPath) ? { src: runtimeLockReal, dest: destLockPath } : null;
   })() : null;
   const materializedSkills = [];
   const skillCopies = [];
@@ -5675,11 +6290,11 @@ function materializeVaultSkillsFromRuntime(paseoHome, overwriteConfigs = false, 
       rootLabel: userHome
     });
     const collectContainedSkillFiles = (parentReal, skillName, relDir, collectDestinationWrites) => {
-      for (const entry of readdirSync9(parentReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      for (const entry of readdirSync10(parentReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
         const childRel = relDir === "" ? entry.name : `${relDir}/${entry.name}`;
         const label = `config/skills/${skillName}/${childRel}`;
-        const fullPath = join20(parentReal, entry.name);
-        const st = lstatSync5(fullPath, { throwIfNoEntry: false });
+        const fullPath = join21(parentReal, entry.name);
+        const st = lstatSync6(fullPath, { throwIfNoEntry: false });
         if (st === void 0) continue;
         if (st.isSymbolicLink()) {
           throw new FactoryError("vault-invalid-path", `refusing symlink at "${label}" (root: vault-runtime)`);
@@ -5698,7 +6313,7 @@ function materializeVaultSkillsFromRuntime(paseoHome, overwriteConfigs = false, 
             `.agents/skills/${skillName}/${childRel}`,
             { rootLabel: userHome }
           );
-          if (overwriteConfigs || !existsSync13(destPath)) {
+          if (overwriteConfigs || !existsSync14(destPath)) {
             skillCopies.push({ src: fileReal, dest: destPath });
           }
         } else {
@@ -5706,25 +6321,25 @@ function materializeVaultSkillsFromRuntime(paseoHome, overwriteConfigs = false, 
         }
       }
     };
-    const skillNames = readdirSync9(runtimeSkillsReal).sort();
+    const skillNames = readdirSync10(runtimeSkillsReal).sort();
     for (const skillName of skillNames) {
       if (skillName.startsWith(".") || /^impeccable/i.test(skillName)) continue;
       const srcSkillReal = assertContainedNonSymlinkEntry(
         runtimeSkillsReal,
-        join20(runtimeSkillsReal, skillName),
+        join21(runtimeSkillsReal, skillName),
         "dir",
         `config/skills/${skillName}`,
         "vault-runtime"
       );
       if (srcSkillReal === null) continue;
-      const destSkillDir = join20(userHome, ".agents", "skills", skillName);
+      const destSkillDir = join21(userHome, ".agents", "skills", skillName);
       const destSkillLabel = `.agents/skills/${skillName}`;
-      const destSkillStat = lstatSync5(destSkillDir, { throwIfNoEntry: false });
+      const destSkillStat = lstatSync6(destSkillDir, { throwIfNoEntry: false });
       let preserveLinkedSkill = false;
       if (destSkillStat !== void 0 && destSkillStat.isSymbolicLink()) {
         let targetReal;
         try {
-          targetReal = realpathSync9(destSkillDir);
+          targetReal = realpathSync10(destSkillDir);
         } catch {
           throw new FactoryError(
             "vault-invalid-path",
@@ -5753,11 +6368,11 @@ function materializeVaultSkillsFromRuntime(paseoHome, overwriteConfigs = false, 
     }
   }
   if (lockCopy !== null) {
-    mkdirSync10(dirname14(lockCopy.dest), { recursive: true });
+    mkdirSync11(dirname15(lockCopy.dest), { recursive: true });
     copyFileSync3(lockCopy.src, lockCopy.dest);
   }
   for (const { src, dest } of skillCopies) {
-    mkdirSync10(dirname14(dest), { recursive: true });
+    mkdirSync11(dirname15(dest), { recursive: true });
     copyFileSync3(src, dest);
   }
   if (materializedSkills.length > 0) {
@@ -5769,18 +6384,18 @@ function collectLocalStateIntoRuntime(paseoHome, options) {
   assertContainedRuntimeRoot(paseoHome);
   const manifest = readPreferredVaultManifest(paseoHome);
   const stateDir = vaultStateDir(paseoHome);
-  collectHelperMcpVault({ stateDir, userHome: resolveVaultUserHome(paseoHome, options?.userHome) }, join20(paseoHome, "vault-runtime"));
+  collectHelperMcpVault({ stateDir, userHome: resolveVaultUserHome(paseoHome, options?.userHome) }, join21(paseoHome, "vault-runtime"));
   collectVaultSkillsIntoRuntime(paseoHome, options?.userHome);
   const configSources = [
-    { src: join20(stateDir, "lanes.json"), vaultRel: "config/lanes.json" }
+    { src: join21(stateDir, "lanes.json"), vaultRel: "config/lanes.json" }
   ];
   for (const { src, vaultRel } of configSources) {
-    if (existsSync13(src)) {
-      writeRuntimeFile(paseoHome, vaultRel, readFileSync16(src));
+    if (existsSync14(src)) {
+      writeRuntimeFile(paseoHome, vaultRel, readFileSync17(src));
     }
   }
-  const localProfilesPath = join20(stateDir, "profiles.json");
-  if (existsSync13(localProfilesPath)) {
+  const localProfilesPath = join21(stateDir, "profiles.json");
+  if (existsSync14(localProfilesPath)) {
     const local = readLaneProfilesFile(stateDir);
     const runtimeProfilesReal = assertContainedRuntimeEntry(paseoHome, "config/profiles.json", "file");
     const existing = (runtimeProfilesReal !== null ? readLaneProfilesCacheOrNull(runtimeProfilesReal) : null) ?? { profiles: {} };
@@ -5788,13 +6403,13 @@ function collectLocalStateIntoRuntime(paseoHome, options) {
     writeRuntimeFile(paseoHome, "config/profiles.json", Buffer.from(`${JSON.stringify(merged, null, 2)}
 `, "utf8"));
   }
-  if (existsSync13(join20(stateDir, "skill-packs.json"))) {
+  if (existsSync14(join21(stateDir, "skill-packs.json"))) {
     const local = readSkillPackStore(stateDir);
     const runtimeSkillPacksReal = assertContainedRuntimeEntry(paseoHome, "config/skill-packs.json", "file");
     let existing = { packs: {} };
     if (runtimeSkillPacksReal !== null) {
       try {
-        existing = readSkillPackStore(dirname14(runtimeSkillPacksReal));
+        existing = readSkillPackStore(dirname15(runtimeSkillPacksReal));
       } catch {
       }
     }
@@ -5802,48 +6417,48 @@ function collectLocalStateIntoRuntime(paseoHome, options) {
     writeRuntimeFile(paseoHome, "config/skill-packs.json", Buffer.from(JSON.stringify(merged, null, 2) + "\n"));
   }
   const hasContainedSharedSecret = (name) => assertContainedRuntimeEntry(paseoHome, `secrets/${name}`, "file") !== null || assertContainedRuntimeEntry(paseoHome, `secrets/shared/${name}`, "file") !== null;
-  const localEye = join20(stateDir, "eye.json");
-  if (existsSync13(localEye) && !hasContainedSharedSecret(SHARED_SECRET_FILES.eyeConfig)) {
-    writeRuntimeFile(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.eyeConfig}`, readFileSync16(localEye));
+  const localEye = join21(stateDir, "eye.json");
+  if (existsSync14(localEye) && !hasContainedSharedSecret(SHARED_SECRET_FILES.eyeConfig)) {
+    writeRuntimeFile(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.eyeConfig}`, readFileSync17(localEye));
   }
-  const localStoreDefaults = join20(stateDir, STORE_DEFAULTS_FILE);
+  const localStoreDefaults = join21(stateDir, STORE_DEFAULTS_FILE);
   const runtimeDefaultsReal = assertContainedRuntimeEntry(paseoHome, STORE_DEFAULTS_FILE, "file");
-  if (existsSync13(localStoreDefaults) && runtimeDefaultsReal === null) {
-    const parsedDefaults = parseStoreDefaults(readFileSync16(localStoreDefaults, "utf8"), localStoreDefaults);
+  if (existsSync14(localStoreDefaults) && runtimeDefaultsReal === null) {
+    const parsedDefaults = parseStoreDefaults(readFileSync17(localStoreDefaults, "utf8"), localStoreDefaults);
     writeRuntimeFile(paseoHome, STORE_DEFAULTS_FILE, Buffer.from(`${JSON.stringify(parsedDefaults, null, 2)}
 `, "utf8"));
   } else if (runtimeDefaultsReal !== null) {
     chmodSync4(runtimeDefaultsReal, 384);
   }
-  const localStoreMemoryDir = join20(stateDir, STORE_MEMORY_DIR);
-  const localLessonsPath = join20(localStoreMemoryDir, "lessons.md");
+  const localStoreMemoryDir = join21(stateDir, STORE_MEMORY_DIR);
+  const localLessonsPath = join21(localStoreMemoryDir, "lessons.md");
   const runtimeLessonsReal = assertContainedRuntimeEntry(paseoHome, `${STORE_MEMORY_DIR}/lessons.md`, "file");
-  if (existsSync13(localLessonsPath) && runtimeLessonsReal === null) {
-    const lessonsText = readFileSync16(localLessonsPath, "utf8");
+  if (existsSync14(localLessonsPath) && runtimeLessonsReal === null) {
+    const lessonsText = readFileSync17(localLessonsPath, "utf8");
     assertStoreLessonsWithinLimit(lessonsText, localLessonsPath);
     writeRuntimeFile(paseoHome, `${STORE_MEMORY_DIR}/lessons.md`, Buffer.from(lessonsText, "utf8"));
   } else if (runtimeLessonsReal !== null) {
-    assertStoreLessonsWithinLimit(readFileSync16(runtimeLessonsReal, "utf8"), storeLessonsPath(paseoHome));
+    assertStoreLessonsWithinLimit(readFileSync17(runtimeLessonsReal, "utf8"), storeLessonsPath(paseoHome));
     chmodSync4(runtimeLessonsReal, 256);
   }
   assertContainedRuntimeEntry(paseoHome, `${STORE_MEMORY_DIR}/apps`, "dir");
-  const localAppsMemoryDir = join20(localStoreMemoryDir, "apps");
-  if (existsSync13(localAppsMemoryDir)) {
+  const localAppsMemoryDir = join21(localStoreMemoryDir, "apps");
+  if (existsSync14(localAppsMemoryDir)) {
     for (const file of walkFiles(localAppsMemoryDir, () => false)) {
       const vaultRel = `${STORE_MEMORY_DIR}/apps/${file}`;
       if (assertContainedRuntimeEntry(paseoHome, vaultRel, "file") === null) {
-        writeRuntimeFile(paseoHome, vaultRel, readFileSync16(join20(localAppsMemoryDir, file)));
+        writeRuntimeFile(paseoHome, vaultRel, readFileSync17(join21(localAppsMemoryDir, file)));
       }
     }
   }
   const runtimeAppsMemoryReal = assertContainedRuntimeEntry(paseoHome, `${STORE_MEMORY_DIR}/apps`, "dir");
   if (runtimeAppsMemoryReal !== null) {
     const chmodContainedAppMemoryTree = (dirReal, relPrefix) => {
-      for (const entry of readdirSync9(dirReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      for (const entry of readdirSync10(dirReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
         const rel = relPrefix === "" ? entry.name : `${relPrefix}/${entry.name}`;
         const label = `${STORE_MEMORY_DIR}/apps/${rel}`;
-        const full = join20(dirReal, entry.name);
-        const st = lstatSync5(full, { throwIfNoEntry: false });
+        const full = join21(dirReal, entry.name);
+        const st = lstatSync6(full, { throwIfNoEntry: false });
         if (st === void 0) continue;
         if (st.isSymbolicLink()) {
           throw new FactoryError("vault-invalid-path", `refusing symlink at "${label}"`);
@@ -5866,30 +6481,30 @@ function collectLocalStateIntoRuntime(paseoHome, options) {
   const envAscPath = process.env.ASC_KEY_PATH?.trim();
   if (envAscPath && !hasContainedSharedSecret(SHARED_SECRET_FILES.ascKey)) {
     const expanded = expandImportPath(envAscPath);
-    if (existsSync13(expanded)) {
-      writeRuntimeFile(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.ascKey}`, unsealVaultBuffer(readFileSync16(expanded), passphrase));
+    if (existsSync14(expanded)) {
+      writeRuntimeFile(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.ascKey}`, unsealVaultBuffer(readFileSync17(expanded), passphrase));
     }
   }
   const envGplayPath = process.env.GPLAY_KEY_PATH?.trim();
   if (envGplayPath && !hasContainedSharedSecret(SHARED_SECRET_FILES.gplayServiceAccount)) {
     const expanded = expandImportPath(envGplayPath);
-    if (existsSync13(expanded)) {
-      writeRuntimeFile(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.gplayServiceAccount}`, unsealVaultBuffer(readFileSync16(expanded), passphrase));
+    if (existsSync14(expanded)) {
+      writeRuntimeFile(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.gplayServiceAccount}`, unsealVaultBuffer(readFileSync17(expanded), passphrase));
     }
   }
   let manifestUpdated = false;
   const seenRoots = /* @__PURE__ */ new Set();
-  const stateProjectsDir = join20(stateDir, "projects");
-  const stateProjectsReal = existsSync13(stateDir) ? assertContainedNonSymlinkEntry(realpathSync9(stateDir), stateProjectsDir, "dir", "projects") : null;
+  const stateProjectsDir = join21(stateDir, "projects");
+  const stateProjectsReal = existsSync14(stateDir) ? assertContainedNonSymlinkEntry(realpathSync10(stateDir), stateProjectsDir, "dir", "projects") : null;
   for (const candidateRoot of collectCandidateProjectRoots(paseoHome)) {
     const facts = inspectProjectRootFacts(candidateRoot);
     if (facts === null || seenRoots.has(facts.root)) continue;
     seenRoots.add(facts.root);
-    const storeManifestPath = join20(facts.root, ".store-release", "manifest.json");
+    const storeManifestPath = join21(facts.root, ".store-release", "manifest.json");
     const hasStoreManifest = assertContainedProjectFile(facts.root, storeManifestPath, ".store-release/manifest.json");
     const projectLanes = projectLanesPath(stateDir, facts.slug);
     const localSettingsPath = safeId(facts.slug) ? projectSettingsPath(stateDir, facts.slug) : null;
-    const projectStateReal = stateProjectsReal !== null && safeId(facts.slug) ? assertContainedNonSymlinkEntry(stateProjectsReal, join20(stateProjectsDir, facts.slug), "dir", `projects/${facts.slug}`) : null;
+    const projectStateReal = stateProjectsReal !== null && safeId(facts.slug) ? assertContainedNonSymlinkEntry(stateProjectsReal, join21(stateProjectsDir, facts.slug), "dir", `projects/${facts.slug}`) : null;
     const hasProjectLanes = projectStateReal !== null && assertContainedNonSymlinkEntry(projectStateReal, projectLanes, "file", `projects/${facts.slug}/lanes.json`) !== null;
     const hasLocalSettingsFile = projectStateReal !== null && localSettingsPath !== null && assertContainedNonSymlinkEntry(projectStateReal, localSettingsPath, "file", `projects/${facts.slug}/project-settings.json`) !== null;
     const localSettings = hasLocalSettingsFile ? readProjectSettings(stateDir, facts.slug) : void 0;
@@ -5908,15 +6523,15 @@ function collectLocalStateIntoRuntime(paseoHome, options) {
         "file"
       );
       if (staleRuntime !== null) {
-        rmSync10(staleRuntime, { force: true });
+        rmSync11(staleRuntime, { force: true });
       }
     }
     if (!hasStoreManifest && !hasProjectLanes && !hasSyncableProjectSettings) continue;
     if (hasStoreManifest) {
-      writeRuntimeFile(paseoHome, `config/apps/${canonicalAppKey}/store-manifest.json`, readFileSync16(storeManifestPath));
+      writeRuntimeFile(paseoHome, `config/apps/${canonicalAppKey}/store-manifest.json`, readFileSync17(storeManifestPath));
     }
     if (hasProjectLanes) {
-      writeRuntimeFile(paseoHome, `config/apps/${canonicalAppKey}/lanes.json`, readFileSync16(projectLanes));
+      writeRuntimeFile(paseoHome, `config/apps/${canonicalAppKey}/lanes.json`, readFileSync17(projectLanes));
     }
     if (hasSyncableProjectSettings && localSettings !== void 0) {
       const stagedSettings = {};
@@ -5957,8 +6572,8 @@ function pruneResetProjectSettingsInVaultCheckout(paseoHome, vaultDir) {
     ...readVaultManifestAt(vaultReal),
     ...readPreferredVaultManifest(paseoHome)
   };
-  const stateProjectsDir = join20(stateDir, "projects");
-  const stateProjectsReal = existsSync13(stateDir) ? assertContainedNonSymlinkEntry(realpathSync9(stateDir), stateProjectsDir, "dir", "projects") : null;
+  const stateProjectsDir = join21(stateDir, "projects");
+  const stateProjectsReal = existsSync14(stateDir) ? assertContainedNonSymlinkEntry(realpathSync10(stateDir), stateProjectsDir, "dir", "projects") : null;
   const seenRoots = /* @__PURE__ */ new Set();
   const removed = [];
   for (const candidateRoot of collectCandidateProjectRoots(paseoHome)) {
@@ -5966,14 +6581,14 @@ function pruneResetProjectSettingsInVaultCheckout(paseoHome, vaultDir) {
     if (facts === null || seenRoots.has(facts.root)) continue;
     seenRoots.add(facts.root);
     const localSettingsPath = safeId(facts.slug) ? projectSettingsPath(stateDir, facts.slug) : null;
-    const projectStateReal = stateProjectsReal !== null && safeId(facts.slug) ? assertContainedNonSymlinkEntry(stateProjectsReal, join20(stateProjectsDir, facts.slug), "dir", `projects/${facts.slug}`) : null;
+    const projectStateReal = stateProjectsReal !== null && safeId(facts.slug) ? assertContainedNonSymlinkEntry(stateProjectsReal, join21(stateProjectsDir, facts.slug), "dir", `projects/${facts.slug}`) : null;
     const hasLocalSettingsFile = projectStateReal !== null && localSettingsPath !== null && assertContainedNonSymlinkEntry(projectStateReal, localSettingsPath, "file", `projects/${facts.slug}/project-settings.json`) !== null;
     const localSettings = hasLocalSettingsFile ? readProjectSettings(stateDir, facts.slug) : void 0;
     const hasSyncableProjectSettings = localSettings !== void 0 && (localSettings.skillPacks !== void 0 || localSettings.helperMcps !== void 0);
     if (hasSyncableProjectSettings) continue;
     let canonicalAppKey = matchManifestAppKey(manifest, facts);
     if (canonicalAppKey === null) {
-      const storeManifestPath = join20(facts.root, ".store-release", "manifest.json");
+      const storeManifestPath = join21(facts.root, ".store-release", "manifest.json");
       if (assertContainedProjectFile(facts.root, storeManifestPath, ".store-release/manifest.json")) {
         canonicalAppKey = jsonStringField(readJsonFile(storeManifestPath), "appKey");
       }
@@ -5983,16 +6598,16 @@ function pruneResetProjectSettingsInVaultCheckout(paseoHome, vaultDir) {
     const rel = `config/apps/${canonicalAppKey}/project-settings.json`;
     const staleCheckoutFile = assertContainedSubpathEntry(vaultReal, "vault", rel, "file");
     if (staleCheckoutFile !== null) {
-      rmSync10(staleCheckoutFile, { force: true });
+      rmSync11(staleCheckoutFile, { force: true });
       removed.push(rel);
     }
   }
   return removed.sort();
 }
 function readLaneProfilesCacheOrNull(path) {
-  if (!existsSync13(path)) return { profiles: {} };
+  if (!existsSync14(path)) return { profiles: {} };
   try {
-    const parsed = JSON.parse(readFileSync16(path, "utf8"));
+    const parsed = JSON.parse(readFileSync17(path, "utf8"));
     if (parsed.profiles === void 0 || parsed.profiles === null || typeof parsed.profiles !== "object" || Array.isArray(parsed.profiles)) {
       return null;
     }
@@ -6014,7 +6629,7 @@ function materializeConfigsFromRuntime(paseoHome, overwriteConfigs = false, opti
   assertContainedRuntimeEntry(paseoHome, VAULT_PRODUCTS_FILE, "file");
   const runtimeConfigReal = assertContainedRuntimeEntry(paseoHome, "config", "dir");
   const stateDir = vaultStateDir(paseoHome);
-  hydrateHelperMcpVault({ stateDir, userHome: resolveVaultUserHome(paseoHome, options?.userHome) }, join20(paseoHome, "vault-runtime"), overwriteConfigs);
+  hydrateHelperMcpVault({ stateDir, userHome: resolveVaultUserHome(paseoHome, options?.userHome) }, join21(paseoHome, "vault-runtime"), overwriteConfigs);
   materializeVaultSkillsFromRuntime(paseoHome, overwriteConfigs, options?.userHome);
   const targets = [
     { rel: "config/lanes.json", destRel: "lanes.json", label: "config/lanes.json" }
@@ -6024,8 +6639,8 @@ function materializeConfigsFromRuntime(paseoHome, overwriteConfigs = false, opti
     const srcReal = assertContainedRuntimeEntry(paseoHome, rel, "file");
     if (srcReal === null) continue;
     const dest = assertContainedStateWritableTarget(stateDir, destRel, destRel);
-    if (!overwriteConfigs && existsSync13(dest)) continue;
-    mkdirSync10(dirname14(dest), { recursive: true });
+    if (!overwriteConfigs && existsSync14(dest)) continue;
+    mkdirSync11(dirname15(dest), { recursive: true });
     copyFileSync3(srcReal, dest);
   }
   const runtimeProfilesReal = runtimeConfigReal !== null ? assertContainedRuntimeEntry(paseoHome, "config/profiles.json", "file") : null;
@@ -6035,8 +6650,8 @@ function materializeConfigsFromRuntime(paseoHome, overwriteConfigs = false, opti
     const remote = readLaneProfilesCacheOrNull(runtimeProfilesReal);
     if (remote !== null) {
       const merged = mergeLaneProfilesFiles(local, remote, { preferRemote: overwriteConfigs });
-      mkdirSync10(dirname14(destProfiles), { recursive: true });
-      writeFileSync8(destProfiles, `${JSON.stringify(merged, null, 2)}
+      mkdirSync11(dirname15(destProfiles), { recursive: true });
+      writeFileSync9(destProfiles, `${JSON.stringify(merged, null, 2)}
 `);
     }
   }
@@ -6045,7 +6660,7 @@ function materializeConfigsFromRuntime(paseoHome, overwriteConfigs = false, opti
     const destSkillPacks = assertContainedStateWritableTarget(stateDir, "skill-packs.json", "skill-packs.json");
     const local = readSkillPackStore(stateDir);
     try {
-      const remote = readSkillPackStore(dirname14(runtimeSkillPacksReal));
+      const remote = readSkillPackStore(dirname15(runtimeSkillPacksReal));
       atomicJson(destSkillPacks, mergeSkillPackStores(local, remote, overwriteConfigs));
     } catch (error) {
       if (!(error instanceof FactoryError) || error.code !== "skill-packs-invalid") throw error;
@@ -6058,14 +6673,14 @@ function materializeConfigsFromRuntime(paseoHome, overwriteConfigs = false, opti
       if (app.projectSlug === null) continue;
       const appDirReal = assertContainedNonSymlinkEntry(
         runtimeAppsReal,
-        join20(runtimeAppsReal, app.canonicalAppKey),
+        join21(runtimeAppsReal, app.canonicalAppKey),
         "dir",
         `config/apps/${app.canonicalAppKey}`
       );
       if (appDirReal === null) continue;
       const lanesSrcReal = assertContainedNonSymlinkEntry(
         appDirReal,
-        join20(appDirReal, "lanes.json"),
+        join21(appDirReal, "lanes.json"),
         "file",
         `config/apps/${app.canonicalAppKey}/lanes.json`
       );
@@ -6075,14 +6690,14 @@ function materializeConfigsFromRuntime(paseoHome, overwriteConfigs = false, opti
           `projects/${app.projectSlug}/lanes.json`,
           `projects/${app.projectSlug}/lanes.json`
         );
-        if (overwriteConfigs || !existsSync13(lanesDest)) {
-          mkdirSync10(dirname14(lanesDest), { recursive: true });
+        if (overwriteConfigs || !existsSync14(lanesDest)) {
+          mkdirSync11(dirname15(lanesDest), { recursive: true });
           copyFileSync3(lanesSrcReal, lanesDest);
         }
       }
       const settingsSrcReal = assertContainedNonSymlinkEntry(
         appDirReal,
-        join20(appDirReal, "project-settings.json"),
+        join21(appDirReal, "project-settings.json"),
         "file",
         `config/apps/${app.canonicalAppKey}/project-settings.json`
       );
@@ -6094,7 +6709,7 @@ function materializeConfigsFromRuntime(paseoHome, overwriteConfigs = false, opti
         );
         let parsedRemote = null;
         try {
-          parsedRemote = parseVaultProjectSettings(readFileSync16(settingsSrcReal, "utf8"));
+          parsedRemote = parseVaultProjectSettings(readFileSync17(settingsSrcReal, "utf8"));
         } catch {
           parsedRemote = null;
         }
@@ -6130,11 +6745,11 @@ function writeVaultRuntimeEnv(paseoHome) {
 }
 function buildVaultRuntimeEnv(paseoHome) {
   if (assertContainedRuntimeRoot(paseoHome) === null) return {};
-  const shared = join20(paseoHome, "vault-runtime", "secrets", "shared");
+  const shared = join21(paseoHome, "vault-runtime", "secrets", "shared");
   const env = {};
   const ascKeyRel = `secrets/shared/${SHARED_SECRET_FILES.ascKey}`;
   if (assertContainedRuntimeEntry(paseoHome, ascKeyRel, "file") !== null) {
-    env.ASC_KEY_PATH = join20(shared, SHARED_SECRET_FILES.ascKey);
+    env.ASC_KEY_PATH = join21(shared, SHARED_SECRET_FILES.ascKey);
   }
   const ascCredsReal = assertContainedRuntimeEntry(paseoHome, `secrets/shared/${SHARED_SECRET_FILES.ascCredentials}`, "file");
   const ascCredentials = ascCredsReal !== null ? readJsonFile(ascCredsReal) : null;
@@ -6146,7 +6761,7 @@ function buildVaultRuntimeEnv(paseoHome) {
   if (teamId !== null) env.APPLE_TEAM_ID = teamId;
   const gplayRel = `secrets/shared/${SHARED_SECRET_FILES.gplayServiceAccount}`;
   if (assertContainedRuntimeEntry(paseoHome, gplayRel, "file") !== null) {
-    env.GPLAY_KEY_PATH = join20(shared, SHARED_SECRET_FILES.gplayServiceAccount);
+    env.GPLAY_KEY_PATH = join21(shared, SHARED_SECRET_FILES.gplayServiceAccount);
   }
   for (const canonicalAppKey of hydratedAppKeys(paseoHome)) {
     const signingReal = assertContainedRuntimeEntry(paseoHome, `secrets/apps/${canonicalAppKey}/signing.json`, "file");
@@ -6166,7 +6781,7 @@ function buildVaultRuntimeEnv(paseoHome) {
 }
 function parseKeystoreProperties(propsPath) {
   const out = {};
-  for (const rawLine of readFileSync16(propsPath, "utf8").split(/\r?\n/)) {
+  for (const rawLine of readFileSync17(propsPath, "utf8").split(/\r?\n/)) {
     const line = rawLine.trim();
     if (line === "" || line.startsWith("#") || line.startsWith("!")) continue;
     const eq = line.indexOf("=");
@@ -6208,7 +6823,7 @@ function firstExistingFile(candidates) {
   for (const candidate of candidates) {
     if (candidate === void 0 || candidate === null || candidate === "") continue;
     try {
-      if (existsSync13(candidate) && statSync6(candidate).isFile()) return candidate;
+      if (existsSync14(candidate) && statSync6(candidate).isFile()) return candidate;
     } catch {
     }
   }
@@ -6218,7 +6833,7 @@ function inspectProjectVaultSecrets(paseoHome, projectRoot, projectSlug) {
   const facts = inspectProjectRootFacts(projectRoot);
   const effectiveRoot = facts?.root ?? resolvePath(projectRoot);
   const effectiveSlug = facts?.slug ?? projectSlug ?? basename9(effectiveRoot);
-  const storeManifestPath = join20(effectiveRoot, ".store-release", "manifest.json");
+  const storeManifestPath = join21(effectiveRoot, ".store-release", "manifest.json");
   const storeManifest = assertContainedProjectFile(effectiveRoot, storeManifestPath, ".store-release/manifest.json") ? readJsonFile(storeManifestPath) : null;
   const manifest = safeReadVaultManifest(paseoHome);
   let appKey = facts !== null ? matchManifestAppKey(manifest, facts) : null;
@@ -6229,9 +6844,9 @@ function inspectProjectVaultSecrets(paseoHome, projectRoot, projectSlug) {
   const manifestKeystoreRaw = jsonStringField(storeManifest, "keystorePath");
   const manifestKeystore = manifestKeystoreRaw === null ? null : isAbsolute9(manifestKeystoreRaw) ? manifestKeystoreRaw : resolvePath(effectiveRoot, manifestKeystoreRaw);
   const initialPropsPath = firstExistingFile([
-    manifestKeystore !== null ? join20(dirname14(manifestKeystore), "keystore.properties") : null,
-    join20(effectiveRoot, "android", "keystore.properties"),
-    join20(effectiveRoot, "keystore.properties")
+    manifestKeystore !== null ? join21(dirname15(manifestKeystore), "keystore.properties") : null,
+    join21(effectiveRoot, "android", "keystore.properties"),
+    join21(effectiveRoot, "keystore.properties")
   ]);
   let propsStoreFile = null;
   if (initialPropsPath !== null) {
@@ -6239,7 +6854,7 @@ function inspectProjectVaultSecrets(paseoHome, projectRoot, projectSlug) {
       const parsedProps = parseKeystoreProperties(initialPropsPath);
       if (typeof parsedProps.storeFile === "string" && parsedProps.storeFile.trim() !== "") {
         const sf = parsedProps.storeFile.trim();
-        propsStoreFile = isAbsolute9(sf) ? sf : resolvePath(dirname14(initialPropsPath), sf);
+        propsStoreFile = isAbsolute9(sf) ? sf : resolvePath(dirname15(initialPropsPath), sf);
       }
     } catch {
       propsStoreFile = null;
@@ -6248,15 +6863,15 @@ function inspectProjectVaultSecrets(paseoHome, projectRoot, projectSlug) {
   const keystorePath = firstExistingFile([
     manifestKeystore,
     propsStoreFile,
-    join20(effectiveRoot, "android", "app", "release.keystore"),
-    join20(effectiveRoot, "android", "release.keystore"),
-    join20(effectiveRoot, "release.keystore")
+    join21(effectiveRoot, "android", "app", "release.keystore"),
+    join21(effectiveRoot, "android", "release.keystore"),
+    join21(effectiveRoot, "release.keystore")
   ]);
   const keystorePropertiesPath = firstExistingFile([
-    keystorePath !== null ? join20(dirname14(keystorePath), "keystore.properties") : null,
+    keystorePath !== null ? join21(dirname15(keystorePath), "keystore.properties") : null,
     initialPropsPath,
-    join20(effectiveRoot, "android", "keystore.properties"),
-    join20(effectiveRoot, "keystore.properties")
+    join21(effectiveRoot, "android", "keystore.properties"),
+    join21(effectiveRoot, "keystore.properties")
   ]);
   let hasKeystorePassword = false;
   if (keystorePropertiesPath !== null) {
@@ -6268,14 +6883,14 @@ function inspectProjectVaultSecrets(paseoHome, projectRoot, projectSlug) {
     }
   }
   const googleServicesJsonPath = firstExistingFile([
-    join20(effectiveRoot, "android", "app", "google-services.json"),
-    join20(effectiveRoot, "google-services.json")
+    join21(effectiveRoot, "android", "app", "google-services.json"),
+    join21(effectiveRoot, "google-services.json")
   ]);
   const googleServiceInfoPlistPath = firstExistingFile([
-    join20(effectiveRoot, "ios", "GoogleService-Info.plist"),
-    join20(effectiveRoot, "GoogleService-Info.plist")
+    join21(effectiveRoot, "ios", "GoogleService-Info.plist"),
+    join21(effectiveRoot, "GoogleService-Info.plist")
   ]);
-  const envLocalPath = firstExistingFile([join20(effectiveRoot, ".env.local")]);
+  const envLocalPath = firstExistingFile([join21(effectiveRoot, ".env.local")]);
   const inVault = readVaultAppSummaries(paseoHome).find((entry) => entry.appKey === appKey) ?? {
     appKey,
     keystore: false,
@@ -6332,9 +6947,9 @@ function hydratedAppKeys(paseoHome) {
   const appsReal = assertContainedRuntimeEntry(paseoHome, "secrets/apps", "dir");
   if (appsReal === null) return [];
   const keys = [];
-  for (const entry of readdirSync9(appsReal, { withFileTypes: true })) {
-    const full = join20(appsReal, entry.name);
-    const st = lstatSync5(full, { throwIfNoEntry: false });
+  for (const entry of readdirSync10(appsReal, { withFileTypes: true })) {
+    const full = join21(appsReal, entry.name);
+    const st = lstatSync6(full, { throwIfNoEntry: false });
     if (st === void 0) continue;
     if (st.isSymbolicLink()) {
       throw new FactoryError("vault-invalid-path", `refusing symlink at "secrets/apps/${entry.name}"`);
@@ -6347,7 +6962,7 @@ function hydratedAppKeys(paseoHome) {
   return keys.sort();
 }
 function storeDefaultsPath(paseoHome) {
-  return join20(paseoHome, "vault-runtime", STORE_DEFAULTS_FILE);
+  return join21(paseoHome, "vault-runtime", STORE_DEFAULTS_FILE);
 }
 function parseStoreDefaults(raw, pathLabel = STORE_DEFAULTS_FILE) {
   let parsed;
@@ -6365,7 +6980,7 @@ function readStoreDefaults(paseoHome) {
   const targetReal = assertContainedRuntimeEntry(paseoHome, STORE_DEFAULTS_FILE, "file");
   if (targetReal === null) return null;
   const target = storeDefaultsPath(paseoHome);
-  return parseStoreDefaults(readFileSync16(targetReal, "utf8"), target);
+  return parseStoreDefaults(readFileSync17(targetReal, "utf8"), target);
 }
 function writeStoreDefaults(paseoHome, defaults) {
   if (typeof defaults !== "object" || defaults === null || Array.isArray(defaults)) {
@@ -6380,10 +6995,10 @@ function writeStoreDefaults(paseoHome, defaults) {
 var STORE_MEMORY_DIR = "store-memory";
 var STORE_LESSONS_MAX_LINES = 120;
 function storeMemoryDir(paseoHome) {
-  return join20(paseoHome, "vault-runtime", STORE_MEMORY_DIR);
+  return join21(paseoHome, "vault-runtime", STORE_MEMORY_DIR);
 }
 function storeLessonsPath(paseoHome) {
-  return join20(storeMemoryDir(paseoHome), "lessons.md");
+  return join21(storeMemoryDir(paseoHome), "lessons.md");
 }
 function storeAppNotebookPath(paseoHome, canonicalAppKey) {
   const key = canonicalAppKey.trim();
@@ -6392,7 +7007,7 @@ function storeAppNotebookPath(paseoHome, canonicalAppKey) {
   }
   const vaultRel = `${STORE_MEMORY_DIR}/apps/${key}.md`;
   assertSafeVaultPath(vaultRel);
-  return join20(paseoHome, "vault-runtime", vaultRel);
+  return join21(paseoHome, "vault-runtime", vaultRel);
 }
 function countStoreLessonLines(content) {
   if (content === "") return 0;
@@ -6412,7 +7027,7 @@ function assertStoreLessonsWithinLimit(content, pathLabel = `${STORE_MEMORY_DIR}
 function readStoreLessons(paseoHome) {
   const targetReal = assertContainedRuntimeEntry(paseoHome, `${STORE_MEMORY_DIR}/lessons.md`, "file");
   if (targetReal === null) return null;
-  return readFileSync16(targetReal, "utf8");
+  return readFileSync17(targetReal, "utf8");
 }
 function writeStoreLessons(paseoHome, content) {
   assertStoreLessonsWithinLimit(content);
@@ -6426,7 +7041,7 @@ function readStoreAppNotebook(paseoHome, canonicalAppKey) {
   const key = canonicalAppKey.trim();
   const targetReal = assertContainedRuntimeEntry(paseoHome, `${STORE_MEMORY_DIR}/apps/${key}.md`, "file");
   if (targetReal === null) return null;
-  return readFileSync16(targetReal, "utf8");
+  return readFileSync17(targetReal, "utf8");
 }
 function writeStoreAppNotebook(paseoHome, canonicalAppKey, content) {
   const target = storeAppNotebookPath(paseoHome, canonicalAppKey);
@@ -6582,7 +7197,7 @@ function parseVaultProductsFile(raw) {
 function readContainedRuntimeVaultProducts(paseoHome) {
   const productsReal = assertContainedRuntimeEntry(paseoHome, VAULT_PRODUCTS_FILE, "file");
   if (productsReal === null) return null;
-  return parseVaultProductsFile(readFileSync16(productsReal, "utf8"));
+  return parseVaultProductsFile(readFileSync17(productsReal, "utf8"));
 }
 function collectLocalProductCandidates(paseoHome) {
   const stateDir = vaultStateDir(paseoHome);
@@ -6670,34 +7285,34 @@ function readProductSupervisorLaneOrUndefined(lanesPath2) {
 function collectVaultProductsIntoRuntime(paseoHome) {
   const stateDir = vaultStateDir(paseoHome);
   const stateProductsDir = productsDir(stateDir);
-  const stateProductsReal = existsSync13(stateDir) ? assertContainedNonSymlinkEntry(realpathSync9(stateDir), stateProductsDir, "dir", "products") : null;
+  const stateProductsReal = existsSync14(stateDir) ? assertContainedNonSymlinkEntry(realpathSync10(stateDir), stateProductsDir, "dir", "products") : null;
   const runtimeProductsReal = assertContainedRuntimeEntry(paseoHome, VAULT_PRODUCTS_FILE, "file");
   let existingRuntimeProducts = [];
   if (runtimeProductsReal !== null) {
     try {
-      existingRuntimeProducts = parseVaultProductsFile(readFileSync16(runtimeProductsReal, "utf8")).products;
+      existingRuntimeProducts = parseVaultProductsFile(readFileSync17(runtimeProductsReal, "utf8")).products;
     } catch {
       existingRuntimeProducts = [];
     }
   }
   if (stateProductsReal !== null) {
-    for (const dirEntry of readdirSync9(stateProductsReal, { withFileTypes: true })) {
+    for (const dirEntry of readdirSync10(stateProductsReal, { withFileTypes: true })) {
       const prodDirReal = assertContainedNonSymlinkEntry(
         stateProductsReal,
-        join20(stateProductsDir, dirEntry.name),
+        join21(stateProductsDir, dirEntry.name),
         "dir",
         `products/${dirEntry.name}`
       );
       if (prodDirReal === null) continue;
       assertContainedNonSymlinkEntry(
         prodDirReal,
-        join20(prodDirReal, "product.json"),
+        join21(prodDirReal, "product.json"),
         "file",
         `products/${dirEntry.name}/product.json`
       );
       assertContainedNonSymlinkEntry(
         prodDirReal,
-        join20(prodDirReal, "lanes.json"),
+        join21(prodDirReal, "lanes.json"),
         "file",
         `products/${dirEntry.name}/lanes.json`
       );
@@ -6795,7 +7410,7 @@ function hydrateVaultProductsFromRuntime(paseoHome, overwriteConfigs = false) {
   }
   let rawParsed;
   try {
-    rawParsed = JSON.parse(readFileSync16(runtimeProductsReal, "utf8"));
+    rawParsed = JSON.parse(readFileSync17(runtimeProductsReal, "utf8"));
   } catch {
     return {
       hydratedProducts: [],
@@ -6836,7 +7451,7 @@ function hydrateVaultProductsFromRuntime(paseoHome, overwriteConfigs = false) {
     assertContainedStateWritableTarget(stateDir, `products/${entry.slug}/lanes.json`, `products/${entry.slug}/lanes.json`);
     const existingProduct = readProductRegistration(stateDir, entry.slug);
     if (existingProduct !== void 0 && !overwriteConfigs) {
-      if (entry.supervisorLane !== void 0 && !existsSync13(productLanesPath(stateDir, entry.slug))) {
+      if (entry.supervisorLane !== void 0 && !existsSync14(productLanesPath(stateDir, entry.slug))) {
         writeProductSupervisorLane(stateDir, entry.slug, entry.supervisorLane);
       }
       continue;
@@ -6972,7 +7587,7 @@ function hydrateVaultProductsFromRuntime(paseoHome, overwriteConfigs = false) {
     }
     if (entry.supervisorLane !== void 0) {
       const prodLanesFile = productLanesPath(stateDir, entry.slug);
-      if (overwriteConfigs || !existsSync13(prodLanesFile)) {
+      if (overwriteConfigs || !existsSync14(prodLanesFile)) {
         writeProductSupervisorLane(stateDir, entry.slug, entry.supervisorLane);
       }
     }
@@ -6982,27 +7597,27 @@ function hydrateVaultProductsFromRuntime(paseoHome, overwriteConfigs = false) {
 }
 
 // src/vault-history.ts
-import { mkdirSync as mkdirSync11, writeFileSync as writeFileSync9, existsSync as existsSync14, readFileSync as readFileSync17, readdirSync as readdirSync10 } from "node:fs";
-import { dirname as dirname15, join as join21 } from "node:path";
+import { mkdirSync as mkdirSync12, writeFileSync as writeFileSync10, existsSync as existsSync15, readFileSync as readFileSync18, readdirSync as readdirSync11 } from "node:fs";
+import { dirname as dirname16, join as join22 } from "node:path";
 function reconcileVaultLedgers(existingLines, sources, options = {}) {
   return reconcileHistory(existingLines, sources, options);
 }
 function listDirNames(dir) {
   try {
-    return readdirSync10(dir).sort();
+    return readdirSync11(dir).sort();
   } catch {
     return [];
   }
 }
 function readVaultHistoryStatus(paseoHome) {
   const state = vaultStateDir(paseoHome);
-  return [join21(state, "ledger.jsonl"), ...listProjectRegistrations(state).map((project) => join21(state, "projects", project.slug, "ledger.jsonl"))].flatMap(readLedgerImports);
+  return [join22(state, "ledger.jsonl"), ...listProjectRegistrations(state).map((project) => join22(state, "projects", project.slug, "ledger.jsonl"))].flatMap(readLedgerImports);
 }
 function refreshVaultImports(imports) {
   return imports.map((item) => readLedgerImports(item.target).find((current) => current.id === item.id) ?? item);
 }
 function snapshotVaultLedger(source, target) {
-  const raw = readFileSync17(source);
+  const raw = readFileSync18(source);
   const prefix = raw.subarray(0, raw.lastIndexOf(10) + 1);
   let text;
   try {
@@ -7012,8 +7627,8 @@ function snapshotVaultLedger(source, target) {
   }
   const parsed = parseLedgerJsonl(text);
   if (parsed.corrupt !== void 0) throw new FactoryError("vault-ledger-corrupt", `Cannot publish Ledger ${source}: ${parsed.corrupt}`);
-  mkdirSync11(dirname15(target), { recursive: true });
-  writeFileSync9(target, prefix);
+  mkdirSync12(dirname16(target), { recursive: true });
+  writeFileSync10(target, prefix);
 }
 function stageFetchedVaultHistory(paseoHome, files) {
   const stateDir = vaultStateDir(paseoHome);
@@ -7027,7 +7642,7 @@ function stageFetchedVaultHistory(paseoHome, files) {
   });
   const hold = { status: "pending", diagnostics: ["downloaded history retained; associated Vault files await owner materialization before admission"] };
   const stage = (target, sources) => sources.length === 0 ? [] : [stageLedgerImport(target, sources, { materialization: hold })];
-  const imports = stage(join21(stateDir, "ledger.jsonl"), snapshots("global-ledger.jsonl"));
+  const imports = stage(join22(stateDir, "ledger.jsonl"), snapshots("global-ledger.jsonl"));
   for (const app of resolveVaultApps(paseoHome, manifest)) {
     if (app.projectSlug === null) continue;
     imports.push(...stage(projectHistoryTarget(stateDir, app.projectSlug), snapshots(`projects/${app.canonicalAppKey}/ledger.jsonl`)));
@@ -7036,9 +7651,9 @@ function stageFetchedVaultHistory(paseoHome, files) {
 }
 
 // src/vault-config.ts
-import { readFileSync as readFileSync18, mkdirSync as mkdirSync12, writeFileSync as writeFileSync10, chmodSync as chmodSync5, existsSync as existsSync15 } from "node:fs";
+import { readFileSync as readFileSync19, mkdirSync as mkdirSync13, writeFileSync as writeFileSync11, chmodSync as chmodSync5, existsSync as existsSync16 } from "node:fs";
 import { hostname } from "node:os";
-import { dirname as dirname16, join as join22 } from "node:path";
+import { dirname as dirname17, join as join23 } from "node:path";
 var STORE_DEFAULTS_FILE = "store-defaults.json";
 var VAULT_PRODUCTS_FILE = "config/products.json";
 var STATE_PLUGIN_DIR = "paseo-factory";
@@ -7051,7 +7666,7 @@ var SHARED_SECRET_FILES = {
 function loadVaultConfig(paseoHome) {
   let raw;
   try {
-    raw = readFileSync18(vaultConfigPath(paseoHome), "utf8");
+    raw = readFileSync19(vaultConfigPath(paseoHome), "utf8");
   } catch (err) {
     if (err.code === "ENOENT") return null;
     throw err;
@@ -7071,8 +7686,8 @@ function saveVaultConfig(paseoHome, config) {
   return LedgerAdmission.stateMutation(vaultStateDir(paseoHome), () => {
     const full = withConfigDefaults(config);
     const path = vaultConfigPath(paseoHome);
-    mkdirSync12(dirname16(path), { recursive: true });
-    writeFileSync10(path, `${JSON.stringify(full, null, 2)}
+    mkdirSync13(dirname17(path), { recursive: true });
+    writeFileSync11(path, `${JSON.stringify(full, null, 2)}
 `, { mode: 384 });
     chmodSync5(path, 384);
     return full;
@@ -7095,7 +7710,7 @@ function readVaultStatus(paseoHome, passphrase, ghAuth) {
     branch: config?.branch ?? "main",
     nodeId: config?.nodeId ?? normalizeNodeId(hostname()),
     hasPassphrase: resolveVaultPassphrase(config?.passphrase, passphrase) !== void 0,
-    cloneExists: existsSync15(join22(paseoHome, "vault", ".git")),
+    cloneExists: existsSync16(join23(paseoHome, "vault", ".git")),
     lastHydratedAt: config?.lastHydratedAt ?? null,
     lastHydrateMode: config?.lastHydrateMode ?? null,
     lastPushedAt: config?.lastPushedAt ?? null,
@@ -7115,7 +7730,7 @@ function readVaultStatus(paseoHome, passphrase, ghAuth) {
   };
 }
 function vaultConfigPath(paseoHome) {
-  return join22(paseoHome, "plugin-state", STATE_PLUGIN_DIR, "vault-config.json");
+  return join23(paseoHome, "plugin-state", STATE_PLUGIN_DIR, "vault-config.json");
 }
 function normalizeNodeId(raw) {
   const normalized2 = raw.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -7169,12 +7784,12 @@ function nowIso() {
   return (/* @__PURE__ */ new Date()).toISOString();
 }
 function vaultStateDir(paseoHome) {
-  return join22(paseoHome, "plugin-state", STATE_PLUGIN_DIR);
+  return join23(paseoHome, "plugin-state", STATE_PLUGIN_DIR);
 }
 
 // src/vault.ts
-import { existsSync as existsSync16, mkdirSync as mkdirSync13, readFileSync as readFileSync19 } from "node:fs";
-import { join as join23, dirname as dirname17 } from "node:path";
+import { existsSync as existsSync17, mkdirSync as mkdirSync14, readFileSync as readFileSync20 } from "node:fs";
+import { join as join24, dirname as dirname18 } from "node:path";
 import { gunzipSync } from "node:zlib";
 async function hydrateVaultDirect(paseoHome, options = {}) {
   if (options.runtimeOnly === true && (options.mergeLedgers === true || options.overwriteConfigs === true)) {
@@ -7233,8 +7848,8 @@ async function pullVault(paseoHome, options = {}) {
 }
 async function pullConfiguredVault(paseoHome, config, options, configure = false) {
   const runner = options.runner ?? builtinVaultRunner;
-  const vaultDir = join23(paseoHome, "vault");
-  if (existsSync16(join23(vaultDir, ".git"))) {
+  const vaultDir = join24(paseoHome, "vault");
+  if (existsSync17(join24(vaultDir, ".git"))) {
     try {
       await runner({ command: "git", args: ["pull", "--rebase", "--autostash"], cwd: vaultDir });
     } catch (err) {
@@ -7253,7 +7868,7 @@ async function pullConfiguredVault(paseoHome, config, options, configure = false
   if (vaultReal !== null) {
     for (const path of walkFiles(vaultReal, isProjectDesignVaultPath)) {
       assertSafeVaultPath(path);
-      files.set(path, unsealVaultBuffer(readFileSync19(join23(vaultReal, path)), resolveVaultPassphrase(config.passphrase)));
+      files.set(path, unsealVaultBuffer(readFileSync20(join24(vaultReal, path)), resolveVaultPassphrase(config.passphrase)));
     }
   }
   return materializeFetchedVault(paseoHome, files, options, () => {
@@ -7264,7 +7879,7 @@ async function pullConfiguredVault(paseoHome, config, options, configure = false
 async function pushVault(paseoHome, options = {}) {
   const config = requiredVaultConfig(paseoHome);
   const runner = options.runner ?? builtinVaultRunner;
-  const vaultDir = join23(paseoHome, "vault");
+  const vaultDir = join24(paseoHome, "vault");
   await ensureVaultCheckout(runner, config, vaultDir);
   const pushedFiles = await LedgerAdmission.withStateMaintenance(vaultStateDir(paseoHome), () => {
     collectLocalStateIntoRuntime(paseoHome);
@@ -7272,16 +7887,16 @@ async function pushVault(paseoHome, options = {}) {
     const staged = runtimeRootReal !== null ? walkFiles(runtimeRootReal, (rel) => rel === "env.json" || isProjectDesignVaultPath(rel)) : [];
     const passphrase = resolveVaultPassphrase(config.passphrase);
     for (const rel of staged) {
-      stageRuntimeFileIntoCheckout(join23(runtimeRootReal, rel), join23(vaultDir, rel), passphrase, rel, options.sealPaths?.has(rel) === true);
+      stageRuntimeFileIntoCheckout(join24(runtimeRootReal, rel), join24(vaultDir, rel), passphrase, rel, options.sealPaths?.has(rel) === true);
     }
     pruneResetProjectSettingsInVaultCheckout(paseoHome, vaultDir);
     const pushedFiles2 = new Set(staged);
     if (options.includeLedger) {
       const stateDir = vaultStateDir(paseoHome);
-      const globalLedger = join23(stateDir, "ledger.jsonl");
-      if (existsSync16(globalLedger)) {
-        const target = join23(vaultDir, "state", "nodes", config.nodeId, "global-ledger.jsonl");
-        mkdirSync13(dirname17(target), { recursive: true });
+      const globalLedger = join24(stateDir, "ledger.jsonl");
+      if (existsSync17(globalLedger)) {
+        const target = join24(vaultDir, "state", "nodes", config.nodeId, "global-ledger.jsonl");
+        mkdirSync14(dirname18(target), { recursive: true });
         snapshotVaultLedger(globalLedger, target);
         pushedFiles2.add(`state/nodes/${config.nodeId}/global-ledger.jsonl`);
       }
@@ -7289,12 +7904,12 @@ async function pushVault(paseoHome, options = {}) {
       for (const app of resolveVaultApps(paseoHome, readVaultManifestAt(vaultDir))) {
         if (app.projectSlug !== null) slugToKey.set(app.projectSlug, app.canonicalAppKey);
       }
-      for (const slug of listDirNames(join23(stateDir, "projects"))) {
-        const projectLedger = join23(stateDir, "projects", slug, "ledger.jsonl");
-        if (!existsSync16(projectLedger)) continue;
+      for (const slug of listDirNames(join24(stateDir, "projects"))) {
+        const projectLedger = join24(stateDir, "projects", slug, "ledger.jsonl");
+        if (!existsSync17(projectLedger)) continue;
         const key = slugToKey.get(slug) ?? slug;
-        const target = join23(vaultDir, "state", "nodes", config.nodeId, "projects", key, "ledger.jsonl");
-        mkdirSync13(dirname17(target), { recursive: true });
+        const target = join24(vaultDir, "state", "nodes", config.nodeId, "projects", key, "ledger.jsonl");
+        mkdirSync14(dirname18(target), { recursive: true });
         snapshotVaultLedger(projectLedger, target);
         pushedFiles2.add(`state/nodes/${config.nodeId}/projects/${key}/ledger.jsonl`);
       }

@@ -214,9 +214,9 @@ test("a handoff that is waiting is amber words on the Lead row; a vacant Lead on
 test("an unlinked Open Design card shows the Not linked badge and status line", async () => {
   const html = await render(makePanel({ openDesign: { state: "unlinked", projectName: null, syncedAt: null, detail: null } }), { initialUi: { tab: "project" } });
   const card = elementOf(html, "factory-panel-od");
-  assert.match(card, /Open Design/);
+  assert.match(card, /Design Studio/);
   assert.match(card, /Not linked/);
-  assert.match(card, /Not linked to an Open Design project\./);
+  assert.match(card, /Not linked to a design yet\./);
 });
 
 test("desktop mounts the Open Design actions on the card; mobile shows the link status alone", async () => {

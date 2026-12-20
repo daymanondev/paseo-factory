@@ -1,6 +1,7 @@
 import { OPEN_DESIGN_FRAMES } from './open-design-assets.ts';
 import { posix } from 'node:path';
 import { designScreens } from './design-vocab.ts';
+import { getBrandArchetype, parseBrandStyleProfile } from '../design-studio/brand-style.ts';
 export interface Diagnostic {
   path: string;
   line: number;
@@ -47,6 +48,16 @@ export function runOpenDesignLint(files: Record<string, string>): Diagnostic[] {
   const issues: Diagnostic[] = [];
   const design = files['DESIGN.md'] ?? '';
   const screens = designScreens(files['EXPERIENCE.md'] ?? '');
+  let lintProfile = { allowVibrantGradients: false, allowPlayfulSurfaces: false, allowRoundedLeftAccent: false };
+  const rawBrandStyle = files['brand-style.json'] ?? files['mockups/brand-style.json'];
+  if (rawBrandStyle) {
+    try {
+      const parsedStyle = parseBrandStyleProfile(JSON.parse(rawBrandStyle));
+      if (parsedStyle) lintProfile = getBrandArchetype(parsedStyle.archetype).lintProfile;
+    } catch {
+      // Malformed brand-style.json falls back to strict default lint rules.
+    }
+  }
   for (const [path, source] of Object.entries(files).filter(([p]) => /^mockups\/.*\.(?:html|css|js)$/.test(p))) {
     const add = (category: string, message: string, offset = 0) => issues.push({ path, line: source.slice(0, offset).split('\n').length, category, message });
     const html = source.replace(/<!--[\s\S]*?-->/g, '');
@@ -71,14 +82,18 @@ export function runOpenDesignLint(files: Record<string, string>): Diagnostic[] {
       for (const block of frame.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) authoredCss = authoredCss.replace(block[1], '');
     }
     const cssText = authoredCss.replace(/\/\*[\s\S]*?\*\//g, '');
-    for (const gradient of cssText.matchAll(/(?:linear|radial)-gradient\([^;]+/gi)) {
-      if (/(?:purple|violet|#(?:a855f7|9333ea|7c3aed|6d28d9|581c87|8b5cf6|a78bfa|c4b5fd|ddd6fe|ede9fe|6366f1|4f46e5|4338ca|3730a3|312e81|818cf8|a5b4fc|c7d2fe|e0e7ff|eef2ff))\b/i.test(gradient[0])) add('purple-gradient', 'Use a flat token surface instead of a purple gradient');
-      if (/(?:#(?:3b82f6|2563eb|1d4ed8|1e40af|1e3a8a|60a5fa|93c5fd|bfdbfe|0ea5e9|0284c7|0369a1|38bdf8|7dd3fc)|\bblue\b)/i.test(gradient[0]) && /(?:#(?:06b6d4|0891b2|0e7490|155e75|164e63|22d3ee|67e8f9|a5f3fc)|\bcyan\b)/i.test(gradient[0])) add('trust-gradient', 'Replace blue/cyan trust gradients with a single token surface');
+    if (!lintProfile.allowVibrantGradients) {
+      for (const gradient of cssText.matchAll(/(?:linear|radial)-gradient\([^;]+/gi)) {
+        if (/(?:purple|violet|#(?:a855f7|9333ea|7c3aed|6d28d9|581c87|8b5cf6|a78bfa|c4b5fd|ddd6fe|ede9fe|6366f1|4f46e5|4338ca|3730a3|312e81|818cf8|a5b4fc|c7d2fe|e0e7ff|eef2ff))\b/i.test(gradient[0])) add('purple-gradient', 'Use a flat token surface instead of a purple gradient');
+        if (/(?:#(?:3b82f6|2563eb|1d4ed8|1e40af|1e3a8a|60a5fa|93c5fd|bfdbfe|0ea5e9|0284c7|0369a1|38bdf8|7dd3fc)|\bblue\b)/i.test(gradient[0]) && /(?:#(?:06b6d4|0891b2|0e7490|155e75|164e63|22d3ee|67e8f9|a5f3fc)|\bcyan\b)/i.test(gradient[0])) add('trust-gradient', 'Replace blue/cyan trust gradients with a single token surface');
+      }
     }
     const untokenized = cssText.replace(/:root\s*\{[^}]*\}/g, '');
     if (/#(?:6366f1|4f46e5|4338ca|3730a3|8b5cf6|7c3aed|a855f7)\b/i.test(untokenized)) add('ai-default-indigo', 'Bind intentional accent colors through :root tokens');
     if ((untokenized.match(/#[\da-f]{3,8}\b/gi) ?? []).length > 12) add('raw-hex', 'Move repeated color literals into :root tokens');
-    for (const rule of cssText.matchAll(/[^{}]+\{([^{}]+)\}/g)) if (/border-left\s*:\s*[^;]*(?:solid|var\()/i.test(rule[1]) && /border-radius\s*:\s*[1-9]/i.test(rule[1])) add('left-accent-card', 'Use soft tonal surfaces or structural rules instead of rounded left-accent cards');
+    if (!lintProfile.allowRoundedLeftAccent) {
+      for (const rule of cssText.matchAll(/[^{}]+\{([^{}]+)\}/g)) if (/border-left\s*:\s*[^;]*(?:solid|var\()/i.test(rule[1]) && /border-radius\s*:\s*[1-9]/i.test(rule[1])) add('left-accent-card', 'Use soft tonal surfaces or structural rules instead of rounded left-accent cards');
+    }
     if (/\.scrollIntoView\s*\(/.test(html)) add('scroll-into-view', 'Scroll the product scroller with scrollTo rather than moving the host page');
     if (/<img\b[^>]*src\s*=\s*['"](?:https?:|\/\/)/i.test(html)) add('external-image', 'Bundle images locally for offline rendering');
     const markup = artifactMarkup(source, path.endsWith('.js'));

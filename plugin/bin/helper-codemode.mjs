@@ -3,9 +3,9 @@
 
 // src/helper-codemode.ts
 import { execFileSync as execFileSync2, spawn } from "node:child_process";
-import { existsSync as existsSync8, readFileSync as readFileSync9, realpathSync as realpathSync4 } from "node:fs";
+import { existsSync as existsSync9, readFileSync as readFileSync10, realpathSync as realpathSync5 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { basename as basename5, dirname as dirname5, isAbsolute as isAbsolute5, join as join10, relative as relative2, resolve as resolve6, sep as sep2 } from "node:path";
+import { basename as basename5, dirname as dirname6, isAbsolute as isAbsolute5, join as join11, relative as relative2, resolve as resolve7, sep as sep3 } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -786,8 +786,600 @@ function isReadOnlyPeerDisposition(disposition) {
 }
 
 // src/open-design/open-design.ts
-import { existsSync as existsSync2, mkdirSync as mkdirSync2, readdirSync, writeFileSync as writeFileSync2 } from "node:fs";
-import { dirname as dirname2, join as join2, resolve } from "node:path";
+import { existsSync as existsSync3, mkdirSync as mkdirSync3, readdirSync as readdirSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { dirname as dirname3, join as join3, resolve as resolve2 } from "node:path";
+
+// src/design-studio/brand-style.ts
+import {
+  existsSync as existsSync2,
+  lstatSync,
+  mkdirSync as mkdirSync2,
+  readdirSync,
+  readFileSync as readFileSync2,
+  realpathSync,
+  rmSync,
+  writeFileSync as writeFileSync2
+} from "node:fs";
+import { dirname as dirname2, join as join2, resolve, sep } from "node:path";
+var BRAND_STYLE_ARCHETYPE_IDS = [
+  "playful-gamified",
+  "enterprise-precision",
+  "expressive-creative",
+  "tactile-utility",
+  "editorial-calm",
+  "bold-social",
+  "minimal-modern",
+  "custom"
+];
+var DESIGN_STYLE_REL_PATH = "design/brand-style.json";
+var DESIGN_STATE_REL_PATH = "design/design-state.json";
+var BRAND_STYLE_ARCHETYPES = [
+  {
+    id: "playful-gamified",
+    label: "Playful & Gamified",
+    examples: "Duolingo, Habitica, language & habit apps",
+    summary: "Joyful, chunky 3D-lip buttons, rounded shapes, bold friendly silhouettes, and encouraging microcopy.",
+    palette: {
+      canvas: "#F7FBF3",
+      surface: "#FFFFFF",
+      primaryInk: "#1F2933",
+      mutedInk: "#5C6B73",
+      accent: "#58CC02",
+      secondaryAccent: "#1CB0F6",
+      mode: "light"
+    },
+    typography: {
+      displayFont: "baloo-2",
+      bodyFont: "nunito",
+      scale: "playful-rounded"
+    },
+    shapeAndDepth: {
+      radiusScale: "chunky",
+      elevationStyle: "tactile-3d",
+      borderStyle: "chunky-lip"
+    },
+    iconLanguage: {
+      style: "mascot-or-sticker",
+      strokeOrFill: "bold-filled-2d-with-thick-outline",
+      motifNotes: "Rounded expressive emblem or mascot silhouette with crisp white rim highlight and chunky bottom shadow."
+    },
+    voiceAndTone: {
+      tone: "Upbeat, warm, encouraging",
+      microcopyRules: "Celebrate small wins in 2-5 short words; keep momentum playful and direct.",
+      forbiddenPatterns: ["dry corporate jargon", "dense wall-of-text paragraphs"]
+    },
+    lintProfile: {
+      allowVibrantGradients: true,
+      allowPlayfulSurfaces: true,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "matte-clay",
+      headlineFont: "baloo-2",
+      bodyFont: "nunito",
+      headlineScale: "geometric-bold"
+    }
+  },
+  {
+    id: "enterprise-precision",
+    label: "Enterprise Precision",
+    examples: "MS Teams, Jira, Linear, B2B SaaS",
+    summary: "Structured, trustworthy, high-clarity grids with crisp 1px hairlines and calm neutral surfaces.",
+    palette: {
+      canvas: "#F8FAFC",
+      surface: "#FFFFFF",
+      primaryInk: "#0F172A",
+      mutedInk: "#475569",
+      accent: "#2563EB",
+      secondaryAccent: "#0F766E",
+      mode: "light"
+    },
+    typography: {
+      displayFont: "inter",
+      bodyFont: "inter",
+      monoFont: "jetbrains-mono",
+      scale: "display-tight"
+    },
+    shapeAndDepth: {
+      radiusScale: "balanced",
+      elevationStyle: "hairline",
+      borderStyle: "hairline"
+    },
+    iconLanguage: {
+      style: "geometric-precision",
+      strokeOrFill: "crisp-monoline-or-duotone",
+      motifNotes: "Clean aligned geometric shapes; restrained 2-tone palette that reads crisply at 24pt and 60pt."
+    },
+    voiceAndTone: {
+      tone: "Clear, dependable, concise",
+      microcopyRules: "Lead with concrete action verbs, status, and tabular numbers.",
+      forbiddenPatterns: ["slang", "excessive exclamation marks", "neon gimmick copy"]
+    },
+    lintProfile: {
+      allowVibrantGradients: false,
+      allowPlayfulSurfaces: false,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "frosted-glass",
+      headlineFont: "inter",
+      bodyFont: "inter",
+      headlineScale: "display-tight"
+    }
+  },
+  {
+    id: "expressive-creative",
+    label: "Expressive Creative",
+    examples: "Canva, Figma, AI/media & design tools",
+    summary: "High-contrast color chapters, bold expressive display typography, and dynamic spatial layering.",
+    palette: {
+      canvas: "#0E0F14",
+      surface: "#171923",
+      primaryInk: "#F8FAFC",
+      mutedInk: "#94A3B8",
+      accent: "#FF4D8D",
+      secondaryAccent: "#00D4FF",
+      mode: "adaptive"
+    },
+    typography: {
+      displayFont: "bricolage-grotesque",
+      bodyFont: "plus-jakarta-sans",
+      scale: "geometric-bold"
+    },
+    shapeAndDepth: {
+      radiusScale: "soft",
+      elevationStyle: "soft-shadow",
+      borderStyle: "bold-outline"
+    },
+    iconLanguage: {
+      style: "layered-expressive",
+      strokeOrFill: "bold-layered-color-shapes",
+      motifNotes: "Asymmetric bold mark with vivid intentional color blocking and crisp negative space."
+    },
+    voiceAndTone: {
+      tone: "Inspiring, energetic, sharp",
+      microcopyRules: "Frame outcomes around creation and velocity in punchy verbs.",
+      forbiddenPatterns: ["bland generic boilerplate", "timid muted hierarchy"]
+    },
+    lintProfile: {
+      allowVibrantGradients: true,
+      allowPlayfulSurfaces: true,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "studio-gradient",
+      headlineFont: "bricolage-grotesque",
+      bodyFont: "plus-jakarta-sans",
+      headlineScale: "geometric-bold"
+    }
+  },
+  {
+    id: "tactile-utility",
+    label: "Tactile Utility",
+    examples: "Flighty, PrintConnect, POS & hardware tools",
+    summary: "Physical craft cues (paper, metal, bevels), rapid scannability, and rugged reliability.",
+    palette: {
+      canvas: "#F6F3EC",
+      surface: "#FFFFFF",
+      primaryInk: "#15221E",
+      mutedInk: "#55645E",
+      accent: "#0F766E",
+      secondaryAccent: "#D97706",
+      mode: "adaptive"
+    },
+    typography: {
+      displayFont: "be-vietnam-pro",
+      bodyFont: "plus-jakarta-sans",
+      monoFont: "jetbrains-mono",
+      scale: "display-tight"
+    },
+    shapeAndDepth: {
+      radiusScale: "balanced",
+      elevationStyle: "soft-shadow",
+      borderStyle: "hairline"
+    },
+    iconLanguage: {
+      style: "physical-instrument",
+      strokeOrFill: "tactile-2d-bevel-silhouette",
+      motifNotes: "Grounded in real hardware or paper metaphor with specular rim lighting."
+    },
+    voiceAndTone: {
+      tone: "Direct, trustworthy, practical",
+      microcopyRules: "Highlight speed, offline reliability, and real-world task completion.",
+      forbiddenPatterns: ["fluffy metaphors unrelated to utility", "vague AI slogans"]
+    },
+    lintProfile: {
+      allowVibrantGradients: false,
+      allowPlayfulSurfaces: false,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "paper-press",
+      headlineFont: "be-vietnam-pro",
+      bodyFont: "plus-jakarta-sans",
+      headlineScale: "display-tight"
+    }
+  },
+  {
+    id: "editorial-calm",
+    label: "Editorial Calm",
+    examples: "Notion, Headspace, reading, wellness & personal finance",
+    summary: "Warm breathing room, serene paper/linen surfaces, and refined serif-plus-sans hierarchy.",
+    palette: {
+      canvas: "#FBF9F4",
+      surface: "#FFFFFF",
+      primaryInk: "#1C241E",
+      mutedInk: "#616C64",
+      accent: "#214F3D",
+      secondaryAccent: "#B4654A",
+      mode: "light"
+    },
+    typography: {
+      displayFont: "lora",
+      bodyFont: "plus-jakarta-sans",
+      scale: "editorial-serif"
+    },
+    shapeAndDepth: {
+      radiusScale: "soft",
+      elevationStyle: "flat",
+      borderStyle: "none"
+    },
+    iconLanguage: {
+      style: "warm-minimal-symbol",
+      strokeOrFill: "soft-organic-filled-2d",
+      motifNotes: "Balanced calm silhouette over warm linen or sage tonal background."
+    },
+    voiceAndTone: {
+      tone: "Calm, thoughtful, human",
+      microcopyRules: "Keep lines unhurried, reassuring, and uncluttered with generous whitespace.",
+      forbiddenPatterns: ["aggressive countdown hype", "ALL-CAPS shouting"]
+    },
+    lintProfile: {
+      allowVibrantGradients: false,
+      allowPlayfulSurfaces: false,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "warm-linen",
+      headlineFont: "lora",
+      bodyFont: "plus-jakarta-sans",
+      headlineScale: "editorial-serif"
+    }
+  },
+  {
+    id: "bold-social",
+    label: "Bold Social",
+    examples: "Truth or Dare, party, community & entertainment apps",
+    summary: "High-energy saturated contrast, large punchy cards, and instant thumb-zone excitement.",
+    palette: {
+      canvas: "#140D24",
+      surface: "#21163A",
+      primaryInk: "#FFFDF7",
+      mutedInk: "#C4B5FD",
+      accent: "#FF5C35",
+      secondaryAccent: "#FACC15",
+      mode: "dark"
+    },
+    typography: {
+      displayFont: "plus-jakarta-sans",
+      bodyFont: "be-vietnam-pro",
+      scale: "geometric-bold"
+    },
+    shapeAndDepth: {
+      radiusScale: "chunky",
+      elevationStyle: "tactile-3d",
+      borderStyle: "bold-outline"
+    },
+    iconLanguage: {
+      style: "high-contrast-pop",
+      strokeOrFill: "glossy-enamel-2d-emblem",
+      motifNotes: "Unmistakable bold glyph or pop emblem tuned for vivid contrast on Home Screens."
+    },
+    voiceAndTone: {
+      tone: "Lively, social, punchy",
+      microcopyRules: "Short energetic hooks built for group moments and instant tapping.",
+      forbiddenPatterns: ["stiff enterprise wording", "dense multi-sentence cards"]
+    },
+    lintProfile: {
+      allowVibrantGradients: true,
+      allowPlayfulSurfaces: true,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "lacquer-enamel",
+      headlineFont: "plus-jakarta-sans",
+      bodyFont: "be-vietnam-pro",
+      headlineScale: "geometric-bold"
+    }
+  },
+  {
+    id: "minimal-modern",
+    label: "Minimal Modern",
+    examples: "Apple utilities, Stripe-style clean tools",
+    summary: "Ultra-clean restraint, single accent focus, crisp monochrome hierarchy, and zero decoration clutter.",
+    palette: {
+      canvas: "#FAFAFA",
+      surface: "#FFFFFF",
+      primaryInk: "#09090B",
+      mutedInk: "#71717A",
+      accent: "#18181B",
+      mode: "adaptive"
+    },
+    typography: {
+      displayFont: "inter",
+      bodyFont: "inter",
+      scale: "display-tight"
+    },
+    shapeAndDepth: {
+      radiusScale: "sharp",
+      elevationStyle: "hairline",
+      borderStyle: "hairline"
+    },
+    iconLanguage: {
+      style: "swiss-monogram-or-mark",
+      strokeOrFill: "clean-geometric-single-mark",
+      motifNotes: "Simple confident mark with generous padding and strong figure-ground contrast."
+    },
+    voiceAndTone: {
+      tone: "Quiet, precise, effortless",
+      microcopyRules: "Cut every superfluous word; let layout and hierarchy speak.",
+      forbiddenPatterns: ["decorative badges", "redundant explanatory paragraphs"]
+    },
+    lintProfile: {
+      allowVibrantGradients: false,
+      allowPlayfulSurfaces: false,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "paper-press",
+      headlineFont: "inter",
+      bodyFont: "inter",
+      headlineScale: "display-tight"
+    }
+  },
+  {
+    id: "custom",
+    label: "Custom Style",
+    examples: "Bespoke app personality",
+    summary: "Define custom palette, typography, shape/depth, and voice rules tailored to a unique brand.",
+    palette: {
+      canvas: "#F8FAFC",
+      surface: "#FFFFFF",
+      primaryInk: "#0F172A",
+      mutedInk: "#64748B",
+      accent: "#2563EB",
+      mode: "adaptive"
+    },
+    typography: {
+      displayFont: "be-vietnam-pro",
+      bodyFont: "plus-jakarta-sans",
+      scale: "display-tight"
+    },
+    shapeAndDepth: {
+      radiusScale: "balanced",
+      elevationStyle: "soft-shadow",
+      borderStyle: "hairline"
+    },
+    iconLanguage: {
+      style: "custom",
+      strokeOrFill: "bespoke",
+      motifNotes: "Follow customNotes and brand references."
+    },
+    voiceAndTone: {
+      tone: "Brand-defined",
+      microcopyRules: "Follow customNotes.",
+      forbiddenPatterns: []
+    },
+    lintProfile: {
+      allowVibrantGradients: true,
+      allowPlayfulSurfaces: true,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "studio-gradient",
+      headlineFont: "be-vietnam-pro",
+      bodyFont: "plus-jakarta-sans",
+      headlineScale: "display-tight"
+    }
+  }
+];
+function getBrandArchetype(id) {
+  const found = BRAND_STYLE_ARCHETYPES.find((a) => a.id === id);
+  return found ?? BRAND_STYLE_ARCHETYPES.find((a) => a.id === "tactile-utility");
+}
+function isBrandStyleArchetypeId(value) {
+  return typeof value === "string" && BRAND_STYLE_ARCHETYPE_IDS.includes(value);
+}
+var HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+function isHexColor(value) {
+  return typeof value === "string" && HEX_COLOR_RE.test(value.trim());
+}
+function parseBrandStyleProfile(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+  const obj = raw;
+  if (obj.schemaVersion !== 1 || !isBrandStyleArchetypeId(obj.archetype)) return void 0;
+  if (obj.source !== "inferred" && obj.source !== "owner") return void 0;
+  if (typeof obj.locked !== "boolean") return void 0;
+  const pal = obj.palette;
+  if (!pal || typeof pal !== "object") return void 0;
+  if (!isHexColor(pal.canvas) || !isHexColor(pal.surface) || !isHexColor(pal.primaryInk) || !isHexColor(pal.mutedInk) || !isHexColor(pal.accent)) {
+    return void 0;
+  }
+  const mode = pal.mode === "light" || pal.mode === "dark" || pal.mode === "adaptive" ? pal.mode : "adaptive";
+  const typo = obj.typography;
+  if (!typo || typeof typo !== "object") return void 0;
+  if (typeof typo.displayFont !== "string" || !typo.displayFont.trim()) return void 0;
+  if (typeof typo.bodyFont !== "string" || !typo.bodyFont.trim()) return void 0;
+  const scale = typo.scale === "display-tight" || typo.scale === "editorial-serif" || typo.scale === "geometric-bold" || typo.scale === "playful-rounded" ? typo.scale : getBrandArchetype(obj.archetype).typography.scale;
+  const profile = {
+    schemaVersion: 1,
+    archetype: obj.archetype,
+    source: obj.source,
+    locked: obj.locked,
+    palette: {
+      canvas: pal.canvas,
+      surface: pal.surface,
+      primaryInk: pal.primaryInk,
+      mutedInk: pal.mutedInk,
+      accent: pal.accent,
+      ...isHexColor(pal.secondaryAccent) ? { secondaryAccent: pal.secondaryAccent } : {},
+      mode
+    },
+    typography: {
+      displayFont: typo.displayFont.trim(),
+      bodyFont: typo.bodyFont.trim(),
+      ...typeof typo.monoFont === "string" && typo.monoFont.trim() ? { monoFont: typo.monoFont.trim() } : {},
+      scale
+    },
+    updatedAt: typeof obj.updatedAt === "string" && obj.updatedAt.trim() ? obj.updatedAt.trim() : (/* @__PURE__ */ new Date()).toISOString()
+  };
+  if (obj.shapeAndDepth && typeof obj.shapeAndDepth === "object" && !Array.isArray(obj.shapeAndDepth)) {
+    const s = obj.shapeAndDepth;
+    const spec = getBrandArchetype(obj.archetype).shapeAndDepth;
+    profile.shapeAndDepth = {
+      radiusScale: s.radiusScale === "sharp" || s.radiusScale === "balanced" || s.radiusScale === "soft" || s.radiusScale === "chunky" ? s.radiusScale : spec.radiusScale,
+      elevationStyle: s.elevationStyle === "flat" || s.elevationStyle === "hairline" || s.elevationStyle === "soft-shadow" || s.elevationStyle === "tactile-3d" || s.elevationStyle === "glass" ? s.elevationStyle : spec.elevationStyle,
+      borderStyle: s.borderStyle === "none" || s.borderStyle === "hairline" || s.borderStyle === "chunky-lip" || s.borderStyle === "bold-outline" ? s.borderStyle : spec.borderStyle
+    };
+  }
+  if (obj.iconLanguage && typeof obj.iconLanguage === "object" && !Array.isArray(obj.iconLanguage)) {
+    const i = obj.iconLanguage;
+    if (typeof i.style === "string" && typeof i.strokeOrFill === "string" && typeof i.motifNotes === "string") {
+      profile.iconLanguage = {
+        style: i.style.slice(0, 120),
+        strokeOrFill: i.strokeOrFill.slice(0, 120),
+        motifNotes: i.motifNotes.slice(0, 400)
+      };
+    }
+  }
+  if (obj.voiceAndTone && typeof obj.voiceAndTone === "object" && !Array.isArray(obj.voiceAndTone)) {
+    const v = obj.voiceAndTone;
+    if (typeof v.tone === "string" && typeof v.microcopyRules === "string") {
+      profile.voiceAndTone = {
+        tone: v.tone.slice(0, 120),
+        microcopyRules: v.microcopyRules.slice(0, 400),
+        forbiddenPatterns: Array.isArray(v.forbiddenPatterns) ? v.forbiddenPatterns.filter((x) => typeof x === "string").slice(0, 12) : []
+      };
+    }
+  }
+  if (typeof obj.customNotes === "string" && obj.customNotes.trim()) {
+    profile.customNotes = obj.customNotes.trim().slice(0, 800);
+  }
+  return profile;
+}
+function parseDesignPinComment(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+  const obj = raw;
+  if (typeof obj.id !== "string" || !obj.id.trim() || obj.id.length > 80) return void 0;
+  if (typeof obj.screenId !== "string" || !obj.screenId.trim() || obj.screenId.length > 120) return void 0;
+  if (obj.viewport !== "mobile" && obj.viewport !== "tablet" && obj.viewport !== "desktop") return void 0;
+  if (typeof obj.state !== "string" || !obj.state.trim() || obj.state.length > 60) return void 0;
+  if (typeof obj.xPct !== "number" || !Number.isFinite(obj.xPct)) return void 0;
+  if (typeof obj.yPct !== "number" || !Number.isFinite(obj.yPct)) return void 0;
+  if (typeof obj.note !== "string" || !obj.note.trim()) return void 0;
+  return {
+    id: obj.id.trim(),
+    screenId: obj.screenId.trim(),
+    viewport: obj.viewport,
+    state: obj.state.trim(),
+    xPct: Math.max(0, Math.min(100, Number(obj.xPct.toFixed(2)))),
+    yPct: Math.max(0, Math.min(100, Number(obj.yPct.toFixed(2)))),
+    note: obj.note.trim().slice(0, 800),
+    createdAt: typeof obj.createdAt === "string" && obj.createdAt.trim() ? obj.createdAt.trim() : (/* @__PURE__ */ new Date()).toISOString(),
+    ...typeof obj.resolved === "boolean" ? { resolved: obj.resolved } : {}
+  };
+}
+function parseDesignStudioState(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+  const obj = raw;
+  if (obj.schemaVersion !== 1) return void 0;
+  if (obj.source !== "factory-native" && obj.source !== "open-design-link") return void 0;
+  if (obj.status !== "draft" && obj.status !== "approved") return void 0;
+  const revision = typeof obj.revision === "number" && Number.isInteger(obj.revision) && obj.revision >= 0 ? obj.revision : 1;
+  const state = {
+    schemaVersion: 1,
+    source: obj.source,
+    status: obj.status,
+    revision
+  };
+  if (typeof obj.approvedCommit === "string" && /^[0-9a-f]{7,40}$/i.test(obj.approvedCommit.trim())) {
+    state.approvedCommit = obj.approvedCommit.trim();
+  }
+  if (typeof obj.approvedDigest === "string" && obj.approvedDigest.trim()) {
+    state.approvedDigest = obj.approvedDigest.trim();
+  }
+  if (typeof obj.approvedAt === "string" && obj.approvedAt.trim()) {
+    state.approvedAt = obj.approvedAt.trim();
+  }
+  if (obj.adoptionMode === "new" || obj.adoptionMode === "incremental-adopt" || obj.adoptionMode === "full-adopt" || obj.adoptionMode === "open-design-adopt") {
+    state.adoptionMode = obj.adoptionMode;
+  }
+  if (typeof obj.summary === "string" && obj.summary.trim()) {
+    state.summary = obj.summary.trim().slice(0, 600);
+  }
+  if (Array.isArray(obj.changedScreens)) {
+    state.changedScreens = obj.changedScreens.filter((item) => {
+      if (!item || typeof item !== "object") return false;
+      const e = item;
+      return typeof e.id === "string" && e.id.trim().length > 0 && (e.change === "new" || e.change === "modified" || e.change === "unchanged");
+    }).map((item) => ({ id: item.id.trim(), change: item.change }));
+  }
+  if (Array.isArray(obj.pins)) {
+    state.pins = obj.pins.map((pin) => parseDesignPinComment(pin)).filter((pin) => pin !== void 0).slice(0, 100);
+  }
+  if (typeof obj.lastRequestChangesAt === "string" && obj.lastRequestChangesAt.trim()) {
+    state.lastRequestChangesAt = obj.lastRequestChangesAt.trim();
+  }
+  if (typeof obj.lastChangeNote === "string" && obj.lastChangeNote.trim()) {
+    state.lastChangeNote = obj.lastChangeNote.trim().slice(0, 1e3);
+  }
+  return state;
+}
+function assertContainedDesignFile(root, relPath) {
+  const canonicalRoot = existsSync2(root) ? realpathSync(root) : resolve(root);
+  const full = resolve(canonicalRoot, relPath);
+  if (full !== canonicalRoot && !full.startsWith(canonicalRoot + sep)) {
+    throw new Error(`Design file escapes project root: ${relPath}`);
+  }
+  const designDir = join2(canonicalRoot, "design");
+  if (existsSync2(designDir) && lstatSync(designDir).isSymbolicLink()) {
+    throw new Error("design/ must not be a symlink");
+  }
+  if (existsSync2(full) && lstatSync(full).isSymbolicLink()) {
+    throw new Error(`${relPath} must not be a symlink`);
+  }
+  return full;
+}
+function readBrandStyle(root) {
+  let filePath;
+  try {
+    filePath = assertContainedDesignFile(root, DESIGN_STYLE_REL_PATH);
+  } catch {
+    return void 0;
+  }
+  if (!existsSync2(filePath)) return void 0;
+  try {
+    return parseBrandStyleProfile(JSON.parse(readFileSync2(filePath, "utf8")));
+  } catch {
+    return void 0;
+  }
+}
+function readDesignState(root) {
+  let filePath;
+  try {
+    filePath = assertContainedDesignFile(root, DESIGN_STATE_REL_PATH);
+  } catch {
+    return void 0;
+  }
+  if (!existsSync2(filePath)) return void 0;
+  try {
+    return parseDesignStudioState(JSON.parse(readFileSync2(filePath, "utf8")));
+  } catch {
+    return void 0;
+  }
+}
+
+// src/open-design/open-design.ts
 var OPEN_DESIGN_DIRECTIONS = [
   { id: "editorial-monocle", colors: ["#f7f8f4", "#214f3d", "#162019", "#e9f0e5"], typography: "Georgia display; system UI sans", craft: "Generous breathing room, warm paper and sage tonal surfaces" },
   { id: "modern-minimal", colors: ["#fafafa", "#09090b", "#e4e4e7"], typography: "System sans; tabular numerals", craft: "Crisp monochrome, hairline borders and precision grids" },
@@ -796,33 +1388,33 @@ var OPEN_DESIGN_DIRECTIONS = [
   { id: "brutalist-experimental", colors: ["#ffffff", "#000000", "#dedede"], typography: "Bold editorial display; system sans", craft: "High contrast editorial grids and bold structural rules" }
 ];
 var OPEN_DESIGN_CONTRACT = `Open Design UX contract:
-Bind one direction or installed Brand Design System in DESIGN.md, styles.css :root tokens and mockups/design-manifest.json. Embedded directions: ${OPEN_DESIGN_DIRECTIONS.map((d) => `${d.id}: ${d.colors.join(", ")}; ${d.typography}; ${d.craft}`).join("\n")}.
+Bind one direction, Brand Style Archetype (design/brand-style.json), or installed Brand Design System in DESIGN.md, styles.css :root tokens, mockups/design-manifest.json, and design/design-state.json. Embedded directions: ${OPEN_DESIGN_DIRECTIONS.map((d) => `${d.id}: ${d.colors.join(", ")}; ${d.typography}; ${d.craft}`).join("\n")}.
 One primary action per screen in thumb zone. Decompose journeys into focused steps with choice chips, radio cards, bottom sheets and SVG charts. Use drenched hero surfaces, borderless soft tonal surfaces, consistent system/editorial font pairings, 44px touch targets, visible focus and reduced motion. Card paragraphs stay within 280 visible characters.
 For mobile, start from the complete staged .od-frames/iphone.html, android.html or neutral.html shell and place product content in .phone-content. Preserve hardware chrome, safe areas and separate --phone-* tokens. Use .od-frames/layout.css (@layer od-layout). Desktop/responsive web pages are their own product surface. Reserve space for fixed navigation and scroll content internally.
 Deliver mockups/index.html (interactive), screens.html (story-grouped Flow Board with .frame-connection arrows and a System & Edge States group), styles.css, app.js, screens.css, screens-data.js and design-manifest.json {directionId or designSystemId, tokens, journeyGroups, screens, componentPatterns}. Expand journeys into as many focused screens as needed. EXPERIENCE.md declares Core Screens with ## Screen: kebab-case-id, Surface: mobile | desktop | responsive, primary journey and state behaviors.
 Prototype routing reads ?screen=<id>&state=<state>, reflects root dataset.screen/state and handles scrum:set-state messages. Preserve app navigation for contextual empty/loading/error/offline/permission-denied states. Keep screen/state controls in the outer Studio. Use product language and SVG icons; keep internal spec identifiers in documentation.
 Record actual offline Chromium evidence in browser.json: network: disabled, consoleErrors: [], pageErrors: [], viewports with screen, width/height, scrollWidth/clientWidth and SHA-256 PNG screenshot path/hash. Capture screens-board (screens-board.png) and every Core Screen at its declared surface (Mobile 390x844, Desktop 1280x800, responsive both). Record passing keyboard populated checks for each Core Screen and all five system states through edge screens/state handlers, or the legacy six-state matrix. Record detector {tool: open-design, passed: true, nonAdvisoryCount: 0, viewportsChecked, findings}. Derive it from factory open-design lint --dir <mockupsDir> and actual viewport checks; never invent results. Dev consumes the approved manifest, DESIGN.md, styles.css and screens.html; UI Dev and QA supply the same offline evidence before sign-off.`;
 function inspectOpenDesignHost(environment = process.env) {
-  const resourceRoot = environment.OPEN_DESIGN_RESOURCE_ROOT ?? (process.platform === "win32" ? join2(environment.LOCALAPPDATA ?? "", "Programs/Open Design/resources/open-design") : "/Applications/Open Design.app/Contents/Resources/open-design");
-  const available = existsSync2(resourceRoot);
-  const cli = join2(dirname2(resourceRoot), "app/prebundled/daemon/daemon-cli.mjs");
-  const catalog = join2(resourceRoot, "design-systems");
-  const designSystems = existsSync2(catalog) ? readdirSync(catalog).filter((id) => existsSync2(join2(catalog, id, "tokens.css")) && existsSync2(join2(catalog, id, "DESIGN.md"))).sort().map((id) => ({ id, directory: join2(catalog, id), tokens: join2(catalog, id, "tokens.css"), design: join2(catalog, id, "DESIGN.md"), usage: join2(catalog, id, "USAGE.md"), components: join2(catalog, id, "components.manifest.json") })) : [];
-  const binary = process.platform === "darwin" ? resolve(resourceRoot, "../../MacOS/Open Design") : process.platform === "win32" ? resolve(resourceRoot, "../../Open Design.exe") : process.execPath;
-  return { binary: existsSync2(binary) ? binary : process.execPath, available: available || !!environment.OPEN_DESIGN_DAEMON_URL, resourceRoot: available ? resourceRoot : null, daemonUrl: environment.OPEN_DESIGN_DAEMON_URL ?? null, cli: existsSync2(cli) ? cli : null, designSystems };
+  const resourceRoot = environment.OPEN_DESIGN_RESOURCE_ROOT ?? (process.platform === "win32" ? join3(environment.LOCALAPPDATA ?? "", "Programs/Open Design/resources/open-design") : "/Applications/Open Design.app/Contents/Resources/open-design");
+  const available = existsSync3(resourceRoot);
+  const cli = join3(dirname3(resourceRoot), "app/prebundled/daemon/daemon-cli.mjs");
+  const catalog = join3(resourceRoot, "design-systems");
+  const designSystems = existsSync3(catalog) ? readdirSync2(catalog).filter((id) => existsSync3(join3(catalog, id, "tokens.css")) && existsSync3(join3(catalog, id, "DESIGN.md"))).sort().map((id) => ({ id, directory: join3(catalog, id), tokens: join3(catalog, id, "tokens.css"), design: join3(catalog, id, "DESIGN.md"), usage: join3(catalog, id, "USAGE.md"), components: join3(catalog, id, "components.manifest.json") })) : [];
+  const binary = process.platform === "darwin" ? resolve2(resourceRoot, "../../MacOS/Open Design") : process.platform === "win32" ? resolve2(resourceRoot, "../../Open Design.exe") : process.execPath;
+  return { binary: existsSync3(binary) ? binary : process.execPath, available: available || !!environment.OPEN_DESIGN_DAEMON_URL, resourceRoot: available ? resourceRoot : null, daemonUrl: environment.OPEN_DESIGN_DAEMON_URL ?? null, cli: existsSync3(cli) ? cli : null, designSystems };
 }
 
 // src/helper-mcp-sync.ts
 import { createHash as createHash4 } from "node:crypto";
-import { existsSync as existsSync6, accessSync, constants, readdirSync as readdirSync4, readFileSync as readFileSync7, lstatSync as lstatSync2, mkdirSync as mkdirSync5, rmSync as rmSync2, symlinkSync } from "node:fs";
+import { existsSync as existsSync7, accessSync, constants, readdirSync as readdirSync5, readFileSync as readFileSync8, lstatSync as lstatSync3, mkdirSync as mkdirSync6, rmSync as rmSync3, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename as basename3, delimiter, dirname as dirname4, isAbsolute as isAbsolute3, join as join7, resolve as resolve4 } from "node:path";
+import { basename as basename3, delimiter, dirname as dirname5, isAbsolute as isAbsolute3, join as join8, resolve as resolve5 } from "node:path";
 
 // src/helper-mcp-store.ts
-import { chmodSync, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync as renameSync2, rmSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { chmodSync, mkdirSync as mkdirSync4, readFileSync as readFileSync3, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
 function readHelperJson(path, strict = false) {
   try {
-    const value = JSON.parse(readFileSync2(path, "utf8"));
+    const value = JSON.parse(readFileSync3(path, "utf8"));
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected a JSON object");
     return value;
   } catch (error) {
@@ -834,8 +1426,8 @@ function readHelperJson(path, strict = false) {
 // src/project.ts
 import { execFileSync } from "node:child_process";
 import { createHash as createHash2 } from "node:crypto";
-import { copyFileSync, existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync3, readdirSync as readdirSync2, realpathSync, statSync, unlinkSync, writeFileSync as writeFileSync4 } from "node:fs";
-import { isAbsolute, basename, join as join3, parse, resolve as resolve2 } from "node:path";
+import { copyFileSync, existsSync as existsSync4, mkdirSync as mkdirSync5, readFileSync as readFileSync4, readdirSync as readdirSync3, realpathSync as realpathSync2, statSync, unlinkSync, writeFileSync as writeFileSync5 } from "node:fs";
+import { isAbsolute, basename, join as join4, parse, resolve as resolve3 } from "node:path";
 
 // src/errors.ts
 var FactoryError = class extends Error {
@@ -869,10 +1461,10 @@ function resolveProject(cwd) {
   if (root === "" || commonDirRaw === "") {
     return { ok: false, reason: `git did not answer --show-toplevel --git-common-dir for ${cwd}` };
   }
-  const commonDirAbs = isAbsolute(commonDirRaw) ? commonDirRaw : resolve2(cwd, commonDirRaw);
+  const commonDirAbs = isAbsolute(commonDirRaw) ? commonDirRaw : resolve3(cwd, commonDirRaw);
   let gitCommonDir;
   try {
-    gitCommonDir = realpathSync(commonDirAbs);
+    gitCommonDir = realpathSync2(commonDirAbs);
   } catch {
     return { ok: false, reason: `the git common dir ${commonDirAbs} of ${root} does not exist on disk` };
   }
@@ -880,14 +1472,14 @@ function resolveProject(cwd) {
   return { ok: true, root, gitCommonDir, slug: `${basename(root)}-${hash}` };
 }
 function projectStateDir(stateDir, projectSlug) {
-  return join3(stateDir, "projects", projectSlug);
+  return join4(stateDir, "projects", projectSlug);
 }
 var LEAD_ROTATION_STATES = ["normal", "rotation_pending", "handing_over"];
 function readProjectRegistration(stateDir, slug) {
-  const path = join3(projectStateDir(stateDir, slug), "project.json");
-  if (!existsSync3(path)) return void 0;
+  const path = join4(projectStateDir(stateDir, slug), "project.json");
+  if (!existsSync4(path)) return void 0;
   try {
-    const parsed = JSON.parse(readFileSync3(path, "utf8"));
+    const parsed = JSON.parse(readFileSync4(path, "utf8"));
     if (typeof parsed.root !== "string" || parsed.root === "") return void 0;
     const taskWorkspaces = {};
     if (parsed.taskWorkspaces !== void 0 && parsed.taskWorkspaces !== null && typeof parsed.taskWorkspaces === "object" && !Array.isArray(parsed.taskWorkspaces)) {
@@ -938,11 +1530,11 @@ function readProjectRegistration(stateDir, slug) {
 }
 
 // src/project-settings.ts
-import { join as join5 } from "node:path";
+import { join as join6 } from "node:path";
 
 // src/json-store.ts
 import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
-import { readFileSync as readFileSync4 } from "node:fs";
+import { readFileSync as readFileSync5 } from "node:fs";
 
 // src/constants.ts
 var DEFAULT_CONTRACT_TIMEOUT_SECONDS = 900;
@@ -957,7 +1549,7 @@ var context = new AsyncLocalStorage();
 // src/json-store.ts
 function readOptionalJson(path, code = "state-json-invalid") {
   try {
-    return JSON.parse(readFileSync4(path, "utf8"));
+    return JSON.parse(readFileSync5(path, "utf8"));
   } catch (error) {
     if (error.code === "ENOENT") return void 0;
     throw new FactoryError(code, `${code}: ${path}: ${String(error)}`);
@@ -966,8 +1558,8 @@ function readOptionalJson(path, code = "state-json-invalid") {
 var mutation = new AsyncLocalStorage2();
 
 // src/open-design/open-design-link-state.ts
-import { existsSync as existsSync4, readFileSync as readFileSync5 } from "node:fs";
-import { join as join4 } from "node:path";
+import { existsSync as existsSync5, readFileSync as readFileSync6 } from "node:fs";
+import { join as join5 } from "node:path";
 
 // src/safe-id.ts
 function safeId(value) {
@@ -1000,6 +1592,9 @@ function isValidMcpName(value) {
 }
 
 // src/open-design/open-design-link-state.ts
+function openDesignBundleReady(root) {
+  return existsSync5(join5(root, "design/index.html")) || existsSync5(join5(root, "design/screens.html"));
+}
 function parseOpenDesignLink(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
   const link = value;
@@ -1009,7 +1604,7 @@ function parseOpenDesignLink(value) {
 function readOpenDesignLink(root) {
   let value;
   try {
-    value = JSON.parse(readFileSync5(join4(root, "design/open-design-link.json"), "utf8"));
+    value = JSON.parse(readFileSync6(join5(root, "design/open-design-link.json"), "utf8"));
   } catch (e) {
     if (e instanceof SyntaxError || e.code === "ENOENT") return void 0;
     throw e;
@@ -1022,7 +1617,7 @@ var PROJECT_RELEASE_MODES = ["off", "on-request", "auto"];
 var PROJECT_STORE_RELEASE_MODES = ["off", "on-request", "auto-staging"];
 function projectSettingsPath(state, slug) {
   if (!safeId(slug)) throw new FactoryError("invalid-project-slug", slug);
-  return join5(state, "projects", slug, "project-settings.json");
+  return join6(state, "projects", slug, "project-settings.json");
 }
 var isStringArray = (value) => Array.isArray(value) && value.every((item) => typeof item === "string");
 var ASCII_CONTROL_RE = /[\u0000-\u001f\u007f]/;
@@ -1084,8 +1679,8 @@ function readProjectSettings(state, slug) {
 
 // src/repo-capabilities.ts
 import { createHash as createHash3 } from "node:crypto";
-import { existsSync as existsSync5, lstatSync, readdirSync as readdirSync3, readFileSync as readFileSync6, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
-import { basename as basename2, dirname as dirname3, isAbsolute as isAbsolute2, join as join6, relative, resolve as resolve3, sep } from "node:path";
+import { existsSync as existsSync6, lstatSync as lstatSync2, readdirSync as readdirSync4, readFileSync as readFileSync7, realpathSync as realpathSync3, statSync as statSync2 } from "node:fs";
+import { basename as basename2, dirname as dirname4, isAbsolute as isAbsolute2, join as join7, relative, resolve as resolve4, sep as sep2 } from "node:path";
 var ASCII_CONTROL_RE2 = /[\u0000-\u001f\u007f]/;
 function isPlainObject2(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -1116,9 +1711,9 @@ function computeRepoMcpSha256(entry) {
 }
 function resolveRealRoot(projectRoot) {
   if (!projectRoot || projectRoot.trim() === "") return null;
-  const resolvedRoot = resolve3(projectRoot);
+  const resolvedRoot = resolve4(projectRoot);
   try {
-    const realRoot = realpathSync2(resolvedRoot);
+    const realRoot = realpathSync3(resolvedRoot);
     if (!statSync2(realRoot).isDirectory()) return null;
     return { resolvedRoot, realRoot };
   } catch {
@@ -1144,16 +1739,16 @@ function isValidRepoMcpName(name) {
   return isValidMcpName(name);
 }
 function parseRepoMcpFile(resolvedRoot, realRoot, sourceFile) {
-  const candidate = join6(resolvedRoot, sourceFile);
+  const candidate = join7(resolvedRoot, sourceFile);
   try {
-    lstatSync(candidate);
+    lstatSync2(candidate);
   } catch (error) {
     const code = error.code;
     return { ok: false, missing: code === "ENOENT" };
   }
   let realCandidate;
   try {
-    realCandidate = realpathSync2(candidate);
+    realCandidate = realpathSync3(candidate);
     if (!isWithinRoot(realRoot, realCandidate)) return { ok: false, missing: false };
     if (!statSync2(realCandidate).isFile()) return { ok: false, missing: false };
   } catch {
@@ -1161,7 +1756,7 @@ function parseRepoMcpFile(resolvedRoot, realRoot, sourceFile) {
   }
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync6(realCandidate, "utf8"));
+    parsed = JSON.parse(readFileSync7(realCandidate, "utf8"));
   } catch {
     return { ok: false, missing: false };
   }
@@ -1234,13 +1829,13 @@ function inspectRepoMcps(projectRoot) {
   if (!projectRoot || projectRoot.trim() === "") {
     return { entries: [], rawNames: [], hasInvalidFile: false, hasSkippedEntries: false };
   }
-  const resolvedRoot = resolve3(projectRoot);
+  const resolvedRoot = resolve4(projectRoot);
   const root = resolveRealRoot(projectRoot);
   if (!root) {
     let hasInvalidFile2 = false;
     for (const sourceFile of [".mcp.json", ".pi/mcp.json"]) {
       try {
-        lstatSync(join6(resolvedRoot, sourceFile));
+        lstatSync2(join7(resolvedRoot, sourceFile));
         hasInvalidFile2 = true;
       } catch (error) {
         if (error.code !== "ENOENT") {
@@ -1420,13 +2015,13 @@ function setOwn(record, key, value) {
 }
 function paths(options) {
   const userHome = options.userHome ?? homedir();
-  return { userHome, peerHome: options.roleHome ?? join7(options.stateDir, "pi-agent/agent"), pi: options.piAgentDir ?? join7(userHome, ".pi/agent"), ag: join7(userHome, ".gemini/antigravity/mcp_oauth_tokens.json") };
+  return { userHome, peerHome: options.roleHome ?? join8(options.stateDir, "pi-agent/agent"), pi: options.piAgentDir ?? join8(userHome, ".pi/agent"), ag: join8(userHome, ".gemini/antigravity/mcp_oauth_tokens.json") };
 }
 function helperOAuthPath(agentDir, name) {
-  return join7(agentDir, "mcp-oauth", `sha256-${createHash4("sha256").update(name).digest("hex")}`, "tokens.json");
+  return join8(agentDir, "mcp-oauth", `sha256-${createHash4("sha256").update(name).digest("hex")}`, "tokens.json");
 }
 function helperMcpSecretsPath(stateDir) {
-  return join7(stateDir, "helper-mcp-secrets.json");
+  return join8(stateDir, "helper-mcp-secrets.json");
 }
 function readHelperMcpSecrets(stateDir, strict = false) {
   const raw = readHelperJson(helperMcpSecretsPath(stateDir), strict);
@@ -1485,21 +2080,21 @@ function credentialScore(entry, options) {
   return Object.entries(entry.env ?? {}).filter(([k, v]) => /KEY|TOKEN|SECRET|PASSWORD|OPENAPI_MCP_HEADERS/.test(k) && expand(v).trim()).length + Object.values(entry.headers ?? {}).filter((v) => expand(v).trim()).length + (entry.url?.includes("ApiKey=") ? 1 : 0) + (hasStaticOverride(ownGet(staticSecrets, entry.name)) ? 20 : 0) + (valid(ownGet(oauthBundles, entry.name)) ? 10 : 0);
 }
 function discoverHelperMcps(options) {
-  const p = paths(options), persisted = readHelperJson(join7(options.stateDir, "helper-mcps.json"));
+  const p = paths(options), persisted = readHelperJson(join8(options.stateDir, "helper-mcps.json"));
   const staticSecrets = readHelperMcpSecrets(options.stateDir);
   const sources = [];
   if (!options.piOnly) {
-    const primary = join7(p.userHome, ".gemini/config/mcp_config.json");
-    sources.push(["antigravity", asPlainObject(readHelperJson(existsSync6(primary) ? primary : join7(p.userHome, ".gemini/antigravity/mcp_config.json")).mcpServers)]);
+    const primary = join8(p.userHome, ".gemini/config/mcp_config.json");
+    sources.push(["antigravity", asPlainObject(readHelperJson(existsSync7(primary) ? primary : join8(p.userHome, ".gemini/antigravity/mcp_config.json")).mcpServers)]);
   }
-  sources.push(["pi", asPlainObject(readHelperJson(join7(p.pi, "mcp.json")).mcpServers)]);
-  if (!options.piOnly) sources.push(["claude", asPlainObject(readHelperJson(join7(p.userHome, ".claude.json")).mcpServers)]);
+  sources.push(["pi", asPlainObject(readHelperJson(join8(p.pi, "mcp.json")).mcpServers)]);
+  if (!options.piOnly) sources.push(["claude", asPlainObject(readHelperJson(join8(p.userHome, ".claude.json")).mcpServers)]);
   const stored = Array.isArray(persisted.servers) ? Object.fromEntries(
     persisted.servers.filter((s) => isPlainRecord(s) && isValidMcpName(s.name)).map((s) => [s.name, s])
   ) : asPlainObject(persisted.mcpServers);
   const host = inspectOpenDesignHost();
   if (host.cli) sources.push(["factory", { "open-design": { command: host.binary, args: [host.cli, "mcp"], env: { ELECTRON_RUN_AS_NODE: "1" }, enabled: false } }]);
-  if (existsSync6(join7(p.userHome, ".agents/skills/expo-overview/SKILL.md"))) sources.push(["factory", { "expo-mcp": { url: "https://mcp.expo.dev/mcp", oauthRequired: true, enabled: false } }]);
+  if (existsSync7(join8(p.userHome, ".agents/skills/expo-overview/SKILL.md"))) sources.push(["factory", { "expo-mcp": { url: "https://mcp.expo.dev/mcp", oauthRequired: true, enabled: false } }]);
   sources.push(["factory", stored]);
   const merged = /* @__PURE__ */ new Map(), disabled = /* @__PURE__ */ new Set(), currentPiNames = /* @__PURE__ */ new Set();
   for (const [source, servers2] of sources) for (const [alias, raw] of Object.entries(servers2)) {
@@ -1535,14 +2130,14 @@ function discoverHelperMcps(options) {
     if (!entry.enabled && source !== "factory") disabled.add(name);
     merged.set(name, previous ? { ...credentialScore(entry, options) > credentialScore(previous, options) ? entry : previous, sources: [.../* @__PURE__ */ new Set([...previous.sources, ...entry.sources])] } : entry);
   }
-  const zaiKey = readHelperJson(join7(p.pi, "auth.json")).zai?.key;
+  const zaiKey = readHelperJson(join8(p.pi, "auth.json")).zai?.key;
   if (typeof zaiKey === "string" && zaiKey.trim()) {
     currentPiNames.add("zai-vision");
     const prev = merged.get("zai-vision");
     merged.set("zai-vision", { targetProviders: [...ALL_HELPER_TARGET_PROVIDERS], vaultSync: false, name: "zai-vision", transport: "stdio", command: "npx", args: ["-y", "@z_ai/mcp-server"], enabled: true, status: "unreachable", authMode: "none", ...prev, env: { ...prev?.env, Z_AI_API_KEY: zaiKey.trim(), Z_AI_MODE: prev?.env?.Z_AI_MODE ?? "ZAI" }, sources: [.../* @__PURE__ */ new Set([...prev?.sources ?? [], "pi"])], timeout: 300 });
   }
   if (!currentPiNames.has("exa")) {
-    const key = readHelperJson(join7(p.pi, "web-search.json")).exaApiKey ?? readHelperJson(join7(dirname4(p.pi), "web-search.json")).exaApiKey;
+    const key = readHelperJson(join8(p.pi, "web-search.json")).exaApiKey ?? readHelperJson(join8(dirname5(p.pi), "web-search.json")).exaApiKey;
     if (typeof key === "string" && key.trim()) {
       currentPiNames.add("exa");
       merged.set("exa", {
@@ -1576,10 +2171,10 @@ function discoverHelperMcps(options) {
   }) };
 }
 function readHelperOAuth(options, servers) {
-  const p = paths(options), ag = options.piOnly ? {} : readHelperJson(p.ag), saved = readHelperJson(join7(options.stateDir, "helper-mcp-oauth.json"));
+  const p = paths(options), ag = options.piOnly ? {} : readHelperJson(p.ag), saved = readHelperJson(join8(options.stateDir, "helper-mcp-oauth.json"));
   const otherPiTokens = [p.pi, p.peerHome].flatMap((agentDir) => {
     try {
-      return readdirSync4(join7(agentDir, "mcp-oauth")).filter((n) => /^sha256-[a-f0-9]+$/.test(n)).map((n) => readHelperJson(join7(agentDir, "mcp-oauth", n, "tokens.json")));
+      return readdirSync5(join8(agentDir, "mcp-oauth")).filter((n) => /^sha256-[a-f0-9]+$/.test(n)).map((n) => readHelperJson(join8(agentDir, "mcp-oauth", n, "tokens.json")));
     } catch {
       return [];
     }
@@ -1654,14 +2249,14 @@ function valid(bundle) {
   return Boolean(bundle?.tokens?.accessToken) && (bundle?.tokens?.expiresAt === void 0 || Number.isFinite(bundle.tokens.expiresAt) && bundle.tokens.expiresAt > Date.now() / 1e3);
 }
 function candidateBinDirs(userHome = homedir()) {
-  const nvmRoot = join7(userHome, ".nvm/versions/node");
+  const nvmRoot = join8(userHome, ".nvm/versions/node");
   let nvmDirs = [];
   try {
-    nvmDirs = readdirSync4(nvmRoot).sort().reverse().map((v) => join7(nvmRoot, v, "bin"));
+    nvmDirs = readdirSync5(nvmRoot).sort().reverse().map((v) => join8(nvmRoot, v, "bin"));
   } catch {
     nvmDirs = [];
   }
-  return [.../* @__PURE__ */ new Set([...(process.env.PATH ?? "").split(delimiter).filter(Boolean), dirname4(process.execPath), ...nvmDirs, "/opt/homebrew/bin", "/usr/local/bin", join7(userHome, ".local/bin")])];
+  return [.../* @__PURE__ */ new Set([...(process.env.PATH ?? "").split(delimiter).filter(Boolean), dirname5(process.execPath), ...nvmDirs, "/opt/homebrew/bin", "/usr/local/bin", join8(userHome, ".local/bin")])];
 }
 function normalizeCommand(command, userHome = homedir()) {
   if (!command || !isAbsolute3(command) && !command.includes("/")) return command;
@@ -1676,7 +2271,7 @@ function normalizeCommand(command, userHome = homedir()) {
 }
 function commandExists(command, userHome = homedir()) {
   if (!command) return false;
-  return (isAbsolute3(command) || command.includes("/") ? [command] : candidateBinDirs(userHome).map((p) => join7(p, command))).some((p) => {
+  return (isAbsolute3(command) || command.includes("/") ? [command] : candidateBinDirs(userHome).map((p) => join8(p, command))).some((p) => {
     try {
       accessSync(p, constants.X_OK);
       return true;
@@ -1773,7 +2368,7 @@ function asPlainObject(value) {
 }
 function readJsonPlainObject(path) {
   try {
-    return asPlainObject(JSON.parse(readFileSync7(path, "utf8")));
+    return asPlainObject(JSON.parse(readFileSync8(path, "utf8")));
   } catch {
     return {};
   }
@@ -1783,18 +2378,18 @@ function detectProjectHelperMcps(projectRoot, projectSettings) {
   if (Boolean(projectSettings?.openDesignLink)) {
     detected.push("open-design");
   }
-  if (!projectRoot || !existsSync6(projectRoot)) {
+  if (!projectRoot || !existsSync7(projectRoot)) {
     return detected;
   }
   let entries;
   try {
-    entries = readdirSync4(projectRoot, { withFileTypes: true });
+    entries = readdirSync5(projectRoot, { withFileTypes: true });
   } catch {
     return detected;
   }
   const entryNames = entries.map((e) => e.name);
-  const pkg = readJsonPlainObject(join7(projectRoot, "package.json"));
-  const appJson = readJsonPlainObject(join7(projectRoot, "app.json"));
+  const pkg = readJsonPlainObject(join8(projectRoot, "package.json"));
+  const appJson = readJsonPlainObject(join8(projectRoot, "app.json"));
   const deps = {
     ...asPlainObject(pkg.dependencies),
     ...asPlainObject(pkg.devDependencies),
@@ -1973,11 +2568,11 @@ function resolvePeerHelperMcpPartitions(options) {
       };
     }
     const extraRoots = [];
-    const seenRoots = /* @__PURE__ */ new Set([resolve4(normalizedRoot)]);
+    const seenRoots = /* @__PURE__ */ new Set([resolve5(normalizedRoot)]);
     for (const candidate of [options.worktreeRoot, ...options.extraRepoRoots ?? []]) {
       const trimmed = candidate?.trim();
       if (!trimmed) continue;
-      const resolvedRoot = resolve4(trimmed);
+      const resolvedRoot = resolve5(trimmed);
       if (seenRoots.has(resolvedRoot)) continue;
       seenRoots.add(resolvedRoot);
       extraRoots.push(trimmed);
@@ -2013,23 +2608,23 @@ function fingerprint(server, bundle, staticSecret) {
 }
 
 // src/ledger-project.ts
-import { existsSync as existsSync7, mkdirSync as mkdirSync6, readdirSync as readdirSync5, readFileSync as readFileSync8, realpathSync as realpathSync3, renameSync as renameSync3, writeFileSync as writeFileSync5 } from "node:fs";
-import { basename as basename4, isAbsolute as isAbsolute4, join as join8, resolve as resolve5 } from "node:path";
+import { existsSync as existsSync8, mkdirSync as mkdirSync7, readdirSync as readdirSync6, readFileSync as readFileSync9, realpathSync as realpathSync4, renameSync as renameSync3, writeFileSync as writeFileSync6 } from "node:fs";
+import { basename as basename4, isAbsolute as isAbsolute4, join as join9, resolve as resolve6 } from "node:path";
 function projectLedgerPath(stateDir, slug) {
-  return join8(stateDir, "projects", slug, "ledger.jsonl");
+  return join9(stateDir, "projects", slug, "ledger.jsonl");
 }
 function registeredProjectSlugs(stateDir) {
-  const projectsDir = join8(stateDir, "projects");
+  const projectsDir = join9(stateDir, "projects");
   let entries;
   try {
-    entries = readdirSync5(projectsDir);
+    entries = readdirSync6(projectsDir);
   } catch {
     return [];
   }
   const slugs = [];
   for (const entry of entries.sort()) {
     try {
-      const registration = JSON.parse(readFileSync8(join8(projectsDir, entry, "project.json"), "utf8"));
+      const registration = JSON.parse(readFileSync9(join9(projectsDir, entry, "project.json"), "utf8"));
       if (registration !== null && typeof registration === "object" && typeof registration.root === "string" && registration.root !== "") slugs.push(entry);
     } catch {
     }
@@ -2162,7 +2757,7 @@ function createJsonRpcTransport(onMessage, input = process.stdin, output = proce
 // src/os-sandbox.ts
 import { spawnSync } from "node:child_process";
 import { accessSync as accessSync2, constants as fsConstants, statSync as statSync3 } from "node:fs";
-import { delimiter as delimiter2, join as join9 } from "node:path";
+import { delimiter as delimiter2, join as join10 } from "node:path";
 var DARWIN_SANDBOX_EXEC_PATH = "/usr/bin/sandbox-exec";
 var DARWIN_SANDBOX_PROFILE = "(version 1)(allow default)(deny network*)";
 var MAX_RUNNER_OLD_SPACE_MB = 192;
@@ -2202,7 +2797,7 @@ function findExecutable(binaryName, envPath, checkExecutable) {
   const pathDirs = envPath.split(delimiter2 === ";" ? /[:;]/ : delimiter2).map((d) => d.trim()).filter(Boolean);
   const dirs = [.../* @__PURE__ */ new Set([...pathDirs, "/usr/bin", "/bin", "/usr/local/bin"])];
   for (const dir of dirs) {
-    const candidate = join9(dir, binaryName);
+    const candidate = join10(dir, binaryName);
     if (checkExecutable(candidate)) return candidate;
   }
   return void 0;
@@ -2362,13 +2957,33 @@ var EXPO_SKILL_SOURCES = EXPO_SKILLS.map((name) => ({ name, source: "expo/skills
 // src/linked-design.ts
 function linkedDesignSpecification(root, recorded, role) {
   const link = (root ? readOpenDesignLink(root) : void 0) ?? recorded;
-  if (!link) return "";
-  const visualBoundary = role === "lead" ? "Visual-Evidence & Screenshot Boundary: Accept from text only (report-<task>-<n>.md 6-Field Handoff, git show --stat, git diff, Gate results). Lead NEVER loads *.png/*.jpg/*.webp (e.g. evidence-*/) because inline images persist and hit provider image caps. Delegate UI parity to a fresh read-only Peer (reviewer or scout) in Task worktree; decide from claim + file:line (blocking vs non-blocking).\n" : "";
-  return `Open Design Linked Specification (design/)
-${link.projectName} \xB7 ${link.screenCount} screens (authoritative UI/UX spec, two halves).
-Design catalog (the ONLY design/ files a Lead reads): design/design-manifest.json, design/screens-data.js, design/app-data.js, design/screens.html \u2014 a decomposition input, not a build spec (name screens by id/flow from design/screens-data.js).
-Design source (a Lead NEVER reads; bind by reference in Peer contracts): design/index.html, design/app.js, design/styles.css, design/screens.css (Peers read full design/ in Task worktree).
-${visualBoundary}`;
+  const brandStyle = root ? readBrandStyle(root) : void 0;
+  const designState = root ? readDesignState(root) : void 0;
+  const bundleReady = root ? openDesignBundleReady(root) : false;
+  if (!link && !brandStyle && !designState && !bundleReady) return "";
+  const lines = [];
+  if (link) {
+    lines.push(`Open Design Linked Specification (design/)`);
+    lines.push(`${link.projectName} \xB7 ${link.screenCount} screens (authoritative UI/UX spec, two halves).`);
+  } else if (bundleReady || designState) {
+    lines.push(`Factory Design Studio Specification (design/)`);
+    lines.push(`Factory-native design specification (two halves).`);
+  }
+  if (brandStyle) {
+    const lockTag = brandStyle.locked ? "LOCKED \u2014 do not change archetype" : brandStyle.source;
+    lines.push(`Brand Style: ${brandStyle.archetype} (${lockTag}) \xB7 accent ${brandStyle.palette.accent} \xB7 display ${brandStyle.typography.displayFont}`);
+  }
+  if (designState?.status === "draft") {
+    lines.push(`Design Gate: status=draft (awaiting Owner approval in Factory Design Studio before engineer implementation)`);
+  }
+  if (link || bundleReady) {
+    lines.push(`Design catalog (the ONLY design/ files a Lead reads): design/design-manifest.json, design/screens-data.js, design/app-data.js, design/screens.html \u2014 a decomposition input, not a build spec (name screens by id/flow from design/screens-data.js).`);
+    lines.push(`Design source (a Lead NEVER reads; bind by reference in Peer contracts): design/index.html, design/app.js, design/styles.css, design/screens.css (Peers read full design/ in Task worktree).`);
+    if (role === "lead") {
+      lines.push(`Visual-Evidence & Screenshot Boundary: Accept from text only (report-<task>-<n>.md 6-Field Handoff, git show --stat, git diff, Gate results). Lead NEVER loads *.png/*.jpg/*.webp (e.g. evidence-*/) because inline images persist and hit provider image caps. Delegate UI parity to a fresh read-only Peer (reviewer or scout) in Task worktree; decide from claim + file:line (blocking vs non-blocking).`);
+    }
+  }
+  return lines.join("\n") + "\n";
 }
 
 // src/disposition-prompt.ts
@@ -2648,7 +3263,7 @@ function parseCodeModeCliArgs(argv) {
 }
 function expandHome(raw, userHome = homedir2()) {
   if (raw === "~") return userHome;
-  if (raw.startsWith("~/") || raw.startsWith("~\\")) return join10(userHome, raw.slice(2));
+  if (raw.startsWith("~/") || raw.startsWith("~\\")) return join11(userHome, raw.slice(2));
   return raw;
 }
 function parseDisposition(value) {
@@ -2683,38 +3298,38 @@ function readParentProcessEnv() {
   }
 }
 function realpathWithFallback(targetPath) {
-  const abs = resolve6(targetPath);
+  const abs = resolve7(targetPath);
   try {
-    return realpathSync4(abs);
+    return realpathSync5(abs);
   } catch {
     let current = abs;
     const suffix = [];
-    while (current !== dirname5(current)) {
-      if (existsSync8(current)) {
+    while (current !== dirname6(current)) {
+      if (existsSync9(current)) {
         try {
-          return join10(realpathSync4(current), ...suffix);
+          return join11(realpathSync5(current), ...suffix);
         } catch {
           return abs;
         }
       }
       suffix.unshift(basename5(current));
-      current = dirname5(current);
+      current = dirname6(current);
     }
     return abs;
   }
 }
 function isEqualOrInside(parent, child) {
   const rel = relative2(parent, child);
-  return rel === "" || rel !== ".." && !rel.startsWith(`..${sep2}`) && !rel.startsWith("../") && !isAbsolute5(rel);
+  return rel === "" || rel !== ".." && !rel.startsWith(`..${sep3}`) && !rel.startsWith("../") && !isAbsolute5(rel);
 }
 function parseTaskWorktreePath(stateDir, candidate, expectedSlug) {
   if (!stateDir || stateDir.trim() === "" || !candidate || candidate.trim() === "") return void 0;
-  const projectsDirLex = resolve6(stateDir, "projects");
+  const projectsDirLex = resolve7(stateDir, "projects");
   const projectsDirReal = realpathWithFallback(projectsDirLex);
-  const candidateLex = resolve6(candidate);
+  const candidateLex = resolve7(candidate);
   const candidateReal = realpathWithFallback(candidateLex);
   const parseRel = (projectsBase, target) => {
-    const rel = relative2(projectsBase, target).split(sep2).join("/");
+    const rel = relative2(projectsBase, target).split(sep3).join("/");
     if (rel === "" || rel === ".." || rel.startsWith("../") || isAbsolute5(rel)) return void 0;
     const parts = rel.split("/");
     const slug = parts[0] ?? "";
@@ -2727,10 +3342,10 @@ function parseTaskWorktreePath(stateDir, candidate, expectedSlug) {
   const matched = parseRel(projectsDirLex, candidateLex) ?? parseRel(projectsDirReal, candidateReal);
   if (!matched) return void 0;
   if (expectedSlug && matched.slug !== expectedSlug) return void 0;
-  const stateDirRoot = join10(projectsDirLex, matched.slug, "worktrees", matched.task);
+  const stateDirRoot = join11(projectsDirLex, matched.slug, "worktrees", matched.task);
   const realWorktreeRoot = realpathWithFallback(stateDirRoot);
   if (!isEqualOrInside(projectsDirReal, realWorktreeRoot)) return void 0;
-  if (realpathWithFallback(join10(projectsDirReal, matched.slug, "worktrees", matched.task)) !== realWorktreeRoot) {
+  if (realpathWithFallback(join11(projectsDirReal, matched.slug, "worktrees", matched.task)) !== realWorktreeRoot) {
     return void 0;
   }
   return { slug: matched.slug, task: matched.task, root: stateDirRoot };
@@ -2739,19 +3354,19 @@ function loadLooseTaskContract(stateDir, task, projectSlug) {
   if (!stateDir || !task) return null;
   const candidates = [];
   if (typeof projectSlug === "string" && projectSlug.trim() !== "") {
-    candidates.push(join10(stateDir, "projects", projectSlug.trim(), "ledger.jsonl"));
+    candidates.push(join11(stateDir, "projects", projectSlug.trim(), "ledger.jsonl"));
   }
   for (const stream of projectLedgerStreams(stateDir)) {
-    if (!candidates.includes(stream.path) && existsSync8(stream.path)) {
+    if (!candidates.includes(stream.path) && existsSync9(stream.path)) {
       candidates.push(stream.path);
     }
   }
-  const rootLedger = join10(stateDir, "ledger.jsonl");
+  const rootLedger = join11(stateDir, "ledger.jsonl");
   if (!candidates.includes(rootLedger)) candidates.push(rootLedger);
   for (const ledgerPath of candidates) {
     try {
-      if (!existsSync8(ledgerPath)) continue;
-      const lines = readFileSync9(ledgerPath, "utf8").split("\n");
+      if (!existsSync9(ledgerPath)) continue;
+      const lines = readFileSync10(ledgerPath, "utf8").split("\n");
       let contract = null;
       let worktree;
       for (const line of lines) {
@@ -2783,13 +3398,13 @@ function loadLooseTaskContract(stateDir, task, projectSlug) {
 }
 function defaultRunnerPath() {
   try {
-    const here = dirname5(fileURLToPath(import.meta.url));
-    const siblingMjs = join10(here, "helper-codemode-runner.mjs");
-    if (existsSync8(siblingMjs)) return siblingMjs;
-    const siblingTs = join10(here, "helper-codemode-runner.ts");
-    if (existsSync8(siblingTs)) return siblingTs;
-    const pluginBinMjs = resolve6(here, "../plugin/bin/helper-codemode-runner.mjs");
-    if (existsSync8(pluginBinMjs)) return pluginBinMjs;
+    const here = dirname6(fileURLToPath(import.meta.url));
+    const siblingMjs = join11(here, "helper-codemode-runner.mjs");
+    if (existsSync9(siblingMjs)) return siblingMjs;
+    const siblingTs = join11(here, "helper-codemode-runner.ts");
+    if (existsSync9(siblingTs)) return siblingTs;
+    const pluginBinMjs = resolve7(here, "../plugin/bin/helper-codemode-runner.mjs");
+    if (existsSync9(pluginBinMjs)) return pluginBinMjs;
   } catch {
   }
   return "";
@@ -2799,11 +3414,11 @@ function resolveGatewayContext(cliFlags, deps) {
   const needParentFallback = !cliFlags.correlationId && !env.PASEO_FACTORY_CORRELATION && !cliFlags.role && !env.PASEO_FACTORY_SEAT;
   const pEnv = needParentFallback ? (deps?.readParentEnv ?? readParentProcessEnv)() : {};
   const rawUserHome = cliFlags.userHome ?? env.PASEO_FACTORY_USER_HOME ?? pEnv.PASEO_FACTORY_USER_HOME ?? homedir2();
-  const userHome = rawUserHome.trim() !== "" ? resolve6(rawUserHome.trim()) : homedir2();
-  const homeRaw = cliFlags.home ?? env.PASEO_HOME ?? pEnv.PASEO_HOME ?? join10(userHome, ".paseo");
+  const userHome = rawUserHome.trim() !== "" ? resolve7(rawUserHome.trim()) : homedir2();
+  const homeRaw = cliFlags.home ?? env.PASEO_HOME ?? pEnv.PASEO_HOME ?? join11(userHome, ".paseo");
   const home = expandHome(homeRaw, userHome);
-  const stateDirRaw = cliFlags.stateDir ?? env.PASEO_FACTORY_STATE_DIR ?? pEnv.PASEO_FACTORY_STATE_DIR ?? join10(home, "plugin-state", "paseo-factory");
-  const stateDir = resolve6(expandHome(stateDirRaw, userHome));
+  const stateDirRaw = cliFlags.stateDir ?? env.PASEO_FACTORY_STATE_DIR ?? pEnv.PASEO_FACTORY_STATE_DIR ?? join11(home, "plugin-state", "paseo-factory");
+  const stateDir = resolve7(expandHome(stateDirRaw, userHome));
   const correlationId = (cliFlags.correlationId ?? env.PASEO_FACTORY_CORRELATION ?? pEnv.PASEO_FACTORY_CORRELATION ?? "").trim() || void 0;
   const agentId = (env.PASEO_AGENT_ID ?? pEnv.PASEO_AGENT_ID ?? "").trim() || void 0;
   let record;
@@ -2927,11 +3542,11 @@ function resolveGatewayContext(cliFlags, deps) {
       denyTools.add(tool);
     }
   }
-  const runnerPath = cliFlags.runnerPath?.trim() ? resolve6(expandHome(cliFlags.runnerPath.trim(), userHome)) : defaultRunnerPath();
+  const runnerPath = cliFlags.runnerPath?.trim() ? resolve7(expandHome(cliFlags.runnerPath.trim(), userHome)) : defaultRunnerPath();
   return {
     stateDir,
     userHome,
-    ...cliFlags.piAgentDir?.trim() ? { piAgentDir: resolve6(expandHome(cliFlags.piAgentDir.trim(), userHome)) } : {},
+    ...cliFlags.piAgentDir?.trim() ? { piAgentDir: resolve7(expandHome(cliFlags.piAgentDir.trim(), userHome)) } : {},
     piOnly: Boolean(cliFlags.piOnly),
     ...cliFlags.provider?.trim() ? { provider: cliFlags.provider.trim() } : {},
     ...role !== void 0 ? { role } : {},
@@ -4024,7 +4639,7 @@ function createCodeModeGateway(options = {}) {
         { errorCode: "approval_required" }
       );
     }
-    if (context2.worktreeRoot && resolve6(context2.worktreeRoot) !== resolve6(effectiveRoot)) {
+    if (context2.worktreeRoot && resolve7(context2.worktreeRoot) !== resolve7(effectiveRoot)) {
       const wtInspection = inspectRepoMcps(context2.worktreeRoot);
       if (wtInspection.hasInvalidFile || wtInspection.hasSkippedEntries) {
         await closeClient(serverName);
@@ -4251,7 +4866,7 @@ ${body}` : body;
       );
     }
     const context2 = getContext();
-    if (!context2.runnerPath || !existsSync8(context2.runnerPath)) {
+    if (!context2.runnerPath || !existsSync9(context2.runnerPath)) {
       return finalizeExecuteOutput(
         {
           ok: false,

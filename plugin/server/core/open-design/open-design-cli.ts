@@ -19,7 +19,10 @@ export function readMockupFiles(mockupsDir: string): Record<string, string> {
   };
   readdirSync(mockupsDir);
   walk(mockupsDir, 'mockups/');
-  for (const name of ['DESIGN.md', 'EXPERIENCE.md']) if (existsSync(join(dirname(mockupsDir), name))) files[name] = readFileSync(join(dirname(mockupsDir), name), 'utf8');
+  for (const name of ['DESIGN.md', 'EXPERIENCE.md', 'brand-style.json']) {
+    if (existsSync(join(mockupsDir, name)) && !files[name]) files[name] = readFileSync(join(mockupsDir, name), 'utf8');
+    else if (existsSync(join(dirname(mockupsDir), name))) files[name] = readFileSync(join(dirname(mockupsDir), name), 'utf8');
+  }
   return files;
 }
 

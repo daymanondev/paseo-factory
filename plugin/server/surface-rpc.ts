@@ -5,7 +5,7 @@ import { parseHandoffFile } from "./handoff-text.ts";
 import { readHandoffProgress, laneRef } from "./handoff-progress.ts";
 import type { GateQueueAheadEntryView, GateQueueEntryView, GateQueueView, LastReleaseView, OsSandboxStatus, OverviewLatestGate, OverviewProjectEntry, OverviewStoreReleaseEntry, PanelGateQueueEntry, PanelView, ProjectHelperMcpView, ReleaseOriginView, ReleaseSettingsView, RepoSkillView, ScopedLaneRef, StoreReleaseRunnerStatus, StoreReleaseView, TaskView } from "../shared/view.ts";
 import type { HandoffProgress, HandoffAction, HandoffRequest, HandoffReply } from "../shared/handoff.ts";
-import { HELPER_MCP_NAME_MAX_CHARS, clearReleaseRequest, clearStoreReleaseRequest, readProjectSettings, readReleaseRequest, readReleaseSettings, readStoreReleaseRequest, readStoreReleaseSettings, resetProjectHelperMcps, resetProjectSkillPacks, setProjectHelperMcps, setProjectReleaseSettings, setProjectSkillPacks, setProjectStoreReleaseSettings, setRepoMcpTrust } from "./core/project-settings.ts";
+import { HELPER_MCP_NAME_MAX_CHARS, clearReleaseRequest, clearStoreReleaseRequest, readProjectSettings, readReleaseRequest, readReleaseSettings, readStoreReleaseRequest, readStoreReleaseSettings, resetProjectHelperMcps, resetProjectSkillPacks, setProjectHelperMcps, setProjectReleaseSettings, setProjectSkillPacks, setProjectStoreReleaseSettings, setRepoMcpTrust, writeProjectSettings } from "./core/project-settings.ts";
 import type { ProjectReleaseMode, ProjectSettings, ProjectStoreReleaseMode } from "./core/project-settings.ts";
 import { appendSetupAudit, classifySetupActionScope, clearSetupAudit, clearSetupProposal, formatSetupActionLabel, recoverInterruptedSetupProposal, writeSetupProposal } from "./core/factory-setup.ts";
 import type { SetupProposalRecord } from "./core/factory-setup.ts";
@@ -18,8 +18,11 @@ import { detectMobilePlatforms, inspectStoreAssetsStatus, readLatestStoreRelease
 import { resolveStoreReleaseCapability } from "./core/store-release-capability.ts";
 import { hasActiveStoreReleaseForProject, resolveReleaseLabWithDaemon, resolveStoreReleaseRunnerBin } from "./store-release.ts";
 import { linkedPreviewBundle } from "./core/open-design/preview-bundle.ts";
-import { serveLinkedPreview } from "./core/open-design/preview-server.ts";
+import { serveDesignStudio } from "./core/open-design/preview-server.ts";
+import { openDesignBundleReady } from "./core/open-design/open-design-link-state.ts";
 import { discoverOpenDesignProjects, exportOpenDesignProject, syncOpenDesignLink, readOpenDesignLink, unlinkOpenDesign, prepareOpenDesignDispatch } from "./core/open-design/open-design-link.ts";
+import { BRAND_STYLE_ARCHETYPES, defaultBrandStyleProfile, extractBrandStyleFromDesignDir, readBrandStyle, readDesignState, writeBrandStyle, writeDesignState, type BrandStyleArchetypeId, type BrandStyleProfile } from "./core/design-studio/brand-style.ts";
+import { commitDesignStudioFilesOnRoot } from "./core/workspace.ts";
 import type { HelperMcpConfigUpdate, HelperMcpServerEntry } from "./core/helper-mcp-sync.ts";
 import { classifyRepoMcps, clearHelperMcpAuth, detectProjectHelperMcps, discoverHelperMcps, helperMcpRoster, resolveProjectHelperMcpRoster, setHelperMcpEnabled, setHelperMcpStaticToken, syncHelperMcps } from "./core/helper-mcp-sync.ts";
 import { getFactoryOAuthSession, startFactoryOAuthFlow } from "./core/helper-mcp-oauth-flow.ts";
@@ -145,6 +148,7 @@ import type { CompanionCatalogEntry, CompanionToolCatalogEntry, ManageablePlugin
 import type { SpoolLeadDispatchRequest, SpoolSupervisorReportRequest, SpoolReply } from "./spool.ts";
 import {
   openDesignCatalog, openDesignExport, openDesignStatus, openDesignSync, openDesignUnlink, openDesignPreview,
+  designStudioStatus, designStudioSetStyle, designStudioAdoptOpenDesign, designStudioPrep,
   lanesSet,
   lanesReset,
   lanesSetBatch,
@@ -4544,8 +4548,230 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     async openDesignPreview(input: { projectRoot: string; operation?: 'preview.url' | 'preview.bundle' }) {
       try {
         const project = projectOrRefusal(input.projectRoot); if (!project.ok) return project;
-        if (input.operation === 'preview.url') return { ok: true as const, ...await serveLinkedPreview(project.root) };
+        if (input.operation === 'preview.url') {
+          const started = await serveDesignStudio(project.root, {
+            getApprovedCommit: () => readProjectSettings(deps.stateDir, project.slug).designStudioApprovedCommit,
+            onBrandStyleSaved: async () => {
+              snapshotCache.invalidateAll();
+            },
+            onApprove: async (info) => {
+              if (info.commitSha) {
+                const cur = readProjectSettings(deps.stateDir, project.slug);
+                writeProjectSettings(deps.stateDir, project.slug, {
+                  ...cur,
+                  revision: cur.revision + 1,
+                  designStudioApprovedCommit: info.commitSha,
+                });
+              }
+              snapshotCache.invalidateAll();
+              const anchor = resolveSupervisorAnchorProject(project.slug, project.root);
+              const wakeMsg = [
+                `Factory Design Studio approval recorded for \`${project.slug}\`.`,
+                `- Commit: ${info.commitSha ?? '(unchanged)'}`,
+                `- Screens: ${info.screenCount}`,
+                ...(info.archetype ? [`- Brand Style: ${info.archetype}`] : []),
+                'The Design Gate is now APPROVED. You may dispatch Lead for implementation waves when ready.',
+              ].join('\n');
+              await serializeSeat(`${anchor.slug}:supervisor`, () =>
+                ensureSeatUnlocked('supervisor', { projectRoot: anchor.root, message: wakeMsg }, undefined, { roleProvider: true }),
+              ).catch(() => {});
+            },
+            onRequestChanges: async (info) => {
+              snapshotCache.invalidateAll();
+              const anchor = resolveSupervisorAnchorProject(project.slug, project.root);
+              const pinLines = info.pins.map((p, i) =>
+                `  #${i + 1} [${p.screenId} · ${p.viewport} · ${p.state} @ (${p.xPct}%, ${p.yPct}%)]: ${p.note}`,
+              );
+              const wakeMsg = [
+                `Factory Design Studio CHANGE REQUEST for \`${project.slug}\` (Design Gate stays PAUSED until approved):`,
+                ...(info.note ? [`- Note: ${info.note}`] : []),
+                ...(info.activeScreen ? [`- Active screen: ${info.activeScreen}`] : []),
+                ...(pinLines.length > 0 ? ['- Pin comments:', ...pinLines] : ['- No coordinate pins attached.']),
+                'Dispatch Lead -> `designer` peer to revise `design/`, verify via `factory open-design lint --dir design` + read-only `reviewer`, and report ready for re-review in Factory Design Studio. Do NOT start `engineer` implementation waves yet.',
+              ].join('\n');
+              await serializeSeat(`${anchor.slug}:supervisor`, () =>
+                ensureSeatUnlocked('supervisor', { projectRoot: anchor.root, message: wakeMsg }, undefined, { roleProvider: true }),
+              ).catch(() => {});
+            },
+            onDiscardDraft: async () => {
+              snapshotCache.invalidateAll();
+            },
+          });
+          return { ok: true as const, ...started };
+        }
         return { ok: true as const, bundle: linkedPreviewBundle(project.root) };
+      } catch (error) { return failure(codeOf(error), messageOf(error)); }
+    },
+    async designStudioStatus(input: { projectRoot: string }) {
+      try {
+        const project = projectOrRefusal(input.projectRoot); if (!project.ok) return project;
+        const link = readOpenDesignLink(project.root) ?? readProjectSettings(deps.stateDir, project.slug).openDesignLink ?? null;
+        const brandStyle = readBrandStyle(project.root) ?? null;
+        const designState = readDesignState(project.root) ?? null;
+        const bundleReady = openDesignBundleReady(project.root);
+        const approvedCommit = readProjectSettings(deps.stateDir, project.slug).designStudioApprovedCommit ?? designState?.approvedCommit ?? null;
+        const source: 'none' | 'factory-native' | 'open-design-link' = link
+          ? designState?.source === 'factory-native' ? 'factory-native' : 'open-design-link'
+          : brandStyle || designState || bundleReady ? 'factory-native' : 'none';
+        const status: 'not-set' | 'draft' | 'approved' = designState
+          ? designState.status
+          : link ? 'approved' : bundleReady ? 'draft' : 'not-set';
+        return {
+          ok: true as const,
+          source,
+          status,
+          bundleReady,
+          brandStyle,
+          designState,
+          archetypes: [...BRAND_STYLE_ARCHETYPES],
+          openDesignLink: link,
+          approvedCommit,
+        };
+      } catch (error) { return failure(codeOf(error), messageOf(error)); }
+    },
+    async designStudioSetStyle(input: {
+      projectRoot: string;
+      archetype: BrandStyleArchetypeId;
+      locked: boolean;
+      customNotes?: string;
+      palette?: Record<string, unknown>;
+      typography?: Record<string, unknown>;
+    }) {
+      try {
+        const project = projectOrRefusal(input.projectRoot); if (!project.ok) return project;
+        return await withProjectIngressLock(deps.stateDir, project.slug, async () => {
+          const prev = readBrandStyle(project.root);
+          const profile = defaultBrandStyleProfile(input.archetype, {
+            source: 'owner',
+            locked: input.locked,
+            palette: (input.palette as BrandStyleProfile['palette'] | undefined) ?? (prev?.archetype === input.archetype ? prev.palette : undefined),
+            typography: (input.typography as BrandStyleProfile['typography'] | undefined) ?? (prev?.archetype === input.archetype ? prev.typography : undefined),
+            customNotes: input.customNotes ?? prev?.customNotes,
+          });
+          writeBrandStyle(project.root, profile);
+          const commit = commitDesignStudioFilesOnRoot(project.root, {
+            commitMessage: 'chore(design): update brand style profile',
+          });
+          snapshotCache.invalidateAll();
+          if (!commit.ok) {
+            return failure(commit.reason, commit.message);
+          }
+          const sha = commit.committed ? commit.commitSha : commit.headSha;
+          return {
+            ok: true as const,
+            brandStyle: profile,
+            ...(sha ? { commitSha: sha } : {}),
+          };
+        });
+      } catch (error) { return failure(codeOf(error), messageOf(error)); }
+    },
+    async designStudioAdoptOpenDesign(input: {
+      projectRoot: string;
+      archetype?: BrandStyleArchetypeId;
+      lockStyle?: boolean;
+    }) {
+      try {
+        const project = projectOrRefusal(input.projectRoot); if (!project.ok) return project;
+        return await withProjectIngressLock(deps.stateDir, project.slug, async () => {
+          const existingLink = readOpenDesignLink(project.root) ?? readProjectSettings(deps.stateDir, project.slug).openDesignLink;
+          const linkPath = join(project.root, 'design', 'open-design-link.json');
+          if (existsSync(linkPath)) rmSync(linkPath, { force: true });
+          const brandStyle = extractBrandStyleFromDesignDir(project.root, {
+            ...(input.archetype ? { archetype: input.archetype, source: 'owner' as const } : {}),
+            ...(input.lockStyle !== undefined ? { locked: input.lockStyle } : {}),
+            ...(existingLink?.directionId ? { directionHint: existingLink.directionId } : {}),
+          });
+          writeBrandStyle(project.root, brandStyle);
+          const designState = writeDesignState(project.root, {
+            schemaVersion: 1,
+            source: 'factory-native',
+            status: 'approved',
+            revision: 1,
+            adoptionMode: 'open-design-adopt',
+            approvedAt: new Date().toISOString(),
+            summary: 'Adopted from external Open Design link into Factory Design Studio',
+            changedScreens: [],
+            pins: [],
+          });
+          const commit = commitDesignStudioFilesOnRoot(project.root, {
+            commitMessage: 'chore(design): adopt Open Design bundle into Factory Design Studio',
+          });
+          if (!commit.ok) return failure(commit.reason, commit.message);
+          const sha = commit.committed ? commit.commitSha : commit.headSha;
+          const settings = readProjectSettings(deps.stateDir, project.slug);
+          const { openDesignLink: _l, openDesignSource: _s, openDesignCheckpointPaths: _p, ...rest } = settings;
+          writeProjectSettings(deps.stateDir, project.slug, {
+            ...rest,
+            revision: settings.revision + 1,
+            ...(sha ? { designStudioApprovedCommit: sha } : {}),
+          });
+          snapshotCache.invalidateAll();
+          return {
+            ok: true as const,
+            brandStyle,
+            designState,
+            ...(sha ? { commitSha: sha } : {}),
+          };
+        });
+      } catch (error) { return failure(codeOf(error), messageOf(error)); }
+    },
+    async designStudioPrep(
+      input: {
+        projectRoot: string;
+        mode: 'new' | 'adopt-incremental' | 'adopt-full' | 'feature-update';
+        brief?: string;
+        archetype?: BrandStyleArchetypeId;
+        lockStyle?: boolean;
+      },
+      context?: SurfaceCallContext,
+    ) {
+      try {
+        const project = projectOrRefusal(input.projectRoot); if (!project.ok) return project;
+        if (input.archetype) {
+          await withProjectIngressLock(deps.stateDir, project.slug, async () => {
+            const prev = readBrandStyle(project.root);
+            const profile = defaultBrandStyleProfile(input.archetype!, {
+              source: 'owner',
+              locked: input.lockStyle === true,
+              palette: prev && prev.archetype === input.archetype ? prev.palette : undefined,
+              typography: prev && prev.archetype === input.archetype ? prev.typography : undefined,
+              customNotes: prev?.customNotes,
+            });
+            writeBrandStyle(project.root, profile);
+            commitDesignStudioFilesOnRoot(project.root, {
+              commitMessage: 'chore(design): set brand style profile',
+            });
+          });
+          snapshotCache.invalidateAll();
+        }
+        const modeGuidance: Record<typeof input.mode, string> = {
+          new: 'Case 1 (0 -> 1 new product design): Dispatch Lead -> `designer` (`disposition: "designer"`, skills `frontend-design`, `web-design-guidelines`) to author `design/brand-style.json` (respect `locked: true` if already set), `design/DESIGN.md`, `design/EXPERIENCE.md`, `design/styles.css`, interactive playable `design/index.html` (`?screen=<id>&state=<state>`), story-grouped `design/screens.html`, `design/design-manifest.json`, `.od-frames/*`, and `design/design-state.json` (`source: "factory-native"`, `status: "draft"`, `adoptionMode: "new"`).',
+          'adopt-incremental': 'Case 2b (Incremental Adopt for existing app): Dispatch Lead -> `scout` (inspect existing app screens, colors, typography) -> `designer` to author `design/brand-style.json` and a baseline `design/` covering core screens plus upcoming feature screens (`adoptionMode: "incremental-adopt"`, `status: "draft"`).',
+          'adopt-full': 'Case 2b (Full Baseline Adopt for existing app): Dispatch Lead -> `scout` -> `designer` to author `design/brand-style.json` and baseline `design/` covering all primary app screens (`adoptionMode: "full-adopt"`, `status: "draft"`).',
+          'feature-update': 'Case 3 (Feature Update Preview on approved baseline): Preserve existing screens and approved navigation so `▶ Play Prototype` runs seamlessly from existing screens into new feature screens. Update/add only the requested feature screens, set `design/design-state.json` to `status: "draft"` with accurate `changedScreens` (`new` | `modified`), and keep `approvedCommit` intact for `Compare vs Approved`.',
+        };
+        const directive = [
+          `Factory Design Studio prep for \`${project.slug}\` (${project.root}, mode=${input.mode}).`,
+          ...(input.brief?.trim() ? [`Owner brief: ${input.brief.trim()}`] : []),
+          modeGuidance[input.mode],
+          'Verification & Design Gate:',
+          '1. Run `factory open-design lint --dir design` (archetype-aware rules from `design/brand-style.json`).',
+          '2. Dispatch a read-only `reviewer` peer to inspect the prototype screens, flow board, and visual craft against `design/brand-style.json`.',
+          '3. **Design Gate:** STOP once verified and ask the Owner to open **Design Studio** from the Project panel to preview (`▶ Play Prototype`, `Changed / New Only`, `Compare vs Approved`, Pin comments) and click **Approve Design**. Do NOT start `engineer` implementation waves until approved.',
+        ].join('\n');
+        const anchor = resolveSupervisorAnchorProject(project.slug, project.root);
+        const ensured = await serializeSeat(`${anchor.slug}:supervisor`, () =>
+          ensureSeatUnlocked('supervisor', { projectRoot: anchor.root, message: directive }, context, { roleProvider: true }),
+        );
+        if (!ensured.ok) return ensured;
+        return {
+          ok: true as const,
+          agentId: ensured.agentId,
+          created: ensured.created,
+          slug: project.slug,
+          projectRoot: project.root,
+          mode: input.mode,
+        };
       } catch (error) { return failure(codeOf(error), messageOf(error)); }
     },
     async openDesignUnlink(input: { projectRoot: string }) {
@@ -8391,6 +8617,10 @@ export function registerSurfaceRpc(
   server.handle(openDesignSync, input => handlers.openDesignSync(input));
   server.handle(openDesignUnlink, input => handlers.openDesignUnlink(input));
   server.handle(openDesignPreview, input => handlers.openDesignPreview(input));
+  server.handle(designStudioStatus, input => handlers.designStudioStatus(input));
+  server.handle(designStudioSetStyle, input => handlers.designStudioSetStyle(input));
+  server.handle(designStudioAdoptOpenDesign, input => handlers.designStudioAdoptOpenDesign(input));
+  server.handle(designStudioPrep, (input, context) => handlers.designStudioPrep(input, pass(context)));
   server.handle(lanesSet, (input, context) => handlers.lanesSet(input, pass(context)));
   server.handle(lanesSetBatch, (input, context) => handlers.lanesSetBatch(input, pass(context)));
   server.handle(lanesReset, (input, context) => handlers.lanesReset(input, pass(context)));

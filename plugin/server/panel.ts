@@ -10,11 +10,13 @@ import type { HandoffProgress } from "../shared/handoff.ts";
  * The client only renders what comes out; it never re-derives a state.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import type { AgentView, DocsAlignmentView, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelUsageWindow, PanelView, PanelProfile, ProductPanelContext, ProjectActivityView, ScopedLaneRef, SeatAllowedAction, ProjectView, TaskView } from "../shared/view.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { AgentView, BrandStyleArchetypeView, DocsAlignmentView, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelUsageWindow, PanelView, PanelProfile, ProductPanelContext, ProjectActivityView, ScopedLaneRef, SeatAllowedAction, ProjectView, TaskView } from "../shared/view.ts";
 import { foldProjectUsageSummary, type ModelUsageRow, type ProjectUsageFile, type UsageBuckets } from "./core/usage-status.ts";
 import { MAX_ATTEMPTS, type LedgerEvent } from "./core/events.ts";
 import { classifySetupActionScope, formatSetupActionLabel, isSetupActionMachineWide, type SetupProposalRecord } from "./core/factory-setup.ts";
+import { readBrandStyle, readDesignState } from "./core/design-studio/brand-style.ts";
 import { openDesignBundleReady, readOpenDesignLink } from "./core/open-design/open-design-link-state.ts";
 import { readProjectSettings } from "./core/project-settings.ts";
 import { formatStoreReleasePhaseLabel, type StoreReleaseHoleInfo, type StoreReleaseRunInfo } from "./core/store-release-probe.ts";
@@ -35,7 +37,7 @@ type RotationState = "normal" | "rotation_pending" | "handing_over";
 type SeatRole = "supervisor" | "lead";
 type PanelAction = PanelNeedsYouItem["action"];
 
-/** What the Open Design probe found on disk for the Project. */
+/** What the Open Design / Factory Design Studio probe found on disk for the Project. */
 export interface PanelOpenDesignProbe {
   /** The recorded link (staged `design/open-design-link.json`, else the settings record), or null. */
   link: { projectName: string; syncedAt: string } | null;
@@ -43,6 +45,14 @@ export interface PanelOpenDesignProbe {
   bundlePresent: boolean;
   /** Set when the link record itself could not be read. */
   unreadable: string | null;
+  /** Optional Factory Design Studio metadata. */
+  source?: "none" | "factory-native" | "open-design-link";
+  status?: "not-set" | "draft" | "approved";
+  archetype?: BrandStyleArchetypeView | null;
+  archetypeLocked?: boolean;
+  screenCount?: number;
+  changedCount?: number;
+  pinCount?: number;
 }
 
 export interface PanelInput {
@@ -115,7 +125,7 @@ export function inspectGitReadiness(folder: string | null): { gitRepo: boolean; 
   return { gitRepo: true, hasCommits: git(["rev-parse", "--verify", "HEAD"]) };
 }
 
-/** Reads the Project's Open Design link record and whether its staged bundle is still on disk. */
+/** Reads the Project's Open Design link and Factory Design Studio state on disk. */
 export function probeOpenDesign(stateDir: string, slug: string, root: string): PanelOpenDesignProbe {
   let link: { projectName: string; syncedAt: string } | null = null;
   try {
@@ -132,7 +142,47 @@ export function probeOpenDesign(stateDir: string, slug: string, root: string): P
       // a damaged settings record is not an Open Design verdict
     }
   }
-  return { link, bundlePresent: openDesignBundleReady(root), unreadable: null };
+  const bundlePresent = openDesignBundleReady(root);
+  const brandStyle = readBrandStyle(root);
+  const designState = readDesignState(root);
+  let screenCount: number | undefined;
+  try {
+    const manifestPath = join(root, "design", "design-manifest.json");
+    if (existsSync(manifestPath)) {
+      const m = JSON.parse(readFileSync(manifestPath, "utf8")) as { screens?: unknown[] };
+      if (Array.isArray(m.screens)) screenCount = m.screens.length;
+    }
+  } catch {
+    // ignore malformed manifest during read-only probe
+  }
+  const source: PanelOpenDesignProbe["source"] = link !== null
+    ? designState?.source === "factory-native"
+      ? "factory-native"
+      : "open-design-link"
+    : brandStyle !== undefined || designState !== undefined || bundlePresent
+      ? "factory-native"
+      : "none";
+  const status: PanelOpenDesignProbe["status"] = designState !== undefined
+    ? designState.status
+    : link !== null
+      ? "approved"
+      : bundlePresent
+        ? "draft"
+        : "not-set";
+  const changedCount = designState?.changedScreens?.filter((c) => c.change === "new" || c.change === "modified").length ?? 0;
+  const pinCount = designState?.pins?.filter((p) => !p.resolved).length ?? 0;
+  return {
+    link,
+    bundlePresent,
+    unreadable: null,
+    source,
+    status,
+    archetype: brandStyle?.archetype ?? null,
+    archetypeLocked: brandStyle?.locked ?? false,
+    ...(screenCount !== undefined ? { screenCount } : {}),
+    changedCount,
+    pinCount,
+  };
 }
 
 // ---- the fold -------------------------------------------------------------------------------
@@ -578,6 +628,16 @@ function needsYou(input: PanelInput): PanelNeedsYouItem[] {
   const design = openDesignOf(input.openDesign);
   if (design?.state === "broken") {
     items.push({ key: "open-design-broken", kind: "open-design-broken", title: "Open Design link is broken", detail: design.detail, action: { kind: "sync-open-design", label: "Sync again" } });
+  } else if (design?.source === "factory-native" && design.status === "draft" && input.openDesign?.bundlePresent) {
+    const changedSuffix = (design.changedCount ?? 0) > 0 ? ` · ${design.changedCount} changed/new` : "";
+    const pinSuffix = (design.pinCount ?? 0) > 0 ? ` · ${design.pinCount} pin(s)` : "";
+    items.push({
+      key: "design-draft-review",
+      kind: "design-draft-review",
+      title: "Design draft ready for preview & approval",
+      detail: `${design.screenCount ?? 0} screen(s)${changedSuffix}${pinSuffix} awaiting review in Factory Design Studio.`,
+      action: { kind: "open-design-studio", label: "Open Design Studio" },
+    });
   }
   return items;
 }
@@ -585,9 +645,29 @@ function needsYou(input: PanelInput): PanelNeedsYouItem[] {
 function openDesignOf(probe: PanelOpenDesignProbe | null): PanelOpenDesign | null {
   if (probe === null) return null;
   if (probe.unreadable !== null) return { state: "broken", projectName: null, syncedAt: null, detail: `The link record could not be read: ${probe.unreadable}` };
-  if (probe.link === null) return { state: "unlinked", projectName: null, syncedAt: null, detail: null };
-  if (!probe.bundlePresent) return { state: "broken", projectName: probe.link.projectName, syncedAt: probe.link.syncedAt, detail: "The staged design files are missing — sync the design again." };
-  return { state: "linked", projectName: probe.link.projectName, syncedAt: probe.link.syncedAt, detail: null };
+  const extras = {
+    ...(probe.source !== undefined ? { source: probe.source } : {}),
+    ...(probe.status !== undefined ? { status: probe.status } : {}),
+    ...(probe.archetype !== undefined ? { archetype: probe.archetype } : {}),
+    ...(probe.archetypeLocked !== undefined ? { archetypeLocked: probe.archetypeLocked } : {}),
+    ...(probe.screenCount !== undefined ? { screenCount: probe.screenCount } : {}),
+    ...(probe.changedCount !== undefined ? { changedCount: probe.changedCount } : {}),
+    ...(probe.pinCount !== undefined ? { pinCount: probe.pinCount } : {}),
+  };
+  if (probe.link === null) {
+    if (probe.source === "factory-native" && (probe.bundlePresent || probe.archetype != null || probe.status === "draft" || probe.status === "approved")) {
+      return {
+        state: probe.bundlePresent ? "linked" : "unlinked",
+        projectName: "Factory Design Studio",
+        syncedAt: null,
+        detail: null,
+        ...extras,
+      };
+    }
+    return { state: "unlinked", projectName: null, syncedAt: null, detail: null, ...extras };
+  }
+  if (!probe.bundlePresent) return { state: "broken", projectName: probe.link.projectName, syncedAt: probe.link.syncedAt, detail: "The staged design files are missing — sync the design again.", ...extras };
+  return { state: "linked", projectName: probe.link.projectName, syncedAt: probe.link.syncedAt, detail: null, ...extras };
 }
 
 function cleanActivityLine(raw: string | null | undefined, maxLen = 110): string | null {

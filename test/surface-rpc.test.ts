@@ -6578,9 +6578,10 @@ test('linked design RPC Studio renders repository artifacts', async t => {
   assert.ok(result.bundle);
   assert.equal(result.bundle.model.screens[0].id, 'home');
   assert.ok(result.bundle.files['mockups/screens.html']); assert.match(result.bundle.studioHtml, /Flow Board/);
-  // ADR 0056: the linked Studio is view-only — the Scrum approval/decision path (gate id, decision relay, controls) is gone.
+  // ADR 0056 & ADR 0101: the linked bundle preview is read-only (`canMutate: false`), and the legacy Scrum decision relay is gone.
   assert.equal('activeGateId' in result.bundle, false);
-  assert.doesNotMatch(result.bundle.studioHtml, /data-decision|api\/decision|factory:studio-decision|factory:studio-result|X-Scrum-Preview-Token|Approve Design|Waive Gate|Review &amp; Decision/);
+  assert.equal(result.bundle.model.canMutate, false);
+  assert.doesNotMatch(result.bundle.studioHtml, /data-decision|api\/decision|factory:studio-decision|factory:studio-result|X-Scrum-Preview-Token|Waive Gate|Review &amp; Decision/);
 });
 
 test('linked designs sync before Lead mail', async t => {
@@ -7291,7 +7292,18 @@ test("panel: Open Design is unlinked, linked, or broken — a recorded link whos
     assert.ok(snap.ok, snap.ok ? "" : snap.error);
     return snap.view.panel;
   };
-  assert.deepEqual((await read()).openDesign, { state: "unlinked", projectName: null, syncedAt: null, detail: null });
+  assert.deepEqual((await read()).openDesign, {
+    state: "unlinked",
+    projectName: null,
+    syncedAt: null,
+    detail: null,
+    source: "none",
+    status: "not-set",
+    archetype: null,
+    archetypeLocked: false,
+    changedCount: 0,
+    pinCount: 0,
+  });
 
   const link = { projectId: "od-1", projectName: "Mobile Redesign", sourceUpdatedAt: 1, syncedAt: "2026-10-01T00:00:00.000Z", digest: "d", screenCount: 3, files: ["index.html"] };
   writeProjectSettings(stateDir, project.slug, { schemaVersion: 1, revision: 1, openDesignLink: link });
@@ -7304,7 +7316,18 @@ test("panel: Open Design is unlinked, linked, or broken — a recorded link whos
   mkdirSync(join(project.root, "design"), { recursive: true });
   writeFileSync(join(project.root, "design", "index.html"), "<html></html>");
   const linked = await read();
-  assert.deepEqual(linked.openDesign, { state: "linked", projectName: "Mobile Redesign", syncedAt: "2026-10-01T00:00:00.000Z", detail: null });
+  assert.deepEqual(linked.openDesign, {
+    state: "linked",
+    projectName: "Mobile Redesign",
+    syncedAt: "2026-10-01T00:00:00.000Z",
+    detail: null,
+    source: "open-design-link",
+    status: "approved",
+    archetype: null,
+    archetypeLocked: false,
+    changedCount: 0,
+    pinCount: 0,
+  });
   assert.deepEqual(linked.needsYou, [], "a healthy link needs nothing from the Owner");
 });
 

@@ -1,0 +1,243 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { designStudioBundle } from "../src/open-design/preview-bundle.ts";
+import { previews, serveDesignStudio } from "../src/open-design/preview-server.ts";
+import {
+  defaultBrandStyleProfile,
+  readBrandStyle,
+  readDesignState,
+  writeBrandStyle,
+  writeDesignState,
+} from "../src/design-studio/brand-style.ts";
+import { commitDesignStudioFilesOnRoot } from "../src/workspace.ts";
+import { createFactory } from "../plugin/server/core/factory.ts";
+import { createSurfaceHandlers, type SurfaceDaemonApi } from "../plugin/server/surface-rpc.ts";
+import { resolveProject } from "../src/project.ts";
+
+function initGitRepo(root: string): (...args: string[]) => string {
+  const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+  git("init", "-q");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  writeFileSync(join(root, "README.md"), "# demo\n");
+  git("add", "README.md");
+  git("commit", "-qm", "initial");
+  return git;
+}
+
+test("designStudioBundle works Factory-native without open-design-link.json and handles 0-screen Brand Kit", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "factory-ds-bundle-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeBrandStyle(root, defaultBrandStyleProfile("bold-social", { source: "owner", locked: true }));
+  const bundle = designStudioBundle(root, { canMutate: true });
+  assert.equal(bundle.model.source, "factory-native");
+  assert.equal(bundle.model.brandStyle?.archetype, "bold-social");
+  assert.equal(bundle.model.screens.length, 0);
+  assert.equal(bundle.model.canMutate, true);
+  assert.match(bundle.studioHtml, /const canMutate=Boolean\(model\.canMutate&&\/\^https\?:\$\/\.test\(location\.protocol\)\)/);
+});
+
+test("serveDesignStudio supports brand-style, pins, approve, approved-snapshot, request-changes, discard-draft and fail-closed dirty tree", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "factory-ds-http-"));
+  t.after(() => {
+    const entry = previews.get(`${root}:studio`);
+    entry?.server.close();
+    previews.delete(`${root}:studio`);
+    rmSync(root, { recursive: true, force: true });
+  });
+  const git = initGitRepo(root);
+  mkdirSync(join(root, "design"), { recursive: true });
+  writeFileSync(
+    join(root, "design/design-manifest.json"),
+    JSON.stringify({ screens: [{ id: "home", title: "Home", surface: "mobile" }] }),
+  );
+  writeFileSync(
+    join(root, "design/index.html"),
+    "<html><body><section data-screen='home'><h1>Original Home</h1></section></body></html>",
+  );
+  writeBrandStyle(root, defaultBrandStyleProfile("tactile-utility"));
+  writeDesignState(root, {
+    schemaVersion: 1,
+    source: "factory-native",
+    status: "draft",
+    revision: 1,
+    adoptionMode: "new",
+  });
+  const initCommit = commitDesignStudioFilesOnRoot(root, { commitMessage: "feat: initial design" });
+  assert.equal(initCommit.ok, true);
+
+  let approvedSha: string | undefined;
+  let lastApproval: { commitSha?: string; screenCount: number } | undefined;
+  let lastChangeReq: { note: string; pinCount: number } | undefined;
+  const started = await serveDesignStudio(root, {
+    getApprovedCommit: () => approvedSha,
+    onApprove: (info) => {
+      approvedSha = info.commitSha;
+      lastApproval = { commitSha: info.commitSha, screenCount: info.screenCount };
+    },
+    onRequestChanges: (info) => {
+      lastChangeReq = { note: info.note, pinCount: info.pins.length };
+    },
+  });
+  const parsed = new URL(started.url);
+  const token = parsed.searchParams.get("token")!;
+  const post = async (path: string, body: unknown) => {
+    const res = await fetch(`${parsed.origin}${path}?token=${token}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-studio-token": token },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+  };
+
+  // Unauthorized without token
+  const unauth = await fetch(`${parsed.origin}/api/state`);
+  assert.equal(unauth.status, 403);
+
+  // Save Brand Style
+  const styleRes = await post("/api/brand-style", {
+    archetype: "playful-gamified",
+    locked: true,
+    customNotes: "Chunky Duolingo energy",
+  });
+  assert.equal(styleRes.status, 200);
+  assert.equal(readBrandStyle(root)?.archetype, "playful-gamified");
+  assert.equal(readBrandStyle(root)?.locked, true);
+
+  // Save coordinate Pin
+  const pinRes = await post("/api/pins", {
+    pins: [
+      {
+        id: "pin-1",
+        screenId: "home",
+        viewport: "mobile",
+        state: "populated",
+        xPct: 42.5,
+        yPct: 61.2,
+        note: "Make CTA button chunkier",
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  });
+  assert.equal(pinRes.status, 200);
+  assert.equal(readDesignState(root)?.pins?.length, 1);
+
+  // Fail-closed approve when unrelated file is dirty
+  writeFileSync(join(root, "unrelated.txt"), "dirty\n");
+  const dirtyApprove = await post("/api/approve", {});
+  assert.equal(dirtyApprove.status, 409);
+  assert.equal(dirtyApprove.json.code, "unrelated-dirty-files");
+  rmSync(join(root, "unrelated.txt"));
+
+  // Clean approve succeeds and records approvedSha
+  const approveRes = await post("/api/approve", {});
+  assert.equal(approveRes.status, 200);
+  assert.ok(approvedSha);
+  assert.equal(lastApproval?.screenCount, 1);
+  assert.equal(readDesignState(root)?.status, "approved");
+
+  // Feature update draft + Compare snapshot + Request Changes
+  writeFileSync(
+    join(root, "design/index.html"),
+    "<html><body><section data-screen='home'><h1>Updated Home</h1></section><section data-screen='quests'><h1>Quests</h1></section></body></html>",
+  );
+  writeFileSync(
+    join(root, "design/design-manifest.json"),
+    JSON.stringify({
+      screens: [
+        { id: "home", title: "Home", surface: "mobile" },
+        { id: "quests", title: "Quests", surface: "mobile" },
+      ],
+    }),
+  );
+  const stateRes = await fetch(`${parsed.origin}/api/state?token=${token}`);
+  const stateJson = (await stateRes.json()) as { hasApprovedSnapshot: boolean };
+  assert.equal(stateJson.hasApprovedSnapshot, true);
+
+  const snapRes = await fetch(`${parsed.origin}/api/approved-snapshot?token=${token}`);
+  assert.equal(snapRes.status, 200);
+  const snapJson = (await snapRes.json()) as { ok: boolean; approvedCommit: string; studioHtml: string };
+  assert.equal(snapJson.ok, true);
+  assert.equal(snapJson.approvedCommit, approvedSha);
+  const encodedOriginal = Buffer.from("<html><body><section data-screen='home'><h1>Original Home</h1></section></body></html>", "utf8").toString("base64");
+  assert.ok(snapJson.studioHtml.includes(encodedOriginal));
+
+  const reqRes = await post("/api/request-changes", {
+    note: "Adjust quests badge spacing",
+    activeScreen: "quests",
+    pins: [
+      {
+        id: "pin-2",
+        screenId: "quests",
+        viewport: "mobile",
+        state: "populated",
+        xPct: 50,
+        yPct: 30,
+        note: "Increase top gap",
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  });
+  assert.equal(reqRes.status, 200);
+  assert.equal(lastChangeReq?.note, "Adjust quests badge spacing");
+  assert.equal(lastChangeReq?.pinCount, 1);
+
+  // Discard Draft restores approved HTML cleanly
+  const discardRes = await post("/api/discard-draft", {});
+  assert.equal(discardRes.status, 200);
+  assert.match(readFileSync(join(root, "design/index.html"), "utf8"), /Original Home/);
+  assert.equal(readDesignState(root)?.status, "approved");
+  assert.equal(git("status", "--porcelain"), "");
+});
+
+test("designStudioAdoptOpenDesign migrates legacy Open Design link cleanly into Factory-native design/", async (t) => {
+  const base = mkdtempSync(join(tmpdir(), "factory-ds-adopt-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const root = join(base, "repo");
+  const state = join(base, "state");
+  mkdirSync(join(root, "design"), { recursive: true });
+  initGitRepo(root);
+  writeFileSync(
+    join(root, "design/open-design-link.json"),
+    JSON.stringify({
+      projectId: "legacy-app",
+      projectName: "Legacy App",
+      directionId: "modern-minimal",
+      sourceUpdatedAt: 1,
+      syncedAt: "2026-11-01T00:00:00.000Z",
+      digest: "abc123",
+      screenCount: 1,
+      files: ["index.html"],
+    }),
+  );
+  writeFileSync(join(root, "design/index.html"), "<html><section data-screen='home'>Home</section></html>");
+  writeFileSync(join(root, "design/styles.css"), ":root { --bg: #fafafa; --accent: #18181b; }");
+  commitDesignStudioFilesOnRoot(root, { commitMessage: "chore: legacy open design" });
+
+  const resolved = resolveProject(root);
+  assert.ok(resolved.ok);
+  const factory = createFactory({ stateDir: state });
+  const surface = createSurfaceHandlers({ factory, stateDir: state, home: base, daemon: {} as SurfaceDaemonApi });
+
+  const adopted = await surface.designStudioAdoptOpenDesign({ projectRoot: root, lockStyle: true });
+  assert.equal(adopted.ok, true);
+  assert.equal(existsSync(join(root, "design/open-design-link.json")), false);
+  assert.equal(readBrandStyle(root)?.archetype, "minimal-modern");
+  assert.equal(readBrandStyle(root)?.locked, true);
+  assert.equal(readDesignState(root)?.source, "factory-native");
+  assert.equal(readDesignState(root)?.adoptionMode, "open-design-adopt");
+  assert.equal(readDesignState(root)?.status, "approved");
+
+  const status = await surface.designStudioStatus({ projectRoot: root });
+  assert.equal(status.ok, true);
+  if (status.ok) {
+    assert.equal(status.source, "factory-native");
+    assert.equal(status.status, "approved");
+    assert.equal(status.openDesignLink, null);
+    assert.ok(status.approvedCommit);
+  }
+});

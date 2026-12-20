@@ -78,6 +78,7 @@ export interface ProjectPanelActions {
   reopenSeat?(seat: "supervisor" | "lead"): Promise<void> | void;
   /** Sync the linked Open Design project again from the host — a broken link's primary action (desktop only). */
   syncOpenDesign(): void;
+  openDesignStudio?(): void;
   /** "Use this chat as Supervisor" (v0.6.1, ADR 0057 §5) — adopt a candidate chat; available on mobile (ADR 0057 §10). */
   adoptSupervisor(agentId: string): void;
   /** Every Peer choice requests a handoff; worker choices configure future Peers. */
@@ -148,6 +149,7 @@ const NEEDS_YOU_TONE: Record<PanelNeedsYouItem["kind"], "wait" | "bad"> = {
   "handoff-stuck": "bad",
   prerequisites: "wait",
   "open-design-broken": "bad",
+  "design-draft-review": "wait",
 };
 
 function needsYouTone(item: PanelNeedsYouItem): "wait" | "bad" {
@@ -158,10 +160,11 @@ function needsYouTone(item: PanelNeedsYouItem): "wait" | "bad" {
 }
 
 /** What mobile says in place of a desktop-only act — a settings write, a seat start, a design sync or a setup approval cannot finish on a phone. */
-const DESKTOP_ONLY_HINT: Record<"install-prerequisites" | "start-supervisor" | "sync-open-design" | "setup-proposal" | "open-release-lab" | "open-asset-studio", string> = {
+const DESKTOP_ONLY_HINT: Record<"install-prerequisites" | "start-supervisor" | "sync-open-design" | "open-design-studio" | "setup-proposal" | "open-release-lab" | "open-asset-studio", string> = {
   "install-prerequisites": "Install them on Paseo Desktop.",
   "start-supervisor": "Start the Supervisor on Paseo Desktop.",
   "sync-open-design": "Sync the design again on Paseo Desktop.",
+  "open-design-studio": "Preview and approve in Design Studio on Paseo Desktop.",
   "setup-proposal": "Approve on Paseo Desktop.",
   "open-release-lab": "Open Release Lab on Paseo Desktop.",
   "open-asset-studio": "Approve in Store Asset Studio on Paseo Desktop.",
@@ -326,6 +329,7 @@ function NeedsYouRow({ theme, item, mobile, wide, actions, onOpenAssetStudio, on
     : action.kind === "open-release-lab" ? (onOpenReleaseLab === undefined ? null : primary(onOpenReleaseLab, false))
     : action.kind === "install-prerequisites" ? primary(actions.installPrerequisites)
     : action.kind === "start-supervisor" ? primary(() => actions.startSupervisor())
+    : action.kind === "open-design-studio" ? (actions.openDesignStudio === undefined ? null : primary(actions.openDesignStudio, false))
     : primary(actions.syncOpenDesign);
   return (
     <AlertRow theme={theme} testID={`factory-panel-needs-you-${item.key}`} colour={colour} title={item.title} wide={wide} actions={control !== null ? alertActions(control) : undefined}>
@@ -1132,23 +1136,49 @@ function OpenDesign({ theme, openDesign, now, desktopActions }: { theme: PluginT
   const palette = factoryPalette(theme);
   const broken = openDesign.state === "broken";
   const unlinked = openDesign.state === "unlinked";
-  const syncLine = openDesign.detail ?? `Synced ${agoOf(openDesign.syncedAt, now)}`;
+  const isNative = openDesign.source === "factory-native";
+  const isDraft = isNative && openDesign.status === "draft";
+  const isApproved = isNative && openDesign.status === "approved";
+  const badgeLabel = broken
+    ? "Broken"
+    : isDraft
+      ? "Draft · Review"
+      : isApproved
+        ? "Approved"
+        : unlinked
+          ? openDesign.source === "none" ? "Not set" : "Not linked"
+          : "Linked";
+  const badgeColour = broken ? palette.bad : isDraft ? palette.wait : isApproved || !unlinked ? palette.ok : palette.idle;
+  const syncLine = openDesign.detail
+    ?? (isNative
+      ? [
+          openDesign.screenCount !== undefined ? `${openDesign.screenCount} screen(s)` : null,
+          (openDesign.changedCount ?? 0) > 0 ? `${openDesign.changedCount} changed/new` : null,
+          (openDesign.pinCount ?? 0) > 0 ? `${openDesign.pinCount} pin(s)` : null,
+        ].filter(Boolean).join(" · ") || (openDesign.status === "draft" ? "Draft awaiting approval" : "Factory-native design ready")
+      : `Synced ${agoOf(openDesign.syncedAt, now)}`);
+  const archetypeText = openDesign.archetype
+    ? `Brand: ${openDesign.archetype}${openDesign.archetypeLocked ? " (Locked)" : " (Inferred)"}`
+    : null;
   return (
     <Card theme={theme} testID="factory-panel-od">
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: SPACING[2] }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: SPACING[1.5] }}>
           <Icon name="Palette" size={14} color={palette.supervisor} />
-          <SectionTitle theme={theme} label="Open Design" />
+          <SectionTitle theme={theme} label="Design Studio" />
         </View>
         <ToneBadge
           theme={theme}
-          label={broken ? "Broken" : unlinked ? "Not linked" : "Linked"}
-          colour={broken ? palette.bad : unlinked ? palette.idle : palette.ok}
-          dot={!unlinked}
+          label={badgeLabel}
+          colour={badgeColour}
+          dot={!unlinked || isDraft || isApproved}
         />
       </View>
-      {unlinked ? (
-        <Text style={text(theme, "meta")}>Not linked to an Open Design project.</Text>
+      {archetypeText !== null ? (
+        <Text testID="factory-design-archetype-label" style={text(theme, "meta")}>{archetypeText}</Text>
+      ) : null}
+      {unlinked && !isNative ? (
+        <Text style={text(theme, "meta")}>Not linked to a design yet.</Text>
       ) : broken ? (
         <AlertRow
           theme={theme}
@@ -1160,7 +1190,7 @@ function OpenDesign({ theme, openDesign, now, desktopActions }: { theme: PluginT
         </AlertRow>
       ) : (
         <View style={{ gap: SPACING[0.5] }}>
-          <Text style={text(theme, "rowTitle")}>{openDesign.projectName ?? "Linked design"}</Text>
+          <Text style={text(theme, "rowTitle")}>{openDesign.projectName ?? "Factory Design Studio"}</Text>
           <Text style={text(theme, "meta")}>{syncLine}</Text>
         </View>
       )}

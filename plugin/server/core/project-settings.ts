@@ -76,6 +76,7 @@ export interface ProjectSettings {
   openDesignCheckpointPaths?: string[];
   openDesignSource?: OpenDesignSource;
   openDesignLink?: OpenDesignProjectLink;
+  designStudioApprovedCommit?: string;
   release?: ProjectReleaseSettings;
   storeRelease?: ProjectStoreReleaseSettings;
 }

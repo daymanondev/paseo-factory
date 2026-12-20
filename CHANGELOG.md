@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.57.0] - 2026-12-20
+
+**Brand Style Archetypes & Built-in Factory Design Studio (ADR 0101, amends ADR 0040 & ADR 0041; companion to `factory-release-lab` v0.12.0).**
+
+### Added / Changed
+
+- **Decoupled Brand Style Catalog & Design State (`src/design-studio/brand-style.ts`, `src/design-studio/index.ts`, `src/open-design/open-design-lint.ts`, `src/linked-design.ts`, `src/workspace.ts`):** Added 7 built-in Design Style Archetypes (`playful-gamified`, `enterprise-precision`, `expressive-creative`, `tactile-utility`, `editorial-calm`, `bold-social`, `minimal-modern`) plus `custom`, Git-tracked `design/brand-style.json` (`inferred` / `owner`, `locked`), `design/design-state.json` (`draft` / `approved`, `adoptionMode`, `changedScreens`, coordinate `pins`), archetype-aware lint rules (permitting vibrant gradients on playful/expressive/social/custom apps while preserving strict `:root` token, offline, syntax, copy, and mobile craft checks), Factory-native `linkedDesignSpecification` (keeping `Visual-Evidence & Screenshot Boundary` lead-only), and fail-closed `commitDesignStudioFilesOnRoot` (`design/**` only).
+- **Upgraded 5-Tab Factory Design Studio (`src/open-design/preview-bundle.ts`, `design-studio.ts`, `preview-server.ts`):** Works directly on Factory-native `design/` without requiring `open-design-link.json`. Adds **Flow Board**, **Artboard Canvas** (`Changed / New Only` filter, `NEW`/`MODIFIED` badges, `Compare vs Approved` from Git snapshot), **▶ Play Prototype** (`iPhone`/`Android`/`Tablet`/`Desktop`, `Restart`, `State`, `Hotspot hints`), **Inspect & Pin** (`(xPct, yPct)` coordinate pins + sidebar), and **Brand & Design Kit** (archetype picker + lock). Enables token-gated `POST /api/brand-style`, `/api/pins`, `/api/approve`, `/api/request-changes`, `/api/discard-draft`, and `GET /api/approved-snapshot` with live reload and closed-loop `Supervisor` wakeup.
+- **Server RPCs & Paseo Desktop `Design Studio` Card (`src/project-settings.ts`, `plugin/shared/{rpc,view}.ts`, `plugin/server/{panel,surface-rpc}.ts`, `plugin/client/factory/{project-panel,open-design,shell}.tsx`):** Added `designStudioStatus`, `designStudioSetStyle`, `designStudioAdoptOpenDesign` (preserving `openDesignLink.directionId` during migration), and `designStudioPrep` (Cases 1/2/3), `designStudioApprovedCommit`, `design-draft-review` Needs-you item, and upgraded `factory-panel-od` into **Design Studio** (Brand Style modal, Prepare/Update Design modal, Adopt into Factory Design, secondary Open Design import; Paseo Mobile stays strictly read-only).
+- **Docs & Tests (`docs/adr/0101-*.md`, `CONTEXT.md`, `test/brand-style-and-lint.test.ts`, `test/design-studio-server.test.ts`, `test/client-design-studio.test.ts`):** Added ADR 0101, glossary terms, and unit/server/client test coverage while keeping `src/roles-contract.ts` untouched.
+
 ## [0.56.0] - 2026-12-20
 
 **Project Docs Alignment, Repo Manifest, and Multi-Provider Hygiene (ADR 0100, amends ADR 0015, ADR 0048, ADR 0061 & ADR 0073).**

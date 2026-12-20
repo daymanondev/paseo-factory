@@ -18,6 +18,472 @@ var OPEN_DESIGN_FRAMES = {
   "layout.css": '/* OD-LAYOUT-PRIMITIVES v1 \u2014 structure only: display, flex/grid, overflow, wrapping, ratio, geometry.\n   Put this @layer first; product CSS outside the layer wins ordinary layout rules.\n   Native hidden and closed-dialog states take precedence over component display rules. */\n@layer od-layout {\n  [hidden]:not([hidden="until-found" i]) { display: none !important; }\n  dialog:not([open]) { display: none !important; }\n\n  :where(.od-stack,.od-row,.od-row-top,.od-cluster,.od-grid,.od-field,.od-stat,.od-cell,.od-tile) > :where(*) { min-width: 0; }\n\n  /* containers */\n  .od-stack   { display: flex; flex-direction: column; gap: var(--od-gap, 8px); }\n  .od-row     { display: flex; align-items: center; gap: var(--od-gap, 8px); }\n  .od-row-top { display: flex; align-items: flex-start; gap: var(--od-gap, 8px); }\n  .od-cluster { display: flex; flex-wrap: wrap; align-items: center; gap: var(--od-gap, 8px); }\n  .od-fill    { flex: 1 1 0; min-width: 0; }\n  .od-fixed   { flex: none; }\n  .od-grid    { display: grid; gap: var(--od-gap, 12px); grid-template-columns: repeat(var(--od-cols, 3), minmax(0, 1fr)); }\n\n  /* stacked information: each piece is its own line \u2014 never sibling inline spans */\n  .od-stat, .od-field, .od-cell { display: grid; gap: var(--od-gap, 2px); }\n  :where(.od-stat,.od-field,.od-cell) > :where(*) { display: block; }\n  .od-tile { display: grid; grid-template-rows: auto 1fr; }\n  :where(.od-tile) > :where(*) { display: block; }\n\n  /* media keeps its intrinsic ratio by default; never a distorted or cropped\n     cover by accident. height:auto lets the ratio win over an <img height="\u2026">\n     attribute. Cropping to a uniform box is an explicit opt-in: set --od-ratio\n     AND add .od-media-cover together (per the core rule, only where a crop is\n     deliberate \u2014 tile thumbs, decorative fills \u2014 never on full-frame content). */\n  .od-media { display: block; width: 100%; height: auto; aspect-ratio: var(--od-ratio, auto); }\n  .od-media-cover { object-fit: cover; }\n\n  /* functional inline SVG icons opt into bounded geometry; content SVGs keep their own */\n  .od-icon { display: inline-block; inline-size: var(--od-icon-size, 1em); block-size: var(--od-icon-size, 1em); flex: none; }\n\n  /* data text only \u2014 authored copy is rewritten to its budget instead */\n  .od-truncate { display: block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }\n  .od-clamp-2, .od-clamp-3 { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }\n  .od-clamp-2 { -webkit-line-clamp: 2; }\n  .od-clamp-3 { -webkit-line-clamp: 3; }\n  .od-lines-2 { min-height: calc(2 * 1.4em); }   /* block-level reservation for a shared baseline */\n  .od-nowrap  { white-space: nowrap; }           /* \u6570\u5B57+\u5355\u4F4D \xB7 \u4EF7\u683C+\u8D77 \xB7 \u65E5\u671F+\u661F\u671F */\n  .od-keep    { word-break: keep-all; overflow-wrap: anywhere; } /* CJK labels break at spaces / <wbr> first */\n\n  /* screen skeleton (optional): bars take their own space, the middle scrolls \u2014 no padding guessed for chrome */\n  .od-screen { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; }\n  .od-scroll { overflow-y: auto; overscroll-behavior: contain; min-height: 0; }\n\n  /* horizontal rail: the next item peeks at the edge; trailing room survives overflow */\n  .od-rail { display: flex; gap: var(--od-gap, 8px); overflow-x: auto; scroll-snap-type: x proximity; scrollbar-width: none;\n             padding-inline: var(--od-rail-pad, 16px); scroll-padding-inline: var(--od-rail-pad, 16px); }\n  .od-rail::-webkit-scrollbar { display: none; }\n  :where(.od-rail) > :where(*) { flex: none; scroll-snap-align: start; }\n  :where(.od-rail) > :where(:last-child) { margin-inline-end: var(--od-rail-pad, 16px); }\n\n  .od-spacer { flex: none; visibility: hidden; pointer-events: none; }\n  .od-touch  { min-width: 44px; min-height: 44px; }\n}\n:root [hidden]:where(:not([hidden="until-found" i])) { display: none; }\n/* /OD-LAYOUT-PRIMITIVES v1 */\n'
 };
 
+// src/design-studio/brand-style.ts
+var BRAND_STYLE_ARCHETYPE_IDS = [
+  "playful-gamified",
+  "enterprise-precision",
+  "expressive-creative",
+  "tactile-utility",
+  "editorial-calm",
+  "bold-social",
+  "minimal-modern",
+  "custom"
+];
+var BRAND_STYLE_ARCHETYPES = [
+  {
+    id: "playful-gamified",
+    label: "Playful & Gamified",
+    examples: "Duolingo, Habitica, language & habit apps",
+    summary: "Joyful, chunky 3D-lip buttons, rounded shapes, bold friendly silhouettes, and encouraging microcopy.",
+    palette: {
+      canvas: "#F7FBF3",
+      surface: "#FFFFFF",
+      primaryInk: "#1F2933",
+      mutedInk: "#5C6B73",
+      accent: "#58CC02",
+      secondaryAccent: "#1CB0F6",
+      mode: "light"
+    },
+    typography: {
+      displayFont: "baloo-2",
+      bodyFont: "nunito",
+      scale: "playful-rounded"
+    },
+    shapeAndDepth: {
+      radiusScale: "chunky",
+      elevationStyle: "tactile-3d",
+      borderStyle: "chunky-lip"
+    },
+    iconLanguage: {
+      style: "mascot-or-sticker",
+      strokeOrFill: "bold-filled-2d-with-thick-outline",
+      motifNotes: "Rounded expressive emblem or mascot silhouette with crisp white rim highlight and chunky bottom shadow."
+    },
+    voiceAndTone: {
+      tone: "Upbeat, warm, encouraging",
+      microcopyRules: "Celebrate small wins in 2-5 short words; keep momentum playful and direct.",
+      forbiddenPatterns: ["dry corporate jargon", "dense wall-of-text paragraphs"]
+    },
+    lintProfile: {
+      allowVibrantGradients: true,
+      allowPlayfulSurfaces: true,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "matte-clay",
+      headlineFont: "baloo-2",
+      bodyFont: "nunito",
+      headlineScale: "geometric-bold"
+    }
+  },
+  {
+    id: "enterprise-precision",
+    label: "Enterprise Precision",
+    examples: "MS Teams, Jira, Linear, B2B SaaS",
+    summary: "Structured, trustworthy, high-clarity grids with crisp 1px hairlines and calm neutral surfaces.",
+    palette: {
+      canvas: "#F8FAFC",
+      surface: "#FFFFFF",
+      primaryInk: "#0F172A",
+      mutedInk: "#475569",
+      accent: "#2563EB",
+      secondaryAccent: "#0F766E",
+      mode: "light"
+    },
+    typography: {
+      displayFont: "inter",
+      bodyFont: "inter",
+      monoFont: "jetbrains-mono",
+      scale: "display-tight"
+    },
+    shapeAndDepth: {
+      radiusScale: "balanced",
+      elevationStyle: "hairline",
+      borderStyle: "hairline"
+    },
+    iconLanguage: {
+      style: "geometric-precision",
+      strokeOrFill: "crisp-monoline-or-duotone",
+      motifNotes: "Clean aligned geometric shapes; restrained 2-tone palette that reads crisply at 24pt and 60pt."
+    },
+    voiceAndTone: {
+      tone: "Clear, dependable, concise",
+      microcopyRules: "Lead with concrete action verbs, status, and tabular numbers.",
+      forbiddenPatterns: ["slang", "excessive exclamation marks", "neon gimmick copy"]
+    },
+    lintProfile: {
+      allowVibrantGradients: false,
+      allowPlayfulSurfaces: false,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "frosted-glass",
+      headlineFont: "inter",
+      bodyFont: "inter",
+      headlineScale: "display-tight"
+    }
+  },
+  {
+    id: "expressive-creative",
+    label: "Expressive Creative",
+    examples: "Canva, Figma, AI/media & design tools",
+    summary: "High-contrast color chapters, bold expressive display typography, and dynamic spatial layering.",
+    palette: {
+      canvas: "#0E0F14",
+      surface: "#171923",
+      primaryInk: "#F8FAFC",
+      mutedInk: "#94A3B8",
+      accent: "#FF4D8D",
+      secondaryAccent: "#00D4FF",
+      mode: "adaptive"
+    },
+    typography: {
+      displayFont: "bricolage-grotesque",
+      bodyFont: "plus-jakarta-sans",
+      scale: "geometric-bold"
+    },
+    shapeAndDepth: {
+      radiusScale: "soft",
+      elevationStyle: "soft-shadow",
+      borderStyle: "bold-outline"
+    },
+    iconLanguage: {
+      style: "layered-expressive",
+      strokeOrFill: "bold-layered-color-shapes",
+      motifNotes: "Asymmetric bold mark with vivid intentional color blocking and crisp negative space."
+    },
+    voiceAndTone: {
+      tone: "Inspiring, energetic, sharp",
+      microcopyRules: "Frame outcomes around creation and velocity in punchy verbs.",
+      forbiddenPatterns: ["bland generic boilerplate", "timid muted hierarchy"]
+    },
+    lintProfile: {
+      allowVibrantGradients: true,
+      allowPlayfulSurfaces: true,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "studio-gradient",
+      headlineFont: "bricolage-grotesque",
+      bodyFont: "plus-jakarta-sans",
+      headlineScale: "geometric-bold"
+    }
+  },
+  {
+    id: "tactile-utility",
+    label: "Tactile Utility",
+    examples: "Flighty, PrintConnect, POS & hardware tools",
+    summary: "Physical craft cues (paper, metal, bevels), rapid scannability, and rugged reliability.",
+    palette: {
+      canvas: "#F6F3EC",
+      surface: "#FFFFFF",
+      primaryInk: "#15221E",
+      mutedInk: "#55645E",
+      accent: "#0F766E",
+      secondaryAccent: "#D97706",
+      mode: "adaptive"
+    },
+    typography: {
+      displayFont: "be-vietnam-pro",
+      bodyFont: "plus-jakarta-sans",
+      monoFont: "jetbrains-mono",
+      scale: "display-tight"
+    },
+    shapeAndDepth: {
+      radiusScale: "balanced",
+      elevationStyle: "soft-shadow",
+      borderStyle: "hairline"
+    },
+    iconLanguage: {
+      style: "physical-instrument",
+      strokeOrFill: "tactile-2d-bevel-silhouette",
+      motifNotes: "Grounded in real hardware or paper metaphor with specular rim lighting."
+    },
+    voiceAndTone: {
+      tone: "Direct, trustworthy, practical",
+      microcopyRules: "Highlight speed, offline reliability, and real-world task completion.",
+      forbiddenPatterns: ["fluffy metaphors unrelated to utility", "vague AI slogans"]
+    },
+    lintProfile: {
+      allowVibrantGradients: false,
+      allowPlayfulSurfaces: false,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "paper-press",
+      headlineFont: "be-vietnam-pro",
+      bodyFont: "plus-jakarta-sans",
+      headlineScale: "display-tight"
+    }
+  },
+  {
+    id: "editorial-calm",
+    label: "Editorial Calm",
+    examples: "Notion, Headspace, reading, wellness & personal finance",
+    summary: "Warm breathing room, serene paper/linen surfaces, and refined serif-plus-sans hierarchy.",
+    palette: {
+      canvas: "#FBF9F4",
+      surface: "#FFFFFF",
+      primaryInk: "#1C241E",
+      mutedInk: "#616C64",
+      accent: "#214F3D",
+      secondaryAccent: "#B4654A",
+      mode: "light"
+    },
+    typography: {
+      displayFont: "lora",
+      bodyFont: "plus-jakarta-sans",
+      scale: "editorial-serif"
+    },
+    shapeAndDepth: {
+      radiusScale: "soft",
+      elevationStyle: "flat",
+      borderStyle: "none"
+    },
+    iconLanguage: {
+      style: "warm-minimal-symbol",
+      strokeOrFill: "soft-organic-filled-2d",
+      motifNotes: "Balanced calm silhouette over warm linen or sage tonal background."
+    },
+    voiceAndTone: {
+      tone: "Calm, thoughtful, human",
+      microcopyRules: "Keep lines unhurried, reassuring, and uncluttered with generous whitespace.",
+      forbiddenPatterns: ["aggressive countdown hype", "ALL-CAPS shouting"]
+    },
+    lintProfile: {
+      allowVibrantGradients: false,
+      allowPlayfulSurfaces: false,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "warm-linen",
+      headlineFont: "lora",
+      bodyFont: "plus-jakarta-sans",
+      headlineScale: "editorial-serif"
+    }
+  },
+  {
+    id: "bold-social",
+    label: "Bold Social",
+    examples: "Truth or Dare, party, community & entertainment apps",
+    summary: "High-energy saturated contrast, large punchy cards, and instant thumb-zone excitement.",
+    palette: {
+      canvas: "#140D24",
+      surface: "#21163A",
+      primaryInk: "#FFFDF7",
+      mutedInk: "#C4B5FD",
+      accent: "#FF5C35",
+      secondaryAccent: "#FACC15",
+      mode: "dark"
+    },
+    typography: {
+      displayFont: "plus-jakarta-sans",
+      bodyFont: "be-vietnam-pro",
+      scale: "geometric-bold"
+    },
+    shapeAndDepth: {
+      radiusScale: "chunky",
+      elevationStyle: "tactile-3d",
+      borderStyle: "bold-outline"
+    },
+    iconLanguage: {
+      style: "high-contrast-pop",
+      strokeOrFill: "glossy-enamel-2d-emblem",
+      motifNotes: "Unmistakable bold glyph or pop emblem tuned for vivid contrast on Home Screens."
+    },
+    voiceAndTone: {
+      tone: "Lively, social, punchy",
+      microcopyRules: "Short energetic hooks built for group moments and instant tapping.",
+      forbiddenPatterns: ["stiff enterprise wording", "dense multi-sentence cards"]
+    },
+    lintProfile: {
+      allowVibrantGradients: true,
+      allowPlayfulSurfaces: true,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "lacquer-enamel",
+      headlineFont: "plus-jakarta-sans",
+      bodyFont: "be-vietnam-pro",
+      headlineScale: "geometric-bold"
+    }
+  },
+  {
+    id: "minimal-modern",
+    label: "Minimal Modern",
+    examples: "Apple utilities, Stripe-style clean tools",
+    summary: "Ultra-clean restraint, single accent focus, crisp monochrome hierarchy, and zero decoration clutter.",
+    palette: {
+      canvas: "#FAFAFA",
+      surface: "#FFFFFF",
+      primaryInk: "#09090B",
+      mutedInk: "#71717A",
+      accent: "#18181B",
+      mode: "adaptive"
+    },
+    typography: {
+      displayFont: "inter",
+      bodyFont: "inter",
+      scale: "display-tight"
+    },
+    shapeAndDepth: {
+      radiusScale: "sharp",
+      elevationStyle: "hairline",
+      borderStyle: "hairline"
+    },
+    iconLanguage: {
+      style: "swiss-monogram-or-mark",
+      strokeOrFill: "clean-geometric-single-mark",
+      motifNotes: "Simple confident mark with generous padding and strong figure-ground contrast."
+    },
+    voiceAndTone: {
+      tone: "Quiet, precise, effortless",
+      microcopyRules: "Cut every superfluous word; let layout and hierarchy speak.",
+      forbiddenPatterns: ["decorative badges", "redundant explanatory paragraphs"]
+    },
+    lintProfile: {
+      allowVibrantGradients: false,
+      allowPlayfulSurfaces: false,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "paper-press",
+      headlineFont: "inter",
+      bodyFont: "inter",
+      headlineScale: "display-tight"
+    }
+  },
+  {
+    id: "custom",
+    label: "Custom Style",
+    examples: "Bespoke app personality",
+    summary: "Define custom palette, typography, shape/depth, and voice rules tailored to a unique brand.",
+    palette: {
+      canvas: "#F8FAFC",
+      surface: "#FFFFFF",
+      primaryInk: "#0F172A",
+      mutedInk: "#64748B",
+      accent: "#2563EB",
+      mode: "adaptive"
+    },
+    typography: {
+      displayFont: "be-vietnam-pro",
+      bodyFont: "plus-jakarta-sans",
+      scale: "display-tight"
+    },
+    shapeAndDepth: {
+      radiusScale: "balanced",
+      elevationStyle: "soft-shadow",
+      borderStyle: "hairline"
+    },
+    iconLanguage: {
+      style: "custom",
+      strokeOrFill: "bespoke",
+      motifNotes: "Follow customNotes and brand references."
+    },
+    voiceAndTone: {
+      tone: "Brand-defined",
+      microcopyRules: "Follow customNotes.",
+      forbiddenPatterns: []
+    },
+    lintProfile: {
+      allowVibrantGradients: true,
+      allowPlayfulSurfaces: true,
+      allowRoundedLeftAccent: false
+    },
+    storeDefaults: {
+      materialFinish: "studio-gradient",
+      headlineFont: "be-vietnam-pro",
+      bodyFont: "plus-jakarta-sans",
+      headlineScale: "display-tight"
+    }
+  }
+];
+function getBrandArchetype(id) {
+  const found = BRAND_STYLE_ARCHETYPES.find((a) => a.id === id);
+  return found ?? BRAND_STYLE_ARCHETYPES.find((a) => a.id === "tactile-utility");
+}
+function isBrandStyleArchetypeId(value) {
+  return typeof value === "string" && BRAND_STYLE_ARCHETYPE_IDS.includes(value);
+}
+var HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+function isHexColor(value) {
+  return typeof value === "string" && HEX_COLOR_RE.test(value.trim());
+}
+function parseBrandStyleProfile(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+  const obj = raw;
+  if (obj.schemaVersion !== 1 || !isBrandStyleArchetypeId(obj.archetype)) return void 0;
+  if (obj.source !== "inferred" && obj.source !== "owner") return void 0;
+  if (typeof obj.locked !== "boolean") return void 0;
+  const pal = obj.palette;
+  if (!pal || typeof pal !== "object") return void 0;
+  if (!isHexColor(pal.canvas) || !isHexColor(pal.surface) || !isHexColor(pal.primaryInk) || !isHexColor(pal.mutedInk) || !isHexColor(pal.accent)) {
+    return void 0;
+  }
+  const mode = pal.mode === "light" || pal.mode === "dark" || pal.mode === "adaptive" ? pal.mode : "adaptive";
+  const typo = obj.typography;
+  if (!typo || typeof typo !== "object") return void 0;
+  if (typeof typo.displayFont !== "string" || !typo.displayFont.trim()) return void 0;
+  if (typeof typo.bodyFont !== "string" || !typo.bodyFont.trim()) return void 0;
+  const scale = typo.scale === "display-tight" || typo.scale === "editorial-serif" || typo.scale === "geometric-bold" || typo.scale === "playful-rounded" ? typo.scale : getBrandArchetype(obj.archetype).typography.scale;
+  const profile = {
+    schemaVersion: 1,
+    archetype: obj.archetype,
+    source: obj.source,
+    locked: obj.locked,
+    palette: {
+      canvas: pal.canvas,
+      surface: pal.surface,
+      primaryInk: pal.primaryInk,
+      mutedInk: pal.mutedInk,
+      accent: pal.accent,
+      ...isHexColor(pal.secondaryAccent) ? { secondaryAccent: pal.secondaryAccent } : {},
+      mode
+    },
+    typography: {
+      displayFont: typo.displayFont.trim(),
+      bodyFont: typo.bodyFont.trim(),
+      ...typeof typo.monoFont === "string" && typo.monoFont.trim() ? { monoFont: typo.monoFont.trim() } : {},
+      scale
+    },
+    updatedAt: typeof obj.updatedAt === "string" && obj.updatedAt.trim() ? obj.updatedAt.trim() : (/* @__PURE__ */ new Date()).toISOString()
+  };
+  if (obj.shapeAndDepth && typeof obj.shapeAndDepth === "object" && !Array.isArray(obj.shapeAndDepth)) {
+    const s = obj.shapeAndDepth;
+    const spec = getBrandArchetype(obj.archetype).shapeAndDepth;
+    profile.shapeAndDepth = {
+      radiusScale: s.radiusScale === "sharp" || s.radiusScale === "balanced" || s.radiusScale === "soft" || s.radiusScale === "chunky" ? s.radiusScale : spec.radiusScale,
+      elevationStyle: s.elevationStyle === "flat" || s.elevationStyle === "hairline" || s.elevationStyle === "soft-shadow" || s.elevationStyle === "tactile-3d" || s.elevationStyle === "glass" ? s.elevationStyle : spec.elevationStyle,
+      borderStyle: s.borderStyle === "none" || s.borderStyle === "hairline" || s.borderStyle === "chunky-lip" || s.borderStyle === "bold-outline" ? s.borderStyle : spec.borderStyle
+    };
+  }
+  if (obj.iconLanguage && typeof obj.iconLanguage === "object" && !Array.isArray(obj.iconLanguage)) {
+    const i = obj.iconLanguage;
+    if (typeof i.style === "string" && typeof i.strokeOrFill === "string" && typeof i.motifNotes === "string") {
+      profile.iconLanguage = {
+        style: i.style.slice(0, 120),
+        strokeOrFill: i.strokeOrFill.slice(0, 120),
+        motifNotes: i.motifNotes.slice(0, 400)
+      };
+    }
+  }
+  if (obj.voiceAndTone && typeof obj.voiceAndTone === "object" && !Array.isArray(obj.voiceAndTone)) {
+    const v = obj.voiceAndTone;
+    if (typeof v.tone === "string" && typeof v.microcopyRules === "string") {
+      profile.voiceAndTone = {
+        tone: v.tone.slice(0, 120),
+        microcopyRules: v.microcopyRules.slice(0, 400),
+        forbiddenPatterns: Array.isArray(v.forbiddenPatterns) ? v.forbiddenPatterns.filter((x) => typeof x === "string").slice(0, 12) : []
+      };
+    }
+  }
+  if (typeof obj.customNotes === "string" && obj.customNotes.trim()) {
+    profile.customNotes = obj.customNotes.trim().slice(0, 800);
+  }
+  return profile;
+}
+
 // src/open-design/open-design-lint.ts
 import { posix } from "node:path";
 
@@ -79,6 +545,15 @@ function runOpenDesignLint(files) {
   const issues = [];
   const design = files["DESIGN.md"] ?? "";
   const screens = designScreens(files["EXPERIENCE.md"] ?? "");
+  let lintProfile = { allowVibrantGradients: false, allowPlayfulSurfaces: false, allowRoundedLeftAccent: false };
+  const rawBrandStyle = files["brand-style.json"] ?? files["mockups/brand-style.json"];
+  if (rawBrandStyle) {
+    try {
+      const parsedStyle = parseBrandStyleProfile(JSON.parse(rawBrandStyle));
+      if (parsedStyle) lintProfile = getBrandArchetype(parsedStyle.archetype).lintProfile;
+    } catch {
+    }
+  }
   for (const [path, source] of Object.entries(files).filter(([p]) => /^mockups\/.*\.(?:html|css|js)$/.test(p))) {
     const add = (category, message, offset = 0) => issues.push({ path, line: source.slice(0, offset).split("\n").length, category, message });
     const html = source.replace(/<!--[\s\S]*?-->/g, "");
@@ -110,14 +585,18 @@ function runOpenDesignLint(files) {
       for (const block of frame.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) authoredCss = authoredCss.replace(block[1], "");
     }
     const cssText = authoredCss.replace(/\/\*[\s\S]*?\*\//g, "");
-    for (const gradient of cssText.matchAll(/(?:linear|radial)-gradient\([^;]+/gi)) {
-      if (/(?:purple|violet|#(?:a855f7|9333ea|7c3aed|6d28d9|581c87|8b5cf6|a78bfa|c4b5fd|ddd6fe|ede9fe|6366f1|4f46e5|4338ca|3730a3|312e81|818cf8|a5b4fc|c7d2fe|e0e7ff|eef2ff))\b/i.test(gradient[0])) add("purple-gradient", "Use a flat token surface instead of a purple gradient");
-      if (/(?:#(?:3b82f6|2563eb|1d4ed8|1e40af|1e3a8a|60a5fa|93c5fd|bfdbfe|0ea5e9|0284c7|0369a1|38bdf8|7dd3fc)|\bblue\b)/i.test(gradient[0]) && /(?:#(?:06b6d4|0891b2|0e7490|155e75|164e63|22d3ee|67e8f9|a5f3fc)|\bcyan\b)/i.test(gradient[0])) add("trust-gradient", "Replace blue/cyan trust gradients with a single token surface");
+    if (!lintProfile.allowVibrantGradients) {
+      for (const gradient of cssText.matchAll(/(?:linear|radial)-gradient\([^;]+/gi)) {
+        if (/(?:purple|violet|#(?:a855f7|9333ea|7c3aed|6d28d9|581c87|8b5cf6|a78bfa|c4b5fd|ddd6fe|ede9fe|6366f1|4f46e5|4338ca|3730a3|312e81|818cf8|a5b4fc|c7d2fe|e0e7ff|eef2ff))\b/i.test(gradient[0])) add("purple-gradient", "Use a flat token surface instead of a purple gradient");
+        if (/(?:#(?:3b82f6|2563eb|1d4ed8|1e40af|1e3a8a|60a5fa|93c5fd|bfdbfe|0ea5e9|0284c7|0369a1|38bdf8|7dd3fc)|\bblue\b)/i.test(gradient[0]) && /(?:#(?:06b6d4|0891b2|0e7490|155e75|164e63|22d3ee|67e8f9|a5f3fc)|\bcyan\b)/i.test(gradient[0])) add("trust-gradient", "Replace blue/cyan trust gradients with a single token surface");
+      }
     }
     const untokenized = cssText.replace(/:root\s*\{[^}]*\}/g, "");
     if (/#(?:6366f1|4f46e5|4338ca|3730a3|8b5cf6|7c3aed|a855f7)\b/i.test(untokenized)) add("ai-default-indigo", "Bind intentional accent colors through :root tokens");
     if ((untokenized.match(/#[\da-f]{3,8}\b/gi) ?? []).length > 12) add("raw-hex", "Move repeated color literals into :root tokens");
-    for (const rule of cssText.matchAll(/[^{}]+\{([^{}]+)\}/g)) if (/border-left\s*:\s*[^;]*(?:solid|var\()/i.test(rule[1]) && /border-radius\s*:\s*[1-9]/i.test(rule[1])) add("left-accent-card", "Use soft tonal surfaces or structural rules instead of rounded left-accent cards");
+    if (!lintProfile.allowRoundedLeftAccent) {
+      for (const rule of cssText.matchAll(/[^{}]+\{([^{}]+)\}/g)) if (/border-left\s*:\s*[^;]*(?:solid|var\()/i.test(rule[1]) && /border-radius\s*:\s*[1-9]/i.test(rule[1])) add("left-accent-card", "Use soft tonal surfaces or structural rules instead of rounded left-accent cards");
+    }
     if (/\.scrollIntoView\s*\(/.test(html)) add("scroll-into-view", "Scroll the product scroller with scrollTo rather than moving the host page");
     if (/<img\b[^>]*src\s*=\s*['"](?:https?:|\/\/)/i.test(html)) add("external-image", "Bundle images locally for offline rendering");
     const markup = artifactMarkup(source, path.endsWith(".js"));
@@ -163,7 +642,7 @@ var OPEN_DESIGN_DIRECTIONS = [
   { id: "brutalist-experimental", colors: ["#ffffff", "#000000", "#dedede"], typography: "Bold editorial display; system sans", craft: "High contrast editorial grids and bold structural rules" }
 ];
 var OPEN_DESIGN_CONTRACT = `Open Design UX contract:
-Bind one direction or installed Brand Design System in DESIGN.md, styles.css :root tokens and mockups/design-manifest.json. Embedded directions: ${OPEN_DESIGN_DIRECTIONS.map((d) => `${d.id}: ${d.colors.join(", ")}; ${d.typography}; ${d.craft}`).join("\n")}.
+Bind one direction, Brand Style Archetype (design/brand-style.json), or installed Brand Design System in DESIGN.md, styles.css :root tokens, mockups/design-manifest.json, and design/design-state.json. Embedded directions: ${OPEN_DESIGN_DIRECTIONS.map((d) => `${d.id}: ${d.colors.join(", ")}; ${d.typography}; ${d.craft}`).join("\n")}.
 One primary action per screen in thumb zone. Decompose journeys into focused steps with choice chips, radio cards, bottom sheets and SVG charts. Use drenched hero surfaces, borderless soft tonal surfaces, consistent system/editorial font pairings, 44px touch targets, visible focus and reduced motion. Card paragraphs stay within 280 visible characters.
 For mobile, start from the complete staged .od-frames/iphone.html, android.html or neutral.html shell and place product content in .phone-content. Preserve hardware chrome, safe areas and separate --phone-* tokens. Use .od-frames/layout.css (@layer od-layout). Desktop/responsive web pages are their own product surface. Reserve space for fixed navigation and scroll content internally.
 Deliver mockups/index.html (interactive), screens.html (story-grouped Flow Board with .frame-connection arrows and a System & Edge States group), styles.css, app.js, screens.css, screens-data.js and design-manifest.json {directionId or designSystemId, tokens, journeyGroups, screens, componentPatterns}. Expand journeys into as many focused screens as needed. EXPERIENCE.md declares Core Screens with ## Screen: kebab-case-id, Surface: mobile | desktop | responsive, primary journey and state behaviors.
@@ -204,7 +683,10 @@ function readMockupFiles(mockupsDir) {
   };
   readdirSync2(mockupsDir);
   walk(mockupsDir, "mockups/");
-  for (const name of ["DESIGN.md", "EXPERIENCE.md"]) if (existsSync2(join2(dirname2(mockupsDir), name))) files[name] = readFileSync(join2(dirname2(mockupsDir), name), "utf8");
+  for (const name of ["DESIGN.md", "EXPERIENCE.md", "brand-style.json"]) {
+    if (existsSync2(join2(mockupsDir, name)) && !files[name]) files[name] = readFileSync(join2(mockupsDir, name), "utf8");
+    else if (existsSync2(join2(dirname2(mockupsDir), name))) files[name] = readFileSync(join2(dirname2(mockupsDir), name), "utf8");
+  }
   return files;
 }
 async function openDesignCommand(action, dir, args = []) {

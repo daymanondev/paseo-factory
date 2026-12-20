@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { OPEN_DESIGN_FRAMES } from './open-design-assets.ts';
+export { BRAND_STYLE_ARCHETYPES } from '../design-studio/brand-style.ts';
 
 export const OPEN_DESIGN_DIRECTIONS = [
   { id: 'editorial-monocle', colors: ['#f7f8f4', '#214f3d', '#162019', '#e9f0e5'], typography: 'Georgia display; system UI sans', craft: 'Generous breathing room, warm paper and sage tonal surfaces' },
@@ -12,7 +13,7 @@ export const OPEN_DESIGN_DIRECTIONS = [
 ] as const;
 
 export const OPEN_DESIGN_CONTRACT = `Open Design UX contract:
-Bind one direction or installed Brand Design System in DESIGN.md, styles.css :root tokens and mockups/design-manifest.json. Embedded directions: ${OPEN_DESIGN_DIRECTIONS.map(d => `${d.id}: ${d.colors.join(', ')}; ${d.typography}; ${d.craft}`).join('\n')}.
+Bind one direction, Brand Style Archetype (design/brand-style.json), or installed Brand Design System in DESIGN.md, styles.css :root tokens, mockups/design-manifest.json, and design/design-state.json. Embedded directions: ${OPEN_DESIGN_DIRECTIONS.map(d => `${d.id}: ${d.colors.join(', ')}; ${d.typography}; ${d.craft}`).join('\n')}.
 One primary action per screen in thumb zone. Decompose journeys into focused steps with choice chips, radio cards, bottom sheets and SVG charts. Use drenched hero surfaces, borderless soft tonal surfaces, consistent system/editorial font pairings, 44px touch targets, visible focus and reduced motion. Card paragraphs stay within 280 visible characters.
 For mobile, start from the complete staged .od-frames/iphone.html, android.html or neutral.html shell and place product content in .phone-content. Preserve hardware chrome, safe areas and separate --phone-* tokens. Use .od-frames/layout.css (@layer od-layout). Desktop/responsive web pages are their own product surface. Reserve space for fixed navigation and scroll content internally.
 Deliver mockups/index.html (interactive), screens.html (story-grouped Flow Board with .frame-connection arrows and a System & Edge States group), styles.css, app.js, screens.css, screens-data.js and design-manifest.json {directionId or designSystemId, tokens, journeyGroups, screens, componentPatterns}. Expand journeys into as many focused screens as needed. EXPERIENCE.md declares Core Screens with ## Screen: kebab-case-id, Surface: mobile | desktop | responsive, primary journey and state behaviors.

@@ -568,13 +568,14 @@ export const PanelNeedsYouActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("start-supervisor"), label: z.string() }),
   /** A broken Open Design link is healed by syncing the design again. */
   z.object({ kind: z.literal("sync-open-design"), label: z.string() }),
+  z.object({ kind: z.literal("open-design-studio"), label: z.string() }),
   /** Closed · Revivable seat with held reports can be reopened with one click. */
   z.object({ kind: z.literal("reopen-seat"), seat: z.enum(["supervisor", "lead"]), label: z.string() }),
 ]);
 export type PanelNeedsYouAction = z.infer<typeof PanelNeedsYouActionSchema>;
 
 /** The Owner-actionable item kinds, in the order the list shows them. */
-export const PANEL_NEEDS_YOU_KINDS = ["setup-proposal", "needs-human", "store-release-hole", "attempt-ceiling", "seat-stuck", "no-supervisor", "supervisor-near-mark", "handoff-failed", "handoff-stuck", "prerequisites", "open-design-broken"] as const;
+export const PANEL_NEEDS_YOU_KINDS = ["setup-proposal", "needs-human", "store-release-hole", "attempt-ceiling", "seat-stuck", "no-supervisor", "supervisor-near-mark", "handoff-failed", "handoff-stuck", "prerequisites", "open-design-broken", "design-draft-review"] as const;
 
 export const PanelNeedsYouItemSchema = z.object({
   key: z.string(),
@@ -725,12 +726,31 @@ export const PanelPeerRowSchema = z.object({
 });
 export type PanelPeerRow = z.infer<typeof PanelPeerRowSchema>;
 
+export const BrandStyleArchetypeSchema = z.enum([
+  "playful-gamified",
+  "enterprise-precision",
+  "expressive-creative",
+  "tactile-utility",
+  "editorial-calm",
+  "bold-social",
+  "minimal-modern",
+  "custom",
+]);
+export type BrandStyleArchetypeView = z.infer<typeof BrandStyleArchetypeSchema>;
+
 export const PanelOpenDesignSchema = z.object({
   state: z.enum(["unlinked", "linked", "broken"]),
   projectName: z.string().nullable(),
   syncedAt: z.string().nullable(),
   /** Why a link is broken. */
   detail: z.string().nullable(),
+  source: z.enum(["none", "factory-native", "open-design-link"]).optional(),
+  status: z.enum(["not-set", "draft", "approved"]).optional(),
+  archetype: BrandStyleArchetypeSchema.nullable().optional(),
+  archetypeLocked: z.boolean().optional(),
+  screenCount: z.number().optional(),
+  changedCount: z.number().optional(),
+  pinCount: z.number().optional(),
 });
 export type PanelOpenDesign = z.infer<typeof PanelOpenDesignSchema>;
 
