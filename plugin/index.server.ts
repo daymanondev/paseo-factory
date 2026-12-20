@@ -41,6 +41,7 @@ import { onHandoffProgressChange } from "./server/handoff-progress.ts";
 import { stateUpdates, supportsSubscriptionContract } from "./shared/rpc.ts";
 import { createLeadMailRuntime, type LeadTurnEndedInput } from "./server/lead-mailbox.ts";
 import { createProductService } from "./server/product-service.ts";
+import { createDocsAlignmentRunner } from "./server/docs-alignment-runner.ts";
 import { syncPeerHelpersBeforeCreate, injectRoleOnCreate, injectSessionEnv, sanitizeAgentCreateHookResult } from "./server/roles.ts";
 import { factoryRegistryFor } from "./server/projects.ts";
 import { selfHealAllProductMembers } from "./server/seat-binding.ts";
@@ -347,10 +348,25 @@ export default function contribute(server: PluginServerContext) {
   }
 
   const activeSetupProposalRuns = new Map<string, string>();
+  const docsAlignmentRunner = createDocsAlignmentRunner({
+    stateDir,
+    home,
+    userHome: homedir(),
+    factory,
+    registry,
+    daemon: () => paseoApi as never,
+    onLog: log,
+    onStateChange: ({ projectSlug, projectRoot }) => {
+      stateHub.emit("surface.docs_alignment", { projectSlug, projectRoot });
+    },
+  });
 
   let booted = false;
   const initializeOrdinaryRuntime = (): void => {
     if (booted || pendingUpgradeFor(stateDir) !== undefined) return;
+    void docsAlignmentRunner.recoverInterruptedRuns().catch((err) => {
+      log(`docs-alignment: startup recovery deferred — ${err instanceof Error ? err.message : String(err)}`);
+    });
     factory.history.runSync(() => {
       for (const reg of listProjectRegistrations(stateDir)) {
         try {
@@ -576,6 +592,7 @@ export default function contribute(server: PluginServerContext) {
     home,
     userHome: homedir(),
     activeSetupProposalRuns,
+    docsAlignmentRunner,
     ...(pluginDir === undefined ? {} : { pluginDir }),
     daemon: () => paseoApi as never,
     reviveBridge,
@@ -1006,6 +1023,7 @@ export default function contribute(server: PluginServerContext) {
     // Lead, and Peer turn incrementally extracts its session usage and
     // schedules the atomic rollup flush — zero Ledger lines per turn.
     usage.recordTurnEnd(input.agentId).catch((error) => log(`usage: turn capture deferred — ${String(error)}`));
+    docsAlignmentRunner.notifyTurnAfter({ agentId: input.agentId, outcome: input.outcome });
     void leadMail.onLeadTurnEnded(input).catch((error) => log(`lead-mailbox: turn settle deferred — ${String(error)}`));
   };
   // The unified hook removed timeline in 0.16. Legacy on() hosts may still
@@ -1161,6 +1179,8 @@ export default function contribute(server: PluginServerContext) {
             message: reply.error,
           };
     },
+    runDocsAlignment: (alignInput) => docsAlignmentRunner.run(alignInput),
+    isDocsAlignmentRunActive: docsAlignmentRunner.isRunActive,
     peerMail: leadMail.notifyPeer,
     usageMeter: (input) => usage.meterTaskBoundary(input),
     recordUsage: async (input) => {
@@ -1255,12 +1275,18 @@ export default function contribute(server: PluginServerContext) {
           ...(request.purpose === undefined ? {} : { purpose: request.purpose }),
           ...(request.reason === undefined ? {} : { reason: request.reason }),
         });
-        const openedWorkspaceId =
-          typeof next.workspaceId === "string" && next.workspaceId.trim() !== "" ? next.workspaceId.trim() : undefined;
-        void surface.supervisorSessionOpened(
-          { agentId: request.agentId, cwd: next.cwd, ...(openedWorkspaceId !== undefined ? { workspaceId: openedWorkspaceId } : {}) },
-          { paseo: paseoApi },
-        ).catch((error) => log(`supervisor: session-open bind of ${request.agentId} deferred — ${String(error)}`));
+        const openLabels = (next as { labels?: Record<string, string> }).labels;
+        const isFactoryInternal =
+          (typeof openLabels?.factoryInternal === "string" && openLabels.factoryInternal.trim() !== "") ||
+          docsAlignmentRunner.isWorktreeCwd(next.cwd);
+        if (!isFactoryInternal) {
+          const openedWorkspaceId =
+            typeof next.workspaceId === "string" && next.workspaceId.trim() !== "" ? next.workspaceId.trim() : undefined;
+          void surface.supervisorSessionOpened(
+            { agentId: request.agentId, cwd: next.cwd, ...(openedWorkspaceId !== undefined ? { workspaceId: openedWorkspaceId } : {}) },
+            { paseo: paseoApi },
+          ).catch((error) => log(`supervisor: session-open bind of ${request.agentId} deferred — ${String(error)}`));
+        }
       }
       // The new-Supervisor session sweep (v0.0.31, ADR 0017 §5): a Supervisor
       // session opening/binding for a Project archives that Project's orphaned

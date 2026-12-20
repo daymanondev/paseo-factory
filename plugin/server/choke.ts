@@ -26,8 +26,8 @@ import type { ProviderCatalogEntry } from "./provider-lanes.ts";
  * escape) — that path answers in the spool reply instead of
  * `respondToPermission`, because there is no daemon ask to answer.
  */
-import { accessSync, constants as fsConstants, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { accessSync, constants as fsConstants, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { PluginHookEvents, PluginHookRequests } from "@getpaseo/plugin/server";
 
 type AgentPermissionRequest = PluginHookEvents["agent.permission.before"]["request"];
@@ -36,9 +36,17 @@ type AgentSessionConfig = PluginHookRequests["agent.create.before"]["config"];
 import type { Factory } from "./core/factory.ts";
 import type { ContractSet, PendingEvent } from "./core/events.ts";
 import { FactoryError } from "./core/errors.ts";
+import { DOCS_ALIGNMENT_ALLOWED_RELATIVE_FILES, docsAlignmentWorktreeDir } from "./core/docs-alignment.ts";
+import {
+  inspectShellHeredocs,
+  quoteAwareWords,
+  rawShellSegments,
+  stripNonInterpreterHeredocs,
+} from "./core/shell-heredoc-policy.ts";
 import {
   SEAT_MEMORY_WHITELIST,
   SEAT_WRITE_FENCE_MESSAGE,
+  expandStateDirEnv,
   extractWriteTargets,
   isForbiddenPaseoToolName,
   isPaseoFactoryToolName,
@@ -51,6 +59,9 @@ import {
   judgeSeatFilePath,
   judgeSeatShellCommand,
   judgeShellCommand,
+  refuseGitArgv,
+  refuseReleaseGhArgv,
+  refuseReleaseGitArgv,
   shellTokens,
   writableRootsFor,
 } from "./core/choke.ts";
@@ -997,8 +1008,445 @@ export function createChoke(options: ChokeOptions): Choke {
     return isStrictlyLayer3ShimmedCommand(command, installed) ? { behavior: "allow" } : decision;
   };
 
+  const ALLOWED_DOCS_ALIGNMENT_FILES = new Set<string>(DOCS_ALIGNMENT_ALLOWED_RELATIVE_FILES);
+  const ALLOWED_DOCS_ALIGNMENT_MKDIR_DIRS = new Set([".", ".paseo-factory", "docs"]);
+  const DOCS_ALIGNMENT_READ_TOOL_NAMES = new Set([
+    "read",
+    "read_file",
+    "view",
+    "view_file",
+    "view_file_outline",
+    "view_code_item",
+    "glob",
+    "grep",
+    "grep_search",
+    "find",
+    "find_by_name",
+    "ls",
+    "list_dir",
+    "list_files",
+    "search",
+    "ripgrep",
+  ]);
+  const REMOTE_OR_DESTRUCTIVE_GIT_SUBCOMMANDS = new Set([
+    "commit",
+    "add",
+    "rm",
+    "mv",
+    "stash",
+    "tag",
+    "init",
+    "push",
+    "fetch",
+    "pull",
+    "clone",
+    "remote",
+    "reset",
+    "clean",
+    "rebase",
+    "checkout",
+    "switch",
+    "merge",
+    "cherry-pick",
+    "am",
+    "apply",
+    "filter-branch",
+  ]);
+  const DA_WRAPPER_WORDS = new Set(["env", "command", "nohup", "sudo", "xargs", "exec", "timeout", "nice"]);
+  const DA_NPM_MUTATION_SUBCOMMANDS = new Set(["install", "i", "add", "ci", "uninstall", "remove", "rm", "init", "create"]);
+  const DA_PNPM_MUTATION_SUBCOMMANDS = new Set(["add", "install", "i", "remove", "rm", "init", "create", "dlx"]);
+  const DA_YARN_MUTATION_SUBCOMMANDS = new Set(["add", "install", "remove", "init", "create", "dlx"]);
+  const DA_BUN_MUTATION_SUBCOMMANDS = new Set(["install", "i", "add", "remove", "rm", "init", "create", "x"]);
+
+  const extractDocsAlignmentReadPaths = (request: AgentPermissionRequest): string[] => {
+    const paths: string[] = [];
+    const pushUnique = (raw: unknown): void => {
+      if (typeof raw !== "string") return;
+      const trimmed = raw.trim();
+      if (trimmed !== "" && !paths.includes(trimmed)) paths.push(trimmed);
+    };
+    const scanRec = (rec: Record<string, unknown>): void => {
+      for (const key of [
+        "path",
+        "file_path",
+        "filePath",
+        "file",
+        "fileName",
+        "target_file",
+        "targetFile",
+        "directory",
+        "dir",
+        "searchPath",
+        "searchDirectory",
+        "SearchPath",
+        "SearchDirectory",
+      ]) {
+        pushUnique(rec[key]);
+      }
+    };
+    if (isRecordValue(request.input)) scanRec(request.input);
+    const detail = request.detail;
+    if (detail !== undefined && "filePath" in detail) {
+      pushUnique((detail as { filePath?: unknown }).filePath);
+    }
+    if (isRecordValue(request.metadata) && isRecordValue(request.metadata.rawRequest)) {
+      const rawReq = request.metadata.rawRequest;
+      if (isRecordValue(rawReq.toolCall)) {
+        if (Array.isArray(rawReq.toolCall.locations)) {
+          for (const loc of rawReq.toolCall.locations) {
+            if (isRecordValue(loc)) pushUnique(loc.path);
+          }
+        }
+        if (isRecordValue(rawReq.toolCall.rawInput)) scanRec(rawReq.toolCall.rawInput);
+      }
+      if (isRecordValue(rawReq.permissionRequest)) scanRec(rawReq.permissionRequest);
+    }
+    return paths;
+  };
+
+  const decideDocsAlignmentAsk = (
+    agent: PermissionAskedEvent["agent"],
+    request: AgentPermissionRequest,
+  ): ChokeDecision => {
+    const slug = typeof agent.labels?.project === "string" ? agent.labels.project.trim() : "";
+    if (slug === "") {
+      return {
+        behavior: "deny",
+        rule: "docs-alignment-worktree",
+        reason: "docs-alignment worker is missing labels.project",
+      };
+    }
+    const worktreesParent = docsAlignmentWorktreeDir(factory.stateDir, slug);
+    let realParent: string;
+    let realCwd: string;
+    try {
+      realParent = realpathSync(worktreesParent);
+      realCwd = realpathSync(agent.cwd);
+    } catch {
+      return {
+        behavior: "deny",
+        rule: "docs-alignment-worktree",
+        reason: "docs-alignment worker cwd could not be verified inside docs-alignment-worktrees",
+      };
+    }
+    if (realCwd === realParent || !realCwd.startsWith(`${realParent}${sep}`)) {
+      return {
+        behavior: "deny",
+        rule: "docs-alignment-worktree",
+        reason: `docs-alignment worker cwd (${agent.cwd}) must reside inside ${worktreesParent}`,
+      };
+    }
+    const relFromParent = relative(realParent, realCwd);
+    const runFolder = relFromParent.split(sep)[0] ?? "";
+    const realWorktree = join(realParent, runFolder);
+    const realStateDir = realpathSafePath(factory.stateDir);
+
+    if (isForbiddenPaseoToolName(request.name, request.mcp)) {
+      return {
+        behavior: "deny",
+        rule: "seat-paseo-tool-fence",
+        reason: "raw Paseo agent/messaging tool is forbidden inside docs-alignment worker",
+      };
+    }
+    if (request.kind === "question") {
+      return {
+        behavior: "deny",
+        rule: "docs-alignment-unattended",
+        reason: "docs-alignment worker runs unattended and cannot ask interactive questions",
+      };
+    }
+
+    const resolveTargetInfo = (rawTarget: string): {
+      valid: boolean;
+      absCandidate: string;
+      resolvedCheck: string;
+      symlink: boolean;
+      inWorktree: boolean;
+      isProtectedState: boolean;
+      relWorktree: string;
+    } => {
+      const trimmed = rawTarget.trim();
+      if (trimmed === "") {
+        return {
+          valid: false,
+          absCandidate: "",
+          resolvedCheck: "",
+          symlink: false,
+          inWorktree: false,
+          isProtectedState: false,
+          relWorktree: "",
+        };
+      }
+      const homeExpanded =
+        trimmed === "~" ? homeDir : trimmed.startsWith("~/") ? join(homeDir, trimmed.slice(2)) : trimmed;
+      const absCandidate = isAbsolute(homeExpanded) ? resolve(homeExpanded) : resolve(realCwd, homeExpanded);
+      let symlink = false;
+      let resolvedCheck: string | undefined;
+      try {
+        symlink = lstatSync(absCandidate).isSymbolicLink();
+        resolvedCheck = realpathSync(absCandidate);
+      } catch {
+        let cursor = absCandidate;
+        let rem = "";
+        while (true) {
+          const parent = resolve(cursor, "..");
+          if (parent === cursor) break;
+          const seg = cursor.slice(parent === "/" ? 1 : parent.length + 1);
+          rem = rem === "" ? seg : join(seg, rem);
+          cursor = parent;
+          try {
+            if (lstatSync(cursor).isSymbolicLink()) {
+              symlink = true;
+            }
+            const realAncestor = realpathSync(cursor);
+            resolvedCheck = rem === "" ? realAncestor : join(realAncestor, rem);
+            break;
+          } catch {
+            // continue walking up
+          }
+        }
+        if (resolvedCheck === undefined) resolvedCheck = absCandidate;
+      }
+      const isProtectedState =
+        isProtectedFactoryStatePath(absCandidate, realStateDir, realWorktree) ||
+        isProtectedFactoryStatePath(resolvedCheck, realStateDir, realWorktree) ||
+        absCandidate === realStateDir ||
+        resolvedCheck === realStateDir;
+      const inWorktree = resolvedCheck === realWorktree || resolvedCheck.startsWith(`${realWorktree}${sep}`);
+      const relWorktree = inWorktree ? (relative(realWorktree, resolvedCheck).replace(/\\/g, "/") || ".") : "";
+      return { valid: true, absCandidate, resolvedCheck, symlink, inWorktree, isProtectedState, relWorktree };
+    };
+
+    const isAllowedTarget = (rawTarget: string): boolean => {
+      const info = resolveTargetInfo(rawTarget);
+      if (!info.valid || info.symlink || info.isProtectedState || !info.inWorktree) return false;
+      return ALLOWED_DOCS_ALIGNMENT_FILES.has(info.relWorktree);
+    };
+
+    const isAllowedMkdirTarget = (rawTarget: string): boolean => {
+      const info = resolveTargetInfo(rawTarget);
+      if (!info.valid || info.symlink || info.isProtectedState || !info.inWorktree) return false;
+      return ALLOWED_DOCS_ALIGNMENT_MKDIR_DIRS.has(info.relWorktree);
+    };
+
+    const shellCmd = extractShellCommand(request);
+    if (shellCmd !== undefined) {
+      const expandedCmd = expandStateDirEnv(shellCmd, factory.stateDir);
+      if (isProcessKillAgainstFactory(expandedCmd)) {
+        return {
+          behavior: "deny",
+          rule: "process-kill",
+          reason: "docs-alignment worker cannot signal Paseo or factory processes",
+        };
+      }
+      const heredocs = inspectShellHeredocs(expandedCmd);
+      if (heredocs.interpreter || heredocs.commandSubstitution) {
+        return {
+          behavior: "deny",
+          rule: "docs-alignment-write-fence",
+          reason: "docs-alignment worker cannot execute interpreter heredocs or command substitutions",
+        };
+      }
+
+      for (const segment of rawShellSegments(stripNonInterpreterHeredocs(expandedCmd))) {
+        const segTokens = shellTokens(segment);
+        const words = quoteAwareWords(segment);
+        const unwrapped = words.filter(
+          (t) => t !== "export" && !DA_WRAPPER_WORDS.has(t) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(t),
+        );
+        const cmdWord = unwrapped[0];
+        if (cmdWord !== undefined) {
+          const nextWord = unwrapped[1];
+          const isFactoryCli =
+            cmdWord === "factory" ||
+            cmdWord.endsWith("/factory") ||
+            cmdWord.endsWith("/factory.mjs") ||
+            (nextWord !== undefined &&
+              (nextWord === "factory.mjs" || nextWord.endsWith("/factory.mjs")) &&
+              (cmdWord === "node" || cmdWord.endsWith("/node") || /Paseo Helper/i.test(cmdWord)));
+          if (isFactoryCli) {
+            return {
+              behavior: "deny",
+              rule: "docs-alignment-factory-cli-fence",
+              reason: "docs-alignment worker cannot invoke factory CLI",
+            };
+          }
+          const bin = cmdWord.split("/").at(-1) ?? cmdWord;
+          const sub = unwrapped.slice(1).find((t) => !t.startsWith("-"));
+          const isPkgMut =
+            (bin === "npx" && unwrapped.slice(1).some((t) => !t.startsWith("-"))) ||
+            (bin === "npm" && sub !== undefined && DA_NPM_MUTATION_SUBCOMMANDS.has(sub)) ||
+            (bin === "pnpm" && sub !== undefined && DA_PNPM_MUTATION_SUBCOMMANDS.has(sub)) ||
+            (bin === "yarn" && (sub === undefined || DA_YARN_MUTATION_SUBCOMMANDS.has(sub))) ||
+            (bin === "bun" && sub !== undefined && DA_BUN_MUTATION_SUBCOMMANDS.has(sub));
+          if (isPkgMut) {
+            return {
+              behavior: "deny",
+              rule: "docs-alignment-write-fence",
+              reason: "docs-alignment worker cannot run package mutation commands",
+            };
+          }
+        }
+
+        for (let i = 0; i < segTokens.length; i += 1) {
+          const tok = segTokens[i]!;
+          if (tok === "git" || tok.endsWith("/git")) {
+            const argv = segTokens.slice(i + 1);
+            const refused = refuseGitArgv(argv);
+            if (refused !== undefined) {
+              return { behavior: "deny", rule: refused.rule, reason: refused.reason };
+            }
+            const releaseRefused = refuseReleaseGitArgv(argv);
+            if (releaseRefused !== undefined) {
+              return { behavior: "deny", rule: releaseRefused.rule, reason: releaseRefused.reason };
+            }
+            let subIdx = 0;
+            const gitValFlags = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
+            while (subIdx < argv.length && argv[subIdx]!.startsWith("-")) {
+              subIdx += gitValFlags.has(argv[subIdx]!) ? 2 : 1;
+            }
+            const sub = argv[subIdx];
+            if (sub !== undefined && REMOTE_OR_DESTRUCTIVE_GIT_SUBCOMMANDS.has(sub)) {
+              return {
+                behavior: "deny",
+                rule: "dangerous-git",
+                reason: `docs-alignment worker cannot run git ${sub}`,
+              };
+            }
+          } else if (tok === "gh" || tok.endsWith("/gh")) {
+            const ghRefused = refuseReleaseGhArgv(segTokens.slice(i + 1));
+            if (ghRefused !== undefined) {
+              return { behavior: "deny", rule: ghRefused.rule, reason: ghRefused.reason };
+            }
+          }
+
+          // Block reads or writes pointing at protected <stateDir>
+          const cleanTok = tok.replace(/^[<>]+/, "");
+          const pathCandidate = cleanTok.includes("=") ? cleanTok.slice(cleanTok.indexOf("=") + 1) : cleanTok;
+          if (pathCandidate !== "" && (pathCandidate.includes("/") || pathCandidate.startsWith("~") || pathCandidate.startsWith("."))) {
+            const info = resolveTargetInfo(pathCandidate);
+            if (info.valid && info.isProtectedState) {
+              return {
+                behavior: "deny",
+                rule: "docs-alignment-state-fence",
+                reason: `docs-alignment worker cannot access protected factory state path (${pathCandidate})`,
+              };
+            }
+          }
+        }
+
+        const isMkdirCmd = cmdWord === "mkdir" || (cmdWord !== undefined && cmdWord.endsWith("/mkdir"));
+        if (isMkdirCmd) {
+          let skipNext = false;
+          for (const op of unwrapped.slice(1)) {
+            if (skipNext) {
+              skipNext = false;
+              continue;
+            }
+            if (op === "-m" || op === "--mode") {
+              skipNext = true;
+              continue;
+            }
+            if (op.startsWith("-")) continue;
+            if (!isAllowedMkdirTarget(op)) {
+              return {
+                behavior: "deny",
+                rule: "docs-alignment-write-fence",
+                reason: `docs-alignment worker may only create allowed doc parent directories inside its worktree (blocked target: ${op})`,
+              };
+            }
+          }
+        } else {
+          for (const target of extractWriteTargets(segment)) {
+            if (!isAllowedTarget(target)) {
+              return {
+                behavior: "deny",
+                rule: "docs-alignment-write-fence",
+                reason: `docs-alignment worker may only write allowed repo docs inside its worktree (blocked target: ${target})`,
+              };
+            }
+          }
+        }
+      }
+      return { behavior: "allow" };
+    }
+
+    const lowerToolName = request.name.trim().toLowerCase();
+    const detailType = request.detail?.type;
+    const isExplicitWriteTool =
+      detailType === "write" || detailType === "edit" || WRITE_TOOL_NAME_PLACEHOLDERS.has(lowerToolName);
+    const isExplicitReadTool =
+      !isExplicitWriteTool && (detailType === "read" || DOCS_ALIGNMENT_READ_TOOL_NAMES.has(lowerToolName));
+
+    if (isExplicitReadTool) {
+      for (const readPath of extractDocsAlignmentReadPaths(request)) {
+        const info = resolveTargetInfo(readPath);
+        if (info.valid && info.isProtectedState) {
+          return {
+            behavior: "deny",
+            rule: "docs-alignment-state-fence",
+            reason: `docs-alignment worker cannot read protected factory state path (${readPath})`,
+          };
+        }
+      }
+      return { behavior: "allow" };
+    }
+
+    const filePaths = extractWriteFilePaths(request);
+    if (isExplicitWriteTool && filePaths.length === 0) {
+      return {
+        behavior: "deny",
+        rule: "docs-alignment-write-fence",
+        reason: "docs-alignment worker write tool missing verifiable target path",
+      };
+    }
+    if (filePaths.length > 0) {
+      for (const filePath of filePaths) {
+        if (!isAllowedTarget(filePath)) {
+          return {
+            behavior: "deny",
+            rule: "docs-alignment-write-fence",
+            reason: `docs-alignment worker may only write allowed repo docs inside its worktree (blocked target: ${filePath})`,
+          };
+        }
+      }
+      return { behavior: "allow" };
+    }
+
+    return { behavior: "allow" };
+  };
+
+  function realpathSafePath(targetPath: string): string {
+    try {
+      return realpathSync(targetPath);
+    } catch {
+      return resolve(targetPath);
+    }
+  }
+
   const choke: Choke = {
     async onPermissionAsked({ agent, request }, paseo) {
+      if (agent.labels?.factoryInternal === "docs-alignment") {
+        const decision = decideDocsAlignmentAsk(agent, request);
+        const response: AgentPermissionResponse =
+          decision.behavior === "allow"
+            ? { behavior: "allow" }
+            : { behavior: "deny", message: decision.reason };
+        log(
+          decision.behavior === "allow"
+            ? `choke: allowed docs-alignment agent ${agent.id}: ${request.name}`
+            : `choke: DENIED docs-alignment agent ${agent.id} (${decision.rule}): ${decision.reason}`,
+        );
+        try {
+          await paseo.agents.ref(agent.id).respondToPermission({ requestId: request.id, response });
+        } catch (err) {
+          log(
+            `choke: could not respond to docs-alignment ask from agent ${agent.id} ` +
+              `(${err instanceof Error ? err.message : String(err)}) — the ask stays pending`,
+          );
+        }
+        return;
+      }
       const seatCtx = resolveSeatAskContext(agent);
       if (seatCtx !== undefined) {
         // Never auto-answer an interactive question form on the Supervisor seat:

@@ -12,6 +12,11 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { isSeatMemoryRelativePathAllowed } from "./core/choke.ts";
+import {
+  DOCS_ALIGNMENT_ALIGN_COMMIT_SUBJECT,
+  DOCS_ALIGNMENT_ALLOWED_RELATIVE_FILES,
+  DOCS_ALIGNMENT_BOOTSTRAP_COMMIT_SUBJECT,
+} from "./core/docs-alignment.ts";
 import { isReadOnlyPeerDisposition, type LedgerEvent } from "./core/events.ts";
 import type { Factory } from "./core/factory.ts";
 import { clearReleaseRequest, readReleaseRequest, readReleaseSettings, readStoreReleaseSettings } from "./core/project-settings.ts";
@@ -206,6 +211,13 @@ const TRUSTED_STORE_ASSET_COMMIT_SUBJECTS = new Set([
   "chore(store-assets): save Store Asset Studio draft",
   TRUSTED_STORE_RELEASE_SYNC_COMMIT_SUBJECT,
 ]);
+
+const TRUSTED_DOCS_ALIGNMENT_COMMIT_SUBJECTS: ReadonlySet<string> = new Set([
+  DOCS_ALIGNMENT_BOOTSTRAP_COMMIT_SUBJECT,
+  DOCS_ALIGNMENT_ALIGN_COMMIT_SUBJECT,
+]);
+
+const TRUSTED_DOCS_ALIGNMENT_FILES = new Set<string>(DOCS_ALIGNMENT_ALLOWED_RELATIVE_FILES);
 
 export function normalizeSafeScreenshotOutputDir(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
@@ -447,6 +459,12 @@ export async function checkRepoReleaseIntegrity(input: {
     const nonAccepted: string[] = [];
     for (const commit of commits) {
       if (commit.files.every((file) => isSeatMemoryRelativePathAllowed(file))) continue;
+      if (
+        TRUSTED_DOCS_ALIGNMENT_COMMIT_SUBJECTS.has(commit.subject) &&
+        commit.files.every((file) => TRUSTED_DOCS_ALIGNMENT_FILES.has(file))
+      ) {
+        continue;
+      }
       const trustedSubject = TRUSTED_STORE_ASSET_COMMIT_SUBJECTS.has(commit.subject);
       if (
         trustedSubject &&

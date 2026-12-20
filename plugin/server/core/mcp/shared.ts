@@ -364,7 +364,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
   supervisor_inspect_factory: {
     name: "supervisor_inspect_factory",
     description:
-      "Inspect secret-free, context-bounded Factory readiness for the Project — or when in a multi-member Product and `workspace` is omitted, return a bounded summary across all Member Projects (isMobile, detectedPlatforms, hasOrigin, hasStoreManifest, companions, release, storeRelease, skillPacks, helperMcps with transportMode, osSandbox, openDesign, boolean vault, ghAuth with `owners` and `defaultRepoName` when `!hasOrigin && ghAuth.authenticated`, and pending Setup Proposal summary). Context-triggered only — never call on clear Turn-1 implementation directives.",
+      "Inspect secret-free, context-bounded Factory readiness for the Project — or when in a multi-member Product and `workspace` is omitted, return a bounded summary across all Member Projects (isMobile, detectedPlatforms, hasOrigin, hasStoreManifest, companions, release, storeRelease, skillPacks, helperMcps with transportMode, osSandbox, openDesign, docsAlignment 1-line status summary, boolean vault, ghAuth with `owners` and `defaultRepoName` when `!hasOrigin && ghAuth.authenticated`, and pending Setup Proposal summary). Context-triggered only — never call on clear Turn-1 implementation directives.",
     inputSchema: {
       type: "object",
       properties: {
@@ -375,7 +375,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
   supervisor_setup_factory: {
     name: "supervisor_setup_factory",
     description:
-      "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, set_project_helper_mcp, sync_open_design; Tier 2 external/daemon/machine-wide/repo-trust/product-contract changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, publish_github_private, connect_github_origin, set_release_mode, set_store_release_mode, set_helper_mcp, approve_repo_mcp, set_product_member_contract).",
+      "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, set_project_helper_mcp, sync_open_design, align_project_docs; Tier 2 external/daemon/machine-wide/repo-trust/product-contract changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, publish_github_private, connect_github_origin, set_release_mode, set_store_release_mode, set_helper_mcp, approve_repo_mcp, set_product_member_contract).",
     inputSchema: {
       type: "object",
       properties: {
@@ -400,6 +400,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
                   "sync_open_design",
                   "set_product_member_contract",
                   "vault_hydrate",
+                  "align_project_docs",
                 ],
                 description: "Setup action kind.",
               },

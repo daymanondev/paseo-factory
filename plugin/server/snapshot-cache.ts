@@ -21,6 +21,7 @@ import { promisify } from "node:util";
 import type {
   AgentView,
   CompanionPluginView,
+  DocsAlignmentView,
   Lanes,
   OsSandboxStatus,
   PanelGateQueueEntry,
@@ -29,6 +30,8 @@ import type {
   TaskView,
   VaultStatusView,
 } from "../shared/view.ts";
+import { inspectProjectDocsAlignment } from "./core/docs-alignment.ts";
+import { docsAlignmentInspectionToView } from "./docs-alignment-runner.ts";
 import type { HandoffProgress } from "../shared/handoff.ts";
 import type { LedgerEvent } from "./core/events.ts";
 import type { Factory } from "./core/factory.ts";
@@ -193,6 +196,7 @@ export interface SnapshotCacheDeps {
     now?: number,
   ) => { lastRun: StoreReleaseRunInfo | null; activeHole: StoreReleaseHoleInfo | null };
   readRecoveredSetupProposal: (slug: string) => SetupProposalRecord | null;
+  isDocsAlignmentRunActive?: (slug: string, runId: string) => boolean;
 }
 
 function realpathSafe(path: string): string {
@@ -673,7 +677,7 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
       reason === "daemon.projects" ||
       reason.startsWith("gate.") ||
       reason.startsWith("ledger.") ||
-      /(?:worktree|git|claim|gate|accept|reset|onboarding|projectDelete|projectReset|projectRegister|projectRotate)/i.test(reason)
+      /(?:worktree|git|claim|gate|accept|reset|onboarding|projectDelete|projectReset|projectRegister|projectRotate|docs.?alignment)/i.test(reason)
     ) {
       invalidateGitReadiness({
         ...(event.projectRoot !== undefined ? { projectRoot: event.projectRoot } : {}),
@@ -1087,6 +1091,17 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
       }
     }
 
+    const panelDocsAlignment: DocsAlignmentView | null =
+      enrichedProject !== null && canScanRepo && panelRegistration !== undefined
+        ? docsAlignmentInspectionToView(
+            inspectProjectDocsAlignment(enrichedProject.root, deps.stateDir, enrichedProject.slug, {
+              ...(deps.isDocsAlignmentRunActive !== undefined
+                ? { isRunActive: (runId) => deps.isDocsAlignmentRunActive!(enrichedProject.slug, runId) }
+                : {}),
+            }),
+          )
+        : null;
+
     const view = foldView({
       stateDir: deps.stateDir,
       generatedAt: new Date(panelNow).toISOString(),
@@ -1129,6 +1144,7 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
         ...(panelLatestDirective !== null ? { latestDirective: panelLatestDirective } : {}),
         ...(revivableSeats !== undefined ? { revivableSeats } : {}),
         ...(revivablePeers !== undefined ? { revivablePeers } : {}),
+        docsAlignment: panelDocsAlignment,
         now: panelNow,
       },
     });

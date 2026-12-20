@@ -45,6 +45,7 @@ export const FACTORY_SETUP_CANONICAL_ORDER = [
   "approve_repo_mcp",
   "sync_open_design",
   "set_product_member_contract",
+  "align_project_docs",
 ] as const;
 
 export type FactorySetupTier = 1 | 2;
@@ -69,7 +70,8 @@ export type FactorySetupAction =
       contractPaths?: string[];
       contractPolicy?: "read-only";
     }
-  | { kind: "vault_hydrate" };
+  | { kind: "vault_hydrate" }
+  | { kind: "align_project_docs" };
 
 export type FactorySetupActionKind = FactorySetupAction["kind"];
 export type FactorySetupActionScope = "machine-wide" | "project-scoped" | "product-scoped";
@@ -143,6 +145,7 @@ const CANONICAL_ORDER_RANK: Record<FactorySetupActionKind, number> = {
   approve_repo_mcp: 9,
   sync_open_design: 10,
   set_product_member_contract: 11,
+  align_project_docs: 12,
 };
 
 const ALLOWED_KEYS_BY_KIND: Record<FactorySetupActionKind, ReadonlySet<string>> = {
@@ -158,6 +161,7 @@ const ALLOWED_KEYS_BY_KIND: Record<FactorySetupActionKind, ReadonlySet<string>> 
   sync_open_design: new Set(["kind", "projectId"]),
   set_product_member_contract: new Set(["kind", "project", "role", "dependsOn", "contractPaths", "contractPolicy"]),
   vault_hydrate: new Set(["kind"]),
+  align_project_docs: new Set(["kind"]),
 };
 
 const PROPOSAL_STATUSES: ReadonlySet<string> = new Set(["pending", "applying", "failed"]);
@@ -558,6 +562,9 @@ function validateActionAtIndex(raw: unknown, index: number): FactorySetupAction 
     case "vault_hydrate": {
       return { kind: "vault_hydrate" };
     }
+    case "align_project_docs": {
+      return { kind: "align_project_docs" };
+    }
   }
 }
 
@@ -586,6 +593,8 @@ function actionTargetKey(action: FactorySetupAction): string {
       return "sync_open_design";
     case "set_product_member_contract":
       return `set_product_member_contract:${action.project}`;
+    case "align_project_docs":
+      return "align_project_docs";
   }
 }
 
@@ -654,6 +663,8 @@ function normalizeSetupAction(action: FactorySetupAction): FactorySetupAction {
       };
     case "vault_hydrate":
       return { kind: "vault_hydrate" };
+    case "align_project_docs":
+      return { kind: "align_project_docs" };
   }
 }
 
@@ -722,6 +733,7 @@ export function classifySetupActionTier(action: FactorySetupAction): FactorySetu
     case "set_skill_pack":
     case "set_project_helper_mcp":
     case "sync_open_design":
+    case "align_project_docs":
       return 1;
     case "install_companion":
       return action.id === "factory-skills-pack" ? 1 : 2;
@@ -756,6 +768,7 @@ export function classifySetupActionScope(action: FactorySetupAction): FactorySet
     case "set_project_helper_mcp":
     case "approve_repo_mcp":
     case "sync_open_design":
+    case "align_project_docs":
       return "project-scoped";
   }
 }
@@ -797,6 +810,8 @@ export function formatSetupActionLabel(action: FactorySetupAction): string {
     }
     case "vault_hydrate":
       return "Hydrate Private Vault (project-scoped)";
+    case "align_project_docs":
+      return "Align repository docs & .paseo-factory/manifest.json";
   }
 }
 

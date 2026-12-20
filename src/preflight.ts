@@ -1,4 +1,5 @@
 import { linkedDesignSpecification } from "./linked-design.ts";
+import { readRepoManifest } from "./docs-alignment.ts";
 import { filterHelperMcpRosterForProject, renderHelperMcpRoster, resolveProjectHelperMcpRoster } from "./helper-mcp-sync.ts";
 import type { ProjectHelperMcpRosterEntry } from "./helper-mcp-sync.ts";
 import { projectMemoryPresence } from "./project-memory.ts";
@@ -158,9 +159,15 @@ function summarizeTopLevelEntries(projectRoot: string): { entries: string; memor
   } catch {
     // ignore unreadable directory
   }
-  const memoryMarkers = ["AGENTS.md", "CLAUDE.md", "CONTEXT.md", "GLOSSARY.md", ".scratch"].filter((m) =>
-    existsSync(join(projectRoot, m)),
-  );
+  const memoryMarkers = [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "CONTEXT.md",
+    "ARCHITECTURE.md",
+    "GLOSSARY.md",
+    ".paseo-factory/manifest.json",
+    ".scratch",
+  ].filter((m) => existsSync(join(projectRoot, m)));
   return {
     entries: names.length > 0 ? names.join(", ") : "(empty)",
     memoryDocs: memoryMarkers.length > 0 ? memoryMarkers.join(", ") : "(none present yet)",
@@ -369,6 +376,7 @@ export function buildSeatKickoffPacket(input: SeatKickoffPacketInput): string {
   // the seat's Turn 1 self-heals the working tree before a landing can trip.
   const releaseLines: string[] = [];
   const notebookLines: string[] = [];
+  let hasNotebookRecipe = false;
   if (input.stateDir !== undefined) {
     const releaseSettings = readReleaseSettings(input.stateDir, input.projectSlug);
     const releaseBranch = resolveKickoffReleaseBranch(input.projectRoot, releaseSettings.branch, branch);
@@ -376,12 +384,35 @@ export function buildSeatKickoffPacket(input: SeatKickoffPacketInput): string {
 
     const notebookPath = projectNotebookPath(input.stateDir, input.projectSlug);
     const notebook = readProjectNotebook(input.stateDir, input.projectSlug, input.projectRoot);
+    hasNotebookRecipe = notebook !== undefined;
     notebookLines.push(`- Project notebook path: ${notebookPath}`);
     notebookLines.push(
       notebook !== undefined
         ? `- Project notebook (${notebookPath}):\n${notebook}`
         : `- Project notebook (${notebookPath}): (none yet — initialize on first verified Gate or observed failure mechanism)`,
     );
+  }
+
+  const manifestContextLines: string[] = [];
+  if (!isSupervisor) {
+    const manifestRes = readRepoManifest(input.projectRoot);
+    if (manifestRes.ok) {
+      const { verification, defaults } = manifestRes.manifest;
+      if (!hasNotebookRecipe) {
+        const verificationParts: string[] = [];
+        if (verification.fastSlice) verificationParts.push(`fastSlice=\`${verification.fastSlice}\``);
+        if (verification.fullGate) verificationParts.push(`fullGate=\`${verification.fullGate}\``);
+        if (verification.sequentialFlag) verificationParts.push(`sequentialFlag=\`${verification.sequentialFlag}\``);
+        if (verificationParts.length > 0) {
+          manifestContextLines.push(`- Repo manifest verification (Turn-1 fallback): ${verificationParts.join(" · ")}`);
+        }
+      }
+      if (defaults.worktreeInclude !== undefined && defaults.worktreeInclude.length > 0) {
+        manifestContextLines.push(
+          `- Advisory worktree include (not auto-copied): ${defaults.worktreeInclude.join(", ")}`,
+        );
+      }
+    }
   }
 
   const activeStoreRelease = summarizeActiveStoreRelease(input.ledgerEvents);
@@ -484,6 +515,7 @@ export function buildSeatKickoffPacket(input: SeatKickoffPacketInput): string {
   const section4Lines = [
     "## 4. Verification, Notebook & Helper Context",
     ...notebookLines,
+    ...manifestContextLines,
     ...(notebookLines.length === 0
       ? [
           isSupervisor

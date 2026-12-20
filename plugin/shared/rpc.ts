@@ -12,7 +12,7 @@ import { OpenDesignProjectLinkSchema } from "./view.ts";
  */
 import * as paseoPlugin from "@getpaseo/plugin";
 import { z } from "zod";
-import { FactoryOverviewViewSchema, GateQueueViewSchema, GitHubPublishPreflightViewSchema, HelperMcpViewSchema, ImportMaterializationSchema, ImportStatusSchema, FactoryViewSchema, LaneNameSchema, LaneProfileViewSchema, LanesSchema, LanesUpdateSchema, ProductSummaryViewSchema, ProjectDirectoryEntrySchema, ProjectHelperMcpViewSchema, ProjectViewSchema, ReleaseModeSchema, ReleaseSettingsViewSchema, SeatDirectoryEntrySchema, StoreAssetsStatusSchema, StoreReleaseModeSchema, StoreReleaseViewSchema, VaultProjectInspectSchema, VaultStatusViewSchema } from "./view.ts";
+import { DocsAlignmentViewSchema, FactoryOverviewViewSchema, GateQueueViewSchema, GitHubPublishPreflightViewSchema, HelperMcpViewSchema, ImportMaterializationSchema, ImportStatusSchema, FactoryViewSchema, LaneNameSchema, LaneProfileViewSchema, LanesSchema, LanesUpdateSchema, ProductSummaryViewSchema, ProjectDirectoryEntrySchema, ProjectHelperMcpViewSchema, ProjectViewSchema, ReleaseModeSchema, ReleaseSettingsViewSchema, SeatDirectoryEntrySchema, StoreAssetsStatusSchema, StoreReleaseModeSchema, StoreReleaseViewSchema, VaultProjectInspectSchema, VaultStatusViewSchema } from "./view.ts";
 
 const { defineRpc } = paseoPlugin;
 
@@ -1141,6 +1141,7 @@ export const SetupProposalActionSchema = z.discriminatedUnion("kind", [
     contractPolicy: z.literal("read-only").optional(),
   }),
   z.object({ kind: z.literal("vault_hydrate") }),
+  z.object({ kind: z.literal("align_project_docs") }),
 ]);
 
 export const SetupProposalStepSchema = z.object({
@@ -1213,6 +1214,40 @@ export const setupProposalDismiss = defineRpc({
       projectRoot: z.string(),
       proposalId: z.string(),
       summary: z.string(),
+    }),
+    Failure,
+  ]),
+});
+
+export const docsAlignmentInspect = defineRpc({
+  name: "factory.docs_alignment.inspect",
+  input: z.object({
+    projectRoot: z.string().min(1),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      project: z.string().nullable(),
+      projectRoot: z.string(),
+      docsAlignment: DocsAlignmentViewSchema,
+    }),
+    Failure,
+  ]),
+});
+
+export const docsAlignmentRun = defineRpc({
+  name: "factory.docs_alignment.run",
+  input: z.object({
+    projectRoot: z.string().min(1),
+    reason: z.string().optional(),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      started: z.boolean(),
+      project: z.string(),
+      projectRoot: z.string(),
+      docsAlignment: DocsAlignmentViewSchema,
     }),
     Failure,
   ]),

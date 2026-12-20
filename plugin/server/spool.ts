@@ -85,6 +85,7 @@ import { isPaseoWorkspaceArchivedOnDisk, restoreDaemonWorkspaceViaWs } from "./d
 import type { CompanionToolRunner } from "./core/companion-tools.ts";
 import { executeFactorySetup, inspectFactoryForProduct, inspectFactoryForProject } from "./factory-setup-runner.ts";
 import type { FactorySetupRunnerDeps } from "./factory-setup-runner.ts";
+import type { DocsAlignmentRunInput, DocsAlignmentRunResult } from "./docs-alignment-runner.ts";
 import type { SurfaceAgentSnapshot, SurfaceDaemonApi } from "./surface-rpc.ts";
 import type { HistoryImportSource } from "./core/history-import.ts";
 
@@ -5001,6 +5002,8 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         ...(deps.onStateChange !== undefined ? { onStateChange: deps.onStateChange } : {}),
         ...(deps.onLog !== undefined ? { onLog: deps.onLog } : {}),
         ...(deps.productService !== undefined ? { productService: deps.productService } : {}),
+        ...(deps.runDocsAlignment !== undefined ? { runDocsAlignment: deps.runDocsAlignment } : {}),
+        ...(deps.isDocsAlignmentRunActive !== undefined ? { isDocsAlignmentRunActive: deps.isDocsAlignmentRunActive } : {}),
       };
       if (request.kind === "factory_inspect" && request.workspace === undefined && boundSlug !== undefined) {
         const boundProduct = findProductByProject(factory.stateDir, boundSlug);
@@ -5275,6 +5278,10 @@ export interface SpoolOptions {
   markPluginArchive?: (agentId: string) => void;
   /** Clears a plugin archive marker if `.archive()` fails. */
   clearPluginArchive?: (agentId: string) => void;
+  /** Docs alignment runner hook forwarded into `factory_setup` (`align_project_docs`). */
+  runDocsAlignment?: (input: DocsAlignmentRunInput) => Promise<DocsAlignmentRunResult>;
+  /** Checks whether a docs alignment run is currently live in memory. */
+  isDocsAlignmentRunActive?: (slug: string, runId: string) => boolean;
 }
 
 export type SpoolDeps = Omit<SpoolOptions, "pollMs">;

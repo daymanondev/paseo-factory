@@ -410,11 +410,12 @@ export function isSupervisorCandidate(
   agent: SupervisorCandidateAgent,
   input: { stateDir: string; slug: string; providers?: readonly LaneThinkingCatalogEntry[] },
 ): boolean {
+  const labels = agent.labels ?? {};
+  if (typeof labels.factoryInternal === "string" && labels.factoryInternal.trim() !== "") return false;
   const provider = typeof agent.provider === "string" ? agent.provider.trim() : "";
   const inferred = inferRoleFromProviderId(provider);
   if (inferred === "supervisor") return true; // arm 1
   if (inferred === "lead" || inferred === "agent") return false; // another seat's identity
-  const labels = agent.labels ?? {};
   if (labels.seat === "supervisor") return true; // arm 2
   if (labels.seat === "lead" || labels.task !== undefined) return false; // a Lead or task-bound Peer
   // Arm 3 — the picker on the Supervisor lane's provider/model.

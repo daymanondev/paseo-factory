@@ -490,9 +490,11 @@ test("canonicalizeSetupActions sorts in dependency order with deterministic tie-
     "approve_repo_mcp",
     "sync_open_design",
     "set_product_member_contract",
+    "align_project_docs",
   ]);
 
   const inputA: FactorySetupAction[] = [
+    { kind: "align_project_docs" },
     { kind: "set_product_member_contract", project: "beta", role: "web" },
     { kind: "set_product_member_contract", project: "alpha", role: "api", contractPaths: ["openapi.yaml"] },
     { kind: "sync_open_design", projectId: "design-1" },
@@ -547,6 +549,7 @@ test("canonicalizeSetupActions sorts in dependency order with deterministic tie-
       "sync_open_design",
       "set_product_member_contract:alpha",
       "set_product_member_contract:beta",
+      "align_project_docs",
     ],
   );
 

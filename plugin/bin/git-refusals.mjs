@@ -161,9 +161,11 @@ export const SEAT_MEMORY_WHITELIST = [
   "AGENTS.md",
   "CLAUDE.md",
   "CONTEXT.md",
+  "ARCHITECTURE.md",
   "GLOSSARY.md",
   ".gitignore",
   ".worktreeinclude",
+  ".paseo-factory/manifest.json",
 ];
 
 /**

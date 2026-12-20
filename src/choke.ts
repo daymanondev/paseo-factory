@@ -606,7 +606,13 @@ function shellWriteDestinations(tokens: readonly string[]): string[] {
  * Contract explicitly scopes them — project memory is the Supervisor's and
  * Lead's act, never a worker's side effect.
  */
-export const MEMORY_FILES = ["AGENTS.md", "CLAUDE.md", "CONTEXT.md"] as const;
+export const MEMORY_FILES = [
+  "AGENTS.md",
+  "CLAUDE.md",
+  "CONTEXT.md",
+  "ARCHITECTURE.md",
+  ".paseo-factory/manifest.json",
+] as const;
 
 export type MemoryFileName = (typeof MEMORY_FILES)[number];
 
@@ -618,9 +624,11 @@ export const SEAT_MEMORY_WHITELIST = [
   "AGENTS.md",
   "CLAUDE.md",
   "CONTEXT.md",
+  "ARCHITECTURE.md",
   "GLOSSARY.md",
   ".gitignore",
   ".worktreeinclude",
+  ".paseo-factory/manifest.json",
 ] as const;
 
 export const SEAT_WRITE_FENCE_MESSAGE =
@@ -1188,7 +1196,7 @@ function judgeMemoryDestination(rawPath: string, fence: MemoryFence): ChokeDecis
   return {
     behavior: "deny",
     rule: "policy:memory-write-fenced",
-    reason: `write to ${name} is fenced — project memory (AGENTS.md/CLAUDE.md/CONTEXT.md) is the Supervisor's and Lead's act; list the file in the Contract's scope to contract the edit`,
+    reason: `write to ${name} is fenced — project memory (${MEMORY_FILES.slice(0, 3).join("/")}) is the Supervisor's and Lead's act; list the file in the Contract's scope to contract the edit`,
   };
 }
 

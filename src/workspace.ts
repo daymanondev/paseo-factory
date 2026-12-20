@@ -63,11 +63,11 @@ const UNTRACKED_ARTIFACT_EXCLUDES = [
   `${DEPENDENCY_STAGING_ROOT_PREFIX}*`,
 ] as const;
 
-function untrackedExcludePathspecs(): string[] {
+export function untrackedExcludePathspecs(): string[] {
   return UNTRACKED_ARTIFACT_EXCLUDES.map((directory) => `:(top,exclude,glob)**/${directory}/**`);
 }
 
-function isUntrackedInstallArtifact(porcelainLine: string): boolean {
+export function isUntrackedInstallArtifact(porcelainLine: string): boolean {
   if (!porcelainLine.startsWith("?? ")) return false;
   const rel = porcelainLine
     .slice(3)
@@ -102,9 +102,11 @@ const COMMITTABLE_SEAT_ROOT_FILES = new Set([
   "AGENTS.md",
   "CLAUDE.md",
   "CONTEXT.md",
+  "ARCHITECTURE.md",
   "GLOSSARY.md",
   ".gitignore",
   ".worktreeinclude",
+  ".paseo-factory/manifest.json",
 ]);
 
 function normalizeSafeRepoRelativePath(rawPath: string): string | null {
@@ -120,7 +122,7 @@ function normalizeSafeRepoRelativePath(rawPath: string): string | null {
   return normalized;
 }
 
-function isCommittableSeatDocPath(relativePath: string): boolean {
+export function isCommittableSeatDocPath(relativePath: string): boolean {
   let normalized = relativePath.trim().replace(/^"(.*)"$/, "$1");
   while (normalized.startsWith("./")) normalized = normalized.slice(2);
   if (normalized.endsWith("/")) normalized = normalized.slice(0, -1);
@@ -128,6 +130,50 @@ function isCommittableSeatDocPath(relativePath: string): boolean {
   if (COMMITTABLE_SEAT_ROOT_FILES.has(normalized)) return true;
   if (normalized === "docs" || normalized.startsWith("docs/")) return true;
   return false;
+}
+
+export function findDirtyNonSeatDocPaths(
+  projectRoot: string,
+): { ok: true; dirtyPaths: string[] } | { ok: false; error: string } {
+  const tracked = gitIn(projectRoot, ["status", "--porcelain", "--untracked-files=no"]);
+  if (tracked.error !== undefined || tracked.status !== 0) {
+    return {
+      ok: false,
+      error: cap(`could not inspect tracked status: ${firstLine(tracked.stderr ?? tracked.error?.message ?? "")}`),
+    };
+  }
+  const expanded = gitIn(projectRoot, [
+    "status",
+    "--porcelain",
+    "--untracked-files=all",
+    "--",
+    ":(top,glob)**",
+    ...untrackedExcludePathspecs(),
+  ]);
+  if (expanded.error !== undefined || expanded.status !== 0) {
+    return {
+      ok: false,
+      error: cap(`could not inspect untracked status: ${firstLine(expanded.stderr ?? expanded.error?.message ?? "")}`),
+    };
+  }
+  const untracked = expanded.stdout.split("\n").filter((line) => line.startsWith("?? "));
+  const lines = [tracked.stdout.trimEnd(), ...untracked]
+    .filter(Boolean)
+    .join("\n")
+    .split("\n")
+    .filter((line) => line.trim() !== "" && !isUntrackedInstallArtifact(line));
+  const dirty: string[] = [];
+  for (const line of lines) {
+    const raw = line.slice(3).trim();
+    const parts = raw.includes(" -> ") ? raw.split(" -> ").map((p) => p.trim()) : [raw];
+    for (const part of parts) {
+      const clean = part.replace(/^"(.*)"$/, "$1");
+      if (!isCommittableSeatDocPath(clean)) {
+        dirty.push(clean);
+      }
+    }
+  }
+  return { ok: true, dirtyPaths: [...new Set(dirty)] };
 }
 
 export type CommitStoreAssetsResult =

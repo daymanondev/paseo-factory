@@ -126,6 +126,8 @@ import { checkDaemonPluginUpdates, cleanupDaemonWorkspacesAndProjectsViaWs, getC
 import type { DaemonPluginAction, DaemonPluginItem, DaemonPluginSourceStatus, DaemonPluginUpdateRow, DaemonReply } from "./daemon-cli.ts";
 import { createSnapshotCache } from "./snapshot-cache.ts";
 import type { StateHub } from "./state-hub.ts";
+import { clearDocsAlignmentState, docsAlignmentWorktreeDir, inspectProjectDocsAlignment } from "./core/docs-alignment.ts";
+import { docsAlignmentInspectionToView, type DocsAlignmentRunner } from "./docs-alignment-runner.ts";
 import { effectiveLanesForReconcile, reconcilePaseoRoleProviders } from "./core/role-providers.ts";
 import { FACTORY_SEAT_PROVIDER_IDS, SEAT_TITLES, inferRoleFromProviderId, isPiSeat, isSupervisorCandidate, resolveEffectiveProviderFamily, resolveEffectiveSupervisorStoreReleaseCapability } from "./roles.ts";
 import type { SeatName } from "./roles.ts";
@@ -178,6 +180,8 @@ import {
   onboardingInspect,
   onboardingStart,
   onboardingStatus,
+  docsAlignmentInspect,
+  docsAlignmentRun,
   overview,
   gateQueueCancel,
   gateQueueConcurrency,
@@ -576,6 +580,8 @@ export interface SurfaceDeps {
   probeOsSandbox?: () => OsSandboxStatus | OsNetworkSandboxProbeResult;
   /** Optional StateHub wired for immediate snapshot-cache invalidation and background backfill events. */
   stateHub?: StateHub;
+  /** Server-side Project Docs Alignment runner (ADR 0100). */
+  docsAlignmentRunner?: DocsAlignmentRunner;
   onLog?: (message: string) => void;
 }
 
@@ -2181,6 +2187,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     const daemon = resolveDaemon(context);
     const agent = await liveAgentById(daemon, agentId);
     if (agent === undefined) return;
+    if (typeof agent.labels?.factoryInternal === "string" && agent.labels.factoryInternal.trim() !== "") return;
     if (!agentInProjectWorkspace(agent, resolved, input.workspaceId)) return;
     selfHealProjectSupervisorIfStale(deps.stateDir, resolved.slug, { onLog: log });
     if (anchor.slug !== resolved.slug) {
@@ -4508,6 +4515,9 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     panelGateQueueEntries,
     readReconciledStoreReleaseForProject,
     readRecoveredSetupProposal,
+    ...(deps.docsAlignmentRunner !== undefined
+      ? { isDocsAlignmentRunActive: deps.docsAlignmentRunner.isRunActive }
+      : {}),
   });
   const offStateHub = deps.stateHub !== undefined ? snapshotCache.attachStateHub(deps.stateHub) : undefined;
 
@@ -5445,6 +5455,8 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       if (!target.ok) return target;
       const project = target.project;
 
+      await deps.docsAlignmentRunner?.cancelForProject(project.slug);
+
       if (deps.productService !== undefined) {
         await handleProjectDeleteProductCoordination(
           { stateDir: deps.stateDir, productService: deps.productService },
@@ -5555,6 +5567,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         try { checkProjectResetRepository(project.root, protectedPluginDir); }
         catch (err) { return failure("repository-reset-refused", messageOf(err)); }
       }
+      await deps.docsAlignmentRunner?.cancelForProject(project.slug);
       const daemon = resolveDaemon(context);
       const { projectDir, worktreesDir, projectTaskSet, archivedAgents } =
         await cleanupProjectArtifacts(daemon, project, {
@@ -5613,6 +5626,8 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         clearStoreReleaseRequest(deps.stateDir, project.slug);
         clearSetupProposal(deps.stateDir, project.slug);
         clearSetupAudit(deps.stateDir, project.slug);
+        clearDocsAlignmentState(deps.stateDir, project.slug);
+        rmSync(docsAlignmentWorktreeDir(deps.stateDir, project.slug), { recursive: true, force: true });
         clearRevivableSeat(deps.stateDir, { seatKind: "lead", projectSlug: project.slug });
         clearLeadAutoReviveGuard(deps.stateDir, project.slug);
         for (const peer of listRevivablePeers(deps.stateDir, project.slug)) {
@@ -7194,6 +7209,12 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           ...(deps.vaultRunner !== undefined ? { vaultRunner: deps.vaultRunner } : {}),
           ...(deps.companionToolRunner !== undefined ? { companionToolRunner: deps.companionToolRunner } : {}),
           ...(deps.productService !== undefined ? { productService: deps.productService } : {}),
+          ...(deps.docsAlignmentRunner !== undefined
+            ? {
+                runDocsAlignment: (alignInput) => deps.docsAlignmentRunner!.run(alignInput),
+                isDocsAlignmentRunActive: deps.docsAlignmentRunner.isRunActive,
+              }
+            : {}),
           activeProposalRuns: activeSetupProposalRuns,
           onLog: log,
         };
@@ -8206,12 +8227,59 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         return failure(codeOf(err), messageOf(err));
       }
     },
+    async docsAlignmentInspect(input: { projectRoot: string }) {
+      const rawRoot = typeof input?.projectRoot === "string" ? input.projectRoot.trim() : "";
+      if (rawRoot === "" || !existsSync(rawRoot)) {
+        return failure("not-git-repo", `Project root does not exist: ${rawRoot}`);
+      }
+      const resolved = resolveProject(rawRoot);
+      const regByRoot = listProjectRegistrations(deps.stateDir).find(
+        (r) => r.root === rawRoot || realpathSafe(r.root) === realpathSafe(rawRoot),
+      );
+      const slug = resolved.ok ? resolved.slug : (regByRoot?.slug ?? null);
+      const root = resolved.ok ? resolved.root : (regByRoot?.root ?? resolve(rawRoot));
+      const inspection =
+        deps.docsAlignmentRunner !== undefined
+          ? deps.docsAlignmentRunner.inspect({ projectRoot: root, ...(slug !== null ? { project: slug } : {}) })
+          : inspectProjectDocsAlignment(root, deps.stateDir, slug ?? undefined);
+      return {
+        ok: true as const,
+        project: slug,
+        projectRoot: root,
+        docsAlignment: docsAlignmentInspectionToView(inspection),
+      };
+    },
+    async docsAlignmentRun(input: { projectRoot: string; reason?: string }) {
+      if (deps.docsAlignmentRunner === undefined) {
+        return failure("docs-alignment-unavailable", "Docs alignment runner is unavailable.");
+      }
+      const res = await deps.docsAlignmentRunner.run({
+        projectRoot: input.projectRoot,
+        ...(input.reason !== undefined ? { reason: input.reason } : {}),
+      });
+      if (!res.ok) {
+        if (res.project !== undefined || res.projectRoot !== undefined) {
+          deps.stateHub?.emit("surface.docs_alignment", {
+            ...(res.project !== undefined ? { projectSlug: res.project } : {}),
+            ...(res.projectRoot !== undefined ? { projectRoot: res.projectRoot } : {}),
+          });
+        }
+        return failure(res.code, res.error);
+      }
+      return {
+        ok: true as const,
+        started: res.started,
+        project: res.project,
+        projectRoot: res.projectRoot,
+        docsAlignment: docsAlignmentInspectionToView(res.inspection),
+      };
+    },
   };
   /** The Owner's whole-Project acts: each runs on its target Project's own Factory lane. */
   const PROJECT_ACT_HANDLERS: ReadonlySet<string> = new Set(["projectReset", "projectDelete", "projectRotate"]);
   /** The handlers that take their lane's exclusive maintenance — the Project acts plus register. The one place the set is named. */
   const EXCLUSIVE_MAINTENANCE_HANDLERS: ReadonlySet<string> = new Set([...PROJECT_ACT_HANDLERS, "projectRegister"]);
-  const reads = new Set(["stop", "cachedProviders", "sanitizeLane", "snapshot", "seatsDirectory", "overview", "productList", "onboardingBrowse", "onboardingStatus", "pluginsCheckUpdates", "selfUpdateStatus", "selfUpdateApply", "historyImport", "historyImports", "historyUpgrade", "vaultHydrate", "vaultPull", "vaultPush", "vaultSync", "vaultImport", "vaultInspectProjects", "releaseSettingsRead", "storeReleaseRead", "storeReleaseStudioOpen", "githubPublishPreflight"]);
+  const reads = new Set(["stop", "cachedProviders", "sanitizeLane", "snapshot", "seatsDirectory", "overview", "docsAlignmentInspect", "productList", "onboardingBrowse", "onboardingStatus", "pluginsCheckUpdates", "selfUpdateStatus", "selfUpdateApply", "historyImport", "historyImports", "historyUpgrade", "vaultHydrate", "vaultPull", "vaultPush", "vaultSync", "vaultImport", "vaultInspectProjects", "releaseSettingsRead", "storeReleaseRead", "storeReleaseStudioOpen", "githubPublishPreflight"]);
   const nonEmptyString = (value: unknown): string | undefined =>
     typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
   const surfaceChangeTarget = (
@@ -8401,4 +8469,6 @@ export function registerSurfaceRpc(
   server.handle(productSetPrimary, (input, context) => handlers.productSetPrimary(input, pass(context)));
   server.handle(productDelete, (input, context) => handlers.productDelete(input, pass(context)));
   server.handle(productCancelDispatch, (input, context) => handlers.productCancelDispatch(input, pass(context)));
+  server.handle(docsAlignmentInspect, (input) => handlers.docsAlignmentInspect(input));
+  server.handle(docsAlignmentRun, (input) => handlers.docsAlignmentRun(input));
 }

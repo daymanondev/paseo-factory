@@ -11,7 +11,7 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import type { TextStyle } from "react-native";
-import type { GitHubPublishPreflightView, OsSandboxStatus, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelView, ProductPanelContext, ProductSummaryView, ProjectActivityView, ProjectHelperMcpView, Lanes, ReleaseSettingsView, StoreReleaseView } from "../../shared/view.ts";
+import type { DocsAlignmentStatusView, DocsAlignmentView, GitHubPublishPreflightView, OsSandboxStatus, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelView, ProductPanelContext, ProductSummaryView, ProjectActivityView, ProjectHelperMcpView, Lanes, ReleaseSettingsView, StoreReleaseView } from "../../shared/view.ts";
 import { GitHubReleaseCard } from "./github-release-card.tsx";
 import type { GitHubReleaseActions, ReleaseCardFeedback } from "./github-release-card.tsx";
 import { StoreReleaseCard } from "./store-release-card.tsx";
@@ -43,6 +43,11 @@ export interface ProductContractUpdateInput {
 export interface ProductPrimaryUpdateInput {
   product: string;
   project: string;
+}
+
+export interface DocsAlignmentActions {
+  run: () => Promise<void> | void;
+  busy?: boolean;
 }
 
 export type ProductPanelMutationReply =
@@ -992,6 +997,129 @@ function Seats({
         </View>
       ) : null}
     </View>
+  );
+}
+
+function docsAlignmentStatusMeta(
+  palette: ReturnType<typeof factoryPalette>,
+  docs: DocsAlignmentView,
+): { label: string; colour: string; dot: boolean } {
+  switch (docs.status) {
+    case "not-aligned":
+      return { label: "Not aligned", colour: palette.idle, dot: false };
+    case "bootstrap":
+      return { label: "Bootstrap", colour: docs.bootstrapHint ? palette.wait : palette.lead, dot: true };
+    case "aligned":
+      return { label: "Aligned (v1)", colour: palette.ok, dot: true };
+    case "drifted":
+      return { label: "Drifted", colour: palette.wait, dot: true };
+    case "running":
+      return { label: "Running", colour: palette.move, dot: true };
+    case "failed":
+      return { label: "Failed", colour: palette.bad, dot: true };
+  }
+}
+
+function nonEmptyDocText(value: string | null | undefined): string | null {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+
+function docsAlignmentPrimaryNote(docs: DocsAlignmentView): string {
+  return (
+    (docs.status === "failed" ? nonEmptyDocText(docs.error) : null) ??
+    (docs.status === "bootstrap" ? nonEmptyDocText(docs.bootstrapHint) : null) ??
+    nonEmptyDocText(docs.notes) ??
+    nonEmptyDocText(docs.warnings[0]) ??
+    nonEmptyDocText(docs.driftReasons[0]) ??
+    nonEmptyDocText(docs.summary) ??
+    ""
+  );
+}
+
+function docsAlignmentActionLabel(status: DocsAlignmentStatusView, aligning: boolean): string {
+  if (aligning) return "Aligning…";
+  switch (status) {
+    case "not-aligned":
+    case "bootstrap":
+      return "Setup Docs";
+    case "aligned":
+    case "drifted":
+      return "Re-align Docs";
+    case "failed":
+      return "Retry";
+    case "running":
+      return "Aligning…";
+  }
+}
+
+function DocsAlignmentCard({
+  theme,
+  docsAlignment,
+  mobile,
+  busy = false,
+  actions,
+}: {
+  theme: PluginTheme;
+  docsAlignment: DocsAlignmentView;
+  mobile: boolean;
+  busy?: boolean;
+  actions?: DocsAlignmentActions;
+}) {
+  const palette = factoryPalette(theme);
+  const statusMeta = docsAlignmentStatusMeta(palette, docsAlignment);
+  const isAligning = docsAlignment.status === "running" || actions?.busy === true;
+  const primaryNote = docsAlignmentPrimaryNote(docsAlignment);
+  const noteText = mobile
+    ? primaryNote !== ""
+      ? `${primaryNote} · Align docs on Paseo Desktop.`
+      : "Align docs on Paseo Desktop."
+    : primaryNote;
+  const showErrorTone = docsAlignment.status === "failed" && nonEmptyDocText(docsAlignment.error) !== null;
+  const actionColour =
+    docsAlignment.status === "failed"
+      ? palette.bad
+      : docsAlignment.status === "drifted" || (docsAlignment.status === "bootstrap" && docsAlignment.bootstrapHint !== null)
+        ? palette.wait
+        : palette.lead;
+
+  return (
+    <Card theme={theme} testID="factory-docs-alignment-card" gap={SPACING[1.5]}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: SPACING[2] }}>
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
+          <SectionTitle theme={theme} label="Docs alignment" />
+          <ToneBadge
+            theme={theme}
+            testID="factory-docs-alignment-status"
+            label={statusMeta.label}
+            colour={statusMeta.colour}
+            dot={statusMeta.dot}
+          />
+        </View>
+        {!mobile && actions !== undefined ? (
+          <Btn
+            theme={theme}
+            small
+            variant={docsAlignment.status === "aligned" ? "secondary" : "primary"}
+            accentColour={docsAlignment.status === "aligned" ? undefined : actionColour}
+            testID="factory-docs-alignment-action"
+            label={docsAlignmentActionLabel(docsAlignment.status, isAligning)}
+            disabled={isAligning || busy}
+            onPress={() => {
+              if (!isAligning && !busy) void actions.run();
+            }}
+          />
+        ) : null}
+      </View>
+      {noteText !== "" ? (
+        <Text
+          testID="factory-docs-alignment-note"
+          style={showErrorTone ? { ...text(theme, "meta"), color: palette.bad } : text(theme, "meta")}
+          numberOfLines={mobile ? 2 : 1}
+        >
+          {noteText}
+        </Text>
+      ) : null}
+    </Card>
   );
 }
 
@@ -2700,6 +2828,7 @@ export function ProjectPanel({
   storeReleaseBusy = false,
   storeReleaseFeedback = null,
   storeReleaseActions,
+  docsAlignmentActions,
   cancellingGateQueueIds = [],
   gateQueueCancelError = null,
   onOpenAssetStudio,
@@ -2720,6 +2849,7 @@ export function ProjectPanel({
   storeReleaseBusy?: boolean;
   storeReleaseFeedback?: StoreReleaseCardFeedback | null;
   storeReleaseActions?: StoreReleaseActions;
+  docsAlignmentActions?: DocsAlignmentActions;
   cancellingGateQueueIds?: readonly string[];
   gateQueueCancelError?: GateQueueCancelError | null;
   onOpenAssetStudio?: (runId?: string, tab?: "brand" | "screenshots") => void | Promise<void>;
@@ -2896,6 +3026,7 @@ export function ProjectPanel({
             ) : (
               <>
                 {panel.usage == null ? null : boundary("Project usage", <ProjectUsage theme={theme} usage={panel.usage} mobile={mobile} wide={wide} />)}
+                {panel.docsAlignment == null ? null : boundary("Docs alignment", <DocsAlignmentCard theme={theme} docsAlignment={panel.docsAlignment} mobile={mobile} busy={actions.busy} {...(mobile || docsAlignmentActions === undefined ? {} : { actions: docsAlignmentActions })} />)}
                 {design === null ? (
                   boundary("Skill packs", packs)
                 ) : wide && !mobile ? (

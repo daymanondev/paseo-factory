@@ -58,6 +58,9 @@ import type { ProjectReleaseMode, ProjectStoreReleaseMode } from "./core/project
 import { resolveStoreReleaseCapability } from "./core/store-release-capability.ts";
 import type { StoreReleaseSupervisorTier } from "./core/store-release-capability.ts";
 import { detectMobilePlatforms } from "./core/store-release-probe.ts";
+import { inspectProjectDocsAlignment } from "./core/docs-alignment.ts";
+import type { DocsAlignmentStatus } from "./core/docs-alignment.ts";
+import type { DocsAlignmentRunInput, DocsAlignmentRunResult } from "./docs-alignment-runner.ts";
 import {
   detectProjectSkillPacks,
   inspectFactorySkillPack,
@@ -152,6 +155,8 @@ export interface FactorySetupRunnerDeps {
   vaultHydrateTimeoutMs?: number;
   companionInstallTimeoutMs?: number;
   probeOsSandbox?: () => OsNetworkSandboxStatus;
+  runDocsAlignment?: (input: DocsAlignmentRunInput) => Promise<DocsAlignmentRunResult>;
+  isDocsAlignmentRunActive?: (slug: string, runId: string) => boolean;
 }
 
 export interface FactoryInspectSnapshot {
@@ -244,6 +249,10 @@ export interface FactoryInspectSnapshot {
     warnings: string[];
     updatedAt: string;
   } | null;
+  docsAlignment: {
+    status: DocsAlignmentStatus;
+    summary: string;
+  };
   freshProjectSetupHint?: string;
 }
 
@@ -305,6 +314,9 @@ export interface ApplySetupProposalOptions {
   setProductMemberContract?: (input: {
     project: FactorySetupProjectTarget;
     action: Extract<FactorySetupAction, { kind: "set_product_member_contract" }>;
+  }) => Promise<string> | string;
+  alignProjectDocs?: (input: {
+    project: FactorySetupProjectTarget;
   }) => Promise<string> | string;
   hydrateVault?: (input: { project: FactorySetupProjectTarget }) => Promise<string>;
   onStepDone?: (steps: SetupActionStepResult[]) => void;
@@ -676,6 +688,17 @@ export async function inspectFactoryForProject(
           updatedAt: proposal.updatedAt,
         }
       : null,
+    docsAlignment: (() => {
+      const inspected = inspectProjectDocsAlignment(project.root, deps.stateDir, project.slug, {
+        ...(deps.isDocsAlignmentRunActive !== undefined
+          ? { isRunActive: (runId) => deps.isDocsAlignmentRunActive!(project.slug, runId) }
+          : {}),
+      });
+      return {
+        status: inspected.status,
+        summary: inspected.summary,
+      };
+    })(),
     ...(!hasRecordedTasks(deps.stateDir, project.slug) &&
     releaseSettings.mode === "off" &&
     storeReleaseSettings.mode === "off"
@@ -1103,6 +1126,27 @@ async function executeSingleSetupAction(
       throw new FactoryError(
         "product-service-unavailable",
         "ProductService is required to apply set_product_member_contract.",
+      );
+    }
+    case "align_project_docs": {
+      if (options.alignProjectDocs !== undefined) {
+        return await options.alignProjectDocs({ project });
+      }
+      if (deps.runDocsAlignment !== undefined) {
+        const res = await deps.runDocsAlignment({
+          projectRoot: project.root,
+          project: project.slug,
+          reason: "factory_setup",
+          awaitCompletion: true,
+        });
+        if (!res.ok) {
+          throw new FactoryError(res.code, res.error);
+        }
+        return res.inspection.summary;
+      }
+      throw new FactoryError(
+        "docs-alignment-unavailable",
+        "Docs alignment runner is unavailable in this setup context.",
       );
     }
   }

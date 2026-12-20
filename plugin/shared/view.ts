@@ -870,6 +870,31 @@ export const ProjectActivityViewSchema = z.object({
 });
 export type ProjectActivityView = z.infer<typeof ProjectActivityViewSchema>;
 
+export const DocsAlignmentStatusSchema = z.enum([
+  "not-aligned",
+  "bootstrap",
+  "aligned",
+  "drifted",
+  "running",
+  "failed",
+]);
+export type DocsAlignmentStatusView = z.infer<typeof DocsAlignmentStatusSchema>;
+
+export const DocsAlignmentViewSchema = z.object({
+  status: DocsAlignmentStatusSchema,
+  mode: z.enum(["bootstrap", "aligned"]).nullable(),
+  alignedAt: z.string().nullable(),
+  commitSha: z.string().nullable(),
+  docsDigest: z.string().nullable(),
+  driftReasons: z.array(z.string()),
+  warnings: z.array(z.string()),
+  notes: z.string().nullable(),
+  error: z.string().nullable(),
+  bootstrapHint: z.string().nullable(),
+  summary: z.string(),
+});
+export type DocsAlignmentView = z.infer<typeof DocsAlignmentViewSchema>;
+
 /** The workspace panel's whole world: header, Needs you, Seats, Open Design — or the not-a-Project readiness. */
 export const PanelViewSchema = z.object({
   usage: PanelUsageSchema.nullable().optional(),
@@ -896,6 +921,8 @@ export const PanelViewSchema = z.object({
   activity: ProjectActivityViewSchema.nullable().optional(),
   /** Multi-repo Product membership context when this Project belongs to a Product (ADR 0085). */
   product: z.lazy(() => ProductPanelContextSchema).nullable().optional(),
+  /** Project Docs Alignment & Repo Manifest status (ADR 0100). */
+  docsAlignment: DocsAlignmentViewSchema.nullable().optional(),
 });
 export type PanelView = z.infer<typeof PanelViewSchema>;
 

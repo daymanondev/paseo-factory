@@ -282,7 +282,7 @@ function scopedContractAt(cwd) {
   return rootMatch;
 }
 
-const MEMORY_FILES = ["AGENTS.md", "CLAUDE.md", "CONTEXT.md"];
+const MEMORY_FILES = ["AGENTS.md", "CLAUDE.md", "CONTEXT.md", "ARCHITECTURE.md", ".paseo-factory/manifest.json"];
 
 // The read-only three (ADR 0053 §3, ticket 05) — the plain-JS mirror of
 // src/events.ts's READ_ONLY_PEER_DISPOSITIONS: this shim cannot import the

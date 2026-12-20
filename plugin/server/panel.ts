@@ -11,7 +11,7 @@ import type { HandoffProgress } from "../shared/handoff.ts";
  */
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import type { AgentView, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelUsageWindow, PanelView, PanelProfile, ProductPanelContext, ProjectActivityView, ScopedLaneRef, SeatAllowedAction, ProjectView, TaskView } from "../shared/view.ts";
+import type { AgentView, DocsAlignmentView, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelUsageWindow, PanelView, PanelProfile, ProductPanelContext, ProjectActivityView, ScopedLaneRef, SeatAllowedAction, ProjectView, TaskView } from "../shared/view.ts";
 import { foldProjectUsageSummary, type ModelUsageRow, type ProjectUsageFile, type UsageBuckets } from "./core/usage-status.ts";
 import { MAX_ATTEMPTS, type LedgerEvent } from "./core/events.ts";
 import { classifySetupActionScope, formatSetupActionLabel, isSetupActionMachineWide, type SetupProposalRecord } from "./core/factory-setup.ts";
@@ -94,6 +94,7 @@ export interface PanelInput {
   product?: ProductPanelContext | null;
   revivableSeats?: { supervisor?: RevivableSeatRecord | null; lead?: RevivableSeatRecord | null };
   revivablePeers?: Readonly<Record<string, RevivableSeatRecord>>;
+  docsAlignment?: DocsAlignmentView | null;
   now: number;
 }
 
@@ -1084,5 +1085,6 @@ export function foldPanel(input: PanelInput): PanelView {
     ...(input.gateQueue === undefined ? {} : { gateQueue: [...input.gateQueue] }),
     ...(activity !== null ? { activity } : {}),
     ...(input.product !== undefined ? { product: input.product } : {}),
+    ...(input.docsAlignment !== undefined ? { docsAlignment: input.docsAlignment } : {}),
   };
 }

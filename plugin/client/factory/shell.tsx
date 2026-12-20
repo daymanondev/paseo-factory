@@ -9,7 +9,7 @@ import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
-import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, lanesSet, lanesReset, lanesSetBatch, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, peerResume, peerHandBack, seatReopen, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, helperMcpsSetProject, helperMcpsResetProject, helperMcpsApproveRepo, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, storeReleaseStudioOpen, storeReleaseAssetsPrep, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, snapshot, overview, productSetMemberContract, productSetPrimary, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultInspectProjects, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
+import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, lanesSet, lanesReset, lanesSetBatch, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, peerResume, peerHandBack, seatReopen, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, helperMcpsSetProject, helperMcpsResetProject, helperMcpsApproveRepo, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, storeReleaseStudioOpen, storeReleaseAssetsPrep, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, docsAlignmentRun, snapshot, overview, productSetMemberContract, productSetPrimary, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultInspectProjects, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
 import { GH_LOGIN_CMD } from "./github-release-card.tsx";
 import type { GitHubPublishSubmitInput, ReleaseCardFeedback } from "./github-release-card.tsx";
 import { isSafeStudioUrl } from "./store-release-card.tsx";
@@ -149,6 +149,7 @@ export function FactoryShell({
   const setupProposalApproveCall = useRpc(setupProposalApprove);
   const setupProposalDeclineCall = useRpc(setupProposalDecline);
   const setupProposalDismissCall = useRpc(setupProposalDismiss);
+  const docsAlignmentRunCall = useRpc(docsAlignmentRun);
   const overviewRefreshCall = useRpc(overview);
   const productSetMemberContractCall = useRpc(productSetMemberContract);
   const productSetPrimaryCall = useRpc(productSetPrimary);
@@ -197,6 +198,7 @@ export function FactoryShell({
   const [storeReleaseView, setStoreReleaseView] = useState<StoreReleaseView | null>(null);
   const [storeReleaseBusy, setStoreReleaseBusy] = useState(false);
   const [storeReleaseFeedback, setStoreReleaseFeedback] = useState<StoreReleaseCardFeedback | null>(null);
+  const [docsAlignmentBusy, setDocsAlignmentBusy] = useState(false);
   const [publishPreflightView, setPublishPreflightView] = useState<GitHubPublishPreflightView | null>(null);
   const [releaseBusy, setReleaseBusy] = useState(false);
   const [releaseFeedback, setReleaseFeedback] = useState<ReleaseCardFeedback | null>(null);
@@ -268,6 +270,7 @@ export function FactoryShell({
             : pollEvery(
                 (view?.kpis.running ?? 0) + (view?.kpis.needsHuman ?? 0) > 0 ||
                   view?.panel.activity?.kind === "store-release" ||
+                  view?.panel.docsAlignment?.status === "running" ||
                   (view?.panel.handoffs ?? []).some(handoff => handoff.state !== "done") ||
                   (view?.vault.historyImports ?? []).some((item) => item.status === "pending" || item.status === "staged"),
               ),
@@ -897,6 +900,21 @@ export function FactoryShell({
     if (projectRoot === undefined || mobile) return;
     runSetupProposalAct("Dismiss Setup Proposal", () => setupProposalDismissCall({ projectRoot, proposalId }));
   };
+  const runDocsAlignment = async (): Promise<void> => {
+    if (projectRoot === undefined || mobile || docsAlignmentBusy) return;
+    setDocsAlignmentBusy(true);
+    try {
+      await act("factory.docs_alignment.run", async () => {
+        const reply = await docsAlignmentRunCall({ projectRoot });
+        if (reply.ok) {
+          return { ok: true as const, summary: reply.docsAlignment.summary };
+        }
+        return reply;
+      });
+    } finally {
+      if (mountedRef.current) setDocsAlignmentBusy(false);
+    }
+  };
   const setProductMemberContract = async (input: ProductContractUpdateInput): Promise<ProductPanelMutationReply> => {
     if (mobile) {
       return { ok: false, code: "mobile-read-only", error: "Product contracts can only be edited on Paseo Desktop." };
@@ -1393,6 +1411,10 @@ export function FactoryShell({
                     clearPendingRequest: clearStoreReleasePendingRequest,
                     openAssetStudio,
                     prepareStoreAssets,
+                  },
+                  docsAlignmentActions: {
+                    run: runDocsAlignment,
+                    busy: docsAlignmentBusy,
                   },
                 })}
             cancellingGateQueueIds={cancellingGateQueueIds}
