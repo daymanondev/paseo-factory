@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.54.0] - 2026-12-20
+
+**UI-Anchored Glance Visual Critique Law (ADR 0098, amends ADR 0097; companion to `factory-release-lab` v0.10.0).**
+
+### Changed
+
+- **UI-Anchored `designer` / `reviewer` & `storeReleaseAssetsPrep` (`src/disposition-prompt.ts`, `plugin/server/surface-rpc.ts`, `docs/adr/0098-*.md`):** Replaced frameless 0%-UI Bento guidance with the 100% UI-Anchored Glance Law — requiring every slide template (including `slides/bento-grid.html`) to embed `{{DEVICE_FRAME_HTML}}` occupying `>= 60–75%` of the canvas with recognizable app chrome/controls, banning 0%-UI posters and `>135%` chrome-stripping raw crops (Apple Guideline 2.3.3 & Google Play Metadata Policy compliance), and limiting `bento-grid` to a single sleek row of `2–3` 2-tier metric pills (zero `subtitle`).
+
 ## [0.53.0] - 2026-12-20
 
 **1-Second Glance Visual Critique Law & Bridge `storeRelease` `assets` Action (ADR 0097, companion to `factory-release-lab` v0.9.0).**

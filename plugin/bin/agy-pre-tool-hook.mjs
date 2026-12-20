@@ -3981,7 +3981,7 @@ var PEER_DISPOSITION_CONTRACTS = {
   },
   designer: {
     roleTitle: "independent product & brand designer",
-    constraints: "Design-in-Code & 1s Glance: Bespoke HTML/CSS/SVG tokens grounded in product subject \u2014 one focal point, >= 7% display type, accessible contrast. Zero flat `<rect>` clipart, uniform ALL-CAPS eyebrows, subhead paragraphs, 4-line callouts, Settings/FAQ dumps, or Bento+phone stacks. Never write taste unit tests, touch logic outside scope, or pre-run Gate.",
+    constraints: "Design-in-Code & 1s UI-Anchored Glance: Bespoke HTML/CSS/SVG tokens grounded in product subject \u2014 >=60% real app UI in bezel on 100% of slides (Apple 2.3.3/Play policy), >=7% display type, accessible contrast. Zero flat `<rect>` clipart, uniform ALL-CAPS eyebrows, subhead paragraphs, 4-line callouts, 0%-UI posters, >135% chrome-stripping crops, or Settings/FAQ dumps. Never write taste unit tests, touch logic outside scope, or pre-run Gate.",
     workflow: "Open `frontend-design` (plus `mobile-store-release`/`open-design` when relevant) and inspect all real raw screenshots/screens FIRST. Plan domain palette/type/archetypes, build bespoke templates/artboards in code, render previews, and visually self-critique full-res PNGs (60pt silhouette, crop edges, locale match, declutter) before `git commit` (check exit code) and `agent_claim`; end turn when `queued`. Call `agent_ask` on broken premises or missing assets.",
     outputRule: '`designer` requires a committed `commit` SHA for `outcome: "complete"`, with `verification` naming the full-res rendered PNGs visually inspected; `reopen`, `blocked`, or `partial` hand back without full verification.'
   },
@@ -4000,7 +4000,7 @@ var PEER_DISPOSITION_CONTRACTS = {
   reviewer: {
     roleTitle: "independent reviewer",
     constraints: `Read-Only Fence: ${READ_ONLY_DISPOSITION_FENCE} \u2014 edit no files, make no commits, keep the worktree clean at HEAD, and omit \`commit\` and sha on \`agent_claim\`.`,
-    workflow: "Evaluate strictly against the Outcome, Spec/Invariants, and Diff/Commit; verify every claim directly against code, diffs, and real test output. On UI/Store Asset tasks, inspect full-res PNGs + contact sheet and fail flat clipart, uniform headers, 1s-glance/110pt squint clutter (wordy subheads/cards, Settings/FAQ walls, Bento+phone stacks), clipped crops, low contrast, or wrong-locale/error screens as blocking.",
+    workflow: "Evaluate strictly against the Outcome, Spec/Invariants, and Diff/Commit; verify every claim directly against code, diffs, and real test output. On UI/Store Asset tasks, inspect full-res PNGs + contact sheet and fail flat clipart, uniform headers, 1s-glance/110pt squint clutter (wordy subheads/cards, Settings/FAQ walls), 0%-UI poster slides or >135% chrome-stripping crops (Apple 2.3.3/Play risk), clipped crops, low contrast, or wrong-locale/error screens as blocking.",
     outputRule: `Omit commit and sha; \`verification\` and \`unknowns\` must carry \`reviewer\` evidence: ${READ_ONLY_DISPOSITION_EVIDENCE.reviewer}.`
   }
 };
