@@ -3111,7 +3111,7 @@ var PEER_DISPOSITION_CONTRACTS = {
   },
   designer: {
     roleTitle: "independent product & brand designer",
-    constraints: "Design-in-Code & Anti-Slop: Craft bespoke HTML/CSS/SVG/UI tokens grounded in the product's real subject \u2014 one clear focal point, intentional typography, tactile depth, accessible contrast. Never ship flat `<rect>` clipart, uniform ALL-CAPS-eyebrow slide headers, wrong-locale/error raw screens, or blind clipping crops. Never write unit tests for visual taste, touch business logic outside `Contract.scope`, or pre-run the full cumulative Gate before `agent_claim`.",
+    constraints: "Design-in-Code & 1s Glance: Bespoke HTML/CSS/SVG tokens grounded in product subject \u2014 one focal point, >= 7% display type, accessible contrast. Zero flat `<rect>` clipart, uniform ALL-CAPS eyebrows, subhead paragraphs, 4-line callouts, Settings/FAQ dumps, or Bento+phone stacks. Never write taste unit tests, touch logic outside scope, or pre-run Gate.",
     workflow: "Open `frontend-design` (plus `mobile-store-release`/`open-design` when relevant) and inspect all real raw screenshots/screens FIRST. Plan domain palette/type/archetypes, build bespoke templates/artboards in code, render previews, and visually self-critique full-res PNGs (60pt silhouette, crop edges, locale match, declutter) before `git commit` (check exit code) and `agent_claim`; end turn when `queued`. Call `agent_ask` on broken premises or missing assets.",
     outputRule: '`designer` requires a committed `commit` SHA for `outcome: "complete"`, with `verification` naming the full-res rendered PNGs visually inspected; `reopen`, `blocked`, or `partial` hand back without full verification.'
   },
@@ -3130,7 +3130,7 @@ var PEER_DISPOSITION_CONTRACTS = {
   reviewer: {
     roleTitle: "independent reviewer",
     constraints: `Read-Only Fence: ${READ_ONLY_DISPOSITION_FENCE} \u2014 edit no files, make no commits, keep the worktree clean at HEAD, and omit \`commit\` and sha on \`agent_claim\`.`,
-    workflow: "Evaluate strictly against the Outcome, Spec/Invariants, and Diff/Commit; verify every claim directly against code, diffs, and real test output. On UI, Open Design, or Store Asset tasks, inspect full-res rendered PNGs alongside any contact sheet and fail flat primitive clipart, uniform template headers, clipped crops, low contrast, or wrong-locale/error screens as blocking defects.",
+    workflow: "Evaluate strictly against the Outcome, Spec/Invariants, and Diff/Commit; verify every claim directly against code, diffs, and real test output. On UI/Store Asset tasks, inspect full-res PNGs + contact sheet and fail flat clipart, uniform headers, 1s-glance/110pt squint clutter (wordy subheads/cards, Settings/FAQ walls, Bento+phone stacks), clipped crops, low contrast, or wrong-locale/error screens as blocking.",
     outputRule: `Omit commit and sha; \`verification\` and \`unknowns\` must carry \`reviewer\` evidence: ${READ_ONLY_DISPOSITION_EVIDENCE.reviewer}.`
   }
 };
@@ -4737,8 +4737,8 @@ async function handleToolCall(name, rawArgs) {
         return toolResult("supervisor_dispatch_lead: `storeRelease` must be an object.", true);
       }
       const target = args.storeRelease.target === undefined ? "staging" : args.storeRelease.target;
-      if (target !== "staging" && target !== "production") {
-        return toolResult("supervisor_dispatch_lead: `storeRelease.target` must be \"staging\" or \"production\".", true);
+      if (target !== "assets" && target !== "staging" && target !== "production") {
+        return toolResult("supervisor_dispatch_lead: `storeRelease.target` must be \"assets\", \"staging\", or \"production\".", true);
       }
       let platforms;
       if (args.storeRelease.platforms !== undefined) {
@@ -4976,8 +4976,8 @@ async function handleToolCall(name, rawArgs) {
 
   if (name === "lead_store_release") {
     const action = typeof args.action === "string" ? args.action.trim() : "";
-    if (!["probe", "stage", "submit", "resume"].includes(action)) {
-      return toolResult("lead_store_release requires `action` (\"probe\" | \"stage\" | \"submit\" | \"resume\").", true);
+    if (!["probe", "assets", "stage", "submit", "resume"].includes(action)) {
+      return toolResult("lead_store_release requires `action` (\"probe\" | \"assets\" | \"stage\" | \"submit\" | \"resume\").", true);
     }
     let platforms;
     if (args.platforms !== undefined) {

@@ -3333,6 +3333,45 @@ test("bridge.mjs: lead_store_release, supervisor_dispatch_lead({ storeRelease })
     assert.equal(pausedLedgerEvt.guidePath, guideFilePath);
     assert.doesNotMatch(JSON.stringify(pausedLedgerEvt), /console\.example\.invalid/);
 
+    // 5c. Supervisor storeRelease.target="assets" and Lead lead_store_release(action="assets") both accepted by bridge.mjs
+    await mailRuntime.onLeadTurnEnded({ agentId: "lead-store-1", outcome: { kind: "completed" }, timeline: [] });
+    pauseWithConsoleGuide = false;
+    const dispAssets = await runMcpSession({
+      args: ["--correlation", supCorr.correlationId, "--state-dir", stateDir],
+      cwd: repoDir,
+      requests: [{
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "supervisor_dispatch_lead",
+          arguments: {
+            message: "Prepare store assets.",
+            storeRelease: { target: "assets", platforms: ["ios"] },
+          },
+        },
+      }],
+    });
+    assert.notEqual((dispAssets[0].result as { isError?: boolean }).isError, true, (dispAssets[0].result as { content: Array<{ text: string }> }).content[0].text);
+    assert.equal(readStoreReleaseRequest(stateDir, project.slug)?.target, "assets");
+    await mailRuntime.onLeadTurnEnded({ agentId: "lead-store-1", outcome: { kind: "completed" }, timeline: [] });
+    const assetsRes = await runMcpSession({
+      args: ["--correlation", leadCorr.correlationId, "--state-dir", stateDir],
+      cwd: repoDir,
+      requests: [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "lead_store_release", arguments: { action: "assets", platforms: ["ios"] } } }],
+    });
+    assert.notEqual((assetsRes[0].result as { isError?: boolean }).isError, true, (assetsRes[0].result as { content: Array<{ text: string }> }).content[0].text);
+    assert.match((assetsRes[0].result as { content: Array<{ text: string }> }).content[0].text, /Store release assets running asynchronously/);
+    const assetsDeadline = Date.now() + 3000;
+    while (
+      Date.now() < assetsDeadline &&
+      !runnerCalls.some((args) => args.includes("screenshot-studio"))
+    ) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(runnerCalls.some((args) => args.includes("screenshot-studio")), "action=assets must invoke screenshot-studio");
+    assert.equal(readStoreReleaseRequest(stateDir, project.slug), undefined, "assets completion consumes on-request");
+
     // 6. Supervisor records Store note (lessons <= 120 lines + app card); over-limit refused; Agent refused; repo stays git-clean
     const noteBad = await runMcpSession({
       args: ["--correlation", supCorr.correlationId, "--state-dir", stateDir],

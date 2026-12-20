@@ -153,7 +153,7 @@ function renderSeatCommandBlock(seat: SeatName, cmdPrefix: string, storeRelease?
       "Primary `paseo-factory` / `paseo_factory` MCP tools (prefer calling these directly):",
       "",
       supervisorFull
-        ? '  paseo-factory_supervisor_dispatch_lead({ message: "<directive>", workspace: "<project-root>", release?: { version?: "<x.y.z>" }, storeRelease?: { target?: "<staging|production>", platforms?: ["<android|ios>"], resumeRunId?: "<runId>", resolution?: <payload> } })  (or supervisor_dispatch_lead)'
+        ? '  paseo-factory_supervisor_dispatch_lead({ message: "<directive>", workspace: "<project-root>", release?: { version?: "<x.y.z>" }, storeRelease?: { target?: "<assets|staging|production>", platforms?: ["<android|ios>"], resumeRunId?: "<runId>", resolution?: <payload> } })  (or supervisor_dispatch_lead)'
         : '  paseo-factory_supervisor_dispatch_lead({ message: "<directive>", workspace: "<project-root>", release?: { version?: "<x.y.z>" } })  (or supervisor_dispatch_lead)',
       ...(supervisorFull
         ? ['  paseo-factory_supervisor_record_store_note({ target: "<lessons|app>", content: "<markdown>", appKey?: "<canonical-app>", workspace: "<project-root>" })  (or supervisor_record_store_note)']

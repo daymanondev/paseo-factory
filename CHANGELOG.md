@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.53.0] - 2026-12-20
+
+**1-Second Glance Visual Critique Law & Bridge `storeRelease` `assets` Action (ADR 0097, companion to `factory-release-lab` v0.9.0).**
+
+### Added / Changed
+
+- **Bridge Validation Fix (`plugin/bin/bridge.mjs`, `src/roles-contract.ts`, `test/bridge-mcp.test.ts`):** Enabled `"assets"` in `supervisor_dispatch_lead` (`storeRelease.target`) and `lead_store_release` (`action`) so standalone `Store assets prep` invokes `screenshot-studio` end-to-end over Spool without failing tool validation.
+- **1-Second Glance Visual Critique Law (`src/disposition-prompt.ts`, `plugin/server/surface-rpc.ts`, `docs/adr/0097-*.md`):** Tightened `designer` constraints, `reviewer` blocking defects, and `storeReleaseAssetsPrep` instructions to match `factory-release-lab v0.9.0` (`<= 7` EN / `<= 11` VI word headlines at `>= 0.070 * --canvas-width`, zero `subheadline`s alongside cards, 2-tier glance chips, Pure Visual Bento without truncated phone frames, all-slide Settings/Guide/FAQ text-wall bans, zero self-attributed quotes, and `~110pt` Search thumbnail squint checks).
+
 ## [0.52.0] - 2026-12-19
 
 **Writable `designer` Peer Disposition & Full-Resolution Visual Critique Loop (ADR 0096, companion to `factory-release-lab` v0.8.0).**

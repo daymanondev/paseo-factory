@@ -237,7 +237,7 @@ test("factory contract gate law (ticket 01, ADR 0054 §1/§2): a read-only dispo
     { PASEO_HOME: home },
   );
   assert.equal(engineer.status, 2);
-  assert.match(engineer.stderr, /--gate is required for the engineer disposition/);
+  assert.match(engineer.stderr, /--gate is required for writable dispositions \(engineer\|designer\)/);
 
   // A read-only disposition contracts without --gate: the structured fields
   // ride the spool and synthesize the canonical 4-section Brief.
