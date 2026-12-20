@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.0] - 2026-12-20
+
+**Project Docs Alignment, Repo Manifest, and Multi-Provider Hygiene (ADR 0100, amends ADR 0015, ADR 0048, ADR 0061 & ADR 0073).**
+
+### Added / Changed
+
+- **Pure Core Engine (`src/docs-alignment.ts`, `src/index.ts`, synced to `plugin/server/core/`):** Added canonical `.paseo-factory/manifest.json` (`Repo manifest`) schema/validation (rejecting forbidden authority/lane/secret keys, absolute/`..` paths, and symlinks/oversize), canonical SHA-256 `computeDocsDigest`, `<projectStateDir>/docs-alignment.json` state & boot recovery, deterministic pre-scan with legacy vendor doc warnings (read-only) and 6-status derivation (`not-aligned`, `bootstrap`, `aligned`, `drifted`, `running`, `failed`), 0-LLM greenfield bootstrap scaffold, preserve-first worker prompt builder, and 5-check `runMechanicalDocsGate`.
+- **Server Runner, Isolation & Runtime Integration (`plugin/server/docs-alignment-runner.ts`, `src/{project-memory,preflight,choke,workspace,factory-setup}.ts`, `plugin/server/{choke,roles,surface-rpc,release,factory-setup-runner,spool}.ts`, `plugin/bin/*.mjs`):** Added fail-closed preconditions with synchronous `reservedSlugs` lock, Path A deterministic bootstrap, Path B dedicated temporary worktree worker on the `lead` lane (3-attempt Gate loop, server-stamped `alignedAt`/`docsDigest`, clean auto-commit, non-overwriting `recommendedSkillPacks`), `factory.docs_alignment.{inspect,run}` RPCs, shim-aware `projectMemoryPresence` (skipping `@AGENTS.md`-only `CLAUDE.md`), `preflight.ts` verification fallback when `notebook.md` lacks a recipe, `checkRepoReleaseIntegrity` & write-fence support for `ARCHITECTURE.md` and `.paseo-factory/manifest.json`, reset/delete/boot-recovery lifecycle hooks, and Tier 1 `align_project_docs` + `supervisor_inspect_factory` `docsAlignment` summary.
+- **Shared View & Client UI (`plugin/shared/{rpc,view}.ts`, `plugin/server/{panel,snapshot-cache}.ts`, `plugin/client/factory/{project-panel,shell}.tsx`):** Added `DocsAlignmentViewSchema` (`FACTORY_VIEW_VERSION = 5`) and `DocsAlignmentCard` in the **Project** tab covering all 6 statuses (desktop actions + mobile read-only).
+
 ## [0.55.0] - 2026-12-20
 
 **Canonical Host-Side Brand Export Bundle & Automatic Launcher Icon Wiring Wave (ADR 0099, amends ADR 0088 & ADR 0094; companion to `factory-release-lab` v0.11.0).**
