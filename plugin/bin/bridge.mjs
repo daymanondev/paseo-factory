@@ -2149,6 +2149,15 @@ var sharedTools = {
               items: { type: "string", enum: ["android", "ios"] },
               description: "Optional platform filter (`android` and/or `ios`)."
             },
+            screenshots: {
+              type: "object",
+              required: ["mode"],
+              additionalProperties: false,
+              properties: {
+                mode: { type: "string", enum: ["reuse", "partial", "full"] },
+                slots: { type: "array", items: { type: "string" }, description: "Partial only: locale/scene.png" }
+              }
+            },
             resumeRunId: { type: "string", description: "Optional paused release-lab run ID to resume." },
             resolution: { description: "Optional Hole resolution payload for `resumeRunId`." }
           }
@@ -2765,7 +2774,8 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 // src/store-release-capability.ts
 var store_release_capability_exports = {};
 __export(store_release_capability_exports, {
-  resolveStoreReleaseCapability: () => resolveStoreReleaseCapability
+  resolveStoreReleaseCapability: () => resolveStoreReleaseCapability,
+  validScreenshotPlan: () => validScreenshotPlan
 });
 module.exports = __toCommonJS(store_release_capability_exports);
 var import_node_fs3 = require("node:fs");
@@ -2842,6 +2852,12 @@ function isValidMcpName(value) {
 // src/project-settings.ts
 var PROJECT_RELEASE_MODES = ["off", "on-request", "auto"];
 var PROJECT_STORE_RELEASE_MODES = ["off", "on-request", "auto-staging"];
+function validScreenshotPlan(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { mode, slots } = value;
+  if (mode === "reuse" || mode === "full") return Object.keys(value).length === 1;
+  return mode === "partial" && Object.keys(value).length === 2 && Array.isArray(slots) && slots.length > 0 && slots.length <= 500 && new Set(slots).size === slots.length && slots.every((s) => typeof s === "string" && /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+\.png$/.test(s));
+}
 function projectSettingsPath(state, slug) {
   if (!safeId(slug)) throw new FactoryError("invalid-project-slug", slug);
   return (0, import_node_path.join)(state, "projects", slug, "project-settings.json");
@@ -3041,7 +3057,8 @@ function resolveStoreReleaseCapability(input = {}) {
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
-  resolveStoreReleaseCapability
+  resolveStoreReleaseCapability,
+  validScreenshotPlan
 });
 
 return module.exports;
@@ -4772,8 +4789,13 @@ async function handleToolCall(name, rawArgs) {
         }
         resumeRunId = args.storeRelease.resumeRunId.trim();
       }
+      if (args.storeRelease.screenshots !== undefined &&
+          (!storeReleaseCapability.validScreenshotPlan(args.storeRelease.screenshots) || resumeRunId || target === "production")) {
+        return toolResult("Use screenshots only on new assets or staging requests. Select reuse, full, or partial with unique locale/scene.png slots.", true);
+      }
       storeRelease = {
         target,
+        ...(args.storeRelease.screenshots !== undefined ? { screenshots: args.storeRelease.screenshots } : {}),
         ...(platforms !== undefined ? { platforms } : {}),
         ...(resumeRunId !== undefined ? { resumeRunId } : {}),
         ...(args.storeRelease.resolution !== undefined ? { resolution: args.storeRelease.resolution } : {}),

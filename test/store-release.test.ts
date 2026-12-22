@@ -4944,3 +4944,38 @@ test("Studio stops after the original failure and two unsuccessful repairs, unti
   assert.ok((await dispatch()).ok);
   assert.equal(runs, 4);
 });
+
+test("Lead forwards Supervisor screenshot selection only to a compatible Release Lab CLI", async t => {
+  const dir = makeTempDir("shot-plan-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const bin = installFakeRunnerPlugin(paseoHome);
+  const projectRoot = makeMobileRepo(dir, ["android"]);
+  const project = ensureProjectRegistered(stateDir, projectRoot);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+  const request = { factory, stateDir, paseoHome, projectSlug: project.slug, projectRoot, action: "assets" as const,
+    listPlugins: async () => ({ ok: true as const, plugins: [{ id: "factory-release-lab", enabled: true, status: "running" as const, path: join(bin, "../../plugin") }] }) };
+  mkdirSync(join(projectRoot, ".store-release"), { recursive: true });
+  writeFileSync(join(projectRoot, ".store-release/screenshot-scenes.json"), '["photo.png"]');
+  writeFileSync(join(projectRoot, ".store-release/screenshot-locales.json"), '["fr-FR"]');
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "auto-staging" });
+  const missing = await storeReleaseProject(request);
+  assert.ok(!missing.ok && missing.code === "screenshot-plan-required");
+  const screenshots = { mode: "full" as const };
+  setStoreReleaseRequest(stateDir, project.slug, { target: "assets", screenshots });
+  const old = await storeReleaseProject(request);
+  assert.ok(!old.ok && old.code === "screenshot-plan-unsupported");
+  mkdirSync(join(bin, "../../src"));
+  writeFileSync(join(bin, "../../src/screenshot-plan.ts"), "");
+  let args: readonly string[] = [];
+  const res = await storeReleaseProject({ ...request, runner: async call => {
+    args = call.args;
+    return { exitCode: 0, stdout: JSON.stringify({ id: "run-plan", status: "completed" }), stderr: "" };
+  } });
+  assert.ok(res.ok && "settled" in res);
+  await res.settled;
+  assert.deepEqual(JSON.parse(args[args.indexOf("--screenshot-plan") + 1]!), screenshots);
+});

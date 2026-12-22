@@ -1,3 +1,4 @@
+import { screenshotDecision } from "./screenshot-decision.ts";
 import { prepareOpenDesignDispatch } from "./core/open-design/open-design-link.ts";
 import { resolveProjectHelperMcpRoster } from "./core/helper-mcp-sync.ts";
 import { resolveVaultUserHome } from "./core/vault-materialization.ts";
@@ -2629,6 +2630,10 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     const target = resolveTargetProject(request, "lead dispatch");
     if (!target.ok) return target;
     const { root, slug } = target;
+    if (request.storeRelease && request.from === "supervisor" && readStoreReleaseSettings(deps.stateDir, slug).mode !== "off") {
+      const message = screenshotDecision(root, request.storeRelease);
+      if (message) return { id: request.id, ok: false, code: "screenshot-plan-required", message };
+    }
     const ext = request as SpoolLeadDispatchRequest & { dispatchId?: string; waitFor?: string[] };
     const product = supervisorProductOf(slug);
     let gatedDispatchId: string | undefined = ext.dispatchId;
@@ -2731,6 +2736,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
             setStoreReleaseRequest(deps.stateDir, slug, {
               target: request.storeRelease.target,
               ...(request.storeRelease.platforms !== undefined ? { platforms: request.storeRelease.platforms } : {}),
+              ...(request.storeRelease.screenshots !== undefined ? { screenshots: request.storeRelease.screenshots } : {}),
               ...(request.storeRelease.resumeRunId !== undefined ? { resumeRunId: request.storeRelease.resumeRunId } : {}),
               ...(request.storeRelease.resolution !== undefined ? { resolution: request.storeRelease.resolution } : {}),
               requestedBy: from === "supervisor" ? "supervisor" : "owner",

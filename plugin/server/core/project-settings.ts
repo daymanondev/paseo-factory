@@ -42,9 +42,21 @@ export const STORE_RELEASE_REQUEST_TARGETS = ["assets", "staging", "production"]
 export type StoreReleaseRequestTarget = (typeof STORE_RELEASE_REQUEST_TARGETS)[number];
 export type StoreReleaseRequestPlatform = "android" | "ios";
 
+export type ScreenshotPlan = { mode: "reuse" | "full" } | { mode: "partial"; slots: string[] };
+
+export function validScreenshotPlan(value: unknown): value is ScreenshotPlan {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { mode, slots } = value as Record<string, unknown>;
+  if (mode === "reuse" || mode === "full") return Object.keys(value).length === 1;
+  return mode === "partial" && Object.keys(value).length === 2 && Array.isArray(slots) &&
+    slots.length > 0 && slots.length <= 500 && new Set(slots).size === slots.length &&
+    slots.every(s => typeof s === "string" && /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+\.png$/.test(s));
+}
+
 export interface StoreReleaseRequest {
   target: StoreReleaseRequestTarget;
   platforms?: StoreReleaseRequestPlatform[];
+  screenshots?: ScreenshotPlan;
   resumeRunId?: string;
   resolution?: unknown;
   requestedAt: string;
@@ -527,6 +539,7 @@ function storeReleaseRequestIsValid(value: unknown): value is StoreReleaseReques
   if (req.platforms !== undefined && normalizeStoreReleasePlatforms(req.platforms) === undefined) {
     return false;
   }
+  if (req.screenshots !== undefined && !validScreenshotPlan(req.screenshots)) return false;
   if (req.resumeRunId !== undefined && (typeof req.resumeRunId !== "string" || req.resumeRunId.trim() === "")) return false;
   if (req.requestedBy !== undefined && typeof req.requestedBy !== "string") return false;
   if (req.directive !== undefined && typeof req.directive !== "string") return false;
@@ -551,6 +564,7 @@ export function setStoreReleaseRequest(
   request: {
     target?: StoreReleaseRequestTarget;
     platforms?: StoreReleaseRequestPlatform[];
+    screenshots?: ScreenshotPlan;
     resumeRunId?: string;
     resolution?: unknown;
     requestedAt?: string;
@@ -574,7 +588,11 @@ export function setStoreReleaseRequest(
     if (resumeRunId !== undefined && resumeRunId === "") {
       throw new FactoryError("invalid-store-release-run-id", "Store release resumeRunId cannot be empty");
     }
+    if (request.screenshots !== undefined && (!validScreenshotPlan(request.screenshots) || resumeRunId || target === "production")) {
+      throw new FactoryError("invalid-screenshot-plan", "Expected a screenshot plan for a new assets or staging request");
+    }
     const record: StoreReleaseRequest = {
+      ...(request.screenshots ? { screenshots: request.screenshots } : {}),
       target,
       ...(platforms !== undefined ? { platforms } : {}),
       ...(resumeRunId !== undefined ? { resumeRunId } : {}),

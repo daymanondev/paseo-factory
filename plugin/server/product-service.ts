@@ -1440,6 +1440,7 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
                   setStoreReleaseRequest(deps.stateDir, downstreamSlug, {
                     target: rel.node.storeRelease.target,
                     ...(rel.node.storeRelease.platforms !== undefined ? { platforms: rel.node.storeRelease.platforms } : {}),
+                    ...(rel.node.storeRelease.screenshots !== undefined ? { screenshots: rel.node.storeRelease.screenshots } : {}),
                     ...(rel.node.storeRelease.resumeRunId !== undefined ? { resumeRunId: rel.node.storeRelease.resumeRunId } : {}),
                     ...(rel.node.storeRelease.resolution !== undefined ? { resolution: rel.node.storeRelease.resolution } : {}),
                     requestedBy: "supervisor",

@@ -3,7 +3,7 @@ export { spoolRequestSemanticKey } from "./core/mcp/transport.ts";
 import { withProjectIngressLock } from "./core/project-ingress-lock.ts";
 import { resolveProjectSkillPacks } from "./core/skill-hub.ts";
 import { enrichSpoolPeerPrompt, ensurePeerDispositionGuidance } from "./core/peer-prompt.ts";
-import { normalizeStoreReleasePlatforms, readProjectSettings } from "./core/project-settings.ts";
+import { validScreenshotPlan, type ScreenshotPlan, normalizeStoreReleasePlatforms, readProjectSettings } from "./core/project-settings.ts";
 import { derivePaseoHomeFromStateDir } from "./core/store-release-probe.ts";
 import { safeId } from "./core/safe-id.ts";
 import { recordUpgradeControlReceipt } from "./core/history-upgrade.ts";
@@ -324,6 +324,7 @@ export interface SpoolReleaseIntent {
 export interface SpoolStoreReleaseIntent {
   target: "assets" | "staging" | "production";
   platforms?: StoreReleasePlatformTarget[];
+  screenshots?: ScreenshotPlan;
   resumeRunId?: string;
   resolution?: unknown;
 }
@@ -1251,6 +1252,7 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
     if (rec.resumeRunId !== undefined && (typeof rec.resumeRunId !== "string" || rec.resumeRunId.trim() === "")) {
       return { ok: false };
     }
+    if (rec.screenshots !== undefined && (!validScreenshotPlan(rec.screenshots) || rec.resumeRunId || target === "production")) return { ok: false };
     const resumeRunId = typeof rec.resumeRunId === "string" ? rec.resumeRunId.trim() : undefined;
     return {
       ok: true,
@@ -1258,6 +1260,7 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
         storeRelease: {
           target,
           ...(platforms !== undefined ? { platforms } : {}),
+          ...(rec.screenshots ? { screenshots: rec.screenshots } : {}),
           ...(resumeRunId !== undefined ? { resumeRunId } : {}),
           ...(rec.resolution !== undefined ? { resolution: rec.resolution } : {}),
         },

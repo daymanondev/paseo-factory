@@ -4573,3 +4573,35 @@ test("reportSupervisor mentioning store-assets-approval injects compaction-safe 
   assert.match(supText, /Store Release Hole relay reminder \(compaction-safe\)/);
   assert.match(supText, /store-assets-approval/);
 });
+
+test("Supervisor receives the screenshot decision only on an opted-in dispatch, before creating an intent", async t => {
+  const { readStoreReleaseRequest, setProjectStoreReleaseSettings } = await import("../plugin/server/core/project-settings.ts");
+  const f = makeSpooledRuntime(t);
+  setProjectStoreReleaseSettings(f.stateDir, f.slug, { mode: "on-request" });
+  const dir = join(f.projectRoot, ".store-release");
+  mkdirSync(join(dir, "approved-screenshots/id"), { recursive: true });
+  writeFileSync(join(dir, "screenshot-scenes.json"), '["photo.png","receipt.png"]');
+  writeFileSync(join(dir, "screenshot-locales.json"), '["id"]');
+  writeFileSync(join(dir, "approved-screenshots/index.json"), '{"files":{"id/receipt.png":"old"}}');
+  writeFileSync(join(dir, "approved-screenshots/id/receipt.png"), "data");
+  const { screenshotDecision } = await import("../plugin/server/screenshot-decision.ts");
+  assert.equal(screenshotDecision(f.projectRoot, { target: "staging", resolution: { playAction: "sync-listing" } }), undefined);
+  assert.equal(screenshotDecision(f.projectRoot, { target: "assets", resumeRunId: "paused" }), undefined);
+  assert.equal(screenshotDecision(f.projectRoot, { target: "staging", platforms: ["ios"] }), undefined);
+  const req = { id: "plan", kind: "lead_dispatch", workspace: f.projectRoot, from: "supervisor",
+    message: "Only the photo UI changed", storeRelease: { target: "assets" } } as const;
+  const result = await f.leadMail.dispatchLead(req);
+  assert.ok(!result.ok);
+  assert.equal(result.code, "screenshot-plan-required");
+  assert.match(result.message, /Must capture: id\/photo.png/);
+  assert.equal(readStoreReleaseRequest(f.stateDir, f.slug), undefined);
+  for (const slots of [[], ["../bad.png"], ["id/photo.png", "id/photo.png"]]) {
+    assert.equal(parseSpoolRequest({ ...req, storeRelease: { target: "assets", screenshots: { mode: "partial", slots } } }), undefined);
+  }
+  const screenshots = { mode: "partial" as const, slots: ["id/photo.png"] };
+  const parsed = parseSpoolRequest({ ...req, storeRelease: { target: "assets", screenshots } });
+  assert.ok(parsed?.kind === "lead_dispatch");
+  const dispatched = await f.leadMail.dispatchLead(parsed);
+  assert.ok(dispatched.ok, dispatched.ok ? "" : dispatched.message);
+  assert.deepEqual(readStoreReleaseRequest(f.stateDir, f.slug)?.screenshots, screenshots);
+});

@@ -23,6 +23,7 @@ export interface SpoolReleaseIntent {
 export interface SpoolStoreReleaseIntent {
   target: "assets" | "staging" | "production";
   platforms?: Array<"android" | "ios">;
+  screenshots?: import("./project-settings.ts").ScreenshotPlan;
   resumeRunId?: string;
   resolution?: unknown;
 }

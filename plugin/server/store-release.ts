@@ -8,6 +8,7 @@
  * Day-0 Android upload keystores, waking Lead via mailbox, and managing the
  * Vault-only `Store notebook`.
  */
+import { screenshotDecision } from "./screenshot-decision.ts";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync } from "node:fs";
@@ -732,6 +733,18 @@ async function validateStoreReleasePreconditions(
         : detectedTargets.length > 0
           ? detectedTargets
           : runHoleInfo.platforms;
+
+  if (input.action === "assets" || input.action === "stage") {
+    const decision = screenshotDecision(input.projectRoot, {
+      target: input.action === "assets" ? "assets" : "staging", platforms: effectivePlatforms,
+      screenshots: pendingRequest?.screenshots,
+    });
+    if (decision) return { ok: false, result: failStoreRelease("screenshot-plan-required",
+      "Send this to Supervisor via lead_report_to_supervisor before staging. No Peer repair or capture needed yet. " + decision) };
+    if (pendingRequest?.screenshots && !existsSync(join(runnerBin.binPath, "../../src/screenshot-plan.ts"))) {
+      return { ok: false, result: failStoreRelease("screenshot-plan-unsupported", "Update Release Lab before using screenshot plans.") };
+    }
+  }
 
   const isAssetsOnlyAction =
     input.action === "assets" ||
@@ -2309,6 +2322,9 @@ export async function storeReleaseProject(input: StoreReleaseInput): Promise<Sto
     resolution: ctx.effectiveResolution,
   });
 
+  if ((input.action === "assets" || input.action === "stage") && ctx.pendingRequest?.screenshots) {
+    cliArgs.push("--screenshot-plan", JSON.stringify(ctx.pendingRequest.screenshots));
+  }
   if (input.action === "probe") {
     return runStoreReleaseProbe(input, ctx, runner, cliArgs, runnerEnv);
   }

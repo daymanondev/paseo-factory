@@ -51,6 +51,13 @@ export const sharedTools: Record<string, ToolDefinition> = {
               items: { type: "string", enum: ["android", "ios"] },
               description: "Optional platform filter (`android` and/or `ios`).",
             },
+            screenshots: {
+              type: "object", required: ["mode"], additionalProperties: false,
+              properties: {
+                mode: { type: "string", enum: ["reuse", "partial", "full"] },
+                slots: { type: "array", items: { type: "string" }, description: "Partial only: locale/scene.png" },
+              },
+            },
             resumeRunId: { type: "string", description: "Optional paused release-lab run ID to resume." },
             resolution: { description: "Optional Hole resolution payload for `resumeRunId`." },
           },

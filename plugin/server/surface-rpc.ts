@@ -16,6 +16,7 @@ import { discoverRepoMcps } from "./core/repo-capabilities.ts";
 import { normalizeMcpName, safeId } from "./core/safe-id.ts";
 import { detectMobilePlatforms, inspectStoreAssetsStatus, readLatestStoreReleaseRun, reconcileStoreReleaseRunStatus } from "./core/store-release-probe.ts";
 import { resolveStoreReleaseCapability } from "./core/store-release-capability.ts";
+import { screenshotDecision } from "./screenshot-decision.ts";
 import { hasActiveStoreReleaseForProject, resolveReleaseLabWithDaemon, resolveStoreReleaseRunnerBin } from "./store-release.ts";
 import { linkedPreviewBundle } from "./core/open-design/preview-bundle.ts";
 import { serveDesignStudio } from "./core/open-design/preview-server.ts";
@@ -7269,6 +7270,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       }
       const mode = readStoreReleaseSettings(deps.stateDir, target.project.slug).mode;
       const assetsStatus = inspectStoreAssetsStatus(target.project.root);
+      const screenshotBrief = mode === "off" ? undefined : screenshotDecision(target.project.root, { target: "assets" });
       const modeStep =
         mode === "off"
           ? "4. If the `reviewer` finds visual defects, run at most 1 bounded `designer` polish pass and re-run `studio-preview --strict`. Since Store release mode is currently off, after Peer verification/studio-preview completes, report ready to the Owner so they can open Asset Studio directly from the Store Release card."
@@ -7280,6 +7282,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         "2. **Deterministic strict check & `designer` full-res self-critique**: Run `node <release-lab>/bin/release-lab.mjs studio-preview --strict --project <root> --json` to enforce Tier 1 anti-uniformity/ui-anchor/glance-word-budget/custom-theme/icon-craft/contrast/callout/copy rules, then have the `designer` Peer visually inspect `store-simulation-sheet.png` **AND every full-resolution slide PNG in `fullResSlidePaths` plus `candidatePreviewPaths`** (applying the 1-Second / ~110pt Search Thumbnail Squint Test + Apple 2.3.3 app-in-use check) before committing and calling `agent_claim`.",
         "3. **Independent read-only `reviewer` full-res vision audit**: Dispatch a read-only `reviewer` peer to run `node <release-lab>/bin/release-lab.mjs studio-preview --strict --project . --out /tmp/preview-<task> --json` (read-only `--out` outside repo when gitignored `.store-release/screenshots/preview/` is absent) and visually inspect **`store-simulation-sheet.png` AND every full-resolution slide PNG (`fullResSlidePaths`) + `sharedRawLocaleFallbacks`** against `.store-release/art-direction.json`. Fail flat primitive clipart, uniform slide headers, wordy \"slideuments\" (2-line subheadlines, 4-line callouts), Settings/FAQ/Guide text-wall dumps, 0%-UI graphic posters, `>135%` chrome-stripping crops (Apple 2.3.3 / Play Metadata policy risk), disjointed white-on-dark bricks, self-attributed quotes, clipped `raw-crop` words, low-contrast kickers, Play `240x240` center play-button collisions, or wrong-locale/error raw screenshots as **BLOCKING** defects.",
         modeStep,
+        ...(screenshotBrief ? [screenshotBrief] : []),
       ].join("\n");
 
       const anchor = resolveSupervisorAnchorProject(target.project.slug, target.project.root);

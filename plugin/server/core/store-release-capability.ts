@@ -11,6 +11,7 @@
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+export { validScreenshotPlan } from "./project-settings.ts";
 import { readStoreReleaseSettings } from "./project-settings.ts";
 import type { ProjectStoreReleaseMode } from "./project-settings.ts";
 import { detectMobilePlatforms } from "./store-release-probe.ts";

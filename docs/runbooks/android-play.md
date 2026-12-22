@@ -27,3 +27,23 @@ The Supervisor records a fresh request via `supervisor_dispatch_lead` after Owne
 Use `staging` for `sync-listing` with the audit plan and `create-draft` with the production plan. Use `production` for `submit-review` with a fresh production plan. Match the run used to generate the plan. Listing actions can omit the run on both calls.
 
 The Lead passes the action and matching run ID. A resolution supplied by the Lead cannot authorize a write. Factory consumes the request before launching a write, including in auto-staging mode. A failed or timed-out attempt requires a fresh approval. Avoid opening concurrent edits from other clients for the same app.
+
+## Screenshot scope for a Store run
+
+For apps with `.store-release/screenshot-scenes.json`, Supervisor chooses
+`storeRelease.screenshots` on a new assets or Android staging request. A
+missing decision returns the available locales, scenes, missing approved
+files and a bounded sample of changed paths. No Lead mail or request is
+created until the decision is valid. Check the actual UI change before
+choosing. Describe the reason in the dispatch message.
+
+| Change | screenshots |
+| --- | --- |
+| Logic fix, store copy or framing only | `{"mode":"reuse"}` |
+| Only the French photo UI changed | `{"mode":"partial","slots":["fr-FR/photo.png"]}` |
+| First batch or broad redesign | `{"mode":"full"}` |
+
+Include each affected locale and scene pair. Release Lab verifies all remaining
+sources against the approved snapshot. A refresh pauses for Studio approval.
+Omit the plan when resuming. Play operations, TestFlight and ordinary GitHub
+releases do not request a capture plan.
