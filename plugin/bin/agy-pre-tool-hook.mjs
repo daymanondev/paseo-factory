@@ -1300,6 +1300,19 @@ var import_node_fs = require("node:fs");
 var import_node_os = require("node:os");
 var import_node_path = require("node:path");
 
+// src/play-actions.ts
+var PLAY_ACTIONS = [
+  "inspect-store",
+  "watch-review",
+  "reconcile-store",
+  "audit-listing",
+  "sync-listing",
+  "prepare-production",
+  "validate-release",
+  "create-draft",
+  "submit-review"
+];
+
 // src/constants.ts
 var MIN_CONTRACT_TIMEOUT_SECONDS = 60;
 var MAX_CONTRACT_TIMEOUT_SECONDS = 3600;
@@ -1337,7 +1350,7 @@ var sharedTools = {
         },
         storeRelease: {
           type: "object",
-          description: "Optional Owner Store release intent (`assets`, `staging`, or `production`, optional `platforms`, optional `resumeRunId` + `resolution` to resume a paused Hole). Note: `lead_store_release` auto-pushes Gate-accepted unpushed `HEAD` commits to `origin/<branch>` server-side on `github-actions` targets (Store release remote sync) without `lead_release`, manual `git push`, or version bumps.",
+          description: "For Play writes pin platforms [android], resumeRunId to the staged run and resolution {playAction, plan, approved:true} from the Owner-approved audit. Use staging for sync-listing/create-draft and production for submit-review. Optional Owner Store release intent (`assets`, `staging`, or `production`, optional `platforms`, optional `resumeRunId` + `resolution` to resume a paused Hole). Note: `lead_store_release` auto-pushes Gate-accepted unpushed `HEAD` commits to `origin/<branch>` server-side on `github-actions` targets (Store release remote sync) without `lead_release`, manual `git push`, or version bumps.",
           properties: {
             target: {
               type: "string",
@@ -1588,14 +1601,14 @@ var sharedTools = {
   },
   lead_store_release: {
     name: "lead_store_release",
-    description: "Run the deterministic factory-release-lab store runner server-side (`probe`, `assets`, `stage`, `submit`, or `resume` a paused Hole). On `github-actions` targets, `stage`, `submit`, `assets`, and `store-assets-approval` `resume` automatically fast-forward push Gate-accepted unpushed `HEAD` commits to `origin/<branch>` server-side (Store release remote sync \u2014 never halt on `release-fence` / `git push` or bump versions just to push). `probe` returns synchronous Vault/platform/store readiness JSON; `assets` runs `screenshot-studio` (no Vault credentials needed); `stage`, `submit`, and `resume` execute asynchronously at zero seat tokens and wake Lead via mailbox on completion, Hole pause, or failure. Never run release-lab inside a seat shell.",
+    description: "Store changes use official APIs only. Console UI belongs to the Owner. For TestFlight only use stage with platforms [ios] to skip metadata and review. Run the deterministic factory-release-lab store runner server-side (`probe`, `assets`, `stage`, `submit`, or `resume` a paused Hole). On `github-actions` targets, `stage`, `submit`, `assets`, and `store-assets-approval` `resume` automatically fast-forward push Gate-accepted unpushed `HEAD` commits to `origin/<branch>` server-side (Store release remote sync \u2014 never halt on `release-fence` / `git push` or bump versions just to push). `probe` returns synchronous Vault/platform/store readiness JSON; `assets` runs `screenshot-studio` (no Vault credentials needed); `stage`, `submit`, and `resume` execute asynchronously at zero seat tokens and wake Lead via mailbox on completion, Hole pause, or failure. Never run release-lab inside a seat shell.",
     inputSchema: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["probe", "assets", "stage", "submit", "resume"],
-          description: "Store release action to execute."
+          enum: ["probe", "assets", "stage", "submit", "resume", ...PLAY_ACTIONS],
+          description: "Android: inspect-store reads lifecycle. Use reconcile-store with the upload run before retrying. audit-listing and prepare-production return a plan. validate-release discards its draft. sync-listing, create-draft and submit-review require one matching Owner-approved plan. watch-review checks once. These actions return JSON synchronously."
         },
         platforms: {
           type: "array",
@@ -1604,7 +1617,7 @@ var sharedTools = {
         },
         runId: {
           type: "string",
-          description: "Existing release-lab run ID (required for `resume`, optional for `submit`)."
+          description: "Existing release-lab run ID. For Play provide the staged Android run except for optional scoping on inspect-store, audit-listing and sync-listing."
         },
         resolution: {
           description: "Optional Hole resolution payload for `resume`."
@@ -2163,27 +2176,441 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 // src/agy-capability-policy.ts
 var agy_capability_policy_exports = {};
 __export(agy_capability_policy_exports, {
+  agyStoreUiDenial: () => agyStoreUiDenial,
   evaluateAgyCallMcpTool: () => evaluateAgyCallMcpTool,
   evaluateAgySkillRead: () => evaluateAgySkillRead,
   parseAgyToolInput: () => parseAgyToolInput,
   resolveAgySeatProjectRoot: () => resolveAgySeatProjectRoot
 });
 module.exports = __toCommonJS(agy_capability_policy_exports);
-var import_node_fs13 = require("node:fs");
+
+// src/store-release-capability.ts
+var import_node_fs5 = require("node:fs");
+var import_node_path5 = require("node:path");
+
+// src/project-settings.ts
+var import_node_path3 = require("node:path");
+
+// src/errors.ts
+var FactoryError = class extends Error {
+  code;
+  constructor(code, message) {
+    super(message);
+    this.name = "FactoryError";
+    this.code = code;
+  }
+};
+
+// src/json-store.ts
+var import_node_async_hooks2 = require("node:async_hooks");
+var import_node_fs2 = require("node:fs");
+
+// src/events.ts
+var PEER_DISPOSITIONS = ["engineer", "designer", "architect", "reviewer", "scout"];
+var READ_ONLY_PEER_DISPOSITIONS = ["architect", "reviewer", "scout"];
+function isReadOnlyPeerDisposition(disposition) {
+  return READ_ONLY_PEER_DISPOSITIONS.includes(disposition ?? "");
+}
+
+// src/constants.ts
+var DEFAULT_CONTRACT_TIMEOUT_SECONDS = 900;
+var DEFAULT_GATE_TIMEOUT_MS = DEFAULT_CONTRACT_TIMEOUT_SECONDS * 1e3;
+var GATE_OUTPUT_CAP_BYTES = 2 * 1024 * 1024;
+
+// src/history-admission.ts
+var import_node_async_hooks = require("node:async_hooks");
+
+// src/project.ts
+var import_node_child_process = require("node:child_process");
+var import_node_crypto = require("node:crypto");
+var import_node_fs = require("node:fs");
+var import_node_path = require("node:path");
+var GIT_TIMEOUT_MS = 1e4;
+function resolveProject(cwd) {
+  let stdout;
+  try {
+    stdout = (0, import_node_child_process.execFileSync)("git", ["rev-parse", "--show-toplevel", "--git-common-dir"], {
+      cwd,
+      encoding: "utf8",
+      timeout: GIT_TIMEOUT_MS,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+  } catch (err) {
+    const stderr = err.stderr;
+    const first = typeof stderr === "string" && stderr.trim() !== "" ? stderr.trim().split("\n")[0] : "";
+    return { ok: false, reason: first !== "" ? first : err instanceof Error ? err.message : String(err) };
+  }
+  const lines = stdout.trim().split("\n");
+  const root = lines[0]?.trim() ?? "";
+  const commonDirRaw = lines[1]?.trim() ?? "";
+  if (root === "" || commonDirRaw === "") {
+    return { ok: false, reason: `git did not answer --show-toplevel --git-common-dir for ${cwd}` };
+  }
+  const commonDirAbs = (0, import_node_path.isAbsolute)(commonDirRaw) ? commonDirRaw : (0, import_node_path.resolve)(cwd, commonDirRaw);
+  let gitCommonDir;
+  try {
+    gitCommonDir = (0, import_node_fs.realpathSync)(commonDirAbs);
+  } catch {
+    return { ok: false, reason: `the git common dir ${commonDirAbs} of ${root} does not exist on disk` };
+  }
+  const hash = (0, import_node_crypto.createHash)("sha1").update(gitCommonDir).digest("hex").slice(0, 6);
+  return { ok: true, root, gitCommonDir, slug: `${(0, import_node_path.basename)(root)}-${hash}` };
+}
+function projectStateDir(stateDir, projectSlug) {
+  return (0, import_node_path.join)(stateDir, "projects", projectSlug);
+}
+var LEAD_ROTATION_STATES = ["normal", "rotation_pending", "handing_over"];
+function readProjectRegistration(stateDir, slug) {
+  const path = (0, import_node_path.join)(projectStateDir(stateDir, slug), "project.json");
+  if (!(0, import_node_fs.existsSync)(path)) return void 0;
+  try {
+    const parsed = JSON.parse((0, import_node_fs.readFileSync)(path, "utf8"));
+    if (typeof parsed.root !== "string" || parsed.root === "") return void 0;
+    const taskWorkspaces = {};
+    if (parsed.taskWorkspaces !== void 0 && parsed.taskWorkspaces !== null && typeof parsed.taskWorkspaces === "object" && !Array.isArray(parsed.taskWorkspaces)) {
+      for (const [task, wsId] of Object.entries(parsed.taskWorkspaces)) {
+        if (typeof wsId === "string" && wsId !== "") taskWorkspaces[task] = wsId;
+      }
+    }
+    const dispatchers = [];
+    if (Array.isArray(parsed.dispatchers)) {
+      for (const id of parsed.dispatchers) {
+        if (typeof id === "string" && id.trim() !== "" && !dispatchers.includes(id.trim())) {
+          dispatchers.push(id.trim());
+        }
+      }
+    }
+    const releasedSupervisors = [];
+    const rawReleases = [
+      ...Array.isArray(parsed.releasedSupervisors) ? parsed.releasedSupervisors : [],
+      ...parsed.releasedSupervisor !== null && typeof parsed.releasedSupervisor === "object" && !Array.isArray(parsed.releasedSupervisor) ? [parsed.releasedSupervisor] : []
+    ];
+    for (const rawRelease of rawReleases) {
+      if (rawRelease === null || typeof rawRelease !== "object" || Array.isArray(rawRelease)) continue;
+      const candidate = rawRelease;
+      if (typeof candidate.agentId === "string" && candidate.agentId !== "" && typeof candidate.waitingOnLead === "string" && candidate.waitingOnLead !== "" && typeof candidate.releasedAt === "string" && candidate.releasedAt !== "" && !releasedSupervisors.some((record) => record.agentId === candidate.agentId)) {
+        releasedSupervisors.push(candidate);
+      }
+    }
+    return {
+      slug,
+      root: parsed.root,
+      ...typeof parsed.name === "string" && parsed.name !== "" ? { name: parsed.name } : {},
+      ...typeof parsed.commonDir === "string" && parsed.commonDir !== "" ? { commonDir: parsed.commonDir } : {},
+      ...typeof parsed.supervisor === "string" && parsed.supervisor !== "" ? { supervisor: parsed.supervisor } : {},
+      ...typeof parsed.lead === "string" && parsed.lead !== "" ? { lead: parsed.lead } : {},
+      ...releasedSupervisors.length > 0 ? { releasedSupervisors } : {},
+      ...typeof parsed.rotationState === "string" && LEAD_ROTATION_STATES.includes(parsed.rotationState) ? { rotationState: parsed.rotationState } : {},
+      ...typeof parsed.handoffRequestedAt === "string" && parsed.handoffRequestedAt !== "" ? { handoffRequestedAt: parsed.handoffRequestedAt } : {},
+      ...typeof parsed.workspaceId === "string" && parsed.workspaceId !== "" ? { workspaceId: parsed.workspaceId } : {},
+      ...typeof parsed.paseoProjectId === "string" && parsed.paseoProjectId !== "" ? { paseoProjectId: parsed.paseoProjectId } : {},
+      ...Object.keys(taskWorkspaces).length > 0 ? { taskWorkspaces } : {},
+      ...dispatchers.length > 0 ? { dispatchers } : {},
+      ...typeof parsed.productSlug === "string" && parsed.productSlug !== "" ? { productSlug: parsed.productSlug } : {},
+      ...typeof parsed.deliveredTopologyRevision === "number" && Number.isInteger(parsed.deliveredTopologyRevision) && parsed.deliveredTopologyRevision >= 0 ? { deliveredTopologyRevision: parsed.deliveredTopologyRevision } : {}
+    };
+  } catch {
+    return void 0;
+  }
+}
+
+// src/history-admission.ts
+var offlineMaintenance = new import_node_async_hooks.AsyncLocalStorage();
+var context = new import_node_async_hooks.AsyncLocalStorage();
+
+// src/json-store.ts
+function readOptionalJson(path, code = "state-json-invalid") {
+  try {
+    return JSON.parse((0, import_node_fs2.readFileSync)(path, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return void 0;
+    throw new FactoryError(code, `${code}: ${path}: ${String(error)}`);
+  }
+}
+var mutation = new import_node_async_hooks2.AsyncLocalStorage();
+
+// src/open-design/open-design-link-state.ts
+var import_node_fs3 = require("node:fs");
+var import_node_path2 = require("node:path");
+
+// src/safe-id.ts
+function safeId(value) {
+  return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(value) && value !== "..";
+}
+var MCP_NAME_MAX_CHARS = 128;
+var MCP_ASCII_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+var UNSAFE_MCP_NAMES = /* @__PURE__ */ new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  "paseo_factory",
+  "paseo-factory"
+]);
+var MCP_FIRST_SEGMENT_RE = /^@?[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+var MCP_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+function isValidMcpName(value) {
+  if (typeof value !== "string") return false;
+  if (MCP_ASCII_CONTROL_RE.test(value)) return false;
+  if (value !== value.trim()) return false;
+  if (value.length === 0 || value.length > MCP_NAME_MAX_CHARS) return false;
+  if (UNSAFE_MCP_NAMES.has(value) || UNSAFE_MCP_NAMES.has(value.toLowerCase())) return false;
+  if (value.includes("..") || value.includes("\\")) return false;
+  const segments = value.split("/");
+  if (!MCP_FIRST_SEGMENT_RE.test(segments[0] ?? "")) return false;
+  for (let i = 1; i < segments.length; i += 1) {
+    if (!MCP_SEGMENT_RE.test(segments[i] ?? "")) return false;
+  }
+  return true;
+}
+
+// src/open-design/open-design-link-state.ts
+function openDesignBundleReady(root) {
+  return (0, import_node_fs3.existsSync)((0, import_node_path2.join)(root, "design/index.html")) || (0, import_node_fs3.existsSync)((0, import_node_path2.join)(root, "design/screens.html"));
+}
+function parseOpenDesignLink(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
+  const link = value;
+  if (typeof link.projectId !== "string" || !safeId(link.projectId) || typeof link.projectName !== "string" || !["designSystemId", "directionId"].every((key) => link[key] == null || typeof link[key] === "string") || typeof link.sourceUpdatedAt !== "number" || !Number.isFinite(link.sourceUpdatedAt) || typeof link.syncedAt !== "string" || !link.syncedAt.trim() || typeof link.digest !== "string" || !link.digest.trim() || typeof link.screenCount !== "number" || !Number.isFinite(link.screenCount) || !Array.isArray(link.files) || !link.files.every((file) => typeof file === "string")) return void 0;
+  return value;
+}
+function readOpenDesignLink(root) {
+  let value;
+  try {
+    value = JSON.parse((0, import_node_fs3.readFileSync)((0, import_node_path2.join)(root, "design/open-design-link.json"), "utf8"));
+  } catch (e) {
+    if (e instanceof SyntaxError || e.code === "ENOENT") return void 0;
+    throw e;
+  }
+  return parseOpenDesignLink(value);
+}
+
+// src/project-settings.ts
+var PROJECT_RELEASE_MODES = ["off", "on-request", "auto"];
+var PROJECT_STORE_RELEASE_MODES = ["off", "on-request", "auto-staging"];
+function projectSettingsPath(state, slug) {
+  if (!safeId(slug)) throw new FactoryError("invalid-project-slug", slug);
+  return (0, import_node_path3.join)(state, "projects", slug, "project-settings.json");
+}
+var isStringArray = (value) => Array.isArray(value) && value.every((item) => typeof item === "string");
+var ASCII_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+var SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function isValidRepoMcpSourceFile(value) {
+  if (typeof value !== "string" || ASCII_CONTROL_RE.test(value)) return false;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || value !== trimmed) return false;
+  if (trimmed.startsWith("/") || trimmed.startsWith("\\") || /^[a-zA-Z]:/.test(trimmed)) return false;
+  return !trimmed.split(/[\\/]/).some((seg) => seg === "" || seg === "." || seg === "..");
+}
+function repoMcpTrustEntryIsValid(value) {
+  if (!isPlainObject(value)) return false;
+  if (typeof value.sha256 !== "string" || !SHA256_HEX_RE.test(value.sha256)) return false;
+  if (typeof value.approvedAt !== "string" || value.approvedAt.trim() === "" || !Number.isFinite(Date.parse(value.approvedAt))) {
+    return false;
+  }
+  if (!isValidRepoMcpSourceFile(value.sourceFile)) return false;
+  return true;
+}
+function repoMcpTrustIsValid(value) {
+  if (!isPlainObject(value)) return false;
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (!isValidMcpName(key)) return false;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor || !repoMcpTrustEntryIsValid(descriptor.value)) return false;
+  }
+  return true;
+}
+function releaseSettingsAreValid(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const rel = value;
+  if (typeof rel.mode !== "string" || !PROJECT_RELEASE_MODES.includes(rel.mode)) return false;
+  if (rel.branch !== void 0 && (typeof rel.branch !== "string" || rel.branch.trim() === "")) return false;
+  if (typeof rel.updatedAt !== "string" || rel.updatedAt.trim() === "") return false;
+  return true;
+}
+function storeReleaseSettingsAreValid(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const sr = value;
+  if (typeof sr.mode !== "string" || !PROJECT_STORE_RELEASE_MODES.includes(sr.mode)) return false;
+  if (typeof sr.updatedAt !== "string" || sr.updatedAt.trim() === "") return false;
+  return true;
+}
+function projectSettingsAreValid(value) {
+  const v = value;
+  return v !== null && typeof v === "object" && !Array.isArray(v) && v.schemaVersion === 1 && Number.isSafeInteger(v.revision) && v.revision >= 0 && (v.skillPacks === void 0 || isStringArray(v.skillPacks)) && (v.helperMcps === void 0 || Array.isArray(v.helperMcps) && v.helperMcps.every(isValidMcpName)) && (v.repoMcpTrust === void 0 || repoMcpTrustIsValid(v.repoMcpTrust)) && (v.openDesignCheckpointPaths === void 0 || isStringArray(v.openDesignCheckpointPaths)) && (v.release === void 0 || releaseSettingsAreValid(v.release)) && (v.storeRelease === void 0 || storeReleaseSettingsAreValid(v.storeRelease));
+}
+function readProjectSettings(state, slug) {
+  const path = projectSettingsPath(state, slug);
+  const value = readOptionalJson(path, "project-settings-invalid");
+  if (value === void 0) return { schemaVersion: 1, revision: 0 };
+  if (!projectSettingsAreValid(value)) throw new FactoryError("project-settings-invalid", `project-settings-invalid: ${path}`);
+  return value;
+}
+function readStoreReleaseSettings(state, slug) {
+  const sr = readProjectSettings(state, slug).storeRelease;
+  return sr === void 0 ? { mode: "off" } : { ...sr };
+}
+
+// src/store-release-probe.ts
+var import_node_fs4 = require("node:fs");
+var import_node_path4 = require("node:path");
+function isPlainRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function parseJsonObject(raw) {
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return isPlainRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function readJsonObject(path) {
+  try {
+    return parseJsonObject((0, import_node_fs4.readFileSync)(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+function listDirNames(dir) {
+  try {
+    return (0, import_node_fs4.readdirSync)(dir);
+  } catch {
+    return [];
+  }
+}
+function listSubdirs(dir) {
+  try {
+    return (0, import_node_fs4.readdirSync)(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  } catch {
+    return [];
+  }
+}
+function hasAndroidProjectMarkers(projectRoot) {
+  const candidates = [
+    "android/app/build.gradle",
+    "android/app/build.gradle.kts",
+    "android/build.gradle",
+    "android/build.gradle.kts",
+    "android/settings.gradle",
+    "android/settings.gradle.kts",
+    "app/build.gradle",
+    "app/build.gradle.kts",
+    "AndroidManifest.xml",
+    "android/app/src/main/AndroidManifest.xml"
+  ];
+  return candidates.some((rel) => (0, import_node_fs4.existsSync)((0, import_node_path4.join)(projectRoot, rel)));
+}
+function hasIosProjectMarkers(projectRoot) {
+  const rootEntries = listDirNames(projectRoot);
+  if (rootEntries.some((name) => name.endsWith(".xcodeproj") || name.endsWith(".xcworkspace"))) {
+    return true;
+  }
+  const iosDir = (0, import_node_path4.join)(projectRoot, "ios");
+  if (!(0, import_node_fs4.existsSync)(iosDir)) return false;
+  if ((0, import_node_fs4.existsSync)((0, import_node_path4.join)(iosDir, "Podfile"))) return true;
+  const iosEntries = listDirNames(iosDir);
+  if (iosEntries.some((name) => name.endsWith(".xcodeproj") || name.endsWith(".xcworkspace"))) {
+    return true;
+  }
+  return listSubdirs(iosDir).some((sub) => (0, import_node_fs4.existsSync)((0, import_node_path4.join)(iosDir, sub, "Info.plist")));
+}
+function detectMobilePlatforms(projectRoot) {
+  if (!projectRoot || !(0, import_node_fs4.existsSync)(projectRoot)) return [];
+  const detected = /* @__PURE__ */ new Set();
+  const manifest = readJsonObject((0, import_node_path4.join)(projectRoot, ".store-release", "manifest.json"));
+  if (manifest !== null) {
+    if (Array.isArray(manifest.platforms)) {
+      for (const platform of manifest.platforms) {
+        if (platform === "android" || platform === "ios") detected.add(platform);
+      }
+    }
+    const toolchain = isPlainRecord(manifest.toolchain) ? manifest.toolchain : null;
+    if (manifest.projectKind === "expo" || toolchain?.expoPrebuild === true) {
+      detected.add("expo");
+    }
+  }
+  const appJson = readJsonObject((0, import_node_path4.join)(projectRoot, "app.json"));
+  const expoBlock = appJson !== null && isPlainRecord(appJson.expo) ? appJson.expo : null;
+  if (expoBlock !== null) {
+    detected.add("expo");
+    if (typeof expoBlock.android === "object" && expoBlock.android !== null) detected.add("android");
+    if (typeof expoBlock.ios === "object" && expoBlock.ios !== null) detected.add("ios");
+  }
+  if ((0, import_node_fs4.existsSync)((0, import_node_path4.join)(projectRoot, "eas.json")) || (0, import_node_fs4.existsSync)((0, import_node_path4.join)(projectRoot, "app.config.ts")) || (0, import_node_fs4.existsSync)((0, import_node_path4.join)(projectRoot, "app.config.js")) || (0, import_node_fs4.existsSync)((0, import_node_path4.join)(projectRoot, "app.config.mjs"))) {
+    detected.add("expo");
+  }
+  const pkg = readJsonObject((0, import_node_path4.join)(projectRoot, "package.json"));
+  if (pkg !== null) {
+    const depSections = [pkg.dependencies, pkg.devDependencies, pkg.peerDependencies];
+    for (const section of depSections) {
+      if (isPlainRecord(section) && ("expo" in section || "expo-router" in section)) {
+        detected.add("expo");
+      }
+    }
+  }
+  if (hasAndroidProjectMarkers(projectRoot)) detected.add("android");
+  if (hasIosProjectMarkers(projectRoot)) detected.add("ios");
+  return ["android", "ios", "expo"].filter((platform) => detected.has(platform));
+}
+var DEFAULT_STORE_RELEASE_STALE_MS = 90 * 60 * 1e3;
+
+// src/store-release-capability.ts
+function resolveStoreReleaseCapability(input = {}) {
+  const projectRoot = typeof input.projectRoot === "string" ? input.projectRoot.trim() : "";
+  const isMobile = projectRoot !== "" && (detectMobilePlatforms(projectRoot).length > 0 || (0, import_node_fs5.existsSync)((0, import_node_path5.join)(projectRoot, ".store-release", "manifest.json")));
+  const stateDir = typeof input.stateDir === "string" ? input.stateDir.trim() : "";
+  const projectSlug = typeof input.projectSlug === "string" ? input.projectSlug.trim() : "";
+  let mode = "off";
+  if (stateDir !== "" && projectSlug !== "") {
+    try {
+      mode = readStoreReleaseSettings(stateDir, projectSlug).mode;
+    } catch {
+      mode = "off";
+    }
+  }
+  const isActive = isMobile && mode !== "off";
+  const leadEnabled = isActive;
+  const supervisorTier = !isMobile ? "hidden" : isActive ? "full" : "off-hint";
+  return {
+    isMobile,
+    mode,
+    isActive,
+    leadEnabled,
+    supervisorTier
+  };
+}
+
+// src/store-ui-policy.ts
+var STORE_UI_DENIAL = "Use official store APIs through Factory. For Console-only work, stop and send the Owner a link, steps and values.";
+function isDesktopControlTool(name, mcp) {
+  return [name, mcp?.server, mcp?.tool].some((value) => typeof value === "string" && /(?:^|[.:/_-])(?:(?:cua|node)[_-]repl|computer[_-]use|browser|playwright|puppeteer|chrome[_-]devtools|desktop[_-]control)(?:$|[.:/_-])/i.test(value));
+}
+function isStoreUiCommand(command, projectRoot) {
+  if (/(?:^|[\s/;&|"'(])(?:open|xdg-open|start|webbrowser|chrome|chromium|safari|firefox|playwright|puppeteer)\b[^\n]*(?:appstoreconnect\.apple\.com|play\.google\.com\/console|developer\.apple\.com\/account)/i.test(command)) return true;
+  return /\b(?:osascript|automator|open\s+-a)\b[^\n]*(?:Chrome|Safari|System Events|Firefox)/i.test(command) && resolveStoreReleaseCapability({ projectRoot }).isMobile;
+}
+
+// src/agy-capability-policy.ts
+var import_node_fs14 = require("node:fs");
 var import_node_os5 = require("node:os");
-var import_node_path14 = require("node:path");
+var import_node_path15 = require("node:path");
 
 // src/agy-home.ts
 var import_node_os4 = require("node:os");
-var import_node_path12 = require("node:path");
+var import_node_path13 = require("node:path");
 
 // src/open-design/open-design.ts
-var import_node_fs2 = require("node:fs");
-var import_node_path2 = require("node:path");
+var import_node_fs7 = require("node:fs");
+var import_node_path7 = require("node:path");
 
 // src/design-studio/brand-style.ts
-var import_node_fs = require("node:fs");
-var import_node_path = require("node:path");
+var import_node_fs6 = require("node:fs");
+var import_node_path6 = require("node:path");
 var BRAND_STYLE_ARCHETYPE_IDS = [
   "playful-gamified",
   "enterprise-precision",
@@ -2719,16 +3146,16 @@ function parseDesignStudioState(raw) {
   return state;
 }
 function assertContainedDesignFile(root, relPath) {
-  const canonicalRoot = (0, import_node_fs.existsSync)(root) ? (0, import_node_fs.realpathSync)(root) : (0, import_node_path.resolve)(root);
-  const full = (0, import_node_path.resolve)(canonicalRoot, relPath);
-  if (full !== canonicalRoot && !full.startsWith(canonicalRoot + import_node_path.sep)) {
+  const canonicalRoot = (0, import_node_fs6.existsSync)(root) ? (0, import_node_fs6.realpathSync)(root) : (0, import_node_path6.resolve)(root);
+  const full = (0, import_node_path6.resolve)(canonicalRoot, relPath);
+  if (full !== canonicalRoot && !full.startsWith(canonicalRoot + import_node_path6.sep)) {
     throw new Error(`Design file escapes project root: ${relPath}`);
   }
-  const designDir = (0, import_node_path.join)(canonicalRoot, "design");
-  if ((0, import_node_fs.existsSync)(designDir) && (0, import_node_fs.lstatSync)(designDir).isSymbolicLink()) {
+  const designDir = (0, import_node_path6.join)(canonicalRoot, "design");
+  if ((0, import_node_fs6.existsSync)(designDir) && (0, import_node_fs6.lstatSync)(designDir).isSymbolicLink()) {
     throw new Error("design/ must not be a symlink");
   }
-  if ((0, import_node_fs.existsSync)(full) && (0, import_node_fs.lstatSync)(full).isSymbolicLink()) {
+  if ((0, import_node_fs6.existsSync)(full) && (0, import_node_fs6.lstatSync)(full).isSymbolicLink()) {
     throw new Error(`${relPath} must not be a symlink`);
   }
   return full;
@@ -2740,9 +3167,9 @@ function readBrandStyle(root) {
   } catch {
     return void 0;
   }
-  if (!(0, import_node_fs.existsSync)(filePath)) return void 0;
+  if (!(0, import_node_fs6.existsSync)(filePath)) return void 0;
   try {
-    return parseBrandStyleProfile(JSON.parse((0, import_node_fs.readFileSync)(filePath, "utf8")));
+    return parseBrandStyleProfile(JSON.parse((0, import_node_fs6.readFileSync)(filePath, "utf8")));
   } catch {
     return void 0;
   }
@@ -2754,9 +3181,9 @@ function readDesignState(root) {
   } catch {
     return void 0;
   }
-  if (!(0, import_node_fs.existsSync)(filePath)) return void 0;
+  if (!(0, import_node_fs6.existsSync)(filePath)) return void 0;
   try {
-    return parseDesignStudioState(JSON.parse((0, import_node_fs.readFileSync)(filePath, "utf8")));
+    return parseDesignStudioState(JSON.parse((0, import_node_fs6.readFileSync)(filePath, "utf8")));
   } catch {
     return void 0;
   }
@@ -2778,33 +3205,26 @@ Deliver mockups/index.html (interactive), screens.html (story-grouped Flow Board
 Prototype routing reads ?screen=<id>&state=<state>, reflects root dataset.screen/state and handles scrum:set-state messages. Preserve app navigation for contextual empty/loading/error/offline/permission-denied states. Keep screen/state controls in the outer Studio. Use product language and SVG icons; keep internal spec identifiers in documentation.
 Record actual offline Chromium evidence in browser.json: network: disabled, consoleErrors: [], pageErrors: [], viewports with screen, width/height, scrollWidth/clientWidth and SHA-256 PNG screenshot path/hash. Capture screens-board (screens-board.png) and every Core Screen at its declared surface (Mobile 390x844, Desktop 1280x800, responsive both). Record passing keyboard populated checks for each Core Screen and all five system states through edge screens/state handlers, or the legacy six-state matrix. Record detector {tool: open-design, passed: true, nonAdvisoryCount: 0, viewportsChecked, findings}. Derive it from factory open-design lint --dir <mockupsDir> and actual viewport checks; never invent results. Dev consumes the approved manifest, DESIGN.md, styles.css and screens.html; UI Dev and QA supply the same offline evidence before sign-off.`;
 function inspectOpenDesignHost(environment = process.env) {
-  const resourceRoot = environment.OPEN_DESIGN_RESOURCE_ROOT ?? (process.platform === "win32" ? (0, import_node_path2.join)(environment.LOCALAPPDATA ?? "", "Programs/Open Design/resources/open-design") : "/Applications/Open Design.app/Contents/Resources/open-design");
-  const available = (0, import_node_fs2.existsSync)(resourceRoot);
-  const cli = (0, import_node_path2.join)((0, import_node_path2.dirname)(resourceRoot), "app/prebundled/daemon/daemon-cli.mjs");
-  const catalog = (0, import_node_path2.join)(resourceRoot, "design-systems");
-  const designSystems = (0, import_node_fs2.existsSync)(catalog) ? (0, import_node_fs2.readdirSync)(catalog).filter((id) => (0, import_node_fs2.existsSync)((0, import_node_path2.join)(catalog, id, "tokens.css")) && (0, import_node_fs2.existsSync)((0, import_node_path2.join)(catalog, id, "DESIGN.md"))).sort().map((id) => ({ id, directory: (0, import_node_path2.join)(catalog, id), tokens: (0, import_node_path2.join)(catalog, id, "tokens.css"), design: (0, import_node_path2.join)(catalog, id, "DESIGN.md"), usage: (0, import_node_path2.join)(catalog, id, "USAGE.md"), components: (0, import_node_path2.join)(catalog, id, "components.manifest.json") })) : [];
-  const binary = process.platform === "darwin" ? (0, import_node_path2.resolve)(resourceRoot, "../../MacOS/Open Design") : process.platform === "win32" ? (0, import_node_path2.resolve)(resourceRoot, "../../Open Design.exe") : process.execPath;
-  return { binary: (0, import_node_fs2.existsSync)(binary) ? binary : process.execPath, available: available || !!environment.OPEN_DESIGN_DAEMON_URL, resourceRoot: available ? resourceRoot : null, daemonUrl: environment.OPEN_DESIGN_DAEMON_URL ?? null, cli: (0, import_node_fs2.existsSync)(cli) ? cli : null, designSystems };
+  const resourceRoot = environment.OPEN_DESIGN_RESOURCE_ROOT ?? (process.platform === "win32" ? (0, import_node_path7.join)(environment.LOCALAPPDATA ?? "", "Programs/Open Design/resources/open-design") : "/Applications/Open Design.app/Contents/Resources/open-design");
+  const available = (0, import_node_fs7.existsSync)(resourceRoot);
+  const cli = (0, import_node_path7.join)((0, import_node_path7.dirname)(resourceRoot), "app/prebundled/daemon/daemon-cli.mjs");
+  const catalog = (0, import_node_path7.join)(resourceRoot, "design-systems");
+  const designSystems = (0, import_node_fs7.existsSync)(catalog) ? (0, import_node_fs7.readdirSync)(catalog).filter((id) => (0, import_node_fs7.existsSync)((0, import_node_path7.join)(catalog, id, "tokens.css")) && (0, import_node_fs7.existsSync)((0, import_node_path7.join)(catalog, id, "DESIGN.md"))).sort().map((id) => ({ id, directory: (0, import_node_path7.join)(catalog, id), tokens: (0, import_node_path7.join)(catalog, id, "tokens.css"), design: (0, import_node_path7.join)(catalog, id, "DESIGN.md"), usage: (0, import_node_path7.join)(catalog, id, "USAGE.md"), components: (0, import_node_path7.join)(catalog, id, "components.manifest.json") })) : [];
+  const binary = process.platform === "darwin" ? (0, import_node_path7.resolve)(resourceRoot, "../../MacOS/Open Design") : process.platform === "win32" ? (0, import_node_path7.resolve)(resourceRoot, "../../Open Design.exe") : process.execPath;
+  return { binary: (0, import_node_fs7.existsSync)(binary) ? binary : process.execPath, available: available || !!environment.OPEN_DESIGN_DAEMON_URL, resourceRoot: available ? resourceRoot : null, daemonUrl: environment.OPEN_DESIGN_DAEMON_URL ?? null, cli: (0, import_node_fs7.existsSync)(cli) ? cli : null, designSystems };
 }
 
 // src/helper-mcp-sync.ts
 var import_node_crypto3 = require("node:crypto");
-var import_node_fs8 = require("node:fs");
+var import_node_fs10 = require("node:fs");
 var import_node_os = require("node:os");
-var import_node_path7 = require("node:path");
-
-// src/events.ts
-var PEER_DISPOSITIONS = ["engineer", "designer", "architect", "reviewer", "scout"];
-var READ_ONLY_PEER_DISPOSITIONS = ["architect", "reviewer", "scout"];
-function isReadOnlyPeerDisposition(disposition) {
-  return READ_ONLY_PEER_DISPOSITIONS.includes(disposition ?? "");
-}
+var import_node_path9 = require("node:path");
 
 // src/helper-mcp-store.ts
-var import_node_fs3 = require("node:fs");
+var import_node_fs8 = require("node:fs");
 function readHelperJson(path, strict = false) {
   try {
-    const value = JSON.parse((0, import_node_fs3.readFileSync)(path, "utf8"));
+    const value = JSON.parse((0, import_node_fs8.readFileSync)(path, "utf8"));
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected a JSON object");
     return value;
   } catch (error) {
@@ -2813,264 +3233,10 @@ function readHelperJson(path, strict = false) {
   }
 }
 
-// src/project.ts
-var import_node_child_process = require("node:child_process");
-var import_node_crypto = require("node:crypto");
-var import_node_fs4 = require("node:fs");
-var import_node_path3 = require("node:path");
-
-// src/errors.ts
-var FactoryError = class extends Error {
-  code;
-  constructor(code, message) {
-    super(message);
-    this.name = "FactoryError";
-    this.code = code;
-  }
-};
-
-// src/project.ts
-var GIT_TIMEOUT_MS = 1e4;
-function resolveProject(cwd) {
-  let stdout;
-  try {
-    stdout = (0, import_node_child_process.execFileSync)("git", ["rev-parse", "--show-toplevel", "--git-common-dir"], {
-      cwd,
-      encoding: "utf8",
-      timeout: GIT_TIMEOUT_MS,
-      stdio: ["ignore", "pipe", "pipe"]
-    });
-  } catch (err) {
-    const stderr = err.stderr;
-    const first = typeof stderr === "string" && stderr.trim() !== "" ? stderr.trim().split("\n")[0] : "";
-    return { ok: false, reason: first !== "" ? first : err instanceof Error ? err.message : String(err) };
-  }
-  const lines = stdout.trim().split("\n");
-  const root = lines[0]?.trim() ?? "";
-  const commonDirRaw = lines[1]?.trim() ?? "";
-  if (root === "" || commonDirRaw === "") {
-    return { ok: false, reason: `git did not answer --show-toplevel --git-common-dir for ${cwd}` };
-  }
-  const commonDirAbs = (0, import_node_path3.isAbsolute)(commonDirRaw) ? commonDirRaw : (0, import_node_path3.resolve)(cwd, commonDirRaw);
-  let gitCommonDir;
-  try {
-    gitCommonDir = (0, import_node_fs4.realpathSync)(commonDirAbs);
-  } catch {
-    return { ok: false, reason: `the git common dir ${commonDirAbs} of ${root} does not exist on disk` };
-  }
-  const hash = (0, import_node_crypto.createHash)("sha1").update(gitCommonDir).digest("hex").slice(0, 6);
-  return { ok: true, root, gitCommonDir, slug: `${(0, import_node_path3.basename)(root)}-${hash}` };
-}
-function projectStateDir(stateDir, projectSlug) {
-  return (0, import_node_path3.join)(stateDir, "projects", projectSlug);
-}
-var LEAD_ROTATION_STATES = ["normal", "rotation_pending", "handing_over"];
-function readProjectRegistration(stateDir, slug) {
-  const path = (0, import_node_path3.join)(projectStateDir(stateDir, slug), "project.json");
-  if (!(0, import_node_fs4.existsSync)(path)) return void 0;
-  try {
-    const parsed = JSON.parse((0, import_node_fs4.readFileSync)(path, "utf8"));
-    if (typeof parsed.root !== "string" || parsed.root === "") return void 0;
-    const taskWorkspaces = {};
-    if (parsed.taskWorkspaces !== void 0 && parsed.taskWorkspaces !== null && typeof parsed.taskWorkspaces === "object" && !Array.isArray(parsed.taskWorkspaces)) {
-      for (const [task, wsId] of Object.entries(parsed.taskWorkspaces)) {
-        if (typeof wsId === "string" && wsId !== "") taskWorkspaces[task] = wsId;
-      }
-    }
-    const dispatchers = [];
-    if (Array.isArray(parsed.dispatchers)) {
-      for (const id of parsed.dispatchers) {
-        if (typeof id === "string" && id.trim() !== "" && !dispatchers.includes(id.trim())) {
-          dispatchers.push(id.trim());
-        }
-      }
-    }
-    const releasedSupervisors = [];
-    const rawReleases = [
-      ...Array.isArray(parsed.releasedSupervisors) ? parsed.releasedSupervisors : [],
-      ...parsed.releasedSupervisor !== null && typeof parsed.releasedSupervisor === "object" && !Array.isArray(parsed.releasedSupervisor) ? [parsed.releasedSupervisor] : []
-    ];
-    for (const rawRelease of rawReleases) {
-      if (rawRelease === null || typeof rawRelease !== "object" || Array.isArray(rawRelease)) continue;
-      const candidate = rawRelease;
-      if (typeof candidate.agentId === "string" && candidate.agentId !== "" && typeof candidate.waitingOnLead === "string" && candidate.waitingOnLead !== "" && typeof candidate.releasedAt === "string" && candidate.releasedAt !== "" && !releasedSupervisors.some((record) => record.agentId === candidate.agentId)) {
-        releasedSupervisors.push(candidate);
-      }
-    }
-    return {
-      slug,
-      root: parsed.root,
-      ...typeof parsed.name === "string" && parsed.name !== "" ? { name: parsed.name } : {},
-      ...typeof parsed.commonDir === "string" && parsed.commonDir !== "" ? { commonDir: parsed.commonDir } : {},
-      ...typeof parsed.supervisor === "string" && parsed.supervisor !== "" ? { supervisor: parsed.supervisor } : {},
-      ...typeof parsed.lead === "string" && parsed.lead !== "" ? { lead: parsed.lead } : {},
-      ...releasedSupervisors.length > 0 ? { releasedSupervisors } : {},
-      ...typeof parsed.rotationState === "string" && LEAD_ROTATION_STATES.includes(parsed.rotationState) ? { rotationState: parsed.rotationState } : {},
-      ...typeof parsed.handoffRequestedAt === "string" && parsed.handoffRequestedAt !== "" ? { handoffRequestedAt: parsed.handoffRequestedAt } : {},
-      ...typeof parsed.workspaceId === "string" && parsed.workspaceId !== "" ? { workspaceId: parsed.workspaceId } : {},
-      ...typeof parsed.paseoProjectId === "string" && parsed.paseoProjectId !== "" ? { paseoProjectId: parsed.paseoProjectId } : {},
-      ...Object.keys(taskWorkspaces).length > 0 ? { taskWorkspaces } : {},
-      ...dispatchers.length > 0 ? { dispatchers } : {},
-      ...typeof parsed.productSlug === "string" && parsed.productSlug !== "" ? { productSlug: parsed.productSlug } : {},
-      ...typeof parsed.deliveredTopologyRevision === "number" && Number.isInteger(parsed.deliveredTopologyRevision) && parsed.deliveredTopologyRevision >= 0 ? { deliveredTopologyRevision: parsed.deliveredTopologyRevision } : {}
-    };
-  } catch {
-    return void 0;
-  }
-}
-
-// src/project-settings.ts
-var import_node_path5 = require("node:path");
-
-// src/json-store.ts
-var import_node_async_hooks2 = require("node:async_hooks");
-var import_node_fs5 = require("node:fs");
-
-// src/constants.ts
-var DEFAULT_CONTRACT_TIMEOUT_SECONDS = 900;
-var DEFAULT_GATE_TIMEOUT_MS = DEFAULT_CONTRACT_TIMEOUT_SECONDS * 1e3;
-var GATE_OUTPUT_CAP_BYTES = 2 * 1024 * 1024;
-
-// src/history-admission.ts
-var import_node_async_hooks = require("node:async_hooks");
-var offlineMaintenance = new import_node_async_hooks.AsyncLocalStorage();
-var context = new import_node_async_hooks.AsyncLocalStorage();
-
-// src/json-store.ts
-function readOptionalJson(path, code = "state-json-invalid") {
-  try {
-    return JSON.parse((0, import_node_fs5.readFileSync)(path, "utf8"));
-  } catch (error) {
-    if (error.code === "ENOENT") return void 0;
-    throw new FactoryError(code, `${code}: ${path}: ${String(error)}`);
-  }
-}
-var mutation = new import_node_async_hooks2.AsyncLocalStorage();
-
-// src/open-design/open-design-link-state.ts
-var import_node_fs6 = require("node:fs");
-var import_node_path4 = require("node:path");
-
-// src/safe-id.ts
-function safeId(value) {
-  return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(value) && value !== "..";
-}
-var MCP_NAME_MAX_CHARS = 128;
-var MCP_ASCII_CONTROL_RE = /[\u0000-\u001f\u007f]/;
-var UNSAFE_MCP_NAMES = /* @__PURE__ */ new Set([
-  "__proto__",
-  "constructor",
-  "prototype",
-  "paseo_factory",
-  "paseo-factory"
-]);
-var MCP_FIRST_SEGMENT_RE = /^@?[A-Za-z0-9][A-Za-z0-9._:-]*$/;
-var MCP_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
-function isValidMcpName(value) {
-  if (typeof value !== "string") return false;
-  if (MCP_ASCII_CONTROL_RE.test(value)) return false;
-  if (value !== value.trim()) return false;
-  if (value.length === 0 || value.length > MCP_NAME_MAX_CHARS) return false;
-  if (UNSAFE_MCP_NAMES.has(value) || UNSAFE_MCP_NAMES.has(value.toLowerCase())) return false;
-  if (value.includes("..") || value.includes("\\")) return false;
-  const segments = value.split("/");
-  if (!MCP_FIRST_SEGMENT_RE.test(segments[0] ?? "")) return false;
-  for (let i = 1; i < segments.length; i += 1) {
-    if (!MCP_SEGMENT_RE.test(segments[i] ?? "")) return false;
-  }
-  return true;
-}
-
-// src/open-design/open-design-link-state.ts
-function openDesignBundleReady(root) {
-  return (0, import_node_fs6.existsSync)((0, import_node_path4.join)(root, "design/index.html")) || (0, import_node_fs6.existsSync)((0, import_node_path4.join)(root, "design/screens.html"));
-}
-function parseOpenDesignLink(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
-  const link = value;
-  if (typeof link.projectId !== "string" || !safeId(link.projectId) || typeof link.projectName !== "string" || !["designSystemId", "directionId"].every((key) => link[key] == null || typeof link[key] === "string") || typeof link.sourceUpdatedAt !== "number" || !Number.isFinite(link.sourceUpdatedAt) || typeof link.syncedAt !== "string" || !link.syncedAt.trim() || typeof link.digest !== "string" || !link.digest.trim() || typeof link.screenCount !== "number" || !Number.isFinite(link.screenCount) || !Array.isArray(link.files) || !link.files.every((file) => typeof file === "string")) return void 0;
-  return value;
-}
-function readOpenDesignLink(root) {
-  let value;
-  try {
-    value = JSON.parse((0, import_node_fs6.readFileSync)((0, import_node_path4.join)(root, "design/open-design-link.json"), "utf8"));
-  } catch (e) {
-    if (e instanceof SyntaxError || e.code === "ENOENT") return void 0;
-    throw e;
-  }
-  return parseOpenDesignLink(value);
-}
-
-// src/project-settings.ts
-var PROJECT_RELEASE_MODES = ["off", "on-request", "auto"];
-var PROJECT_STORE_RELEASE_MODES = ["off", "on-request", "auto-staging"];
-function projectSettingsPath(state, slug) {
-  if (!safeId(slug)) throw new FactoryError("invalid-project-slug", slug);
-  return (0, import_node_path5.join)(state, "projects", slug, "project-settings.json");
-}
-var isStringArray = (value) => Array.isArray(value) && value.every((item) => typeof item === "string");
-var ASCII_CONTROL_RE = /[\u0000-\u001f\u007f]/;
-var SHA256_HEX_RE = /^[a-f0-9]{64}$/;
-function isPlainObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-function isValidRepoMcpSourceFile(value) {
-  if (typeof value !== "string" || ASCII_CONTROL_RE.test(value)) return false;
-  const trimmed = value.trim();
-  if (trimmed.length === 0 || value !== trimmed) return false;
-  if (trimmed.startsWith("/") || trimmed.startsWith("\\") || /^[a-zA-Z]:/.test(trimmed)) return false;
-  return !trimmed.split(/[\\/]/).some((seg) => seg === "" || seg === "." || seg === "..");
-}
-function repoMcpTrustEntryIsValid(value) {
-  if (!isPlainObject(value)) return false;
-  if (typeof value.sha256 !== "string" || !SHA256_HEX_RE.test(value.sha256)) return false;
-  if (typeof value.approvedAt !== "string" || value.approvedAt.trim() === "" || !Number.isFinite(Date.parse(value.approvedAt))) {
-    return false;
-  }
-  if (!isValidRepoMcpSourceFile(value.sourceFile)) return false;
-  return true;
-}
-function repoMcpTrustIsValid(value) {
-  if (!isPlainObject(value)) return false;
-  for (const key of Object.getOwnPropertyNames(value)) {
-    if (!isValidMcpName(key)) return false;
-    const descriptor = Object.getOwnPropertyDescriptor(value, key);
-    if (!descriptor || !repoMcpTrustEntryIsValid(descriptor.value)) return false;
-  }
-  return true;
-}
-function releaseSettingsAreValid(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const rel = value;
-  if (typeof rel.mode !== "string" || !PROJECT_RELEASE_MODES.includes(rel.mode)) return false;
-  if (rel.branch !== void 0 && (typeof rel.branch !== "string" || rel.branch.trim() === "")) return false;
-  if (typeof rel.updatedAt !== "string" || rel.updatedAt.trim() === "") return false;
-  return true;
-}
-function storeReleaseSettingsAreValid(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const sr = value;
-  if (typeof sr.mode !== "string" || !PROJECT_STORE_RELEASE_MODES.includes(sr.mode)) return false;
-  if (typeof sr.updatedAt !== "string" || sr.updatedAt.trim() === "") return false;
-  return true;
-}
-function projectSettingsAreValid(value) {
-  const v = value;
-  return v !== null && typeof v === "object" && !Array.isArray(v) && v.schemaVersion === 1 && Number.isSafeInteger(v.revision) && v.revision >= 0 && (v.skillPacks === void 0 || isStringArray(v.skillPacks)) && (v.helperMcps === void 0 || Array.isArray(v.helperMcps) && v.helperMcps.every(isValidMcpName)) && (v.repoMcpTrust === void 0 || repoMcpTrustIsValid(v.repoMcpTrust)) && (v.openDesignCheckpointPaths === void 0 || isStringArray(v.openDesignCheckpointPaths)) && (v.release === void 0 || releaseSettingsAreValid(v.release)) && (v.storeRelease === void 0 || storeReleaseSettingsAreValid(v.storeRelease));
-}
-function readProjectSettings(state, slug) {
-  const path = projectSettingsPath(state, slug);
-  const value = readOptionalJson(path, "project-settings-invalid");
-  if (value === void 0) return { schemaVersion: 1, revision: 0 };
-  if (!projectSettingsAreValid(value)) throw new FactoryError("project-settings-invalid", `project-settings-invalid: ${path}`);
-  return value;
-}
-
 // src/repo-capabilities.ts
 var import_node_crypto2 = require("node:crypto");
-var import_node_fs7 = require("node:fs");
-var import_node_path6 = require("node:path");
+var import_node_fs9 = require("node:fs");
+var import_node_path8 = require("node:path");
 var MAX_SKILL_TREE_DEPTH = 32;
 var SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 var ASCII_CONTROL_RE2 = /[\u0000-\u001f\u007f]/;
@@ -3104,46 +3270,46 @@ function computeRepoMcpSha256(entry) {
 }
 function resolveRealRoot(projectRoot) {
   if (!projectRoot || projectRoot.trim() === "") return null;
-  const resolvedRoot = (0, import_node_path6.resolve)(projectRoot);
+  const resolvedRoot = (0, import_node_path8.resolve)(projectRoot);
   try {
-    const realRoot = (0, import_node_fs7.realpathSync)(resolvedRoot);
-    if (!(0, import_node_fs7.statSync)(realRoot).isDirectory()) return null;
+    const realRoot = (0, import_node_fs9.realpathSync)(resolvedRoot);
+    if (!(0, import_node_fs9.statSync)(realRoot).isDirectory()) return null;
     return { resolvedRoot, realRoot };
   } catch {
     return null;
   }
 }
 function isWithinRoot(realRoot, realTarget) {
-  const rel = (0, import_node_path6.relative)(realRoot, realTarget);
-  return rel !== "" && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !(0, import_node_path6.isAbsolute)(rel);
+  const rel = (0, import_node_path8.relative)(realRoot, realTarget);
+  return rel !== "" && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !(0, import_node_path8.isAbsolute)(rel);
 }
 function toPosixRelative(fromRoot, targetPath) {
-  return (0, import_node_path6.relative)(fromRoot, targetPath).split(import_node_path6.sep).join("/");
+  return (0, import_node_path8.relative)(fromRoot, targetPath).split(import_node_path8.sep).join("/");
 }
 function walkContainedSkillTree(dirPath, realRoot, visited, depth) {
   if (depth > MAX_SKILL_TREE_DEPTH) return false;
   let realDir;
   try {
-    realDir = (0, import_node_fs7.realpathSync)(dirPath);
+    realDir = (0, import_node_fs9.realpathSync)(dirPath);
     if (!isWithinRoot(realRoot, realDir)) return false;
-    if (!(0, import_node_fs7.statSync)(realDir).isDirectory()) return false;
+    if (!(0, import_node_fs9.statSync)(realDir).isDirectory()) return false;
   } catch {
     return false;
   }
   if (visited.has(realDir)) return false;
   visited.add(realDir);
   try {
-    const entries = (0, import_node_fs7.readdirSync)(dirPath, { withFileTypes: true });
+    const entries = (0, import_node_fs9.readdirSync)(dirPath, { withFileTypes: true });
     for (const entry of entries) {
       if (EXCLUDED_SKILL_NAMES.has(entry.name)) continue;
       if (!entry.isSymbolicLink() && !entry.isDirectory()) continue;
-      const childPath = (0, import_node_path6.join)(dirPath, entry.name);
+      const childPath = (0, import_node_path8.join)(dirPath, entry.name);
       let realChild;
       let childStat;
       try {
-        realChild = (0, import_node_fs7.realpathSync)(childPath);
+        realChild = (0, import_node_fs9.realpathSync)(childPath);
         if (!isWithinRoot(realRoot, realChild)) return false;
-        childStat = (0, import_node_fs7.statSync)(realChild);
+        childStat = (0, import_node_fs9.statSync)(realChild);
       } catch {
         return false;
       }
@@ -3161,20 +3327,20 @@ function walkContainedSkillTree(dirPath, realRoot, visited, depth) {
   }
 }
 function validateContainedSkillDir(skillDir, resolvedRoot, realRoot) {
-  const resolvedSkillDir = (0, import_node_path6.resolve)(skillDir);
+  const resolvedSkillDir = (0, import_node_path8.resolve)(skillDir);
   let realSkillDir;
   try {
-    realSkillDir = (0, import_node_fs7.realpathSync)(resolvedSkillDir);
+    realSkillDir = (0, import_node_fs9.realpathSync)(resolvedSkillDir);
     if (!isWithinRoot(realRoot, realSkillDir)) return null;
-    if (!(0, import_node_fs7.statSync)(realSkillDir).isDirectory()) return null;
+    if (!(0, import_node_fs9.statSync)(realSkillDir).isDirectory()) return null;
   } catch {
     return null;
   }
-  const skillMdPath = (0, import_node_path6.join)(resolvedSkillDir, "SKILL.md");
+  const skillMdPath = (0, import_node_path8.join)(resolvedSkillDir, "SKILL.md");
   try {
-    const realSkillMd = (0, import_node_fs7.realpathSync)(skillMdPath);
+    const realSkillMd = (0, import_node_fs9.realpathSync)(skillMdPath);
     if (!isWithinRoot(realRoot, realSkillMd)) return null;
-    if (!(0, import_node_fs7.statSync)(realSkillMd).isFile()) return null;
+    if (!(0, import_node_fs9.statSync)(realSkillMd).isFile()) return null;
   } catch {
     return null;
   }
@@ -3193,18 +3359,18 @@ function isValidSkillName(name) {
   return name !== "." && name !== ".." && SKILL_NAME_RE.test(name);
 }
 function scanSkillDirectoryRoot(skillsRoot, source, resolvedRoot, realRoot, byName) {
-  if (!(0, import_node_fs7.existsSync)(skillsRoot)) return;
+  if (!(0, import_node_fs9.existsSync)(skillsRoot)) return;
   let realSkillsRoot;
   try {
-    realSkillsRoot = (0, import_node_fs7.realpathSync)(skillsRoot);
+    realSkillsRoot = (0, import_node_fs9.realpathSync)(skillsRoot);
     if (!isWithinRoot(realRoot, realSkillsRoot)) return;
-    if (!(0, import_node_fs7.statSync)(realSkillsRoot).isDirectory()) return;
+    if (!(0, import_node_fs9.statSync)(realSkillsRoot).isDirectory()) return;
   } catch {
     return;
   }
   let entries;
   try {
-    entries = (0, import_node_fs7.readdirSync)(skillsRoot, { withFileTypes: true }).sort((a, b) => compareCodeUnits(a.name, b.name));
+    entries = (0, import_node_fs9.readdirSync)(skillsRoot, { withFileTypes: true }).sort((a, b) => compareCodeUnits(a.name, b.name));
   } catch {
     return;
   }
@@ -3213,7 +3379,7 @@ function scanSkillDirectoryRoot(skillsRoot, source, resolvedRoot, realRoot, byNa
     const name = entry.name;
     if (!isValidSkillName(name)) continue;
     if (byName.has(name)) continue;
-    const validated = validateContainedSkillDir((0, import_node_path6.join)(skillsRoot, name), resolvedRoot, realRoot);
+    const validated = validateContainedSkillDir((0, import_node_path8.join)(skillsRoot, name), resolvedRoot, realRoot);
     if (!validated) continue;
     byName.set(name, {
       name,
@@ -3257,27 +3423,27 @@ function parseSkillsManifestCandidates(doc) {
   return candidates;
 }
 function scanSkillsManifest(resolvedRoot, realRoot, byName) {
-  const manifestPath = (0, import_node_path6.join)(resolvedRoot, ".agents", "skills.json");
+  const manifestPath = (0, import_node_path8.join)(resolvedRoot, ".agents", "skills.json");
   let realManifest;
   try {
-    realManifest = (0, import_node_fs7.realpathSync)(manifestPath);
+    realManifest = (0, import_node_fs9.realpathSync)(manifestPath);
     if (!isWithinRoot(realRoot, realManifest)) return;
-    if (!(0, import_node_fs7.statSync)(realManifest).isFile()) return;
+    if (!(0, import_node_fs9.statSync)(realManifest).isFile()) return;
   } catch {
     return;
   }
   let parsed;
   try {
-    parsed = JSON.parse((0, import_node_fs7.readFileSync)(realManifest, "utf8"));
+    parsed = JSON.parse((0, import_node_fs9.readFileSync)(realManifest, "utf8"));
   } catch {
     return;
   }
   for (const candidate of parseSkillsManifestCandidates(parsed)) {
-    let targetDir = (0, import_node_path6.resolve)(resolvedRoot, candidate.path);
-    if ((0, import_node_path6.basename)(targetDir) === "SKILL.md") {
+    let targetDir = (0, import_node_path8.resolve)(resolvedRoot, candidate.path);
+    if ((0, import_node_path8.basename)(targetDir) === "SKILL.md") {
       try {
-        if ((0, import_node_fs7.statSync)(targetDir).isFile()) {
-          targetDir = (0, import_node_path6.dirname)(targetDir);
+        if ((0, import_node_fs9.statSync)(targetDir).isFile()) {
+          targetDir = (0, import_node_path8.dirname)(targetDir);
         }
       } catch {
         continue;
@@ -3285,7 +3451,7 @@ function scanSkillsManifest(resolvedRoot, realRoot, byName) {
     }
     const validated = validateContainedSkillDir(targetDir, resolvedRoot, realRoot);
     if (!validated) continue;
-    const name = candidate.name ?? (0, import_node_path6.basename)(validated.path);
+    const name = candidate.name ?? (0, import_node_path8.basename)(validated.path);
     if (!isValidSkillName(name)) continue;
     if (byName.has(name)) continue;
     byName.set(name, {
@@ -3299,9 +3465,9 @@ function discoverRepoSkills(projectRoot) {
   const root = resolveRealRoot(projectRoot);
   if (!root) return [];
   const byName = /* @__PURE__ */ new Map();
-  scanSkillDirectoryRoot((0, import_node_path6.join)(root.resolvedRoot, ".claude", "skills"), "claude", root.resolvedRoot, root.realRoot, byName);
-  scanSkillDirectoryRoot((0, import_node_path6.join)(root.resolvedRoot, ".agents", "skills"), "agents", root.resolvedRoot, root.realRoot, byName);
-  scanSkillDirectoryRoot((0, import_node_path6.join)(root.resolvedRoot, ".codex", "skills"), "codex", root.resolvedRoot, root.realRoot, byName);
+  scanSkillDirectoryRoot((0, import_node_path8.join)(root.resolvedRoot, ".claude", "skills"), "claude", root.resolvedRoot, root.realRoot, byName);
+  scanSkillDirectoryRoot((0, import_node_path8.join)(root.resolvedRoot, ".agents", "skills"), "agents", root.resolvedRoot, root.realRoot, byName);
+  scanSkillDirectoryRoot((0, import_node_path8.join)(root.resolvedRoot, ".codex", "skills"), "codex", root.resolvedRoot, root.realRoot, byName);
   scanSkillsManifest(root.resolvedRoot, root.realRoot, byName);
   return [...byName.values()].sort((a, b) => compareCodeUnits(a.name, b.name));
 }
@@ -3320,24 +3486,24 @@ function isValidRepoMcpName(name) {
   return isValidMcpName(name);
 }
 function parseRepoMcpFile(resolvedRoot, realRoot, sourceFile) {
-  const candidate = (0, import_node_path6.join)(resolvedRoot, sourceFile);
+  const candidate = (0, import_node_path8.join)(resolvedRoot, sourceFile);
   try {
-    (0, import_node_fs7.lstatSync)(candidate);
+    (0, import_node_fs9.lstatSync)(candidate);
   } catch (error) {
     const code = error.code;
     return { ok: false, missing: code === "ENOENT" };
   }
   let realCandidate;
   try {
-    realCandidate = (0, import_node_fs7.realpathSync)(candidate);
+    realCandidate = (0, import_node_fs9.realpathSync)(candidate);
     if (!isWithinRoot(realRoot, realCandidate)) return { ok: false, missing: false };
-    if (!(0, import_node_fs7.statSync)(realCandidate).isFile()) return { ok: false, missing: false };
+    if (!(0, import_node_fs9.statSync)(realCandidate).isFile()) return { ok: false, missing: false };
   } catch {
     return { ok: false, missing: false };
   }
   let parsed;
   try {
-    parsed = JSON.parse((0, import_node_fs7.readFileSync)(realCandidate, "utf8"));
+    parsed = JSON.parse((0, import_node_fs9.readFileSync)(realCandidate, "utf8"));
   } catch {
     return { ok: false, missing: false };
   }
@@ -3410,13 +3576,13 @@ function inspectRepoMcps(projectRoot) {
   if (!projectRoot || projectRoot.trim() === "") {
     return { entries: [], rawNames: [], hasInvalidFile: false, hasSkippedEntries: false };
   }
-  const resolvedRoot = (0, import_node_path6.resolve)(projectRoot);
+  const resolvedRoot = (0, import_node_path8.resolve)(projectRoot);
   const root = resolveRealRoot(projectRoot);
   if (!root) {
     let hasInvalidFile2 = false;
     for (const sourceFile of [".mcp.json", ".pi/mcp.json"]) {
       try {
-        (0, import_node_fs7.lstatSync)((0, import_node_path6.join)(resolvedRoot, sourceFile));
+        (0, import_node_fs9.lstatSync)((0, import_node_path8.join)(resolvedRoot, sourceFile));
         hasInvalidFile2 = true;
       } catch (error) {
         if (error.code !== "ENOENT") {
@@ -3579,11 +3745,11 @@ function isHelperMcpAllowedForReadOnly(serverName, origin = "helper") {
 }
 var ALL_HELPER_TARGET_PROVIDERS = ["pi", "claude", "codex", "opencode"];
 var UNSAFE_RECORD_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
-function isPlainRecord(value) {
+function isPlainRecord2(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 function ownGet(record, key) {
-  return isPlainRecord(record) && Object.hasOwn(record, key) ? record[key] : void 0;
+  return isPlainRecord2(record) && Object.hasOwn(record, key) ? record[key] : void 0;
 }
 function setOwn(record, key, value) {
   if (UNSAFE_RECORD_KEYS.has(key)) return;
@@ -3591,20 +3757,20 @@ function setOwn(record, key, value) {
 }
 function paths(options) {
   const userHome = options.userHome ?? (0, import_node_os.homedir)();
-  return { userHome, peerHome: options.roleHome ?? (0, import_node_path7.join)(options.stateDir, "pi-agent/agent"), pi: options.piAgentDir ?? (0, import_node_path7.join)(userHome, ".pi/agent"), ag: (0, import_node_path7.join)(userHome, ".gemini/antigravity/mcp_oauth_tokens.json") };
+  return { userHome, peerHome: options.roleHome ?? (0, import_node_path9.join)(options.stateDir, "pi-agent/agent"), pi: options.piAgentDir ?? (0, import_node_path9.join)(userHome, ".pi/agent"), ag: (0, import_node_path9.join)(userHome, ".gemini/antigravity/mcp_oauth_tokens.json") };
 }
 function helperOAuthPath(agentDir, name) {
-  return (0, import_node_path7.join)(agentDir, "mcp-oauth", `sha256-${(0, import_node_crypto3.createHash)("sha256").update(name).digest("hex")}`, "tokens.json");
+  return (0, import_node_path9.join)(agentDir, "mcp-oauth", `sha256-${(0, import_node_crypto3.createHash)("sha256").update(name).digest("hex")}`, "tokens.json");
 }
 function helperMcpSecretsPath(stateDir) {
-  return (0, import_node_path7.join)(stateDir, "helper-mcp-secrets.json");
+  return (0, import_node_path9.join)(stateDir, "helper-mcp-secrets.json");
 }
 function readHelperMcpSecrets(stateDir, strict = false) {
   const raw = readHelperJson(helperMcpSecretsPath(stateDir), strict);
   const servers = raw.servers;
-  if (!isPlainRecord(servers)) return {};
+  if (!isPlainRecord2(servers)) return {};
   return Object.fromEntries(
-    Object.entries(servers).filter(([key, value]) => isValidMcpName(key) && isPlainRecord(value))
+    Object.entries(servers).filter(([key, value]) => isValidMcpName(key) && isPlainRecord2(value))
   );
 }
 function hasStaticOverride(secret) {
@@ -3642,7 +3808,7 @@ function canonical(name, entry) {
   return name;
 }
 function strings(value) {
-  if (!isPlainRecord(value)) return void 0;
+  if (!isPlainRecord2(value)) return void 0;
   return Object.fromEntries(
     Object.entries(value).filter((e) => !UNSAFE_RECORD_KEYS.has(e[0]) && typeof e[1] === "string")
   );
@@ -3656,25 +3822,25 @@ function credentialScore(entry, options) {
   return Object.entries(entry.env ?? {}).filter(([k, v]) => /KEY|TOKEN|SECRET|PASSWORD|OPENAPI_MCP_HEADERS/.test(k) && expand(v).trim()).length + Object.values(entry.headers ?? {}).filter((v) => expand(v).trim()).length + (entry.url?.includes("ApiKey=") ? 1 : 0) + (hasStaticOverride(ownGet(staticSecrets, entry.name)) ? 20 : 0) + (valid(ownGet(oauthBundles, entry.name)) ? 10 : 0);
 }
 function discoverHelperMcps(options) {
-  const p = paths(options), persisted = readHelperJson((0, import_node_path7.join)(options.stateDir, "helper-mcps.json"));
+  const p = paths(options), persisted = readHelperJson((0, import_node_path9.join)(options.stateDir, "helper-mcps.json"));
   const staticSecrets = readHelperMcpSecrets(options.stateDir);
   const sources = [];
   if (!options.piOnly) {
-    const primary = (0, import_node_path7.join)(p.userHome, ".gemini/config/mcp_config.json");
-    sources.push(["antigravity", asPlainObject(readHelperJson((0, import_node_fs8.existsSync)(primary) ? primary : (0, import_node_path7.join)(p.userHome, ".gemini/antigravity/mcp_config.json")).mcpServers)]);
+    const primary = (0, import_node_path9.join)(p.userHome, ".gemini/config/mcp_config.json");
+    sources.push(["antigravity", asPlainObject(readHelperJson((0, import_node_fs10.existsSync)(primary) ? primary : (0, import_node_path9.join)(p.userHome, ".gemini/antigravity/mcp_config.json")).mcpServers)]);
   }
-  sources.push(["pi", asPlainObject(readHelperJson((0, import_node_path7.join)(p.pi, "mcp.json")).mcpServers)]);
-  if (!options.piOnly) sources.push(["claude", asPlainObject(readHelperJson((0, import_node_path7.join)(p.userHome, ".claude.json")).mcpServers)]);
+  sources.push(["pi", asPlainObject(readHelperJson((0, import_node_path9.join)(p.pi, "mcp.json")).mcpServers)]);
+  if (!options.piOnly) sources.push(["claude", asPlainObject(readHelperJson((0, import_node_path9.join)(p.userHome, ".claude.json")).mcpServers)]);
   const stored = Array.isArray(persisted.servers) ? Object.fromEntries(
-    persisted.servers.filter((s) => isPlainRecord(s) && isValidMcpName(s.name)).map((s) => [s.name, s])
+    persisted.servers.filter((s) => isPlainRecord2(s) && isValidMcpName(s.name)).map((s) => [s.name, s])
   ) : asPlainObject(persisted.mcpServers);
   const host = inspectOpenDesignHost();
   if (host.cli) sources.push(["factory", { "open-design": { command: host.binary, args: [host.cli, "mcp"], env: { ELECTRON_RUN_AS_NODE: "1" }, enabled: false } }]);
-  if ((0, import_node_fs8.existsSync)((0, import_node_path7.join)(p.userHome, ".agents/skills/expo-overview/SKILL.md"))) sources.push(["factory", { "expo-mcp": { url: "https://mcp.expo.dev/mcp", oauthRequired: true, enabled: false } }]);
+  if ((0, import_node_fs10.existsSync)((0, import_node_path9.join)(p.userHome, ".agents/skills/expo-overview/SKILL.md"))) sources.push(["factory", { "expo-mcp": { url: "https://mcp.expo.dev/mcp", oauthRequired: true, enabled: false } }]);
   sources.push(["factory", stored]);
   const merged = /* @__PURE__ */ new Map(), disabled = /* @__PURE__ */ new Set(), currentPiNames = /* @__PURE__ */ new Set();
   for (const [source, servers2] of sources) for (const [alias, raw] of Object.entries(servers2)) {
-    if (!isPlainRecord(raw) || !isValidMcpName(alias)) continue;
+    if (!isPlainRecord2(raw) || !isValidMcpName(alias)) continue;
     const value = raw;
     let name = canonical(alias, value);
     if (!isValidMcpName(name)) continue;
@@ -3706,14 +3872,14 @@ function discoverHelperMcps(options) {
     if (!entry.enabled && source !== "factory") disabled.add(name);
     merged.set(name, previous ? { ...credentialScore(entry, options) > credentialScore(previous, options) ? entry : previous, sources: [.../* @__PURE__ */ new Set([...previous.sources, ...entry.sources])] } : entry);
   }
-  const zaiKey = readHelperJson((0, import_node_path7.join)(p.pi, "auth.json")).zai?.key;
+  const zaiKey = readHelperJson((0, import_node_path9.join)(p.pi, "auth.json")).zai?.key;
   if (typeof zaiKey === "string" && zaiKey.trim()) {
     currentPiNames.add("zai-vision");
     const prev = merged.get("zai-vision");
     merged.set("zai-vision", { targetProviders: [...ALL_HELPER_TARGET_PROVIDERS], vaultSync: false, name: "zai-vision", transport: "stdio", command: "npx", args: ["-y", "@z_ai/mcp-server"], enabled: true, status: "unreachable", authMode: "none", ...prev, env: { ...prev?.env, Z_AI_API_KEY: zaiKey.trim(), Z_AI_MODE: prev?.env?.Z_AI_MODE ?? "ZAI" }, sources: [.../* @__PURE__ */ new Set([...prev?.sources ?? [], "pi"])], timeout: 300 });
   }
   if (!currentPiNames.has("exa")) {
-    const key = readHelperJson((0, import_node_path7.join)(p.pi, "web-search.json")).exaApiKey ?? readHelperJson((0, import_node_path7.join)((0, import_node_path7.dirname)(p.pi), "web-search.json")).exaApiKey;
+    const key = readHelperJson((0, import_node_path9.join)(p.pi, "web-search.json")).exaApiKey ?? readHelperJson((0, import_node_path9.join)((0, import_node_path9.dirname)(p.pi), "web-search.json")).exaApiKey;
     if (typeof key === "string" && key.trim()) {
       currentPiNames.add("exa");
       merged.set("exa", {
@@ -3743,14 +3909,14 @@ function discoverHelperMcps(options) {
     const bundle = ownGet(bundles, entry.name);
     const staticSecret = ownGet(staticSecrets, entry.name);
     const checked = classify(entry, bundle, p.userHome, staticSecret), cached = ownGet(persisted.health, entry.name);
-    return checked.status === "connected" && isPlainRecord(cached) && cached.fingerprint === fingerprint(entry, bundle, staticSecret) && Date.now() - cached.at < 3e5 ? { ...checked, status: cached.status, statusDetail: cached.statusDetail } : checked;
+    return checked.status === "connected" && isPlainRecord2(cached) && cached.fingerprint === fingerprint(entry, bundle, staticSecret) && Date.now() - cached.at < 3e5 ? { ...checked, status: cached.status, statusDetail: cached.statusDetail } : checked;
   }) };
 }
 function readHelperOAuth(options, servers) {
-  const p = paths(options), ag = options.piOnly ? {} : readHelperJson(p.ag), saved = readHelperJson((0, import_node_path7.join)(options.stateDir, "helper-mcp-oauth.json"));
+  const p = paths(options), ag = options.piOnly ? {} : readHelperJson(p.ag), saved = readHelperJson((0, import_node_path9.join)(options.stateDir, "helper-mcp-oauth.json"));
   const otherPiTokens = [p.pi, p.peerHome].flatMap((agentDir) => {
     try {
-      return (0, import_node_fs8.readdirSync)((0, import_node_path7.join)(agentDir, "mcp-oauth")).filter((n) => /^sha256-[a-f0-9]+$/.test(n)).map((n) => readHelperJson((0, import_node_path7.join)(agentDir, "mcp-oauth", n, "tokens.json")));
+      return (0, import_node_fs10.readdirSync)((0, import_node_path9.join)(agentDir, "mcp-oauth")).filter((n) => /^sha256-[a-f0-9]+$/.test(n)).map((n) => readHelperJson((0, import_node_path9.join)(agentDir, "mcp-oauth", n, "tokens.json")));
     } catch {
       return [];
     }
@@ -3773,10 +3939,10 @@ function readHelperOAuth(options, servers) {
     const savedOwn = ownGet(saved, server.name);
     const factoryEntries = [
       savedOwn,
-      ...isPlainRecord(saved) ? Object.entries(saved).filter(([k, v]) => !UNSAFE_RECORD_KEYS.has(k) && isPlainRecord(v) && typeof v.serverUrl === "string" && endpoint(v.serverUrl) === endpoint(server.url)).map(([, v]) => v) : []
+      ...isPlainRecord2(saved) ? Object.entries(saved).filter(([k, v]) => !UNSAFE_RECORD_KEYS.has(k) && isPlainRecord2(v) && typeof v.serverUrl === "string" && endpoint(v.serverUrl) === endpoint(server.url)).map(([, v]) => v) : []
     ];
     for (const raw of factoryEntries) {
-      if (isPlainRecord(raw) && isPlainRecord(raw.tokens) && typeof raw.serverUrl === "string" && endpoint(raw.serverUrl) === endpoint(server.url)) {
+      if (isPlainRecord2(raw) && isPlainRecord2(raw.tokens) && typeof raw.serverUrl === "string" && endpoint(raw.serverUrl) === endpoint(server.url)) {
         candidates.push({
           ...raw,
           origin: raw.origin === "factory" ? "factory" : "host",
@@ -3785,7 +3951,7 @@ function readHelperOAuth(options, servers) {
       }
     }
     for (const raw of [...otherPiTokens, readHelperJson(helperOAuthPath(p.pi, server.name)), readHelperJson(helperOAuthPath(p.peerHome, server.name))]) {
-      if (isPlainRecord(raw) && isPlainRecord(raw.tokens) && typeof raw.serverUrl === "string" && endpoint(raw.serverUrl) === endpoint(server.url)) {
+      if (isPlainRecord2(raw) && isPlainRecord2(raw.tokens) && typeof raw.serverUrl === "string" && endpoint(raw.serverUrl) === endpoint(server.url)) {
         candidates.push({
           ...raw,
           origin: "host",
@@ -3825,31 +3991,31 @@ function valid(bundle) {
   return Boolean(bundle?.tokens?.accessToken) && (bundle?.tokens?.expiresAt === void 0 || Number.isFinite(bundle.tokens.expiresAt) && bundle.tokens.expiresAt > Date.now() / 1e3);
 }
 function candidateBinDirs(userHome = (0, import_node_os.homedir)()) {
-  const nvmRoot = (0, import_node_path7.join)(userHome, ".nvm/versions/node");
+  const nvmRoot = (0, import_node_path9.join)(userHome, ".nvm/versions/node");
   let nvmDirs = [];
   try {
-    nvmDirs = (0, import_node_fs8.readdirSync)(nvmRoot).sort().reverse().map((v) => (0, import_node_path7.join)(nvmRoot, v, "bin"));
+    nvmDirs = (0, import_node_fs10.readdirSync)(nvmRoot).sort().reverse().map((v) => (0, import_node_path9.join)(nvmRoot, v, "bin"));
   } catch {
     nvmDirs = [];
   }
-  return [.../* @__PURE__ */ new Set([...(process.env.PATH ?? "").split(import_node_path7.delimiter).filter(Boolean), (0, import_node_path7.dirname)(process.execPath), ...nvmDirs, "/opt/homebrew/bin", "/usr/local/bin", (0, import_node_path7.join)(userHome, ".local/bin")])];
+  return [.../* @__PURE__ */ new Set([...(process.env.PATH ?? "").split(import_node_path9.delimiter).filter(Boolean), (0, import_node_path9.dirname)(process.execPath), ...nvmDirs, "/opt/homebrew/bin", "/usr/local/bin", (0, import_node_path9.join)(userHome, ".local/bin")])];
 }
 function normalizeCommand(command, userHome = (0, import_node_os.homedir)()) {
-  if (!command || !(0, import_node_path7.isAbsolute)(command) && !command.includes("/")) return command;
+  if (!command || !(0, import_node_path9.isAbsolute)(command) && !command.includes("/")) return command;
   try {
-    (0, import_node_fs8.accessSync)(command, import_node_fs8.constants.X_OK);
+    (0, import_node_fs10.accessSync)(command, import_node_fs10.constants.X_OK);
     return command;
   } catch {
-    const base = (0, import_node_path7.basename)(command);
+    const base = (0, import_node_path9.basename)(command);
     if (["npx", "node", "npm", "uvx", "uv", "bunx", "bun"].includes(base) && commandExists(base, userHome)) return base;
     return command;
   }
 }
 function commandExists(command, userHome = (0, import_node_os.homedir)()) {
   if (!command) return false;
-  return ((0, import_node_path7.isAbsolute)(command) || command.includes("/") ? [command] : candidateBinDirs(userHome).map((p) => (0, import_node_path7.join)(p, command))).some((p) => {
+  return ((0, import_node_path9.isAbsolute)(command) || command.includes("/") ? [command] : candidateBinDirs(userHome).map((p) => (0, import_node_path9.join)(p, command))).some((p) => {
     try {
-      (0, import_node_fs8.accessSync)(p, import_node_fs8.constants.X_OK);
+      (0, import_node_fs10.accessSync)(p, import_node_fs10.constants.X_OK);
       return true;
     } catch {
       return false;
@@ -3944,7 +4110,7 @@ function asPlainObject(value) {
 }
 function readJsonPlainObject(path) {
   try {
-    return asPlainObject(JSON.parse((0, import_node_fs8.readFileSync)(path, "utf8")));
+    return asPlainObject(JSON.parse((0, import_node_fs10.readFileSync)(path, "utf8")));
   } catch {
     return {};
   }
@@ -3954,18 +4120,18 @@ function detectProjectHelperMcps(projectRoot, projectSettings) {
   if (Boolean(projectSettings?.openDesignLink)) {
     detected.push("open-design");
   }
-  if (!projectRoot || !(0, import_node_fs8.existsSync)(projectRoot)) {
+  if (!projectRoot || !(0, import_node_fs10.existsSync)(projectRoot)) {
     return detected;
   }
   let entries;
   try {
-    entries = (0, import_node_fs8.readdirSync)(projectRoot, { withFileTypes: true });
+    entries = (0, import_node_fs10.readdirSync)(projectRoot, { withFileTypes: true });
   } catch {
     return detected;
   }
   const entryNames = entries.map((e) => e.name);
-  const pkg = readJsonPlainObject((0, import_node_path7.join)(projectRoot, "package.json"));
-  const appJson = readJsonPlainObject((0, import_node_path7.join)(projectRoot, "app.json"));
+  const pkg = readJsonPlainObject((0, import_node_path9.join)(projectRoot, "package.json"));
+  const appJson = readJsonPlainObject((0, import_node_path9.join)(projectRoot, "app.json"));
   const deps = {
     ...asPlainObject(pkg.dependencies),
     ...asPlainObject(pkg.devDependencies),
@@ -4109,11 +4275,11 @@ function resolvePeerHelperMcpPartitions(options) {
       };
     }
     const extraRoots = [];
-    const seenRoots = /* @__PURE__ */ new Set([(0, import_node_path7.resolve)(normalizedRoot)]);
+    const seenRoots = /* @__PURE__ */ new Set([(0, import_node_path9.resolve)(normalizedRoot)]);
     for (const candidate of [options.worktreeRoot, ...options.extraRepoRoots ?? []]) {
       const trimmed = candidate?.trim();
       if (!trimmed) continue;
-      const resolvedRoot = (0, import_node_path7.resolve)(trimmed);
+      const resolvedRoot = (0, import_node_path9.resolve)(trimmed);
       if (seenRoots.has(resolvedRoot)) continue;
       seenRoots.add(resolvedRoot);
       extraRoots.push(trimmed);
@@ -4149,8 +4315,8 @@ function fingerprint(server, bundle, staticSecret) {
 }
 
 // src/skill-packs.ts
-var import_node_path8 = require("node:path");
-var skillPacksPath = (stateDir) => (0, import_node_path8.join)(stateDir, "skill-packs.json");
+var import_node_path10 = require("node:path");
+var skillPacksPath = (stateDir) => (0, import_node_path10.join)(stateDir, "skill-packs.json");
 function setOwnPack(packs, id, pack) {
   if (id === "__proto__") return;
   Object.defineProperty(packs, id, { value: pack, enumerable: true, configurable: true, writable: true });
@@ -4175,122 +4341,16 @@ function listSkillPacks(stateDir) {
   return Object.values(readSkillPackStore(stateDir).packs).filter((p) => !p.deleted).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 
-// src/store-release-probe.ts
-var import_node_fs9 = require("node:fs");
-var import_node_path9 = require("node:path");
-function isPlainRecord2(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function parseJsonObject(raw) {
-  const trimmed = raw.trim();
-  if (trimmed === "") return null;
-  try {
-    const parsed = JSON.parse(trimmed);
-    return isPlainRecord2(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-function readJsonObject(path) {
-  try {
-    return parseJsonObject((0, import_node_fs9.readFileSync)(path, "utf8"));
-  } catch {
-    return null;
-  }
-}
-function listDirNames(dir) {
-  try {
-    return (0, import_node_fs9.readdirSync)(dir);
-  } catch {
-    return [];
-  }
-}
-function listSubdirs(dir) {
-  try {
-    return (0, import_node_fs9.readdirSync)(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
-  } catch {
-    return [];
-  }
-}
-function hasAndroidProjectMarkers(projectRoot) {
-  const candidates = [
-    "android/app/build.gradle",
-    "android/app/build.gradle.kts",
-    "android/build.gradle",
-    "android/build.gradle.kts",
-    "android/settings.gradle",
-    "android/settings.gradle.kts",
-    "app/build.gradle",
-    "app/build.gradle.kts",
-    "AndroidManifest.xml",
-    "android/app/src/main/AndroidManifest.xml"
-  ];
-  return candidates.some((rel) => (0, import_node_fs9.existsSync)((0, import_node_path9.join)(projectRoot, rel)));
-}
-function hasIosProjectMarkers(projectRoot) {
-  const rootEntries = listDirNames(projectRoot);
-  if (rootEntries.some((name) => name.endsWith(".xcodeproj") || name.endsWith(".xcworkspace"))) {
-    return true;
-  }
-  const iosDir = (0, import_node_path9.join)(projectRoot, "ios");
-  if (!(0, import_node_fs9.existsSync)(iosDir)) return false;
-  if ((0, import_node_fs9.existsSync)((0, import_node_path9.join)(iosDir, "Podfile"))) return true;
-  const iosEntries = listDirNames(iosDir);
-  if (iosEntries.some((name) => name.endsWith(".xcodeproj") || name.endsWith(".xcworkspace"))) {
-    return true;
-  }
-  return listSubdirs(iosDir).some((sub) => (0, import_node_fs9.existsSync)((0, import_node_path9.join)(iosDir, sub, "Info.plist")));
-}
-function detectMobilePlatforms(projectRoot) {
-  if (!projectRoot || !(0, import_node_fs9.existsSync)(projectRoot)) return [];
-  const detected = /* @__PURE__ */ new Set();
-  const manifest = readJsonObject((0, import_node_path9.join)(projectRoot, ".store-release", "manifest.json"));
-  if (manifest !== null) {
-    if (Array.isArray(manifest.platforms)) {
-      for (const platform of manifest.platforms) {
-        if (platform === "android" || platform === "ios") detected.add(platform);
-      }
-    }
-    const toolchain = isPlainRecord2(manifest.toolchain) ? manifest.toolchain : null;
-    if (manifest.projectKind === "expo" || toolchain?.expoPrebuild === true) {
-      detected.add("expo");
-    }
-  }
-  const appJson = readJsonObject((0, import_node_path9.join)(projectRoot, "app.json"));
-  const expoBlock = appJson !== null && isPlainRecord2(appJson.expo) ? appJson.expo : null;
-  if (expoBlock !== null) {
-    detected.add("expo");
-    if (typeof expoBlock.android === "object" && expoBlock.android !== null) detected.add("android");
-    if (typeof expoBlock.ios === "object" && expoBlock.ios !== null) detected.add("ios");
-  }
-  if ((0, import_node_fs9.existsSync)((0, import_node_path9.join)(projectRoot, "eas.json")) || (0, import_node_fs9.existsSync)((0, import_node_path9.join)(projectRoot, "app.config.ts")) || (0, import_node_fs9.existsSync)((0, import_node_path9.join)(projectRoot, "app.config.js")) || (0, import_node_fs9.existsSync)((0, import_node_path9.join)(projectRoot, "app.config.mjs"))) {
-    detected.add("expo");
-  }
-  const pkg = readJsonObject((0, import_node_path9.join)(projectRoot, "package.json"));
-  if (pkg !== null) {
-    const depSections = [pkg.dependencies, pkg.devDependencies, pkg.peerDependencies];
-    for (const section of depSections) {
-      if (isPlainRecord2(section) && ("expo" in section || "expo-router" in section)) {
-        detected.add("expo");
-      }
-    }
-  }
-  if (hasAndroidProjectMarkers(projectRoot)) detected.add("android");
-  if (hasIosProjectMarkers(projectRoot)) detected.add("ios");
-  return ["android", "ios", "expo"].filter((platform) => detected.has(platform));
-}
-var DEFAULT_STORE_RELEASE_STALE_MS = 90 * 60 * 1e3;
-
 // src/skill-hub.ts
 var import_node_crypto4 = require("node:crypto");
-var import_node_fs11 = require("node:fs");
-var import_node_path11 = require("node:path");
+var import_node_fs12 = require("node:fs");
+var import_node_path12 = require("node:path");
 var import_node_os3 = require("node:os");
 
 // src/companion-tools.ts
-var import_node_fs10 = require("node:fs");
+var import_node_fs11 = require("node:fs");
 var import_node_os2 = require("node:os");
-var import_node_path10 = require("node:path");
+var import_node_path11 = require("node:path");
 var CORE_FACTORY_SKILLS = [
   "tdd",
   "diagnosing-bugs",
@@ -4367,12 +4427,12 @@ var CORE_SKILL_SOURCES = [
   }
 ];
 function readSkillLockFile(userHome = (0, import_node_os2.homedir)()) {
-  const lockPath = (0, import_node_path10.join)(userHome, ".agents", ".skill-lock.json");
-  if (!(0, import_node_fs10.existsSync)(lockPath)) {
+  const lockPath = (0, import_node_path11.join)(userHome, ".agents", ".skill-lock.json");
+  if (!(0, import_node_fs11.existsSync)(lockPath)) {
     return { version: 3, skills: {} };
   }
   try {
-    const parsed = JSON.parse((0, import_node_fs10.readFileSync)(lockPath, "utf8"));
+    const parsed = JSON.parse((0, import_node_fs11.readFileSync)(lockPath, "utf8"));
     const skills = parsed && typeof parsed.skills === "object" && parsed.skills !== null && !Array.isArray(parsed.skills) ? parsed.skills : {};
     return {
       version: typeof parsed?.version === "number" ? parsed.version : 3,
@@ -4385,8 +4445,8 @@ function readSkillLockFile(userHome = (0, import_node_os2.homedir)()) {
   }
 }
 function inspectFactorySkillPack(userHome = (0, import_node_os2.homedir)()) {
-  const skillsDir = (0, import_node_path10.join)(userHome, ".agents", "skills");
-  if (!(0, import_node_fs10.existsSync)(skillsDir)) {
+  const skillsDir = (0, import_node_path11.join)(userHome, ".agents", "skills");
+  if (!(0, import_node_fs11.existsSync)(skillsDir)) {
     return {
       status: "not_installed",
       installedSkills: [],
@@ -4399,9 +4459,9 @@ function inspectFactorySkillPack(userHome = (0, import_node_os2.homedir)()) {
   }
   const installedSkills = [];
   try {
-    for (const name of (0, import_node_fs10.readdirSync)(skillsDir)) {
+    for (const name of (0, import_node_fs11.readdirSync)(skillsDir)) {
       if (name.startsWith(".") || /^impeccable/.test(name)) continue;
-      if ((0, import_node_fs10.existsSync)((0, import_node_path10.join)(skillsDir, name, "SKILL.md"))) {
+      if ((0, import_node_fs11.existsSync)((0, import_node_path11.join)(skillsDir, name, "SKILL.md"))) {
         installedSkills.push(name);
       }
     }
@@ -4452,7 +4512,7 @@ var PACK_LABELS = [
 ];
 function json(path) {
   try {
-    const value = JSON.parse((0, import_node_fs11.readFileSync)(path, "utf8"));
+    const value = JSON.parse((0, import_node_fs12.readFileSync)(path, "utf8"));
     return value && typeof value === "object" && !Array.isArray(value) ? value : {};
   } catch {
     return {};
@@ -4460,15 +4520,15 @@ function json(path) {
 }
 function detectProjectSkillPacks(projectRoot) {
   if (!projectRoot) return [];
-  const pkg = json((0, import_node_path11.join)(projectRoot, "package.json"));
+  const pkg = json((0, import_node_path12.join)(projectRoot, "package.json"));
   const deps = {
     ...pkg.dependencies,
     ...pkg.devDependencies,
     ...pkg.peerDependencies
   };
-  const files = (0, import_node_fs11.existsSync)(projectRoot) ? (0, import_node_fs11.readdirSync)(projectRoot) : [];
+  const files = (0, import_node_fs12.existsSync)(projectRoot) ? (0, import_node_fs12.readdirSync)(projectRoot) : [];
   return [
-    ...Object.hasOwn(json((0, import_node_path11.join)(projectRoot, "app.json")), "expo") || files.includes("eas.json") || ["expo", "react-native", "expo-router"].some((key) => key in deps) ? ["expo"] : [],
+    ...Object.hasOwn(json((0, import_node_path12.join)(projectRoot, "app.json")), "expo") || files.includes("eas.json") || ["expo", "react-native", "expo-router"].some((key) => key in deps) ? ["expo"] : [],
     ...files.some(
       (f) => ["firebase.json", ".firebaserc", "firestore.rules"].includes(f)
     ) || ["firebase", "firebase-admin", "@react-native-firebase/app"].some(
@@ -4507,7 +4567,7 @@ var SLP_ROLE_SKILLS = {
 };
 function isMobileStoreProject(projectRoot) {
   if (!projectRoot) return false;
-  return detectMobilePlatforms(projectRoot).length > 0 || (0, import_node_fs11.existsSync)((0, import_node_path11.join)(projectRoot, ".store-release", "manifest.json"));
+  return detectMobilePlatforms(projectRoot).length > 0 || (0, import_node_fs12.existsSync)((0, import_node_path12.join)(projectRoot, ".store-release", "manifest.json"));
 }
 function resolveRoleSkillsForProject(options) {
   const { role } = options;
@@ -4644,7 +4704,7 @@ var LEAD_WAVE_LAWS = [
   "Project Notebook & Recurrence Guard: `<projectStateDir>/notebook.md` (<= 80 lines/4 KB; `## 1. Verification & Run Recipe` + `## 2. Recurrence Guard` <= 12 rows). Record strictly project-owned verification/run facts \u2014 never record Factory MCP tool names, CLI commands/flags, or SLP workflow laws. Writer: `lead_update_notebook` (`factory notebook`), never `.scratch/notebook.md` or `AGENTS.md`/`CONTEXT.md`. >= 2 `Task (seq N)`s -> <= 1 hardening/Checkpoint (mechanical first; 4-Line Ratification Card); retire `verified`/3w, expire `1x`/5w.",
   "Release Discipline: Own `lead_release` (`off`|`on-request`|`auto`, after final wave with product changes). Prep `engineer` wave for manifests/`CHANGELOG.md` (`## [Unreleased]` -> `## [x.y.z]`; never auto-bump major incl. `0.x -> 1.0`). Clean HEAD, no Gate running."
 ];
-var LEAD_STORE_RELEASE_LAW = "Store Release Discipline: Report `Console handoff guide` facts on `Hole`/`day0`/`account-policy` via `lead_report_to_supervisor`; use `lead_store_release` (`probe|assets|stage|submit|resume`, auto-pushes `HEAD`; `auto-staging` post-`lead_release`) & `lead_record_store_note` (no shell `release-lab`). Never `submit`/promote to production without explicit Owner sign-off. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`.";
+var LEAD_STORE_RELEASE_LAW = "Store Release Discipline: Relay `Console handoff guide` for `Hole`/`day0`/`account-policy` via `lead_report_to_supervisor`. Store APIs via `lead_store_release` only (`probe`, `auto-staging`, auto-pushes `HEAD`). No store browser, Computer Use or shell. Use `lead_record_store_note`. Never `submit`/promote to production without explicit Owner sign-off. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`.";
 var SUPERVISOR_FACTORY_OPERATOR_BOUNDARY = "Factory Operator: `supervisor_inspect_factory`; `supervisor_setup_factory` local (`set_skill_pack`, `set_project_helper_mcp`, `sync_open_design`, `vault_hydrate`) or `Needs you` (`factory-release-lab`, `publish_github_private`, `connect_github_origin`, `set_release_mode`, `set_store_release_mode`, `set_helper_mcp`, `approve_repo_mcp`).";
 var SUPERVISOR_OUTCOME_BOUNDARY = [
   "Outcome & Architecture Boundary (framing is the Lead's): Not a second project Lead; keep multi-file unless Owner confirms single-file `index.html`.",
@@ -4656,7 +4716,7 @@ var SUPERVISOR_OUTCOME_BOUNDARY = [
   "Product: Sibling contracts (`linked_list_files`/`linked_read_file`), dispatch (`project`/`waitFor`), propose (`set_product_member_contract`).",
   SUPERVISOR_FACTORY_OPERATOR_BOUNDARY
 ].join(" ");
-var SUPERVISOR_STORE_RELEASE_BOUNDARY = 'Store Release Boundary: Guide `Console handoff guide` (`Hole`/`day0`/`account-policy`) in Owner chat, no raw dump; `supervisor_dispatch_lead({ storeRelease })` ("production" only on Owner sign-off; never `lead_store_release`), `supervisor_record_store_note`. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`.';
+var SUPERVISOR_STORE_RELEASE_BOUNDARY = 'Store Release Boundary: Owner handles `Console handoff guide` (`Hole`/`day0`/`account-policy`). No browser or Computer Use. `supervisor_dispatch_lead({ storeRelease })` ("production" only on Owner sign-off), never `lead_store_release`. `supervisor_record_store_note`. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`.';
 var SUPERVISOR_STORE_RELEASE_OFF_HINT = "Store Release Hint: Store Release is off \u2014 on upload asks, run `supervisor_inspect_factory` and propose `factory-release-lab` + `set_store_release_mode` via `supervisor_setup_factory` or point Owner to Store Release / Private vault.";
 function renderRoleContract(role, options = {}) {
   const linkedDesign = linkedDesignSpecification(options.project?.root, void 0, role);
@@ -4772,8 +4832,8 @@ var ROLE_PROMPTS = {
 var AGY_HELPER_CODEMODE_KEY = "helper_codemode";
 var AGY_HELPER_CODEMODE_SERVER_NAME = "paseo-factory_helper_codemode";
 function isTempDirPath(p) {
-  const resolved = (0, import_node_path12.resolve)(p);
-  const sysTmp = (0, import_node_path12.resolve)((0, import_node_os4.tmpdir)());
+  const resolved = (0, import_node_path13.resolve)(p);
+  const sysTmp = (0, import_node_path13.resolve)((0, import_node_os4.tmpdir)());
   return resolved.startsWith(`${sysTmp}/`) || resolved.startsWith("/tmp/") || resolved.startsWith("/private/tmp/") || resolved.startsWith("/var/folders/") || resolved.startsWith("/private/var/folders/");
 }
 function resolveAgyPluginsDir(options) {
@@ -4785,12 +4845,12 @@ function resolveAgyPluginsDir(options) {
     return envDir.trim();
   }
   if (typeof options.userHome === "string" && options.userHome.trim() !== "") {
-    return (0, import_node_path12.join)(options.userHome.trim(), ".gemini", "config", "plugins");
+    return (0, import_node_path13.join)(options.userHome.trim(), ".gemini", "config", "plugins");
   }
   if (isTempDirPath(options.stateDir)) {
-    return (0, import_node_path12.join)(options.stateDir, "agy-plugins");
+    return (0, import_node_path13.join)(options.stateDir, "agy-plugins");
   }
-  return (0, import_node_path12.join)((0, import_node_os4.homedir)(), ".gemini", "config", "plugins");
+  return (0, import_node_path13.join)((0, import_node_os4.homedir)(), ".gemini", "config", "plugins");
 }
 function agyHelperMcpKey(name) {
   return `helper_${name.replace(/[^A-Za-z0-9_-]/g, "_")}`;
@@ -4800,23 +4860,23 @@ function agyHelperMcpServerName(name) {
 }
 
 // src/ledger-project.ts
-var import_node_fs12 = require("node:fs");
-var import_node_path13 = require("node:path");
+var import_node_fs13 = require("node:fs");
+var import_node_path14 = require("node:path");
 function projectLedgerPath(stateDir, slug) {
-  return (0, import_node_path13.join)(stateDir, "projects", slug, "ledger.jsonl");
+  return (0, import_node_path14.join)(stateDir, "projects", slug, "ledger.jsonl");
 }
 function registeredProjectSlugs(stateDir) {
-  const projectsDir = (0, import_node_path13.join)(stateDir, "projects");
+  const projectsDir = (0, import_node_path14.join)(stateDir, "projects");
   let entries;
   try {
-    entries = (0, import_node_fs12.readdirSync)(projectsDir);
+    entries = (0, import_node_fs13.readdirSync)(projectsDir);
   } catch {
     return [];
   }
   const slugs = [];
   for (const entry of entries.sort()) {
     try {
-      const registration = JSON.parse((0, import_node_fs12.readFileSync)((0, import_node_path13.join)(projectsDir, entry, "project.json"), "utf8"));
+      const registration = JSON.parse((0, import_node_fs13.readFileSync)((0, import_node_path14.join)(projectsDir, entry, "project.json"), "utf8"));
       if (registration !== null && typeof registration === "object" && typeof registration.root === "string" && registration.root !== "") slugs.push(entry);
     } catch {
     }
@@ -4850,13 +4910,13 @@ function parseDisposition(value) {
 }
 function matchStateDirWorktree(stateDir, candidate) {
   if (!stateDir || stateDir.trim() === "" || !candidate || candidate.trim() === "") return void 0;
-  const projectsDirLex = (0, import_node_path14.resolve)(stateDir, "projects");
+  const projectsDirLex = (0, import_node_path15.resolve)(stateDir, "projects");
   const projectsDirReal = realpathWithFallback(projectsDirLex);
-  const candidateLex = (0, import_node_path14.resolve)(candidate);
+  const candidateLex = (0, import_node_path15.resolve)(candidate);
   const candidateReal = realpathWithFallback(candidateLex);
   const parseRel = (projectsBase, target) => {
-    const rel = (0, import_node_path14.relative)(projectsBase, target).split(import_node_path14.sep).join("/");
-    if (rel === "" || rel === ".." || rel.startsWith("../") || (0, import_node_path14.isAbsolute)(rel)) return void 0;
+    const rel = (0, import_node_path15.relative)(projectsBase, target).split(import_node_path15.sep).join("/");
+    if (rel === "" || rel === ".." || rel.startsWith("../") || (0, import_node_path15.isAbsolute)(rel)) return void 0;
     const parts = rel.split("/");
     const slug = parts[0] ?? "";
     const task = parts[2] ?? "";
@@ -4867,10 +4927,10 @@ function matchStateDirWorktree(stateDir, candidate) {
   };
   const matched = parseRel(projectsDirLex, candidateLex) ?? parseRel(projectsDirReal, candidateReal);
   if (!matched) return void 0;
-  const stateDirRoot = (0, import_node_path14.join)(projectsDirLex, matched.slug, "worktrees", matched.task);
+  const stateDirRoot = (0, import_node_path15.join)(projectsDirLex, matched.slug, "worktrees", matched.task);
   const realWorktreeRoot = realpathWithFallback(stateDirRoot);
   if (!isEqualOrInside(projectsDirReal, realWorktreeRoot)) return void 0;
-  if (realpathWithFallback((0, import_node_path14.join)(projectsDirReal, matched.slug, "worktrees", matched.task)) !== realWorktreeRoot) {
+  if (realpathWithFallback((0, import_node_path15.join)(projectsDirReal, matched.slug, "worktrees", matched.task)) !== realWorktreeRoot) {
     return void 0;
   }
   return { slug: matched.slug, root: stateDirRoot };
@@ -4894,16 +4954,16 @@ function loadLooseTaskContract(stateDir, task, projectSlug) {
   if (!stateDir || !task) return null;
   const candidates = [];
   if (typeof projectSlug === "string" && projectSlug.trim() !== "") {
-    candidates.push((0, import_node_path14.join)(stateDir, "projects", projectSlug.trim(), "ledger.jsonl"));
+    candidates.push((0, import_node_path15.join)(stateDir, "projects", projectSlug.trim(), "ledger.jsonl"));
   }
   for (const stream of projectLedgerStreams(stateDir)) {
-    if (!candidates.includes(stream.path) && (0, import_node_fs13.existsSync)(stream.path)) candidates.push(stream.path);
+    if (!candidates.includes(stream.path) && (0, import_node_fs14.existsSync)(stream.path)) candidates.push(stream.path);
   }
-  candidates.push((0, import_node_path14.join)(stateDir, "ledger.jsonl"));
+  candidates.push((0, import_node_path15.join)(stateDir, "ledger.jsonl"));
   for (const ledgerPath of candidates) {
     try {
-      if (!(0, import_node_fs13.existsSync)(ledgerPath)) continue;
-      const lines = (0, import_node_fs13.readFileSync)(ledgerPath, "utf8").split("\n");
+      if (!(0, import_node_fs14.existsSync)(ledgerPath)) continue;
+      const lines = (0, import_node_fs14.readFileSync)(ledgerPath, "utf8").split("\n");
       let contract = null;
       let worktree;
       for (const line of lines) {
@@ -5035,12 +5095,12 @@ function readProvisionedHelperKeys(ctx, stateDir, userHome) {
     } catch {
     }
   }
-  candidates.push((0, import_node_path14.join)(userHome, ".gemini", "config", "plugins"));
+  candidates.push((0, import_node_path15.join)(userHome, ".gemini", "config", "plugins"));
   for (const pluginsDir of candidates) {
-    const cfgPath = (0, import_node_path14.join)(pluginsDir, "paseo-factory", "mcp_config.json");
+    const cfgPath = (0, import_node_path15.join)(pluginsDir, "paseo-factory", "mcp_config.json");
     try {
-      if (!(0, import_node_fs13.existsSync)(cfgPath)) continue;
-      const cfg = JSON.parse((0, import_node_fs13.readFileSync)(cfgPath, "utf8"));
+      if (!(0, import_node_fs14.existsSync)(cfgPath)) continue;
+      const cfg = JSON.parse((0, import_node_fs14.readFileSync)(cfgPath, "utf8"));
       const mcpServers = cfg && typeof cfg === "object" && cfg.mcpServers && typeof cfg.mcpServers === "object" ? cfg.mcpServers : {};
       return Object.keys(mcpServers).filter((k) => k.startsWith("helper_"));
     } catch {
@@ -5113,10 +5173,10 @@ function evaluateAgyCallMcpTool(ctx, input) {
     return !effectiveSlug || resolved.slug === effectiveSlug ? trimmed : void 0;
   };
   const rawExtraRoots = [worktreeRoot, ctx.payloadCwd, ctx.workspacePath].map((c) => normalizeExtraRoot(c)).filter((c) => c !== void 0);
-  const seenRepoRoots = new Set(effectiveProjectRoot ? [(0, import_node_path14.resolve)(effectiveProjectRoot)] : []);
+  const seenRepoRoots = new Set(effectiveProjectRoot ? [(0, import_node_path15.resolve)(effectiveProjectRoot)] : []);
   const extraRepoRoots = [];
   for (const root of rawExtraRoots) {
-    const resolved = (0, import_node_path14.resolve)(root);
+    const resolved = (0, import_node_path15.resolve)(root);
     if (seenRepoRoots.has(resolved)) continue;
     seenRepoRoots.add(resolved);
     extraRepoRoots.push(root);
@@ -5278,66 +5338,66 @@ function evaluateAgyCallMcpTool(ctx, input) {
   };
 }
 function realpathWithFallback(targetPath) {
-  const abs = (0, import_node_path14.resolve)(targetPath);
+  const abs = (0, import_node_path15.resolve)(targetPath);
   try {
-    return (0, import_node_fs13.realpathSync)(abs);
+    return (0, import_node_fs14.realpathSync)(abs);
   } catch {
     let current = abs;
     const suffix = [];
-    while (current !== (0, import_node_path14.dirname)(current)) {
-      if ((0, import_node_fs13.existsSync)(current)) {
+    while (current !== (0, import_node_path15.dirname)(current)) {
+      if ((0, import_node_fs14.existsSync)(current)) {
         try {
-          return (0, import_node_path14.join)((0, import_node_fs13.realpathSync)(current), ...suffix);
+          return (0, import_node_path15.join)((0, import_node_fs14.realpathSync)(current), ...suffix);
         } catch {
           return abs;
         }
       }
-      suffix.unshift((0, import_node_path14.basename)(current));
-      current = (0, import_node_path14.dirname)(current);
+      suffix.unshift((0, import_node_path15.basename)(current));
+      current = (0, import_node_path15.dirname)(current);
     }
     return abs;
   }
 }
 function isEqualOrInside(parent, child) {
-  const rel = (0, import_node_path14.relative)(parent, child);
-  return rel === "" || rel !== ".." && !rel.startsWith(`..${import_node_path14.sep}`) && !rel.startsWith("../") && !(0, import_node_path14.isAbsolute)(rel);
+  const rel = (0, import_node_path15.relative)(parent, child);
+  return rel === "" || rel !== ".." && !rel.startsWith(`..${import_node_path15.sep}`) && !rel.startsWith("../") && !(0, import_node_path15.isAbsolute)(rel);
 }
 function expandTilde(rawPath, userHome) {
   if (rawPath === "~") return userHome;
   if (rawPath.startsWith("~/") || rawPath.startsWith("~\\")) {
-    return (0, import_node_path14.join)(userHome, rawPath.slice(2));
+    return (0, import_node_path15.join)(userHome, rawPath.slice(2));
   }
   return rawPath;
 }
 function globalSkillRootsFor(userHome) {
   const roots = [
-    (0, import_node_path14.join)(userHome, ".agents", "skills"),
-    (0, import_node_path14.join)(userHome, ".gemini", "config", "skills"),
-    (0, import_node_path14.join)(userHome, ".gemini", "antigravity", "skills"),
-    (0, import_node_path14.join)(userHome, ".gemini", "antigravity", "builtin", "skills"),
-    (0, import_node_path14.join)(userHome, ".claude", "skills"),
-    (0, import_node_path14.join)(userHome, ".codex", "skills"),
-    (0, import_node_path14.join)(userHome, ".pi", "agent", "skills")
+    (0, import_node_path15.join)(userHome, ".agents", "skills"),
+    (0, import_node_path15.join)(userHome, ".gemini", "config", "skills"),
+    (0, import_node_path15.join)(userHome, ".gemini", "antigravity", "skills"),
+    (0, import_node_path15.join)(userHome, ".gemini", "antigravity", "builtin", "skills"),
+    (0, import_node_path15.join)(userHome, ".claude", "skills"),
+    (0, import_node_path15.join)(userHome, ".codex", "skills"),
+    (0, import_node_path15.join)(userHome, ".pi", "agent", "skills")
   ];
   const expanded = /* @__PURE__ */ new Set();
   for (const r of roots) {
-    expanded.add((0, import_node_path14.resolve)(r));
+    expanded.add((0, import_node_path15.resolve)(r));
     expanded.add(realpathWithFallback(r));
   }
   return [...expanded];
 }
 function agyPluginRootsFor(userHome) {
-  const root = (0, import_node_path14.join)(userHome, ".gemini", "config", "plugins");
-  return Array.from(/* @__PURE__ */ new Set([(0, import_node_path14.resolve)(root), realpathWithFallback(root)]));
+  const root = (0, import_node_path15.join)(userHome, ".gemini", "config", "plugins");
+  return Array.from(/* @__PURE__ */ new Set([(0, import_node_path15.resolve)(root), realpathWithFallback(root)]));
 }
 function matchGlobalSkillRoot(candidatePath, globalRoots) {
   for (const root of globalRoots) {
     if (!isEqualOrInside(root, candidatePath)) continue;
-    const rel = (0, import_node_path14.relative)(root, candidatePath);
+    const rel = (0, import_node_path15.relative)(root, candidatePath);
     if (rel === "") continue;
     const skillName = rel.split(/[\\/]/)[0] ?? "";
     if (skillName !== "" && !skillName.startsWith(".")) {
-      return { root, skillName, skillLexDir: (0, import_node_path14.join)(root, skillName) };
+      return { root, skillName, skillLexDir: (0, import_node_path15.join)(root, skillName) };
     }
   }
   return null;
@@ -5345,29 +5405,29 @@ function matchGlobalSkillRoot(candidatePath, globalRoots) {
 function matchAgyPluginSkillRoot(candidatePath, agyPluginRoots) {
   for (const root of agyPluginRoots) {
     if (!isEqualOrInside(root, candidatePath)) continue;
-    const rel = (0, import_node_path14.relative)(root, candidatePath);
+    const rel = (0, import_node_path15.relative)(root, candidatePath);
     if (rel === "") continue;
     const segments = rel.split(/[\\/]/).filter(Boolean);
     const skillsIdx = segments.indexOf("skills");
-    if (skillsIdx === -1 && (0, import_node_path14.basename)(candidatePath) !== "SKILL.md") continue;
+    if (skillsIdx === -1 && (0, import_node_path15.basename)(candidatePath) !== "SKILL.md") continue;
     if (skillsIdx !== -1) {
       const nextSeg = segments[skillsIdx + 1];
-      const skillName = nextSeg && nextSeg !== "SKILL.md" ? nextSeg : segments[skillsIdx - 1] ?? (0, import_node_path14.basename)((0, import_node_path14.dirname)(candidatePath));
+      const skillName = nextSeg && nextSeg !== "SKILL.md" ? nextSeg : segments[skillsIdx - 1] ?? (0, import_node_path15.basename)((0, import_node_path15.dirname)(candidatePath));
       return { skillName };
     }
-    return { skillName: (0, import_node_path14.basename)((0, import_node_path14.dirname)(candidatePath)) };
+    return { skillName: (0, import_node_path15.basename)((0, import_node_path15.dirname)(candidatePath)) };
   }
   return null;
 }
 function isInsideRealActiveRoot(candidatePath, activeRoots) {
   if (activeRoots.length === 0) return false;
-  const resolvedCandidate = (0, import_node_path14.resolve)(candidatePath);
+  const resolvedCandidate = (0, import_node_path15.resolve)(candidatePath);
   if (activeRoots.some((r) => isEqualOrInside(r, resolvedCandidate))) return true;
   const realRoots = new Set(activeRoots.map((r) => realpathWithFallback(r)));
   let current = resolvedCandidate;
   while (true) {
     if (realRoots.has(realpathWithFallback(current))) return true;
-    const parent = (0, import_node_path14.dirname)(current);
+    const parent = (0, import_node_path15.dirname)(current);
     if (parent === current) break;
     current = parent;
   }
@@ -5390,7 +5450,7 @@ function classifySkillCandidate(candidatePath, globalRoots, agyPluginRoots, acti
   const insideActiveRoot = isInsideRealActiveRoot(candidatePath, activeRoots);
   const realCandidate = insideActiveRoot ? realpathWithFallback(candidatePath) : void 0;
   for (const skill of repoSkills) {
-    if (isEqualOrInside((0, import_node_path14.resolve)(skill.path), candidatePath) || isEqualOrInside((0, import_node_path14.resolve)(skill.realPath), candidatePath) || realCandidate !== void 0 && isEqualOrInside((0, import_node_path14.resolve)(skill.realPath), realCandidate)) {
+    if (isEqualOrInside((0, import_node_path15.resolve)(skill.path), candidatePath) || isEqualOrInside((0, import_node_path15.resolve)(skill.realPath), candidatePath) || realCandidate !== void 0 && isEqualOrInside((0, import_node_path15.resolve)(skill.realPath), realCandidate)) {
       return { isSkillRead: true, skillName: skill.name, isExternalCrossRepo: false };
     }
   }
@@ -5402,10 +5462,10 @@ function classifySkillCandidate(candidatePath, globalRoots, agyPluginRoots, acti
       isExternalCrossRepo: !insideActiveRoot
     };
   }
-  if (!insideActiveRoot && (0, import_node_path14.basename)(candidatePath) === "SKILL.md") {
+  if (!insideActiveRoot && (0, import_node_path15.basename)(candidatePath) === "SKILL.md") {
     return {
       isSkillRead: true,
-      skillName: (0, import_node_path14.basename)((0, import_node_path14.dirname)(candidatePath)),
+      skillName: (0, import_node_path15.basename)((0, import_node_path15.dirname)(candidatePath)),
       isExternalCrossRepo: true
     };
   }
@@ -5424,10 +5484,10 @@ function evaluateAgySkillRead(ctx, input) {
   const agyPluginRoots = agyPluginRootsFor(userHome);
   const activeRoots = Array.from(
     new Set(
-      [effectiveProjectRoot, worktreeRoot].filter((r) => typeof r === "string" && r.trim() !== "").flatMap((r) => [(0, import_node_path14.resolve)(r), realpathWithFallback(r)])
+      [effectiveProjectRoot, worktreeRoot].filter((r) => typeof r === "string" && r.trim() !== "").flatMap((r) => [(0, import_node_path15.resolve)(r), realpathWithFallback(r)])
     )
   );
-  const worktreeActiveRoots = worktreeRoot ? Array.from(/* @__PURE__ */ new Set([(0, import_node_path14.resolve)(worktreeRoot), realpathWithFallback(worktreeRoot)])) : [];
+  const worktreeActiveRoots = worktreeRoot ? Array.from(/* @__PURE__ */ new Set([(0, import_node_path15.resolve)(worktreeRoot), realpathWithFallback(worktreeRoot)])) : [];
   const explicitCwd = [ctx.payloadCwd, ctx.workspacePath].map((b) => typeof b === "string" ? b.trim() : "").find((b) => b !== "");
   const processCwd = process.cwd();
   const processCwdInActiveScope = isInsideRealActiveRoot(processCwd, activeRoots);
@@ -5437,7 +5497,7 @@ function evaluateAgySkillRead(ctx, input) {
     )
   );
   if (bases.length === 0) bases.push(processCwd);
-  const lexicalCandidates = (0, import_node_path14.isAbsolute)(expanded) ? [(0, import_node_path14.resolve)(expanded)] : Array.from(new Set(bases.map((base) => (0, import_node_path14.resolve)(base, expanded))));
+  const lexicalCandidates = (0, import_node_path15.isAbsolute)(expanded) ? [(0, import_node_path15.resolve)(expanded)] : Array.from(new Set(bases.map((base) => (0, import_node_path15.resolve)(base, expanded))));
   const allCandidates = lexicalCandidates.map((lex) => ({
     lexical: lex,
     real: realpathWithFallback(lex)
@@ -5473,7 +5533,7 @@ function evaluateAgySkillRead(ctx, input) {
   const worktreeRepoSkills = worktreeRoot && (!effectiveProjectRoot || realpathWithFallback(worktreeRoot) !== realpathWithFallback(effectiveProjectRoot)) ? discoverRepoSkills(worktreeRoot) : [];
   const repoSkills = [...projectRepoSkills, ...worktreeRepoSkills];
   const isWorktreeSkillCandidate = (candidatePath) => worktreeRepoSkills.some(
-    (s) => isEqualOrInside((0, import_node_path14.resolve)(s.path), candidatePath) || isEqualOrInside((0, import_node_path14.resolve)(s.realPath), candidatePath)
+    (s) => isEqualOrInside((0, import_node_path15.resolve)(s.path), candidatePath) || isEqualOrInside((0, import_node_path15.resolve)(s.realPath), candidatePath)
   );
   for (const { lexical, real } of allCandidates) {
     const globalMatch = matchGlobalSkillRoot(lexical, globalRoots);
@@ -5526,7 +5586,7 @@ function evaluateAgySkillRead(ctx, input) {
         const inGlobalRoot = globalRoots.some((r) => isEqualOrInside(r, candidate));
         const candidateReal = isInsideRealActiveRoot(candidate, activeRoots) ? realpathWithFallback(candidate) : void 0;
         const isRepoSkill = repoSkills.some(
-          (s) => isEqualOrInside((0, import_node_path14.resolve)(s.path), candidate) || isEqualOrInside((0, import_node_path14.resolve)(s.realPath), candidate) || candidateReal !== void 0 && isEqualOrInside((0, import_node_path14.resolve)(s.realPath), candidateReal)
+          (s) => isEqualOrInside((0, import_node_path15.resolve)(s.path), candidate) || isEqualOrInside((0, import_node_path15.resolve)(s.realPath), candidate) || candidateReal !== void 0 && isEqualOrInside((0, import_node_path15.resolve)(s.realPath), candidateReal)
         );
         if (!inGlobalRoot || isRepoSkill || !allowedSkills.has(classified.skillName)) {
           return {
@@ -5544,8 +5604,18 @@ function evaluateAgySkillRead(ctx, input) {
   }
   return { decision: "allow" };
 }
+function agyStoreUiDenial(ctx, name, server, tool, command) {
+  if (ctx.seat !== "lead" && ctx.seat !== "supervisor") return;
+  const desktop = isDesktopControlTool(name, { server, tool });
+  if (!desktop && !command) return;
+  const projectRoot = resolveAgySeatProjectRoot(ctx);
+  if (desktop && resolveStoreReleaseCapability({ projectRoot }).isMobile || isStoreUiCommand(command, projectRoot)) {
+    return STORE_UI_DENIAL;
+  }
+}
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
+  agyStoreUiDenial,
   evaluateAgyCallMcpTool,
   evaluateAgySkillRead,
   parseAgyToolInput,
@@ -6052,6 +6122,12 @@ process.stdin.on("end", () => {
       `Direct Paseo agent-lifecycle tool "${blockedName}" is forbidden for factory seats (seat-paseo-tool-fence); use paseo_factory MCP tools instead.`,
     );
   }
+
+  const storeUiDenial = agyCapabilityPolicy.agyStoreUiDenial(
+    ctx, toolName, mcpCalledServerName, mcpCalledToolName,
+    SHELL_TOOL_NAMES.has(toolName) ? String(toolInput.CommandLine ?? toolInput.command ?? toolInput.cmd ?? "") : "",
+  );
+  if (storeUiDenial) deny(storeUiDenial);
 
   if (READ_TOOL_NAMES.has(toolName)) {
     const targetPath = extractTargetPath(toolInput);

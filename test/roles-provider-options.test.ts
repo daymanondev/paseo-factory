@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyProviderExecutionFence } from "../plugin/server/roles.ts";
+import { applyProviderExecutionFence, injectSessionEnv, MOBILE_CODEX_WRAP } from "../plugin/server/roles.ts";
 
 for (const role of ["supervisor", "lead", "agent"] as const) {
   for (const provider of ["opencode", "copilot"] as const) {
@@ -193,4 +193,26 @@ test("Codex codexSkillConfig emits skills.config denylist by default and omits p
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("mobile Codex release seats remove desktop controls on interactive create and resume only", () => {
+  const root = mkdtempSync(join(tmpdir(), "store-seat-"));
+  try {
+    const app = join(root, "app");
+    mkdirSync(join(app, ".git"), { recursive: true });
+    mkdirSync(join(app, ".store-release"));
+    writeFileSync(join(app, ".store-release", "manifest.json"), "{}");
+    for (const role of ["lead", "supervisor"] as const) {
+      const request = { agentId: role, provider: "codex", cwd: app, env: { PASEO_FACTORY_SEAT: role },
+        mcpServers: { cua_repl: {}, playwright: {}, paseo_factory: {} }, wrap: undefined as readonly string[] | undefined };
+      for (const reason of ["create", "resume"]) {
+        const result = injectSessionEnv({ ...request, purpose: "interactive", reason }, join(root,"state"), root);
+        assert.deepEqual(result?.wrap, MOBILE_CODEX_WRAP);
+        assert.deepEqual(Object.keys(result?.mcpServers ?? {}), ["paseo_factory"]);
+        assert.match(result!.wrap![2]!, /--disable computer_use/);
+        assert.match(result!.wrap![2]!, /--disable browser_use/);
+      }
+      assert.equal(injectSessionEnv({ ...request, purpose: "history" }, join(root,"state"), root)?.wrap, undefined);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

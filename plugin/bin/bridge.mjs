@@ -2087,6 +2087,19 @@ __export(catalog_exports, {
 });
 module.exports = __toCommonJS(catalog_exports);
 
+// src/play-actions.ts
+var PLAY_ACTIONS = [
+  "inspect-store",
+  "watch-review",
+  "reconcile-store",
+  "audit-listing",
+  "sync-listing",
+  "prepare-production",
+  "validate-release",
+  "create-draft",
+  "submit-review"
+];
+
 // src/constants.ts
 var MIN_CONTRACT_TIMEOUT_SECONDS = 60;
 var MAX_CONTRACT_TIMEOUT_SECONDS = 3600;
@@ -2124,7 +2137,7 @@ var sharedTools = {
         },
         storeRelease: {
           type: "object",
-          description: "Optional Owner Store release intent (`assets`, `staging`, or `production`, optional `platforms`, optional `resumeRunId` + `resolution` to resume a paused Hole). Note: `lead_store_release` auto-pushes Gate-accepted unpushed `HEAD` commits to `origin/<branch>` server-side on `github-actions` targets (Store release remote sync) without `lead_release`, manual `git push`, or version bumps.",
+          description: "For Play writes pin platforms [android], resumeRunId to the staged run and resolution {playAction, plan, approved:true} from the Owner-approved audit. Use staging for sync-listing/create-draft and production for submit-review. Optional Owner Store release intent (`assets`, `staging`, or `production`, optional `platforms`, optional `resumeRunId` + `resolution` to resume a paused Hole). Note: `lead_store_release` auto-pushes Gate-accepted unpushed `HEAD` commits to `origin/<branch>` server-side on `github-actions` targets (Store release remote sync) without `lead_release`, manual `git push`, or version bumps.",
           properties: {
             target: {
               type: "string",
@@ -2375,14 +2388,14 @@ var sharedTools = {
   },
   lead_store_release: {
     name: "lead_store_release",
-    description: "Run the deterministic factory-release-lab store runner server-side (`probe`, `assets`, `stage`, `submit`, or `resume` a paused Hole). On `github-actions` targets, `stage`, `submit`, `assets`, and `store-assets-approval` `resume` automatically fast-forward push Gate-accepted unpushed `HEAD` commits to `origin/<branch>` server-side (Store release remote sync \u2014 never halt on `release-fence` / `git push` or bump versions just to push). `probe` returns synchronous Vault/platform/store readiness JSON; `assets` runs `screenshot-studio` (no Vault credentials needed); `stage`, `submit`, and `resume` execute asynchronously at zero seat tokens and wake Lead via mailbox on completion, Hole pause, or failure. Never run release-lab inside a seat shell.",
+    description: "Store changes use official APIs only. Console UI belongs to the Owner. For TestFlight only use stage with platforms [ios] to skip metadata and review. Run the deterministic factory-release-lab store runner server-side (`probe`, `assets`, `stage`, `submit`, or `resume` a paused Hole). On `github-actions` targets, `stage`, `submit`, `assets`, and `store-assets-approval` `resume` automatically fast-forward push Gate-accepted unpushed `HEAD` commits to `origin/<branch>` server-side (Store release remote sync \u2014 never halt on `release-fence` / `git push` or bump versions just to push). `probe` returns synchronous Vault/platform/store readiness JSON; `assets` runs `screenshot-studio` (no Vault credentials needed); `stage`, `submit`, and `resume` execute asynchronously at zero seat tokens and wake Lead via mailbox on completion, Hole pause, or failure. Never run release-lab inside a seat shell.",
     inputSchema: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["probe", "assets", "stage", "submit", "resume"],
-          description: "Store release action to execute."
+          enum: ["probe", "assets", "stage", "submit", "resume", ...PLAY_ACTIONS],
+          description: "Android: inspect-store reads lifecycle. Use reconcile-store with the upload run before retrying. audit-listing and prepare-production return a plan. validate-release discards its draft. sync-listing, create-draft and submit-review require one matching Owner-approved plan. watch-review checks once. These actions return JSON synchronously."
         },
         platforms: {
           type: "array",
@@ -2391,7 +2404,7 @@ var sharedTools = {
         },
         runId: {
           type: "string",
-          description: "Existing release-lab run ID (required for `resume`, optional for `submit`)."
+          description: "Existing release-lab run ID. For Play provide the staged Android run except for optional scoping on inspect-store, audit-listing and sync-listing."
         },
         resolution: {
           description: "Optional Hole resolution payload for `resume`."
@@ -4977,8 +4990,9 @@ async function handleToolCall(name, rawArgs) {
 
   if (name === "lead_store_release") {
     const action = typeof args.action === "string" ? args.action.trim() : "";
-    if (!["probe", "assets", "stage", "submit", "resume"].includes(action)) {
-      return toolResult("lead_store_release requires `action` (\"probe\" | \"assets\" | \"stage\" | \"submit\" | \"resume\").", true);
+    const actions = definition.inputSchema.properties.action.enum;
+    if (!actions.includes(action)) {
+      return toolResult("lead_store_release requires `action` (" + actions.join(" | ") + ").", true);
     }
     let platforms;
     if (args.platforms !== undefined) {
@@ -5010,7 +5024,7 @@ async function handleToolCall(name, rawArgs) {
       seat: "lead",
     });
     if (!reply.ok) return toolResult(`${reply.code}: ${reply.message}`, true);
-    if (action === "probe") {
+    if (action === "probe" || reply.data !== undefined && !reply.started) {
       return toolResult(JSON.stringify(reply.data ?? reply, null, 2));
     }
     return toolResult(

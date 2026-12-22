@@ -484,3 +484,21 @@ test("agy-pre-tool-hook heals supervisor_inspect_factory and supervisor_setup_fa
   assert.equal(serialized.includes('"oneOf"'), false, "healed supervisor_setup_factory schema omits oneOf");
   assert.equal(serialized.includes('"anyOf"'), false, "healed supervisor_setup_factory schema omits anyOf");
 });
+
+test("mobile release seats refuse Antigravity browser, computer and store launch tools", (t) => {
+  const dir = makeTempDir("agy-store-ui-");
+  disposeDir(t, dir);
+  mkdirSync(join(dir, ".store-release"));
+  writeFileSync(join(dir, ".store-release", "manifest.json"), "{}");
+  for (const payload of [
+    { toolName: "browser_subagent", toolInput: {} },
+    { toolName: "call_mcp_tool", toolInput: { ServerName: "cua_repl", ToolName: "js" } },
+    { toolName: "run_command", toolInput: { CommandLine: "open https://appstoreconnect.apple.com/apps" } },
+  ]) {
+    const { output } = runHook(payload, {
+      HOME: dir, PASEO_FACTORY_SEAT: "lead", PASEO_FACTORY_PROJECT_ROOT: dir, PASEO_FACTORY_STATE_DIR: join(dir, "state"),
+    }, { cwd: dir });
+    assert.equal(output.decision, "deny", payload.toolName);
+    assert.match(String(output.reason), /official store APIs/);
+  }
+});

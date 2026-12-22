@@ -218,6 +218,8 @@ const DEGRADED_HANDOFF_COMPLETION_REASONS: Record<"extraction-send-failed" | "ex
  */
 const LEAD_COMPACTION_SAFE_STORE_RELEASE_REMINDER = [
   "Store Release discipline reminder (compaction-safe):",
+  "- Official APIs through Factory only. Never open or drive App Store Connect or Play Console by browser, Computer Use, shell or Peer. For manual work give the Owner the link, menu path, exact values and confirmation step. For unsupported API operations report the runner gap. Use stage with platforms [ios] for TestFlight only.",
+  "- For Android use lead_store_release with reconcile-store and the staged runId before retrying. Stop when published or in review. Check audit-listing, prepare-production and validate-release. Report missing fields or conflicts. Use only the specific approved sync-listing, create-draft or submit-review action. Never reuse a draft approval for review.",
   "- Never run `release-lab` or ad-hoc store upload scripts in a shell or Peer; use `lead_store_release({ action: \"probe\" | \"stage\" | \"submit\" | \"resume\" })` (then immediately end your turn for async runs) and `lead_record_store_note({ target: \"lessons\" | \"app\", content, appKey? })` (without dirtying `<project-root>`).",
   "- Before `submit`, if `probe` / `Review preflight` flags UI/behavioral App Review compliance (3.1.1 Restore Purchases before login, 5.1.1(v) in-app Account Deletion) or `antiRejectionWarnings`, verify real app behavior via a read-only `reviewer` Peer (`file:line`) or E2E test before attesting in `.store-release/manifest.json`.",
   "- Two-route failure policy: `app-repo` -> bounded Peer repair wave (<= 2 attempts) through Gate; `tool-bug` / `account-policy` -> halt immediately, never work around the runner, confirm `Upstream issue`, and report via `lead_report_to_supervisor`. On `github-actions` targets, `lead_store_release` (`stage`/`submit`/`assets` and `store-assets-approval` `resume`) auto-pushes Gate-accepted unpushed `HEAD` to `origin/<branch>` server-side (`Store release remote sync`) — call `lead_store_release` directly after accepting a wave without halting on `release-fence` or bumping versions.",
@@ -232,6 +234,7 @@ const SUPERVISOR_COMPACTION_SAFE_HOLE_REMINDER = [
 
 const SUPERVISOR_COMPACTION_SAFE_STORE_RELEASE_REMINDER = [
   "Store Release capability reminder (compaction-safe):",
+  "- Official APIs through Factory only. Never open or drive App Store Connect or Play Console by browser, Computer Use, shell or Peer. For manual work give the Owner the link, menu path, exact values and confirmation step. For unsupported API operations report the runner gap. Use stage with platforms [ios] for TestFlight only.",
   "- Use `supervisor_dispatch_lead({ message, storeRelease: { target, platforms?, resumeRunId?, resolution? } })` (`target: \"staging\"` by default, `target: \"production\"` only with explicit Owner approval) and `supervisor_record_store_note({ target: \"lessons\" | \"app\", content, appKey? })` (never modifying `<project-root>`).",
   "- Present any `Hole`/`day0`/`account-policy` `Review preflight` summary, **Console handoff guide**, and anti-rejection warnings verbatim to the Owner in chat and pass their confirmation back via `resumeRunId` + `resolution`.",
 ].join("\n");

@@ -66,7 +66,8 @@ import { releaseProject } from "./release.ts";
 import { peerWatchdogPath, readPeerWatchdogState } from "./peer-watchdog.ts";
 import { clearPluginArchiveMarker, clearRevivablePeer, markPluginArchiveMarker } from "./core/revivable-seats.ts";
 import { atomicJson } from "./core/json-store.ts";
-import { recordStoreNote, storeReleaseProject } from "./store-release.ts";
+import { isPlayAction, type PlayAction } from "./core/play-actions.ts";
+import { playOperationProject, recordStoreNote, storeReleaseProject } from "./store-release.ts";
 import type { StoreReleasePlatformTarget, StoreReleaseRunner } from "./store-release.ts";
 import { importVaultSecrets, readVaultStatus, writeBackAndroidKeystore } from "./core/vault.ts";
 import type { ImportVaultSecretsInput, VaultRunner, VaultStatusView, WriteBackAndroidKeystoreInput } from "./core/vault.ts";
@@ -613,7 +614,7 @@ export interface SpoolReleaseRequest {
 export interface SpoolStoreReleaseRequest {
   id: string;
   kind: "store-release";
-  action: StoreReleaseAction;
+  action: StoreReleaseAction | PlayAction;
   platforms?: StoreReleasePlatformTarget[];
   runId?: string;
   resolution?: unknown;
@@ -1449,7 +1450,7 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
     };
   }
   if (req.kind === "store-release") {
-    if (typeof req.action !== "string" || !(STORE_RELEASE_ACTIONS as readonly string[]).includes(req.action)) return undefined;
+    if (typeof req.action !== "string" || (!(STORE_RELEASE_ACTIONS as readonly string[]).includes(req.action) && !isPlayAction(req.action))) return undefined;
     let platforms: StoreReleasePlatformTarget[] | undefined;
     if (req.platforms !== undefined) {
       platforms = normalizeStoreReleasePlatforms(req.platforms);
@@ -1461,7 +1462,7 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
     return {
       id: req.id,
       kind: "store-release",
-      action: req.action as StoreReleaseAction,
+      action: req.action as StoreReleaseAction | PlayAction,
       ...(platforms === undefined ? {} : { platforms }),
       ...(typeof req.runId === "string" ? { runId: req.runId.trim() } : {}),
       ...(req.resolution === undefined ? {} : { resolution: req.resolution }),
@@ -4848,6 +4849,15 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         };
       }
       const paseoHome = resolveSpoolPaseoHome(factory.stateDir, home);
+      if (isPlayAction(request.action)) {
+        const data = await playOperationProject({
+          factory, stateDir: factory.stateDir, paseoHome, projectSlug: target.projectSlug, projectRoot: target.projectRoot,
+          action: request.action, platforms: request.platforms, runId: request.runId,
+          runner: deps.storeReleaseRunner, vaultRunner: deps.vaultRunner, listPlugins: deps.listPlugins,
+        });
+        if (!data.ok) return { id: request.id, ...data };
+        return { id: request.id, ok: true, summary: `Play ${request.action}`, action: request.action, data: data.report };
+      }
       const res = await storeReleaseProject({
         factory,
         stateDir: factory.stateDir,

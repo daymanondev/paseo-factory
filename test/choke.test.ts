@@ -1354,6 +1354,23 @@ test("choke.onPermissionAsked enforces seat-paseo-tool-fence and denies factory 
     },
   };
 
+  // Reproduce the Chrome control path from a mobile release seat.
+  mkdirSync(join(workspace, ".store-release"));
+  writeFileSync(join(workspace, ".store-release", "manifest.json"), "{}");
+  for (const [name, server] of [["cua_repl.js", "cua_repl"], ["js", "cua_repl"], ["mcp__playwright__browser_click", "playwright"], ["computer_use", "computer_use"]] as const) {
+    for (const id of ["lead-1", "sup-1"]) {
+      await choke.onPermissionAsked({
+        agent: { id, cwd: workspace, title: id === "sup-1" ? "Supervisor — repo" : "Lead — repo" },
+        request: { id: "ask-" + name, provider: "codex", name, kind: "tool", mcp: { server, tool: "js" } },
+      }, paseo);
+      assert.equal(sent.at(-1)?.response.behavior, "deny", name);
+    }
+  }
+  for (const command of ["open https://appstoreconnect.apple.com/apps/123", "osascript -e 'tell application \"Google Chrome\" to activate'", "python -m webbrowser https://play.google.com/console/"]) {
+    assert.equal(judgeSeatShellCommand(command, workspace, stateDir).behavior, "deny", command);
+  }
+  assert.equal(judgeSeatShellCommand("rg appstoreconnect.apple.com README.md", workspace, stateDir).behavior, "allow");
+
   // 1. Forbidden raw Paseo/subagent tools denied with seat-paseo-tool-fence
   for (const forbiddenTool of ["create_agent", "send_message", "mcp__paseo__create_agent", "Task", "invoke_subagent"]) {
     await choke.onPermissionAsked(

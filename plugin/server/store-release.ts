@@ -18,6 +18,7 @@ import type {
   StoreReleaseMode,
 } from "./core/events.ts";
 import { FactoryError } from "./core/errors.ts";
+import type { PlayAction } from "./core/play-actions.ts";
 import type { Factory } from "./core/factory.ts";
 import { listProjectRegistrations, type ProjectRegistration } from "./core/project.ts";
 import {
@@ -511,7 +512,7 @@ function buildCliArgs(input: {
     case "assets":
       return ["run", "--playbook", "screenshot-studio", "--project", input.projectRoot, "--slug", input.projectSlug, ...platformsArgs];
     case "stage":
-      return ["run", "--playbook", "stage-release", "--project", input.projectRoot, "--slug", input.projectSlug, ...platformsArgs];
+      return ["run", "--playbook", explicitPlatforms.length === 1 && explicitPlatforms[0] === "ios" ? "testflight" : "stage-release", "--project", input.projectRoot, "--slug", input.projectSlug, ...platformsArgs];
     case "submit":
       return [
         "submit-production",
@@ -650,6 +651,9 @@ async function validateStoreReleasePreconditions(
   }
 
   const pendingRequest = readStoreReleaseRequest(input.stateDir, input.projectSlug);
+  if (input.action !== "probe" && isPlainRecord(pendingRequest?.resolution) && "playAction" in pendingRequest.resolution) {
+    return { ok: false, result: failStoreRelease("play-action-only", "A scoped Play approval cannot authorize a legacy release.") };
+  }
   if (
     input.action !== "probe" &&
     settings.mode === "on-request" &&
@@ -2079,9 +2083,9 @@ async function settleStoreReleaseRun(params: {
           ? `Next: Relay this Store Asset Studio summary${extractedAssetStudio.studioUrl ? ` (${extractedAssetStudio.studioUrl})` : ""} to Supervisor so the Owner can approve assets in Store Asset Studio on Paseo Desktop (approving in Studio auto-commits, pushes, and wakes Supervisor to resume runId=${settledRunId}).`
           : `Next: Relay this Store Asset Studio summary${extractedAssetStudio.studioUrl ? ` (${extractedAssetStudio.studioUrl})` : ""} to Supervisor so the Owner can approve assets in Store Asset Studio on Paseo Desktop (approving in Studio auto-commits and wakes Supervisor to resume runId=${settledRunId}).`
         : extractedGuide !== null && (extractedPreflight !== null || remainingWarnings.length > 0)
-        ? `Next: Relay the full Console handoff guide facts, Review preflight summary, and anti-rejection warnings to Supervisor so Supervisor guides the Owner in the Owner's language (3 concise blocks: automated/API-synced, minimal browser clicks with exact backticked values/URLs/.aab path, 1-line resume reply; no raw JSON or raw English CONSOLE_GUIDE.md dump) and confirm to resume (runId=${settledRunId}).`
+        ? `Next: Relay the full Console handoff guide facts, Review preflight summary, and anti-rejection warnings to Supervisor so Supervisor guides the Owner in the Owner's language (3 concise blocks: automated/API-synced, minimal Owner-only Console steps with exact backticked values/URLs/.aab path, 1-line resume reply; no raw JSON or raw English CONSOLE_GUIDE.md dump) and confirm to resume (runId=${settledRunId}).`
         : extractedGuide !== null
-          ? `Next: Relay the full Console handoff guide facts (including exact URLs, values, service account status, automatedByApi, and .aab path) to Supervisor so Supervisor guides the Owner in the Owner's language (3 concise blocks: automated/API-synced, minimal browser clicks with exact backticked values, 1-line resume reply; no raw JSON or raw English CONSOLE_GUIDE.md dump) and confirm to resume (runId=${settledRunId}).`
+          ? `Next: Relay the full Console handoff guide facts (including exact URLs, values, service account status, automatedByApi, and .aab path) to Supervisor so Supervisor guides the Owner in the Owner's language (3 concise blocks: automated/API-synced, minimal Owner-only Console steps with exact backticked values, 1-line resume reply; no raw JSON or raw English CONSOLE_GUIDE.md dump) and confirm to resume (runId=${settledRunId}).`
           : extractedPreflight !== null || remainingWarnings.length > 0
             ? `Next: Relay this Review preflight summary and any anti-rejection warnings verbatim to Supervisor so the Owner can review/approve it (in Supervisor chat or Release Lab UI) and dispatch resume (runId=${settledRunId}).`
             : `Next: Report this Hole summary to Supervisor so the Owner can approve/resolve it (in Supervisor chat or Release Lab UI) and dispatch resume.`;
@@ -2182,6 +2186,80 @@ async function settleStoreReleaseRun(params: {
   return undefined;
 }
 
+const activePlayEdits = new Set<string>();
+type PlayOperationInput = Omit<StoreReleaseInput, "action"> & { action: PlayAction };
+
+/** Play plans run in the plugin with Vault credentials. Only Supervisor's recorded
+ * request can authorize a write. A Lead-supplied resolution never grants access. */
+export async function playOperationProject(input: PlayOperationInput) {
+  if (["inspect-store", "reconcile-store", "watch-review"].includes(input.action)) return runPlayAction(input);
+  const slug = input.projectSlug;
+  if (activePlayEdits.has(slug) || hasActiveStoreReleaseForProject(slug)) {
+    return { ok: false as const, code: "play-edit-busy", message: "Wait for the active store operation before opening another Play edit." };
+  }
+  activePlayEdits.add(slug);
+  try {
+    return await runPlayAction(input);
+  } finally {
+    activePlayEdits.delete(slug);
+  }
+}
+
+async function runPlayAction(input: PlayOperationInput) {
+  const { action, stateDir, projectSlug, projectRoot, paseoHome } = input;
+  const fail = (code: string, message: string) => ({ ok: false as const, code, message });
+  if (input.platforms && (input.platforms.length !== 1 || input.platforms[0] !== "android")) {
+    return fail("play-platform-invalid", "Specify Android only.");
+  }
+  const runId = input.runId?.trim();
+  if (runId && (!/^[\w-][\w.-]*$/.test(runId) || runId.includes(".."))) {
+    return fail("play-run-invalid", "Invalid staged run ID.");
+  }
+  if (!runId && !["inspect-store", "audit-listing", "sync-listing"].includes(action)) {
+    return fail("play-run-required", "Specify the Android upload run ID.");
+  }
+  const checked = await validateStoreReleasePreconditions(
+    { ...input, action: "probe", platforms: ["android"] }, input.vaultRunner ?? builtinVaultRunner,
+  );
+  if (!checked.ok) {
+    const result = checked.result;
+    return result.ok ? fail("play-preflight", "Play preflight failed.") : result;
+  }
+  const args = [action, "--project", projectRoot, "--platforms", "android", ...(runId ? ["--run", runId] : [])];
+  if (["sync-listing", "create-draft", "submit-review"].includes(action)) {
+    const target = action === "submit-review" ? "production" : "staging";
+    const plan = await input.factory.history.runOperation(() => {
+      const req = readStoreReleaseRequest(stateDir, projectSlug);
+      if (!req || req.target !== target || req.platforms?.length !== 1 || req.platforms[0] !== "android" ||
+          req.resumeRunId !== runId || !isPlainRecord(req.resolution) || req.resolution.playAction !== action ||
+          req.resolution.approved !== true || typeof req.resolution.plan !== "string" ||
+          !/^[a-f0-9]{64}$/.test(req.resolution.plan)) return undefined;
+      return clearStoreReleaseRequest(stateDir, projectSlug) ? req.resolution.plan : undefined;
+    });
+    if (!plan) return fail("play-approval-required",
+      `Request a fresh ${target} intent for Android, matching resumeRunId and resolution {playAction:"${action}", plan, approved:true}.`);
+    args.push("--approved-plan", plan);
+  }
+  const runner = input.runner ?? builtinStoreReleaseRunner;
+  try {
+    const out = await runner({
+      binPath: checked.ctx.runnerBin.binPath, cwd: projectRoot, args,
+      env: { PASEO_HOME: paseoHome, PATH: buildVaultPath(process.env.PATH ?? "") },
+      timeoutMs: input.timeoutMs ?? DEFAULT_RUNNER_TIMEOUT_MS,
+    });
+    const report = parseJsonObject(out.stdout);
+    if (out.timedOut || out.exitCode !== 0 || !report || report.action !== action || report.runId !== runId) {
+      const failure = parseJsonObject(out.stderr)?.failure;
+      return fail("play-operation-failed", out.timedOut ? "Timed out. Inspect Play before retrying." :
+        isPlainRecord(failure) && typeof failure.message === "string" ? failure.message :
+        "Invalid response. Check Release Lab version and inspect Play before retrying.");
+    }
+    return { ok: true as const, action, report };
+  } catch (err) {
+    return fail("play-operation-failed", err instanceof Error ? err.message : String(err));
+  }
+}
+
 export async function storeReleaseProject(input: StoreReleaseInput): Promise<StoreReleaseResult> {
   const runner = input.runner ?? builtinStoreReleaseRunner;
   const vaultRunner = input.vaultRunner ?? builtinVaultRunner;
@@ -2198,7 +2276,9 @@ export async function storeReleaseProject(input: StoreReleaseInput): Promise<Sto
     action: input.action,
     projectRoot: input.projectRoot,
     projectSlug: input.projectSlug,
-    platforms: input.action === "probe" ? input.platforms : (input.platforms ?? ctx.pendingRequest?.platforms),
+    platforms: input.action === "probe" ? input.platforms :
+      input.action === "stage" && ctx.effectivePlatforms.length === 1 && ctx.effectivePlatforms[0] === "ios"
+        ? ["ios"] : (input.platforms ?? ctx.pendingRequest?.platforms),
     runId: ctx.effectiveRunId,
     resolution: ctx.effectiveResolution,
   });
@@ -2207,6 +2287,9 @@ export async function storeReleaseProject(input: StoreReleaseInput): Promise<Sto
     return runStoreReleaseProbe(input, ctx, runner, cliArgs, runnerEnv);
   }
 
+  if (activePlayEdits.has(input.projectSlug) && ctx.effectivePlatforms.includes("android")) {
+    return failStoreRelease("play-edit-busy", "Wait for the active Play edit before starting an Android release.");
+  }
   const action = input.action;
   const trackingRunId = ctx.effectiveRunId ?? `store-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
 

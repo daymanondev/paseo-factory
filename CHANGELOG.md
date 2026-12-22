@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.58.0] - 2026-12-22
+
+### Mobile store releases
+
+- Route iOS-only staging to the TestFlight playbook. It builds and uploads without syncing App Store metadata or submitting a review.
+- Restrict browser and desktop automation for mobile Lead and Supervisor sessions. When a store requires manual work, the Owner receives a link, the steps, the values and instructions to resume.
+- Add Android actions to inspect and reconcile Play releases, audit and fill missing listing text, prepare and validate production, create a draft, request review and check review status.
+
+Install Factory Release Lab v0.13.0 first. Reopen mobile Lead and Supervisor sessions after updating to apply the new launch settings.
+
 ## [0.57.0] - 2026-12-20
 
 **Brand Style Archetypes & Built-in Factory Design Studio (ADR 0101, amends ADR 0040 & ADR 0041; companion to `factory-release-lab` v0.12.0).**

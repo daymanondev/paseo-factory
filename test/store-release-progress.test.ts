@@ -502,3 +502,34 @@ test("inspectStoreAssetsStatus detects v4 draft states from art-direction.json a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Production observation matches upload receipt and preserves failed run, ignores drift", t => {
+  const home = mkdtempSync(join(tmpdir(), "play-observe-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const project = { root: home, slug: "demo" };
+  const dir = join(home, "release-lab");
+  for (const child of ["runs", "play-status"]) mkdirSync(join(dir, child), { recursive: true });
+  const run = {
+    id: "rel-3", playbook: "stage-release", projectRoot: home, platforms: ["android"], status: "failed",
+    createdAt: 1000000000000, updatedAt: 1000000001000,
+    phases: [
+      { id: "phase-1-discovery", state: "green", output: { packageName: "com.example", versionName: "1.0" } },
+      { id: "phase-2-day0-and-signing", state: "green", output: { nextVersionCode: 12 } },
+      { id: "phase-6-upload-and-staging", state: "green", output: { android: { versionCode: 3 } } },
+    ],
+  };
+  writeFileSync(join(dir, "runs", "rel-3.json"), JSON.stringify(run));
+  const obs = { action: "reconcile-store", packageName: "com.example", runId: run.id, runUpdatedAt: run.updatedAt,
+    state: "PUBLISHED", versionCode: 3, checkedAt: new Date().toISOString() };
+  const check = (changes: Partial<typeof obs>) => {
+    writeFileSync(join(dir, "play-status", "rel-3.json"), JSON.stringify({ ...obs, ...changes }));
+    return readLatestStoreReleaseRun(home, project);
+  };
+  const storeRelease = check({});
+  assert.equal(storeRelease.lastRun?.status, "failed");
+  assert.equal(storeRelease.lastRun?.versionCode, 3);
+  assert.match(foldPanel(basePanelInput({ storeRelease })).activity?.headline ?? "", /Production · 3 · PUBLISHED/);
+  for (const change of [{versionCode: 12}, {packageName: "other"}, {runUpdatedAt: 0}, {runId: "rel-2"}]) {
+    assert.equal(check(change).lastRun?.playObservation, undefined);
+  }
+});

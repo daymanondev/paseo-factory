@@ -927,7 +927,8 @@ export function foldProjectActivity(
   const candidates: MilestoneCandidate[] = [];
 
   if (run !== null) {
-    const ts = run.completedAt ?? run.updatedAt;
+    const play = run.platforms.length === 1 && run.platforms[0] === "android" ? run.playObservation : undefined;
+    const ts = play?.checkedAt ?? run.completedAt ?? run.updatedAt;
     const title = formatStoreReleaseTitle(run);
     const failedPhase = run.phases?.find((p) => p.state === "red" || p.state === "failed");
     const label =
@@ -939,9 +940,10 @@ export function foldProjectActivity(
     candidates.push({
       ms: parseIsoMsSafe(ts),
       ts,
-      headline: label,
-      detail: run.error,
-      tone: run.status === "failed" ? "error" : run.status === "interrupted" ? "waiting" : "normal",
+      headline: play ? `Google Play Production · ${play.versionCode} · ${play.state.replaceAll("_", " ")}` : label,
+      detail: play ? `Checked ${play.checkedAt} · Last run: ${run.status}` : run.error,
+      tone: play ? (play.state === "PUBLISHED" ? "normal" : play.state === "NOT_APPROVED" ? "error" : "waiting")
+        : run.status === "failed" ? "error" : run.status === "interrupted" ? "waiting" : "normal",
       storeReleaseRun: run,
     });
   }

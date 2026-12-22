@@ -49,6 +49,8 @@ import {
   expandStateDirEnv,
   extractWriteTargets,
   isForbiddenPaseoToolName,
+  isDesktopControlTool,
+  STORE_UI_DENIAL,
   isPaseoFactoryToolName,
   isProcessKillAgainstFactory,
   isProtectedFactoryStatePath,
@@ -71,7 +73,7 @@ import type { FactoryRegistry, TargetProjectContext } from "./projects.ts";
 import { readCorrelations } from "./correlations.ts";
 import { loadLanes, normalizeLaneWithProviders, parseLane } from "./core/lanes.ts";
 import { resolveOrBootstrapProject } from "./core/project.ts";
-import { SEAT_TITLES, inferRoleFromProviderId, resolveEffectiveProviderFamily } from "./roles.ts";
+import { resolveEffectiveSupervisorStoreReleaseCapability, SEAT_TITLES, inferRoleFromProviderId, resolveEffectiveProviderFamily } from "./roles.ts";
 import type { SeatName } from "./roles.ts";
 import { parseTaskWorktreePath } from "../shared/worktree-shape.mjs";
 import type { AskRequest, SpoolReply } from "./spool.ts";
@@ -943,6 +945,12 @@ export function createChoke(options: ChokeOptions): Choke {
     resolveSeatAtProjectRoot(factory.stateDir, agent);
 
   const decideSeat = (request: AgentPermissionRequest, projectRoot: string): { decision: ChokeDecision; command?: string } => {
+    if (isDesktopControlTool(request.name, request.mcp)) {
+      const slug = listProjectRegistrations(factory.stateDir).find(p => p.root === projectRoot)?.slug ?? "";
+      if (resolveEffectiveSupervisorStoreReleaseCapability(factory.stateDir, slug, projectRoot).isMobile) {
+        return { decision: { behavior: "deny", rule: "store-console-ui", reason: STORE_UI_DENIAL }, command: request.name };
+      }
+    }
     if (isForbiddenPaseoToolName(request.name, request.mcp)) {
       return {
         decision: {

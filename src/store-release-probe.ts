@@ -85,6 +85,7 @@ export interface StoreReleaseRunInfo {
   versionCode?: number;
   phases?: StoreReleasePhaseInfo[];
   stale?: boolean;
+  playObservation?: { state: string; checkedAt: string; versionCode: number };
 }
 
 export interface ReleaseLabInstallDiscovery {
@@ -785,6 +786,20 @@ export function readLatestStoreReleaseRun(
       ? record.platforms.filter((item): item is string => typeof item === "string" && item.trim() !== "")
       : [];
 
+    const phases = Array.isArray(record.phases) ? record.phases.filter(isPlainRecord) : [];
+    const uploaded = phases.find(p => p.id === "phase-6-upload-and-staging" && p.state === "green")?.output;
+    const discovered = phases.find(p => p.id === "phase-1-discovery")?.output;
+    const artifact = isPlainRecord(uploaded) && isPlainRecord(uploaded.android) ? uploaded.android : undefined;
+    const observation = artifact && file === id + ".json"
+      ? readJsonObject(join(paseoHome, "release-lab", "play-status", file)) : null;
+    const playObservation = observation && observation.action === "reconcile-store" && observation.runId === id &&
+        observation.runUpdatedAt === record.updatedAt && isPlainRecord(discovered) &&
+        typeof discovered.packageName === "string" && observation.packageName === discovered.packageName &&
+        typeof observation.versionCode === "number" && observation.versionCode === artifact?.versionCode &&
+        typeof observation.state === "string" && typeof observation.checkedAt === "string" &&
+        Number.isFinite(Date.parse(observation.checkedAt))
+      ? { state: observation.state, checkedAt: observation.checkedAt, versionCode: observation.versionCode }
+      : undefined;
     candidates.push({
       sortUpdated: parseTimestampMs(record.updatedAt) ?? parseTimestampMs(record.createdAt) ?? 0,
       sortCreated: parseTimestampMs(record.createdAt) ?? 0,
@@ -800,6 +815,8 @@ export function readLatestStoreReleaseRun(
         error: typeof record.error === "string" && record.error.trim() !== "" ? record.error : null,
         failure: parseStoreReleaseFailure(record.failure),
         ...extractRunMetadata(record),
+        ...(typeof artifact?.versionCode === "number" ? { versionCode: artifact.versionCode } : {}),
+        ...(playObservation ? { playObservation } : {}),
       },
       activeHole: extractActiveHole(id, record, updatedAtIso),
     });

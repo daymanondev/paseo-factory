@@ -1,3 +1,4 @@
+import { PLAY_ACTIONS } from "../play-actions.ts";
 import { DEFAULT_CONTRACT_TIMEOUT_SECONDS, MAX_CONTRACT_TIMEOUT_SECONDS, MIN_CONTRACT_TIMEOUT_SECONDS } from "../constants.ts";
 
 /** Shared schema fragments; transport and invocation stay in the standalone bridge. */
@@ -38,7 +39,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
         storeRelease: {
           type: "object",
           description:
-            "Optional Owner Store release intent (`assets`, `staging`, or `production`, optional `platforms`, optional `resumeRunId` + `resolution` to resume a paused Hole). Note: `lead_store_release` auto-pushes Gate-accepted unpushed `HEAD` commits to `origin/<branch>` server-side on `github-actions` targets (Store release remote sync) without `lead_release`, manual `git push`, or version bumps.",
+            "For Play writes pin platforms [android], resumeRunId to the staged run and resolution {playAction, plan, approved:true} from the Owner-approved audit. Use staging for sync-listing/create-draft and production for submit-review. Optional Owner Store release intent (`assets`, `staging`, or `production`, optional `platforms`, optional `resumeRunId` + `resolution` to resume a paused Hole). Note: `lead_store_release` auto-pushes Gate-accepted unpushed `HEAD` commits to `origin/<branch>` server-side on `github-actions` targets (Store release remote sync) without `lead_release`, manual `git push`, or version bumps.",
           properties: {
             target: {
               type: "string",
@@ -306,14 +307,14 @@ export const sharedTools: Record<string, ToolDefinition> = {
   lead_store_release: {
     name: "lead_store_release",
     description:
-      "Run the deterministic factory-release-lab store runner server-side (`probe`, `assets`, `stage`, `submit`, or `resume` a paused Hole). On `github-actions` targets, `stage`, `submit`, `assets`, and `store-assets-approval` `resume` automatically fast-forward push Gate-accepted unpushed `HEAD` commits to `origin/<branch>` server-side (Store release remote sync — never halt on `release-fence` / `git push` or bump versions just to push). `probe` returns synchronous Vault/platform/store readiness JSON; `assets` runs `screenshot-studio` (no Vault credentials needed); `stage`, `submit`, and `resume` execute asynchronously at zero seat tokens and wake Lead via mailbox on completion, Hole pause, or failure. Never run release-lab inside a seat shell.",
+      "Store changes use official APIs only. Console UI belongs to the Owner. For TestFlight only use stage with platforms [ios] to skip metadata and review. Run the deterministic factory-release-lab store runner server-side (`probe`, `assets`, `stage`, `submit`, or `resume` a paused Hole). On `github-actions` targets, `stage`, `submit`, `assets`, and `store-assets-approval` `resume` automatically fast-forward push Gate-accepted unpushed `HEAD` commits to `origin/<branch>` server-side (Store release remote sync — never halt on `release-fence` / `git push` or bump versions just to push). `probe` returns synchronous Vault/platform/store readiness JSON; `assets` runs `screenshot-studio` (no Vault credentials needed); `stage`, `submit`, and `resume` execute asynchronously at zero seat tokens and wake Lead via mailbox on completion, Hole pause, or failure. Never run release-lab inside a seat shell.",
     inputSchema: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["probe", "assets", "stage", "submit", "resume"],
-          description: "Store release action to execute.",
+          enum: ["probe", "assets", "stage", "submit", "resume", ...PLAY_ACTIONS],
+          description: "Android: inspect-store reads lifecycle. Use reconcile-store with the upload run before retrying. audit-listing and prepare-production return a plan. validate-release discards its draft. sync-listing, create-draft and submit-review require one matching Owner-approved plan. watch-review checks once. These actions return JSON synchronously.",
         },
         platforms: {
           type: "array",
@@ -322,7 +323,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
         },
         runId: {
           type: "string",
-          description: "Existing release-lab run ID (required for `resume`, optional for `submit`).",
+          description: "Existing release-lab run ID. For Play provide the staged Android run except for optional scoping on inspect-store, audit-listing and sync-listing.",
         },
         resolution: {
           description: "Optional Hole resolution payload for `resume`.",

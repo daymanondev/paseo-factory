@@ -3,6 +3,8 @@
  * and `READ_TOOL_NAMES`). Zero top-level FS calls; bundled as a self-contained CJS
  * closure into `plugin/bin/agy-pre-tool-hook.mjs` via `scripts/generate-policies.mjs`.
  */
+import { resolveStoreReleaseCapability } from "./store-release-capability.ts";
+import { isDesktopControlTool, isStoreUiCommand, STORE_UI_DENIAL } from "./store-ui-policy.ts";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -1018,4 +1020,16 @@ export function evaluateAgySkillRead(
   }
 
   return { decision: "allow" };
+}
+
+export function agyStoreUiDenial(
+  ctx: AgyHookContext, name: string, server: string, tool: string, command: string,
+): string | undefined {
+  if (ctx.seat !== "lead" && ctx.seat !== "supervisor") return;
+  const desktop = isDesktopControlTool(name, { server, tool });
+  if (!desktop && !command) return;
+  const projectRoot = resolveAgySeatProjectRoot(ctx);
+  if ((desktop && resolveStoreReleaseCapability({ projectRoot }).isMobile) || isStoreUiCommand(command, projectRoot)) {
+    return STORE_UI_DENIAL;
+  }
 }

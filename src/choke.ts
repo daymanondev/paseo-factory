@@ -21,6 +21,8 @@ import { inspectShellHeredocs, stripNonInterpreterHeredocs, rawShellSegments, qu
 export { stripNonInterpreterHeredocs } from "./shell-heredoc-policy.ts";
 import { isMcpStdioLaunch } from "./mcp-launch-policy.ts";
 import { isReadOnlyPeerDisposition, type PeerDisposition } from "./events.ts";
+import { isStoreUiCommand, STORE_UI_DENIAL } from "./store-ui-policy.ts";
+export { isDesktopControlTool, STORE_UI_DENIAL } from "./store-ui-policy.ts";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { scopeCoversFile } from "./workspace.ts";
@@ -1051,6 +1053,9 @@ export function judgeSeatShellCommand(
   stateDir: string,
   tmpDirs: readonly string[] = defaultSeatTmpDirs(),
 ): ChokeDecision {
+  if (isStoreUiCommand(command, projectRoot)) {
+    return { behavior: "deny", rule: "store-console-ui", reason: STORE_UI_DENIAL };
+  }
   // The seat's shell expands the state-dir env spellings before running — judge
   // the expanded line so fenced write targets cannot hide behind the variable.
   const expandedCommand = expandStateDirEnv(command, stateDir);

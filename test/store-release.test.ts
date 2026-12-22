@@ -30,6 +30,7 @@ import {
   type VaultRunnerCall,
 } from "../plugin/server/core/vault-transport.ts";
 import {
+  playOperationProject,
   builtinStoreReleaseRunner,
   consumeStudioEventsSweep,
   DEFAULT_RUNNER_GRACE_MS,
@@ -4488,14 +4489,15 @@ test("local stage-release auto-commits pre-existing and runner-generated .store-
     notifyLead: (n) => {
       leadNotices.push(n);
     },
-    runner: async () => {
+    runner: async ({ args }) => {
+      assert.deepEqual(args.slice(0, 3), ["run", "--playbook", "testflight"]);
       // Simulate runner mutating raw PNGs and creating ephemeral build/framed outputs
       writeFileSync(join(repoDir, "store-assets", "screenshots", "01-splash.png"), "raw-v2-ios\n");
       mkdirSync(join(repoDir, ".store-release", "build", "GoalPartner.xcarchive"), { recursive: true });
       writeFileSync(join(repoDir, ".store-release", "build", "GoalPartner.xcarchive", "Info.plist"), "<plist/>\n");
       return {
         exitCode: 0,
-        stdout: JSON.stringify({ id: "run-local-ios", playbook: "stage-release", status: "completed", platforms: ["ios"] }),
+        stdout: JSON.stringify({ id: "run-local-ios", playbook: "testflight", status: "completed", platforms: ["ios"] }),
         stderr: "",
       };
     },
@@ -4851,4 +4853,49 @@ test("ADR 0099 parseStudioEventRecord validates iconWiring and consumeStudioEven
   assert.equal(notices.length, 5);
   assert.match(notices[4]!.text, /Unwired native icon targets: android/);
   assert.match(notices[4]!.text, /Do NOT resume automatically/);
+});
+
+test("Play actions match the recorded Android plan and consume approval once even in auto-staging", async t => {
+  const dir = makeTempDir("play-intent-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const projectRoot = makeMobileRepo(dir, ["android"]);
+  const project = ensureProjectRegistered(stateDir, projectRoot);
+  assert.ok(project.ok);
+  const projectSlug = project.slug;
+  const factory = createFactory({ stateDir: join(stateDir, "projects", projectSlug) });
+  t.after(() => factory.history.stop());
+  installFakeRunnerPlugin(paseoHome);
+  writeVaultStoreEnv(paseoHome, { GPLAY_KEY_PATH: "/tmp/synth-gplay.json" });
+  const calls: string[][] = [];
+  const runId = "rel-three";
+  const plan = "a".repeat(64);
+  const base = {
+    factory, stateDir, paseoHome, projectSlug, projectRoot, runId,
+    listPlugins: async () => ({ ok: false as const, reason: "offline" }),
+    runner: async ({args}: {args: readonly string[]}) => {
+      calls.push([...args]);
+      return { exitCode: 0, stdout: JSON.stringify({ action: args[0], runId }), stderr: "" };
+    },
+  };
+  assert.equal((await playOperationProject({ ...base, action: "inspect-store" })).ok, false);
+  setProjectStoreReleaseSettings(stateDir, projectSlug, { mode: "auto-staging" });
+  const resolution = { playAction: "create-draft", plan, approved: true };
+  assert.equal((await playOperationProject({ ...base, action: "create-draft", resolution })).ok, false);
+  setStoreReleaseRequest(stateDir, projectSlug, { target: "staging", platforms: ["android"], resumeRunId: runId, resolution });
+  assert.equal((await playOperationProject({ ...base, action: "submit-review" })).ok, false);
+  assert.equal((await playOperationProject({ ...base, action: "create-draft", runId: "wrong" })).ok, false);
+  assert.equal((await playOperationProject({ ...base, action: "create-draft", platforms: ["ios"] })).ok, false);
+  assert.equal((await storeReleaseProject({ ...base, action: "resume" })).ok, false);
+  assert.equal(calls.length, 0);
+  const results = await Promise.all([1,2].map(() => playOperationProject({ ...base, action: "create-draft" })));
+  assert.equal(results.filter(r => r.ok).length, 1);
+  assert.deepEqual(calls, [["create-draft", "--project", projectRoot, "--platforms", "android", "--run", runId, "--approved-plan", plan]]);
+  const concurrent = await Promise.all(["audit-listing", "prepare-production"].map(action =>
+    playOperationProject({ ...base, action: action as "audit-listing" | "prepare-production" })));
+  assert.ok(concurrent.some(result => !result.ok && result.code === "play-edit-busy"));
+  assert.equal(concurrent.filter(result => result.ok).length, 1);
+  assert.ok((await playOperationProject({ ...base, action: "audit-listing" })).ok);
+  assert.equal(readStoreReleaseRequest(stateDir, projectSlug), undefined);
 });

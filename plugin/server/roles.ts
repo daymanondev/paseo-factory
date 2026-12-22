@@ -24,6 +24,7 @@ import { parseLedgerJsonl } from "./core/ledger-validation.ts";
 import { projectTask } from "./core/task-state.ts";
 import { readProjectSettings } from "./core/project-settings.ts";
 import { discoverRepoSkills } from "./core/repo-capabilities.ts";
+import { isDesktopControlTool } from "./core/choke.ts";
 import { resolveStoreReleaseCapability } from "./core/store-release-capability.ts";
 import type { StoreReleaseCapability } from "./core/store-release-capability.ts";
 import { buildKickoffProductTopology, buildLinkedSiblingManifest } from "./core/product-contracts.ts";
@@ -752,6 +753,8 @@ export function applyProviderExecutionFence<T extends AgentCreateRequest["config
   const peerSkills = peerContext?.skills;
   const registeredRoot = readProjectRegistration(stateDir, projectSlug)?.root;
   const effectiveProjectRoot = peerContext?.projectRoot ?? registeredRoot ?? config.cwd;
+  const restrictDesktop = role !== "agent" && !!effectiveProjectRoot &&
+    resolveEffectiveSupervisorStoreReleaseCapability(stateDir, projectSlug, effectiveProjectRoot).isMobile;
   const effectiveDisposition = resolveEffectivePeerDisposition(role, peerContext, task);
   if (peerSkills && !isLiveContract) nextConfig.systemPrompt = `${config.systemPrompt ?? ""}\n\n${renderPeerSkillScope(peerSkills)}`.trim();
   // Never pass `labels` inside `config` to Paseo's strict `agent.create` validator
@@ -782,6 +785,9 @@ export function applyProviderExecutionFence<T extends AgentCreateRequest["config
       ...(effectiveDisposition !== undefined ? { disposition: effectiveDisposition } : {}),
       ...(task !== undefined ? { task } : {}),
     });
+    if (restrictDesktop) {
+      for (const name of Object.keys(existingMcp)) if (isDesktopControlTool(name)) delete existingMcp[name];
+    }
     const bridgeServer = buildPaseoFactoryBridgeServer({
       bridgeBinPath,
       correlationId,
@@ -825,6 +831,7 @@ export function applyProviderExecutionFence<T extends AgentCreateRequest["config
         ...existingProviderOpts,
         permission: {
           ...existingPerm,
+          ...(restrictDesktop ? { "cua_repl*": "deny", "browser*": "deny", "playwright*": "deny", "computer_use*": "deny" } : {}),
           edit: "deny",
           task: "deny",
           bash: "ask",
@@ -887,7 +894,8 @@ export function applyProviderExecutionFence<T extends AgentCreateRequest["config
           ? discoverRepoSkills(effectiveProjectRoot).map((skill) => `Skill(${skill.name})`)
           : [];
       const merged = Array.from(
-        new Set([...existingDisallowed, ...CLAUDE_SEAT_WRITE_TOOLS, ...FORBIDDEN_PASEO_TOOLS, ...leadBlockedRepoSkills]),
+        new Set([...existingDisallowed, ...CLAUDE_SEAT_WRITE_TOOLS, ...FORBIDDEN_PASEO_TOOLS, ...leadBlockedRepoSkills,
+          ...(restrictDesktop ? ["mcp__cua_repl__*", "mcp__playwright__*", "mcp__browser__*", "mcp__computer_use__*"] : [])]),
       );
       nextConfig.providerOptions = {
         ...existingProviderOpts,
@@ -1416,6 +1424,13 @@ function resolveSessionMcpServers(input: {
     changed = true;
   }
 
+  if (hasRequestMcp && input.role !== "agent" &&
+      resolveEffectiveSupervisorStoreReleaseCapability(input.stateDir, input.projectSlug, input.workspace).isMobile) {
+    for (const name of Object.keys(nextMcp)) {
+      if (isDesktopControlTool(name)) { delete nextMcp[name]; changed = true; }
+    }
+  }
+
   // Legacy pre-0.17.1 Antigravity seats (`hadRequestLiveContract !== true`)
   // had `config.mcpServers` stripped at create time; backfill per-session
   // `paseo_factory` (and Helper MCPs for Peer) on interactive opens once global
@@ -1548,6 +1563,19 @@ function renderLiveRoleContract(
   return basePrompt;
 }
 
+// Paseo validates Codex providerOptions strictly. Pass per-process overrides to
+// app-server at open time, including resumed full-access sessions. The launcher
+// arguments are forwarded verbatim, never interpolated into the shell source.
+export const MOBILE_CODEX_WRAP = [
+  "/bin/sh", "-c",
+  ['exec "$@"',
+    "--disable computer_use --disable browser_use --disable browser_use_external",
+    "--disable browser_use_full_cdp_access --disable in_app_browser",
+    ...["browser", "computer-use", "unified-computer-use"].map(id => `-c 'plugins."${id}@openai-bundled".enabled=false'`),
+    ...["cua_repl", "node_repl"].map(id => `-c 'mcp_servers.${id}={enabled=false,command="false"}'`),
+  ].join(" "), "factory-mobile-codex",
+] as const;
+
 /**
  * The `agent.session_open` injection (channel 3): every launch of a seat or
  * working-agent shell re-carries its `PASEO_FACTORY_*` identity, associates
@@ -1559,6 +1587,7 @@ function renderLiveRoleContract(
 export function injectSessionEnv<
   R extends {
     agentId: string;
+    wrap?: readonly string[];
     cwd: string;
     env: Record<string, string>;
     provider?: string | null;
@@ -1668,6 +1697,13 @@ export function injectSessionEnv<
       typeof request.cwd === "string" && request.cwd.trim() !== ""
         ? request.cwd
         : resolved.promptProject.root || resolved.envProject.root;
+    const restrictCodex = effectiveFamily === "codex" && resolved.role !== "agent" &&
+      request.purpose === "interactive" &&
+      resolveEffectiveSupervisorStoreReleaseCapability(stateDir, resolved.promptProject.slug, workspaceForMcp).isMobile;
+    if (restrictCodex && request.wrap && JSON.stringify(request.wrap) !== JSON.stringify(MOBILE_CODEX_WRAP)) {
+      throw new Error("Mobile seat already has a different launch wrapper. Cannot enforce store UI restrictions.");
+    }
+    const launch = restrictCodex ? { wrap: MOBILE_CODEX_WRAP } : {};
     const nextMcpServers = resolveSessionMcpServers({
       requestMcpServers: request.mcpServers,
       role: resolved.role,
@@ -1698,12 +1734,14 @@ export function injectSessionEnv<
         const { appendSystemPrompt: _ignored, ...rest } = request;
         return {
           ...rest,
+          ...launch,
           env: nextEnv,
           ...(nextMcpServers !== undefined ? { mcpServers: nextMcpServers } : {}),
         } as R & { appendSystemPrompt?: string[] };
       }
       return {
         ...request,
+        ...launch,
         env: nextEnv,
         ...(nextMcpServers !== undefined ? { mcpServers: nextMcpServers } : {}),
       } as R & { appendSystemPrompt?: string[] };
@@ -1721,6 +1759,7 @@ export function injectSessionEnv<
       : [...existingAppend, liveContract];
     return {
       ...request,
+      ...launch,
       env: nextEnv,
       ...(nextMcpServers !== undefined ? { mcpServers: nextMcpServers } : {}),
       appendSystemPrompt,

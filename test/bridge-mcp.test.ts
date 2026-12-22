@@ -3116,6 +3116,9 @@ test("bridge.mjs: lead_store_release, supervisor_dispatch_lead({ storeRelease })
     },
     storeReleaseRunner: async (call) => {
       runnerCalls.push([...call.args]);
+      if (call.args[0] === "inspect-store") {
+        return { exitCode: 0, stdout: JSON.stringify({ action: "inspect-store", runId: "rel-3", state: "PUBLISHED" }), stderr: "" };
+      }
       if (call.args[0] === "probe") {
         return { exitCode: 0, stdout: JSON.stringify({ ok: true, platforms: ["android"], nextVersionCode: 12 }), stderr: "" };
       }
@@ -3261,6 +3264,15 @@ test("bridge.mjs: lead_store_release, supervisor_dispatch_lead({ storeRelease })
     assert.equal(probeParsed.action, "probe");
     assert.equal(probeParsed.probe.nextVersionCode, 12);
     assert.ok(readStoreReleaseRequest(stateDir, project.slug) !== undefined);
+
+    const play = await runMcpSession({
+      args: ["--correlation", leadCorr.correlationId, "--state-dir", stateDir],
+      cwd: repoDir,
+      requests: [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "lead_store_release",
+        arguments: { action: "inspect-store", platforms: ["android"], runId: "rel-3" } } }],
+    });
+    assert.equal(JSON.parse((play[0].result as { content: Array<{ text: string }> }).content[0].text).state, "PUBLISHED");
+    assert.equal(readStoreReleaseRequest(stateDir, project.slug)?.target, "staging");
 
     // 5. Lead stage runs asynchronously, consumes on-request, records Ledger, wakes Lead via mailbox
     const stageRes = await runMcpSession({
