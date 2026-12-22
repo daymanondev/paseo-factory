@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.60.0] - 2026-12-22
+
+### Supervisor screenshot decisions
+
+- For projects with a screenshot scene list, Supervisor chooses reuse, partial capture by locale and scene, or a full refresh at Store dispatch.
+- Factory surfaces the approved inventory and a sample of changed paths only when needed. The base Supervisor prompt stays unchanged.
+- Lead forwards the selected plan to Release Lab. Missing decisions stop before capture. Resume, Play operations and TestFlight retain their existing approval flow.
+
+Use Release Lab v0.15.0 or later for planned captures.
+
 ## [0.59.0] - 2026-12-22
 
 ### Codex permissions
