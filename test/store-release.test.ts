@@ -4899,3 +4899,48 @@ test("Play actions match the recorded Android plan and consume approval once eve
   assert.ok((await playOperationProject({ ...base, action: "audit-listing" })).ok);
   assert.equal(readStoreReleaseRequest(stateDir, projectSlug), undefined);
 });
+
+test("Studio stops after the original failure and two unsuccessful repairs, until reassessment", async t => {
+  const dir = makeTempDir("assets-repairs-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  installFakeRunnerPlugin(paseoHome);
+  const projectRoot = makeMobileRepo(dir, ["android"]);
+  const project = ensureProjectRegistered(stateDir, projectRoot);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "on-request" });
+  setStoreReleaseRequest(stateDir, project.slug, { target: "assets" });
+  const messages: string[] = [];
+  let runs = 0;
+  const dispatch = async () => {
+    const reply = await storeReleaseProject({
+      factory, projectRoot, projectSlug: project.slug, stateDir, paseoHome, action: "assets",
+      listPlugins: async () => ({ ok: true as const, plugins: [{
+        id: "factory-release-lab", enabled: true, status: "running" as const,
+        path: join(paseoHome, "plugins", "factory-release-lab", "ver-001", "plugin"),
+      }] }),
+      notifyLead: n => { messages.push(n.text); },
+      runner: async () => ({
+        exitCode: 1, stderr: "", stdout: JSON.stringify({
+          id: "rel-test-" + (++runs), status: "failed", phases: [],
+          failure: { failureClass: "app-repo", code: "capture-" + runs, message: "No raw image" },
+        }),
+      }),
+    });
+    if (reply.ok && "settled" in reply) await reply.settled;
+    return reply;
+  };
+  for (let i = 0; i < 3; i++) assert.ok((await dispatch()).ok);
+  assert.match(messages.at(-1)!, /reassess/i);
+  assert.doesNotMatch(messages.at(-1)!, /dispatch a bounded Peer repair/);
+  const stopped = await dispatch();
+  assert.equal(stopped.ok, false);
+  if (!stopped.ok) assert.equal(stopped.code, "screenshot-reassessment-required");
+  assert.equal(runs, 3);
+  setStoreReleaseRequest(stateDir, project.slug, { target: "assets", requestedAt: new Date(Date.now() + 1).toISOString() });
+  assert.ok((await dispatch()).ok);
+  assert.equal(runs, 4);
+});

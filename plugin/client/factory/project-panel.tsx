@@ -88,6 +88,7 @@ export interface ProjectPanelActions {
   applyProfile?(profileId: string): void;
   toggleSkillPack?(pack: string, enabled: boolean): void;
   saveProfile?(input: { id?: string; name: string; description?: string }): Promise<boolean> | void;
+  setCodexAutoReview?(enabled: boolean): void;
   resetProjectLanes?(): void;
   resetSkillPacks?(): void;
   manageSkillPacks?(): void;
@@ -2771,6 +2772,18 @@ function ModelsTab({ theme, panel, mobile, actions, modelView, machineLanes, has
           )}
         </View>
         <Text style={text(theme, "meta")}>Default worker applies to new Peers. Running Peers keep their model.</Text>
+      </Section>
+    ) : null}
+    {!mobile && actions.setCodexAutoReview ? (
+      <Section theme={theme} testID="factory-codex-auto-review">
+        <SectionTitle theme={theme} label="Codex permissions" />
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: SPACING[2] }}>
+          <Text style={text(theme, "rowTitle")}>{panel.codexAutoReview === false ? "Default Permissions" : "Prefer Auto-review"}</Text>
+          <Btn theme={theme} small testID="factory-codex-auto-review-toggle"
+            label={panel.codexAutoReview === false ? "Use Auto-review" : "Use Default Permissions"}
+            disabled={actions.busy} onPress={() => actions.setCodexAutoReview?.(panel.codexAutoReview === false)} />
+        </View>
+        <Text style={text(theme, "meta")}>New Codex seats in this Project use Auto-review when enabled and supported. Existing sessions keep their current permissions.</Text>
       </Section>
     ) : null}
     <Section theme={theme} testID="factory-lane-profile" divider={standing.length > 0 || defaultWorker !== null}>

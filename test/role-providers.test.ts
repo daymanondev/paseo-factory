@@ -361,7 +361,7 @@ test("v0.0.27 (ADR 0017 §1): lanesSet reconciles <home>/config.json when a Supe
   const profile = (afterSupervisor.daemon as { agentProfiles: { id: string; model?: string; modeId?: string; thinkingOptionId?: string }[] }).agentProfiles.find((row) => row.id === "factory-supervisor");
   assert.ok(profile !== undefined, "the Supervisor (Factory) profile exists after the save");
   assert.equal(profile.model, "gpt-5.5", "the supervisor model follows the lane");
-  assert.equal(profile.modeId, "auto", "the codex harness pins auto mode");
+  assert.equal(profile.modeId, undefined, "the machine picker defers Codex permissions to the Project create hook");
   assert.equal(profile.thinkingOptionId, "high", "the lane's thinking level rides the profile");
   const provider = (afterSupervisor.agents as { providers: Record<string, { models?: { id: string; thinkingOptions?: { id: string }[] }[] }> }).providers["factory-supervisor"];
   assert.deepEqual(provider.models, [

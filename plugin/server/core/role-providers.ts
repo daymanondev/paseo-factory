@@ -66,15 +66,15 @@ const ROLE_ORDER: readonly FactoryRole[] = ["supervisor", "lead", "agent"];
  * `Supervisor (Factory)` profile pins so the native picker starts the seat
  * fenced (opencode `build` — never `plan`, whose synthetic `<system-reminder>`
  * forbids subagent delegation and unlocks `~/.opencode/plan/*`; copilot's ACP
- * plan session-mode URL; codex `auto`; omp `write`; the harnesses that need
- * none — claude, pi, antigravity — get no `modeId`). The exact ids
+ * plan session-mode URL; omp `write`; the harnesses that need
+ * none — claude, pi, antigravity — get no `modeId`). Codex permissions are
+ * resolved on create from the Project and the host mode catalog. The exact ids
  * `applyProviderExecutionFence` pins per family (plugin/server/roles.ts),
  * restated for the daemon config layer.
  */
 const SUPERVISOR_PROFILE_MODE_ID: Record<string, string> = {
   opencode: "build",
   copilot: "https://agentclientprotocol.com/protocol/session-modes#plan",
-  codex: "auto",
   omp: "write",
 };
 

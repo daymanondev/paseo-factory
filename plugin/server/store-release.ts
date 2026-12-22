@@ -668,6 +668,9 @@ async function validateStoreReleasePreconditions(
     };
   }
 
+  if (screenshotRepairsExhausted(input)) {
+    return { ok: false, result: failStoreRelease("screenshot-reassessment-required", SCREENSHOT_REASSESSMENT) };
+  }
   const effectiveRunId = input.runId?.trim() || pendingRequest?.resumeRunId?.trim() || undefined;
   if (input.action === "resume" && effectiveRunId === undefined) {
     return {
@@ -1755,6 +1758,28 @@ function findTimedOutRunContext(params: {
   };
 }
 
+const SCREENSHOT_REASSESSMENT =
+  "Stop screenshot repairs. Report the last failing step to Supervisor, reassess the capture method and runner prerequisites, and request a new assets directive before retrying.";
+
+// Initial capture plus two repairs. A new run ID or a different error code
+// does not start a new repair budget. Studio review ends a capture sequence.
+function screenshotRepairsExhausted(input: StoreReleaseInput): boolean {
+  if (input.action !== "assets") return false;
+  const request = readStoreReleaseRequest(input.stateDir, input.projectSlug);
+  const since = request?.target === "assets" ? Date.parse(request.requestedAt) : 0;
+  const events = input.factory.ledger.events;
+  let failures = 0;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]!;
+    if (event.event === "store_release_completed" && event.action === "assets") break;
+    if (event.event === "store_release_paused" && event.holeKind === "store-assets-approval") break;
+    if (event.event !== "store_release_failed" || event.action !== "assets") continue;
+    if (Date.parse(event.ts) < since) break;
+    if (++failures >= 3) return true;
+  }
+  return false;
+}
+
 async function recordAndNotifyStoreReleaseFailure(params: {
   input: StoreReleaseInput;
   action: Exclude<StoreReleaseAction, "probe">;
@@ -1780,8 +1805,9 @@ async function recordAndNotifyStoreReleaseFailure(params: {
     });
   });
 
-  const routePolicy =
-    failureClass === "app-repo"
+  const routePolicy = screenshotRepairsExhausted(input)
+    ? SCREENSHOT_REASSESSMENT
+    : failureClass === "app-repo"
       ? "Policy: app-repo — dispatch a bounded Peer repair wave (max 2 repair attempts per store release) through Gate before retrying."
       : `Policy: ${failureClass} — halt immediately, do NOT dispatch an app Peer to work around the runner, and report directly to Supervisor.`;
   const normalizedHint = typeof hint === "string" ? hint.trim() : "";

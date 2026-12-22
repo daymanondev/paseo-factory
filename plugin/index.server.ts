@@ -42,7 +42,7 @@ import { stateUpdates, supportsSubscriptionContract } from "./shared/rpc.ts";
 import { createLeadMailRuntime, type LeadTurnEndedInput } from "./server/lead-mailbox.ts";
 import { createProductService } from "./server/product-service.ts";
 import { createDocsAlignmentRunner } from "./server/docs-alignment-runner.ts";
-import { syncPeerHelpersBeforeCreate, injectRoleOnCreate, injectSessionEnv, sanitizeAgentCreateHookResult } from "./server/roles.ts";
+import { syncPeerHelpersBeforeCreate, injectRoleOnCreate, prefersCodexAutoReview, injectSessionEnv, sanitizeAgentCreateHookResult } from "./server/roles.ts";
 import { factoryRegistryFor } from "./server/projects.ts";
 import { selfHealAllProductMembers } from "./server/seat-binding.ts";
 import { listProjectRegistrations } from "./server/core/project.ts";
@@ -56,7 +56,7 @@ import { migrateLegacyRootState } from "./server/core/ledger-migration.ts";
 import { consumeStudioEventsSweep, hasActiveStoreReleases, onStoreReleaseActivityChange } from "./server/store-release.ts";
 import { readJsonObject } from "./server/core/store-release-probe.ts";
 
-const SHELL_VERSION = "0.58.0";
+const SHELL_VERSION = "0.59.0";
 
 const log = (message: string) => console.log(`[${PLUGIN_ID}] ${message}`);
 
@@ -522,6 +522,24 @@ export default function contribute(server: PluginServerContext) {
       void choke.onPermissionAsked(event, context.paseo).catch((error) => log(`choke: permission recording deferred — ${String(error)}`));
     },
   );
+  // Older Paseo hosts lack listModes. A cold or failed catalog must never
+  // block creation or escalate to Full Access.
+  const supportsCodexAutoReview = async (context: PluginHookContext, cwd: string): Promise<boolean> => {
+    const providers = context.paseo?.providers;
+    if (typeof providers?.listModes !== "function") return false;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([
+        providers.listModes("codex", { cwd }),
+        new Promise<undefined>(resolve => { timeout = setTimeout(() => resolve(undefined), 1500); }),
+      ]);
+      return !result?.error && result?.modes?.some(mode => mode.id === "auto-review") === true;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
   const offAgentCreate = registerLifecycleHook<{ request: PluginHookRequests["agent.create.before"] }, Exclude<PluginHookResult<"agent.create.before">, void>>(
     (handler) => server.addHook("agent.create.before", handler),
     (handler) => server.before("agent.create", handler),
@@ -558,6 +576,10 @@ export default function contribute(server: PluginServerContext) {
         codexSkillConfig: useCodexSkillConfig,
       });
       if (injected !== undefined) {
+        if (prefersCodexAutoReview(injected, stateDir)) {
+          if (await supportsCodexAutoReview(context, injected.config.cwd)) injected.config.modeId = "auto-review";
+          else log("roles: Codex Auto-review unavailable, using Default Permissions");
+        }
         log(`roles: injected the ${injected.env?.PASEO_FACTORY_SEAT ?? "agent"} contract into the agent created in ${next.config.cwd}`);
       }
       const candidate = injected === undefined ? (next === request ? undefined : next) : injected;

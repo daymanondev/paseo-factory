@@ -913,9 +913,9 @@ export function applyProviderExecutionFence<T extends AgentCreateRequest["config
     }
   } else if (providerFamily === "codex") {
     const existingCodexFeatures = isRecord(existingProviderOpts.features) ? existingProviderOpts.features : {};
-    if (role === "supervisor" || role === "lead") {
-      nextConfig.modeId = "auto";
-    }
+    // Safe baseline for every role, including a Peer created with an inherited
+    // Full Access mode. The create hook upgrades only the reviewer on capable hosts.
+    nextConfig.modeId = "auto";
     const nextCodexOpts: Record<string, unknown> = {
       ...existingProviderOpts,
       features: {
@@ -1011,6 +1011,14 @@ export function sanitizeAgentCreateHookResult<R extends { config: unknown; env?:
     config: cleanConfig as R["config"],
     ...(result.env !== undefined ? { env: result.env } : {}),
   };
+}
+
+/** Resolve only after role binding, including native picker aliases and managed worktrees. */
+export function prefersCodexAutoReview(created: AgentCreateRequest, stateDir: string): boolean {
+  const role = parseRoleName(created.env?.PASEO_FACTORY_SEAT);
+  const slug = created.env?.PASEO_FACTORY_PROJECT;
+  if (!role || !slug || resolveEffectiveProviderFamily(created.config.provider, role, stateDir, slug) !== "codex") return false;
+  return readProjectSettings(stateDir, slug).codexAutoReview !== false;
 }
 
 export interface InjectRoleOnCreateOptions {

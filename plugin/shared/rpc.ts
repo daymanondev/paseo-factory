@@ -36,6 +36,12 @@ export const snapshot = defineRpc({
   output: z.union([z.object({ ok: z.literal(true), view: FactoryViewSchema }), Failure]),
 });
 
+export const codexAutoReviewSet = defineRpc({
+  name: "factory.codex.auto_review.set",
+  input: z.object({ projectRoot: z.string().min(1), enabled: z.boolean() }),
+  output: z.union([z.object({ ok: z.literal(true) }), Failure]),
+});
+
 export const lanesSet = defineRpc({
   name: "factory.lanes.set",
   input: z.object({

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.59.0] - 2026-12-22
+
+### Codex permissions
+
+- New Factory Supervisor, Lead and Peer sessions prefer Auto-review when Paseo reports support. The workspace sandbox stays enabled. If the mode is unavailable, Factory uses Default Permissions.
+- Choose **Project → Models → Codex permissions** to change the preference for future sessions. Existing sessions keep their mode.
+
+### Screenshot Studio
+
+- After the initial capture and two failed repair attempts, Factory stops new asset runs for the same request and directs the Lead to report the failure to the Supervisor. A new assets request starts a fresh attempt budget.
+
 ## [0.58.0] - 2026-12-22
 
 ### Mobile store releases

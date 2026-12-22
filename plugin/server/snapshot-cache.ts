@@ -1160,6 +1160,7 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
       ok: true as const,
       view: {
         ...view,
+        panel: { ...view.panel, codexAutoReview: projectSettings.codexAutoReview !== false },
         machineLanes: effectiveMachineLanes,
         skillHub: skillHubResult,
         companionTools,

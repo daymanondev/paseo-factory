@@ -921,6 +921,7 @@ export const PanelViewSchema = z.object({
   /** Includes failures whose outgoing agent is gone; seat is the stable recovery key. */
   handoffs: z.array(HandoffProgressSchema.extend({ allowedActions: z.array(SeatAllowedActionSchema) })),
   profile: PanelProfileSchema,
+  codexAutoReview: z.boolean().optional(),
   defaultWorker: z.object({ role: z.literal("worker"), title: z.literal("Default worker"), lane: ScopedLaneRefSchema }).nullable(),
   isProject: z.boolean(),
   name: z.string().nullable(),

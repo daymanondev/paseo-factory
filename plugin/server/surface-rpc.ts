@@ -5,7 +5,7 @@ import { parseHandoffFile } from "./handoff-text.ts";
 import { readHandoffProgress, laneRef } from "./handoff-progress.ts";
 import type { GateQueueAheadEntryView, GateQueueEntryView, GateQueueView, LastReleaseView, OsSandboxStatus, OverviewLatestGate, OverviewProjectEntry, OverviewStoreReleaseEntry, PanelGateQueueEntry, PanelView, ProjectHelperMcpView, ReleaseOriginView, ReleaseSettingsView, RepoSkillView, ScopedLaneRef, StoreReleaseRunnerStatus, StoreReleaseView, TaskView } from "../shared/view.ts";
 import type { HandoffProgress, HandoffAction, HandoffRequest, HandoffReply } from "../shared/handoff.ts";
-import { HELPER_MCP_NAME_MAX_CHARS, clearReleaseRequest, clearStoreReleaseRequest, readProjectSettings, readReleaseRequest, readReleaseSettings, readStoreReleaseRequest, readStoreReleaseSettings, resetProjectHelperMcps, resetProjectSkillPacks, setProjectHelperMcps, setProjectReleaseSettings, setProjectSkillPacks, setProjectStoreReleaseSettings, setRepoMcpTrust, writeProjectSettings } from "./core/project-settings.ts";
+import { HELPER_MCP_NAME_MAX_CHARS, clearReleaseRequest, clearStoreReleaseRequest, readProjectSettings, readReleaseRequest, readReleaseSettings, readStoreReleaseRequest, readStoreReleaseSettings, resetProjectHelperMcps, resetProjectSkillPacks, setProjectCodexAutoReview, setProjectHelperMcps, setProjectReleaseSettings, setProjectSkillPacks, setProjectStoreReleaseSettings, setRepoMcpTrust, writeProjectSettings } from "./core/project-settings.ts";
 import type { ProjectReleaseMode, ProjectSettings, ProjectStoreReleaseMode } from "./core/project-settings.ts";
 import { appendSetupAudit, classifySetupActionScope, clearSetupAudit, clearSetupProposal, formatSetupActionLabel, recoverInterruptedSetupProposal, writeSetupProposal } from "./core/factory-setup.ts";
 import type { SetupProposalRecord } from "./core/factory-setup.ts";
@@ -149,6 +149,7 @@ import type { SpoolLeadDispatchRequest, SpoolSupervisorReportRequest, SpoolReply
 import {
   openDesignCatalog, openDesignExport, openDesignStatus, openDesignSync, openDesignUnlink, openDesignPreview,
   designStudioStatus, designStudioSetStyle, designStudioAdoptOpenDesign, designStudioPrep,
+  codexAutoReviewSet,
   lanesSet,
   lanesReset,
   lanesSetBatch,
@@ -4914,6 +4915,17 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       };
     },
 
+    async codexAutoReviewSet(input: { projectRoot: string; enabled: boolean }) {
+      const project = projectOrRefusal(input.projectRoot);
+      if (!project.ok) return project;
+      try {
+        setProjectCodexAutoReview(deps.stateDir, project.slug, input.enabled);
+        return { ok: true as const };
+      } catch (error) {
+        return failure("project-settings-invalid", messageOf(error));
+      }
+    },
+
     async lanesSet(input: { lane: LaneName; value: string; projectRoot?: string }, context?: SurfaceCallContext) {
       let projectSlug: string | undefined;
       let projectRoot: string | undefined;
@@ -8621,6 +8633,7 @@ export function registerSurfaceRpc(
   server.handle(designStudioSetStyle, input => handlers.designStudioSetStyle(input));
   server.handle(designStudioAdoptOpenDesign, input => handlers.designStudioAdoptOpenDesign(input));
   server.handle(designStudioPrep, (input, context) => handlers.designStudioPrep(input, pass(context)));
+  server.handle(codexAutoReviewSet, input => handlers.codexAutoReviewSet(input));
   server.handle(lanesSet, (input, context) => handlers.lanesSet(input, pass(context)));
   server.handle(lanesSetBatch, (input, context) => handlers.lanesSetBatch(input, pass(context)));
   server.handle(lanesReset, (input, context) => handlers.lanesReset(input, pass(context)));

@@ -831,6 +831,34 @@ test("contribute gates live role contracts via server.registerWorktreeManager an
     const createHook = hooks.get("agent.create.before")!;
     const openHook = hooks.get("agent.open.before")!;
 
+    const createCodex = async (cwd: string, title: string, listModes?: () => Promise<unknown>, provider = "codex") => {
+      const result = await createHook(
+        { request: { config: { provider, cwd, title, modeId: "full-access" } } },
+        { paseo: { providers: { listModes } } },
+      ) as { config: { modeId: string; providerOptions: { features: { multi_agent_v2: boolean } } } };
+      assert.equal(result.config.providerOptions.features.multi_agent_v2, false);
+      return result.config.modeId;
+    };
+    const supportsReview = async () => ({ modes: [{ id: "auto" }, { id: "auto-review" }] });
+    for (const title of ["Supervisor", "Lead"]) {
+      assert.equal(await createCodex(repoDir, title, supportsReview), "auto-review");
+    }
+    assert.equal(await createCodex(repoDir, "Lead"), "auto");
+    assert.equal(await createCodex(repoDir, "Lead", async () => ({ modes: [{ id: "auto" }] })), "auto");
+    assert.equal(await createCodex(repoDir, "Lead", async () => { throw new Error("offline"); }), "auto");
+    const managedTree = join(stateDir, "projects", slug, "worktrees", "T-SHELL");
+    mkdirSync(managedTree, { recursive: true });
+    assert.equal(await createCodex(managedTree, "T-SHELL", supportsReview), "auto-review");
+    const lanesFile = join(stateDir, "projects", slug, "lanes.json");
+    writeFileSync(lanesFile, JSON.stringify({ supervisor: "codex/gpt-5.4" }));
+    assert.equal(await createCodex(repoDir, "New Chat", supportsReview, "factory-supervisor"), "auto-review");
+    rmSync(lanesFile);
+    const settingsFile = join(stateDir, "projects", slug, "project-settings.json");
+    writeFileSync(settingsFile, JSON.stringify({ schemaVersion: 1, revision: 1, codexAutoReview: false }));
+    assert.equal(await createCodex(managedTree, "T-SHELL", supportsReview), "auto");
+    assert.equal(await createCodex(repoDir, "Lead", supportsReview), "auto");
+    rmSync(settingsFile);
+
     const nonPiProviders = [
       "antigravity/gemini-4-argon",
       "claude-code/claude-sonnet-4-6",
