@@ -1,5 +1,5 @@
 /** Self-contained Studio bundle supporting Factory-native `design/` and legacy Open Design links. */
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { designStudioHtml } from './design-studio.ts';
 import { readOpenDesignLink, readOpenDesignFiles } from './open-design-link.ts';
@@ -18,6 +18,12 @@ import {
   type DesignScreenChange,
 } from '../design-studio/brand-style.ts';
 
+export interface StudioScreen extends DesignScreen {
+  entry?: string;
+  viewport?: string;
+  group?: string;
+}
+
 export interface StudioModel {
   flowBoard: boolean;
   frames: string[];
@@ -34,8 +40,12 @@ export interface StudioModel {
   hasApprovedSnapshot: boolean;
   pins: DesignPinComment[];
   canMutate: boolean;
+  canPrep?: boolean;
+  assetBase?: string;
+  defaultEntry?: string;
+  entries?: string[];
   design: { revision: number; digest: string; refs: unknown[]; browserEvidence: unknown[] };
-  screens: DesignScreen[];
+  screens: StudioScreen[];
   states: readonly string[];
   documents: { design: string; experience: string; context: string; brandStyle: string };
   tokens: DesignTokens;
@@ -46,6 +56,120 @@ export interface StudioBundle {
   studioHtml: string;
   files: Record<string, string>;
   model: StudioModel;
+}
+
+interface ManifestShape {
+  entries?: Record<string, unknown>;
+  screens?: Array<{
+    id?: unknown;
+    title?: unknown;
+    surface?: unknown;
+    viewport?: unknown;
+    group?: unknown;
+    files?: unknown;
+  }>;
+}
+
+function listDesignRelPaths(designDir: string): string[] {
+  if (!existsSync(designDir)) return [];
+  const out: string[] = [];
+  const walk = (dir: string, prefix: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(join(dir, entry.name), rel);
+      else if (entry.isFile()) out.push(rel);
+    }
+  };
+  walk(designDir, '');
+  return out.sort();
+}
+
+function inferSurfaceFromViewport(viewport: string | undefined): DesignScreen['surface'] {
+  if (!viewport) return 'responsive';
+  const match = /^(\d+)\s*x\s*(\d+)$/i.exec(viewport);
+  if (!match) return 'responsive';
+  const w = Number(match[1]);
+  const h = Number(match[2]);
+  if (Math.max(w, h) >= 1000 && w >= h) return 'desktop';
+  if (w <= 500) return 'mobile';
+  return 'responsive';
+}
+
+function resolveStudioEntriesAndScreens(
+  manifest: ManifestShape,
+  filePaths: readonly string[],
+  projectName: string,
+): { entries: string[]; defaultEntry?: string; screens: StudioScreen[] } {
+  const fileSet = new Set(filePaths);
+  const topHtml = filePaths.filter((p) => !p.includes('/') && /\.html?$/i.test(p) && p.toLowerCase() !== 'screens.html');
+  const preferred: string[] = [];
+  const addPref = (candidate: unknown) => {
+    if (typeof candidate === 'string' && candidate.trim() && topHtml.includes(candidate.trim()) && !preferred.includes(candidate.trim())) {
+      preferred.push(candidate.trim());
+    }
+  };
+  addPref(manifest.entries?.app);
+  addPref(manifest.entries?.tabletApp);
+  addPref('index.html');
+  addPref('tablet.html');
+  for (const h of topHtml) addPref(h);
+
+  const rawScreens = Array.isArray(manifest.screens)
+    ? manifest.screens.filter((s): s is NonNullable<typeof s> & { id: string } => typeof s?.id === 'string' && s.id.trim().length > 0)
+    : [];
+
+  let firstScreenEntry: string | undefined;
+  for (const s of rawScreens) {
+    if (Array.isArray(s.files)) {
+      const hit = s.files.find((f): f is string => typeof f === 'string' && /\.html?$/i.test(f) && fileSet.has(f));
+      if (hit) {
+        firstScreenEntry = hit;
+        break;
+      }
+    }
+  }
+
+  const defaultEntry =
+    firstScreenEntry ??
+    (typeof manifest.entries?.app === 'string' && fileSet.has(manifest.entries.app) ? manifest.entries.app : undefined) ??
+    (typeof manifest.entries?.tabletApp === 'string' && fileSet.has(manifest.entries.tabletApp) ? manifest.entries.tabletApp : undefined) ??
+    (fileSet.has('index.html') ? 'index.html' : undefined) ??
+    preferred[0];
+
+  const hasEntryHtml = fileSet.has('index.html') || fileSet.has('screens.html') || preferred.length > 0;
+  const screens: StudioScreen[] =
+    rawScreens.length > 0
+      ? rawScreens.map((s) => {
+          const entry = Array.isArray(s.files)
+            ? s.files.find((f): f is string => typeof f === 'string' && /\.html?$/i.test(f) && fileSet.has(f)) ?? defaultEntry
+            : defaultEntry;
+          const viewport = typeof s.viewport === 'string' && s.viewport.trim() ? s.viewport.trim() : undefined;
+          const surface: DesignScreen['surface'] =
+            s.surface === 'mobile' || s.surface === 'desktop' || s.surface === 'responsive'
+              ? s.surface
+              : inferSurfaceFromViewport(viewport);
+          const group = typeof s.group === 'string' && s.group.trim() ? s.group.trim() : undefined;
+          return {
+            id: s.id,
+            title: typeof s.title === 'string' && s.title.trim() ? s.title : s.id,
+            surface,
+            body: '',
+            line: 1,
+            ...(entry ? { entry } : {}),
+            ...(viewport ? { viewport } : {}),
+            ...(group ? { group } : {}),
+          };
+        })
+      : hasEntryHtml
+        ? [{ id: 'preview', title: projectName, surface: 'responsive', body: '', line: 1, ...(defaultEntry ? { entry: defaultEntry } : {}) }]
+        : [];
+
+  return {
+    entries: preferred,
+    ...(defaultEntry ? { defaultEntry } : {}),
+    screens,
+  };
 }
 
 function buildBundleFromFiles(input: {
@@ -64,12 +188,16 @@ function buildBundleFromFiles(input: {
 }): StudioBundle {
   const read = (name: string) =>
     input.files['mockups/' + name] ? Buffer.from(input.files['mockups/' + name], 'base64').toString('utf8') : '';
-  let manifest: { screens?: Array<{ id: string; title?: string; surface?: string }> } = {};
+  let manifest: ManifestShape = {};
   try {
-    manifest = JSON.parse(read('design-manifest.json') || '{}');
+    manifest = JSON.parse(read('design-manifest.json') || '{}') as ManifestShape;
   } catch {
     manifest = {};
   }
+  const relPaths = Object.keys(input.files)
+    .filter((k) => k.startsWith('mockups/'))
+    .map((k) => k.slice('mockups/'.length));
+  const { entries, defaultEntry, screens } = resolveStudioEntriesAndScreens(manifest, relPaths, input.projectName);
   const brandStyleText = read('brand-style.json') || (input.brandStyle ? JSON.stringify(input.brandStyle, null, 2) : '');
   const documents = {
     design: read('DESIGN.md') || read('styles.css'),
@@ -77,21 +205,6 @@ function buildBundleFromFiles(input: {
     context: read('design-manifest.json'),
     brandStyle: brandStyleText,
   };
-  const hasEntryHtml = Boolean(input.files['mockups/index.html'] || input.files['mockups/screens.html']);
-  const screens: DesignScreen[] =
-    Array.isArray(manifest.screens) && manifest.screens.length > 0
-      ? manifest.screens.map((s) => ({
-          id: s.id,
-          title: s.title ?? s.id,
-          surface: (s.surface === 'mobile' || s.surface === 'desktop' || s.surface === 'responsive'
-            ? s.surface
-            : 'responsive') as DesignScreen['surface'],
-          body: '',
-          line: 1,
-        }))
-      : hasEntryHtml
-        ? [{ id: 'preview', title: input.projectName, surface: 'responsive', body: '', line: 1 }]
-        : [];
   const model: StudioModel = {
     flowBoard: Boolean(input.files['mockups/screens.html']),
     frames: ['iphone', 'android', 'neutral'],
@@ -108,6 +221,8 @@ function buildBundleFromFiles(input: {
     hasApprovedSnapshot: input.hasApprovedSnapshot,
     pins: input.pins,
     canMutate: input.canMutate,
+    ...(defaultEntry ? { defaultEntry } : {}),
+    ...(entries.length > 0 ? { entries } : {}),
     design: { revision: input.revision, digest: input.digest, refs: [], browserEvidence: [] },
     screens,
     states: DESIGN_STATES,
@@ -116,6 +231,109 @@ function buildBundleFromFiles(input: {
     evidence: { network: 'disabled', consoleErrors: [], pageErrors: [], viewports: [], states: [] },
   };
   return studioBundle(input.files, model);
+}
+
+/**
+ * Build only the lightweight `StudioModel` metadata directly from `design/`
+ * without base64-encoding binary assets or large HTML files. Used by the
+ * standalone HTTP Design Studio server.
+ */
+export function designStudioModel(
+  root: string,
+  opts?: { approvedCommitOverride?: string; canMutate?: boolean; canPrep?: boolean; assetBase?: string },
+): StudioModel {
+  const link = readOpenDesignLink(root);
+  const brandStyle = readBrandStyle(root) ?? null;
+  const designState = readDesignState(root) ?? null;
+  const designDir = join(root, 'design');
+  const filePaths = listDesignRelPaths(designDir);
+  const fileSet = new Set(filePaths);
+  const projectName = link?.projectName ?? basename(root);
+
+  const readText = (rel: string): string => {
+    if (!fileSet.has(rel)) return '';
+    try {
+      return readFileSync(join(designDir, rel), 'utf8');
+    } catch {
+      return '';
+    }
+  };
+
+  let manifest: ManifestShape = {};
+  const manifestText = readText('design-manifest.json');
+  try {
+    manifest = JSON.parse(manifestText || '{}') as ManifestShape;
+  } catch {
+    manifest = {};
+  }
+
+  const { entries, defaultEntry, screens } = resolveStudioEntriesAndScreens(manifest, filePaths, projectName);
+
+  const source: StudioModel['source'] = link
+    ? designState?.source === 'factory-native'
+      ? 'factory-native'
+      : 'open-design-link'
+    : brandStyle || designState || filePaths.length > 0
+      ? 'factory-native'
+      : 'none';
+
+  const status: StudioModel['status'] = designState
+    ? designState.status
+    : link
+      ? 'approved'
+      : fileSet.has('index.html') || fileSet.has('screens.html') || entries.length > 0
+        ? 'draft'
+        : 'not-set';
+
+  const digest = filePaths.length > 0 ? computeDesignBundleDigest(root) : link?.digest ?? 'empty';
+  const approvedCommit = opts?.approvedCommitOverride ?? designState?.approvedCommit ?? null;
+  const hasApprovedSnapshot = Boolean(approvedCommit && readApprovedDesignFilesFromGit(root, approvedCommit));
+
+  const changedScreens =
+    status === 'draft' && (approvedCommit || designState?.changedScreens?.length)
+      ? computeChangedScreensAgainstCommit(
+          root,
+          screens.map((s) => ({ id: s.id })),
+          approvedCommit ?? undefined,
+          designState?.changedScreens,
+        )
+      : (designState?.changedScreens ?? []);
+
+  const brandStyleText = readText('brand-style.json') || (brandStyle ? JSON.stringify(brandStyle, null, 2) : '');
+  const documents = {
+    design: readText('DESIGN.md') || readText('styles.css'),
+    experience: readText('EXPERIENCE.md'),
+    context: manifestText,
+    brandStyle: brandStyleText,
+  };
+
+  return {
+    flowBoard: fileSet.has('screens.html'),
+    frames: ['iphone', 'android', 'neutral'],
+    runId: projectName,
+    projectName,
+    initiativeId: source === 'factory-native' ? 'factory-design' : 'linked-design',
+    revision: designState?.revision ?? 0,
+    source,
+    status,
+    brandStyle,
+    archetypes: BRAND_STYLE_ARCHETYPES,
+    changedScreens,
+    approvedCommit,
+    hasApprovedSnapshot,
+    pins: designState?.pins ?? [],
+    canMutate: opts?.canMutate ?? false,
+    ...(opts?.canPrep !== undefined ? { canPrep: opts.canPrep } : {}),
+    ...(opts?.assetBase ? { assetBase: opts.assetBase } : {}),
+    ...(defaultEntry ? { defaultEntry } : {}),
+    ...(entries.length > 0 ? { entries } : {}),
+    design: { revision: designState?.revision ?? 0, digest, refs: [], browserEvidence: [] },
+    screens,
+    states: DESIGN_STATES,
+    documents,
+    tokens: designTokens(documents.design + '\n' + documents.context),
+    evidence: { network: 'disabled', consoleErrors: [], pageErrors: [], viewports: [], states: [] },
+  };
 }
 
 /**

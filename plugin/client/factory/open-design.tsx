@@ -2,11 +2,9 @@ import type { PluginTheme } from '@getpaseo/plugin';
 import { useRpc, openExternalUrl } from '@getpaseo/plugin/client';
 import { Modal, ScrollView } from '@getpaseo/plugin/client/ui';
 import { useEffect, useRef, useState } from 'react';
-import { Text, TextInput, View } from 'react-native';
+import { Text, View } from 'react-native';
 import {
   designStudioAdoptOpenDesign,
-  designStudioPrep,
-  designStudioSetStyle,
   designStudioStatus,
   openDesignCatalog,
   openDesignPreview,
@@ -14,57 +12,22 @@ import {
   openDesignSync,
   openDesignUnlink,
 } from '../../shared/rpc.ts';
-import type { BrandStyleArchetypeView } from '../../shared/view.ts';
 import type { z } from 'zod';
 import { Btn } from '../kit/pill.tsx';
 import { RADIUS, SPACING, factoryPalette, text, tint } from '../kit/theme.ts';
 import { resolveReachableStudioUrl } from './studio-url.ts';
-import { StudioRelay } from './studio-relay.tsx';
-import type { StudioPayload } from './studio-relay.tsx';
+import { isSafeStudioUrl } from './store-release-card.tsx';
 import { readLocalDesign, readGrantedDesign, readLocalDesignCatalog, designDirectoryStore } from './local-design.ts';
 import type { DesignDirectory } from './local-design.ts';
 
 type Catalog = Extract<z.output<typeof openDesignCatalog.output>, { ok: true }>['projects'];
 type Link = Extract<z.output<typeof openDesignStatus.output>, { ok: true }>['link'];
-type PrepMode = 'new' | 'feature-update' | 'adopt-incremental' | 'adopt-full';
-
-interface ArchetypeCardItem {
-  id: BrandStyleArchetypeView;
-  label: string;
-  examples: string;
-  summary: string;
-  palette: { canvas: string; accent: string; secondaryAccent?: string; primaryInk: string };
-}
-
-interface BrandStyleView {
-  archetype: BrandStyleArchetypeView;
-  locked: boolean;
-  customNotes?: string;
-}
-
-const PREP_MODES: ReadonlyArray<{ id: PrepMode; label: string; desc: string }> = [
-  { id: 'new', label: 'New App/Web Design (0 → 1)', desc: 'Design from scratch with playable prototype & flow board.' },
-  { id: 'feature-update', label: 'Feature Update Preview', desc: 'Add/modify screens over approved baseline with Compare & Changed filter.' },
-  { id: 'adopt-incremental', label: 'Adopt Existing App (Incremental)', desc: 'Extract brand style + prototype core/upcoming screens.' },
-  { id: 'adopt-full', label: 'Adopt Full Baseline', desc: 'Extract brand style + prototype all primary app screens.' },
-];
-
-const FALLBACK_ARCHETYPES: readonly ArchetypeCardItem[] = [
-  { id: 'playful-gamified', label: 'Playful & Gamified', examples: 'Duolingo, Habitica', summary: 'Chunky 3D-lip buttons, rounded shapes, friendly mascots.', palette: { canvas: '#F7FBF3', accent: '#58CC02', secondaryAccent: '#1CB0F6', primaryInk: '#1F2933' } },
-  { id: 'enterprise-precision', label: 'Enterprise Precision', examples: 'MS Teams, Jira, Linear', summary: 'Structured grids, crisp 1px hairlines, clear hierarchy.', palette: { canvas: '#F8FAFC', accent: '#2563EB', secondaryAccent: '#0F766E', primaryInk: '#0F172A' } },
-  { id: 'expressive-creative', label: 'Expressive Creative', examples: 'Canva, Figma, AI tools', summary: 'High-contrast chapters and bold expressive typography.', palette: { canvas: '#0E0F14', accent: '#FF4D8D', secondaryAccent: '#00D4FF', primaryInk: '#F8FAFC' } },
-  { id: 'tactile-utility', label: 'Tactile Utility', examples: 'Flighty, PrintConnect', summary: 'Physical craft cues, rapid scannability, reliable feel.', palette: { canvas: '#F6F3EC', accent: '#0F766E', secondaryAccent: '#D97706', primaryInk: '#15221E' } },
-  { id: 'editorial-calm', label: 'Editorial Calm', examples: 'Notion, Headspace', summary: 'Warm paper surfaces, calm spacing, serif + sans.', palette: { canvas: '#FBF9F4', accent: '#214F3D', secondaryAccent: '#B4654A', primaryInk: '#1C241E' } },
-  { id: 'bold-social', label: 'Bold Social', examples: 'Truth or Dare, party/social', summary: 'Saturated pop contrast, big punchy cards.', palette: { canvas: '#140D24', accent: '#FF5C35', secondaryAccent: '#FACC15', primaryInk: '#FFFDF7' } },
-  { id: 'minimal-modern', label: 'Minimal Modern', examples: 'Apple/Stripe utility', summary: 'Ultra-clean restraint and crisp monochrome focus.', palette: { canvas: '#FAFAFA', accent: '#18181B', primaryInk: '#09090B' } },
-  { id: 'custom', label: 'Custom Style', examples: 'Bespoke personality', summary: 'Define your own palette, type, and voice rules.', palette: { canvas: '#F8FAFC', accent: '#2563EB', primaryInk: '#0F172A' } },
-];
 
 /**
  * Factory Design Studio controller (Desktop-only; Mobile stays read-only).
- * Supports Factory-native Brand Style picking/locking, New/Adopt/Feature-Update
- * design prep, Web Studio launch with interactive Prototype & Approve loop, and
- * secondary Open Design import/adoption for legacy linked repos.
+ * Launches the standalone HTTP Design Studio web app in the external browser
+ * (matching Store Asset Studio) and keeps secondary Open Design adoption /
+ * sync controls for legacy linked repositories.
  */
 export function OpenDesignControl({
   theme,
@@ -90,28 +53,18 @@ export function OpenDesignControl({
   const unlink = useRpc(openDesignUnlink);
   const preview = useRpc(openDesignPreview);
   const studioStatusRpc = useRpc(designStudioStatus);
-  const setStyleRpc = useRpc(designStudioSetStyle);
   const adoptRpc = useRpc(designStudioAdoptOpenDesign);
-  const prepRpc = useRpc(designStudioPrep);
 
   const [link, setLink] = useState<Link>(null);
   const [update, setUpdate] = useState(false);
   const [bundleReady, setBundleReady] = useState(false);
-  const [brandStyle, setBrandStyle] = useState<BrandStyleView | null>(null);
-  const [archetypes, setArchetypes] = useState<readonly ArchetypeCardItem[]>(FALLBACK_ARCHETYPES);
+  const [hasBrandStyle, setHasBrandStyle] = useState(false);
   const [projects, setProjects] = useState<Catalog>([]);
   const [localProjects, setLocalProjects] = useState<Awaited<ReturnType<typeof readLocalDesignCatalog>>>([]);
   const [picking, setPicking] = useState(false);
-  const [styleModalOpen, setStyleModalOpen] = useState(false);
-  const [prepModalOpen, setPrepModalOpen] = useState(false);
-  const [draftArchetype, setDraftArchetype] = useState<BrandStyleArchetypeView>('tactile-utility');
-  const [draftLocked, setDraftLocked] = useState(false);
-  const [draftNotes, setDraftNotes] = useState('');
-  const [prepMode, setPrepMode] = useState<PrepMode>('new');
-  const [prepBrief, setPrepBrief] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [studio, setStudio] = useState<StudioPayload | null>(null);
+  const [studioUrlNote, setStudioUrlNote] = useState('');
 
   const lane = useRef<Promise<void>>(Promise.resolve());
   const serialized = <T,>(work: () => Promise<T>): Promise<T> => {
@@ -133,11 +86,7 @@ export function OpenDesignControl({
       const ds = await studioStatusRpc({ projectRoot: root });
       if (ds.ok) {
         setBundleReady(ds.bundleReady);
-        const bs = ds.brandStyle as BrandStyleView | null;
-        setBrandStyle(bs);
-        if (Array.isArray(ds.archetypes) && ds.archetypes.length > 0) {
-          setArchetypes(ds.archetypes as ArchetypeCardItem[]);
-        }
+        setHasBrandStyle(ds.brandStyle !== null && ds.brandStyle !== undefined);
       }
     } catch {
       // keep legacy status working on older servers
@@ -167,10 +116,7 @@ export function OpenDesignControl({
             const ds = await studioStatusRpc({ projectRoot: root });
             if (!stopped && ds.ok) {
               setBundleReady(ds.bundleReady);
-              setBrandStyle(ds.brandStyle as BrandStyleView | null);
-              if (Array.isArray(ds.archetypes) && ds.archetypes.length > 0) {
-                setArchetypes(ds.archetypes as ArchetypeCardItem[]);
-              }
+              setHasBrandStyle(ds.brandStyle !== null && ds.brandStyle !== undefined);
             }
           } catch {
             // ignore optional status probe error
@@ -232,24 +178,20 @@ export function OpenDesignControl({
   });
 
   const openStudio = () => void act(async () => {
-    let url: string | null = null;
+    const response = await preview({ projectRoot: root, operation: 'preview.url' });
+    if (!response.ok) throw new Error(response.error);
+    const rawCandidates = response.urls?.length ? response.urls : response.url ? [response.url] : [];
+    const safeCandidates = rawCandidates.filter(isSafeStudioUrl);
+    if (safeCandidates.length === 0) throw new Error('Refused unsafe Design Studio URL.');
+    let target: string | null = null;
     try {
-      const response = await preview({ projectRoot: root, operation: 'preview.url' });
-      if (response.ok) {
-        url = await resolveReachableStudioUrl(
-          response.urls ?? (response.url ? [response.url] : []),
-          link?.digest ?? 'factory-native',
-        );
-      }
+      target = await resolveReachableStudioUrl(safeCandidates);
     } catch {
-      /* Relay remains available. */
+      target = null;
     }
-    if (url) await openExternalUrl(url);
-    else {
-      const response = await preview({ projectRoot: root, operation: 'preview.bundle' });
-      if (!response.ok) throw new Error(response.error);
-      setStudio(response.bundle as StudioPayload);
-    }
+    const finalUrl = target ?? safeCandidates[0];
+    await openExternalUrl(finalUrl);
+    setStudioUrlNote(`Design Studio ready at ${finalUrl}`);
   });
 
   const runUnlink = () => void act(async () => {
@@ -265,43 +207,6 @@ export function OpenDesignControl({
     if (!response.ok) throw new Error(response.error);
     local.current = undefined;
     await designDirectoryStore(sourceKey, null);
-    await refresh();
-  });
-
-  const openStyleModal = () => {
-    setDraftArchetype(brandStyle?.archetype ?? 'tactile-utility');
-    setDraftLocked(Boolean(brandStyle?.locked));
-    setDraftNotes(brandStyle?.customNotes ?? '');
-    setStyleModalOpen(true);
-  };
-
-  const saveBrandStyle = () => void act(async () => {
-    const response = await setStyleRpc({
-      projectRoot: root,
-      archetype: draftArchetype,
-      locked: draftLocked,
-      ...(draftNotes.trim() ? { customNotes: draftNotes.trim() } : {}),
-    });
-    if (!response.ok) throw new Error(response.error);
-    setStyleModalOpen(false);
-    await refresh();
-  });
-
-  const openPrepModal = () => {
-    setPrepMode(bundleReady || link !== null ? 'feature-update' : 'new');
-    setPrepBrief('');
-    setPrepModalOpen(true);
-  };
-
-  const submitPrep = () => void act(async () => {
-    const response = await prepRpc({
-      projectRoot: root,
-      mode: prepMode,
-      ...(prepBrief.trim() ? { brief: prepBrief.trim() } : {}),
-      ...(brandStyle ? { archetype: brandStyle.archetype, lockStyle: brandStyle.locked } : {}),
-    });
-    if (!response.ok) throw new Error(response.error);
-    setPrepModalOpen(false);
     await refresh();
   });
 
@@ -327,7 +232,7 @@ export function OpenDesignControl({
     await refresh();
   };
 
-  const canOpenStudio = bundleReady || brandStyle !== null || link !== null;
+  const canOpenStudio = bundleReady || hasBrandStyle || link !== null;
   const syncLabel = busy ? 'Syncing…' : update ? 'Update available — Sync' : 'Sync';
   const errorNode = error ? (
     <View style={{ borderRadius: RADIUS.md, borderWidth: 1, borderColor: tint(palette.bad, '66'), backgroundColor: tint(palette.bad, '12'), paddingHorizontal: SPACING[2], paddingVertical: SPACING[1.5] }}>
@@ -342,13 +247,9 @@ export function OpenDesignControl({
         {isMenu && link ? <Btn theme={theme} small label="Unlink" disabled={busy} onPress={runUnlink} /> : null}
         {isCard && canOpenStudio ? <Btn theme={theme} small icon="ExternalLink" testID="factory-open-design-studio" label="Open Design Studio" disabled={busy} onPress={openStudio} /> : null}
         {isCard && link ? <Btn theme={theme} small icon="RefreshCw" testID="factory-open-design-sync" label={syncLabel} disabled={busy} onPress={runSync} /> : null}
-        {isUnified ? <>
-          {canOpenStudio ? (
-            <Btn theme={theme} small icon="ExternalLink" variant="primary" accentColour={palette.lead} testID="factory-open-design-studio" label="Open Design Studio" disabled={busy} onPress={openStudio} />
-          ) : null}
-          <Btn theme={theme} small icon="Palette" variant={canOpenStudio ? 'secondary' : 'primary'} {...(!canOpenStudio ? { accentColour: palette.lead } : {})} testID="factory-design-brand-style" label="Brand Style…" disabled={busy} onPress={openStyleModal} />
-          <Btn theme={theme} small icon="Sparkles" variant="secondary" testID="factory-design-prep" label="Prepare / Update Design…" disabled={busy} onPress={openPrepModal} />
-        </> : null}
+        {isUnified ? (
+          <Btn theme={theme} small icon="ExternalLink" variant="primary" accentColour={palette.lead} testID="factory-open-design-studio" label="Open Design Studio" disabled={busy} onPress={openStudio} />
+        ) : null}
       </View>
 
       {isUnified ? (
@@ -364,98 +265,11 @@ export function OpenDesignControl({
         </View>
       ) : null}
 
+      {studioUrlNote ? (
+        <Text testID="factory-design-studio-url-note" style={text(theme, 'meta')}>{studioUrlNote}</Text>
+      ) : null}
+
       {errorNode}
-
-      {isUnified && styleModalOpen ? (
-        <Modal open title="Brand Style Archetype" onOpenChange={setStyleModalOpen}>
-          <Modal.Content>
-            <View style={{ gap: SPACING[2] }}>
-              <Text style={text(theme, 'meta')}>Choose a visual personality shared between In-App UI and Store Asset Studio.</Text>
-              <ScrollView style={{ maxHeight: 340 }}>
-                <View style={{ gap: SPACING[1.5] }}>
-                  {archetypes.map((spec) => {
-                    const selected = draftArchetype === spec.id;
-                    return (
-                      <View
-                        key={spec.id}
-                        style={{
-                          borderRadius: RADIUS.md,
-                          borderWidth: 1,
-                          borderColor: selected ? palette.lead : theme.colors.border,
-                          padding: SPACING[2],
-                          gap: SPACING[1],
-                        }}
-                      >
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: SPACING[2] }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACING[1] }}>
-                            {[spec.palette.canvas, spec.palette.accent, spec.palette.secondaryAccent ?? spec.palette.primaryInk].map((hex, idx) => (
-                              <View key={idx} style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: hex, borderWidth: 1, borderColor: theme.colors.border }} />
-                            ))}
-                            <Text style={text(theme, 'rowTitle')}>{spec.label}</Text>
-                          </View>
-                          <Btn theme={theme} small variant={selected ? 'primary' : 'secondary'} label={selected ? 'Selected' : 'Select'} onPress={() => setDraftArchetype(spec.id)} />
-                        </View>
-                        <Text style={text(theme, 'meta')}>{spec.examples}</Text>
-                        <Text style={text(theme, 'meta')}>{spec.summary}</Text>
-                      </View>
-                    );
-                  })}
-                </View>
-              </ScrollView>
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: SPACING[2] }}>
-                <Text style={text(theme, 'label')}>{draftLocked ? 'Locked (agents must follow)' : 'Unlocked (agents may adapt)'}</Text>
-                <Btn theme={theme} small variant={draftLocked ? 'primary' : 'secondary'} label={draftLocked ? 'Locked' : 'Lock Style'} onPress={() => setDraftLocked(!draftLocked)} />
-              </View>
-              <TextInput
-                value={draftNotes}
-                onChangeText={setDraftNotes}
-                placeholder="Optional custom notes (mascot, palette tweaks, voice)…"
-                placeholderTextColor={theme.colors.foregroundMuted}
-                style={{ borderWidth: 1, borderColor: theme.colors.border, borderRadius: RADIUS.md, paddingHorizontal: SPACING[2], paddingVertical: SPACING[1.5], color: theme.colors.foreground }}
-              />
-              {errorNode}
-              <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: SPACING[1.5] }}>
-                <Btn theme={theme} small variant="ghost" label="Cancel" onPress={() => setStyleModalOpen(false)} />
-                <Btn theme={theme} small variant="primary" accentColour={palette.lead} testID="factory-design-brand-style-save" label={busy ? 'Saving…' : 'Save Brand Style'} disabled={busy} onPress={saveBrandStyle} />
-              </View>
-            </View>
-          </Modal.Content>
-        </Modal>
-      ) : null}
-
-      {isUnified && prepModalOpen ? (
-        <Modal open title="Prepare / Update Design" onOpenChange={setPrepModalOpen}>
-          <Modal.Content>
-            <View style={{ gap: SPACING[2] }}>
-              <Text style={text(theme, 'meta')}>Dispatch Supervisor → Lead → designer + reviewer to build or update your previewable prototype before coding.</Text>
-              <View style={{ gap: SPACING[1.5] }}>
-                {PREP_MODES.map((m) => (
-                  <View key={m.id} style={{ borderWidth: 1, borderColor: prepMode === m.id ? palette.lead : theme.colors.border, borderRadius: RADIUS.md, padding: SPACING[2], gap: SPACING[0.5] }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                      <Text style={text(theme, 'rowTitle')}>{m.label}</Text>
-                      <Btn theme={theme} small variant={prepMode === m.id ? 'primary' : 'secondary'} label={prepMode === m.id ? 'Selected' : 'Choose'} onPress={() => setPrepMode(m.id)} />
-                    </View>
-                    <Text style={text(theme, 'meta')}>{m.desc}</Text>
-                  </View>
-                ))}
-              </View>
-              <TextInput
-                value={prepBrief}
-                onChangeText={setPrepBrief}
-                multiline
-                placeholder="Describe the app, redesign, or new feature to preview…"
-                placeholderTextColor={theme.colors.foregroundMuted}
-                style={{ minHeight: 72, borderWidth: 1, borderColor: theme.colors.border, borderRadius: RADIUS.md, paddingHorizontal: SPACING[2], paddingVertical: SPACING[1.5], color: theme.colors.foreground, textAlignVertical: 'top' }}
-              />
-              {errorNode}
-              <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: SPACING[1.5] }}>
-                <Btn theme={theme} small variant="ghost" label="Cancel" onPress={() => setPrepModalOpen(false)} />
-                <Btn theme={theme} small variant="primary" accentColour={palette.lead} testID="factory-design-prep-submit" label={busy ? 'Dispatching…' : 'Start Design Wave'} disabled={busy} onPress={submitPrep} />
-              </View>
-            </View>
-          </Modal.Content>
-        </Modal>
-      ) : null}
 
       {(isMenu || isUnified) && picking ? (
         <Modal open title="Import from Open Design" onOpenChange={setPicking}>
@@ -501,8 +315,6 @@ export function OpenDesignControl({
           </Modal.Content>
         </Modal>
       ) : null}
-
-      {(isCard || isUnified) && studio !== null ? <StudioRelay theme={theme} bundle={studio} close={() => setStudio(null)} /> : null}
     </View>
   );
 }

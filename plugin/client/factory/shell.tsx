@@ -825,7 +825,10 @@ export function FactoryShell({
       const response = await openDesignPreviewCall({ projectRoot, operation: "preview.url" });
       if (!response.ok) return response;
       const target = response.url ?? response.urls?.[0];
-      if (target) await openExternalUrl(target);
+      if (!target || !isSafeStudioUrl(target)) {
+        return { ok: false as const, code: "unsafe-studio-url", error: "Refused unsafe Design Studio URL." };
+      }
+      await openExternalUrl(target);
       return { ok: true as const };
     });
   };

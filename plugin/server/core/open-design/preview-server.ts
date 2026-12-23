@@ -2,12 +2,13 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { statSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import { networkInterfaces } from 'node:os';
 import { FactoryError } from '../errors.ts';
 import { commitDesignStudioFilesOnRoot } from '../workspace.ts';
 import {
+  assertContainedDesignFile,
   computeDesignBundleDigest,
   defaultBrandStyleProfile,
   DESIGN_STATE_REL_PATH,
@@ -15,18 +16,24 @@ import {
   discardDesignDraftToApproved,
   isBrandStyleArchetypeId,
   parseDesignPinComment,
+  readApprovedDesignFilesFromGit,
   readBrandStyle,
   readDesignState,
   writeBrandStyle,
   writeDesignState,
+  type BrandStyleArchetypeId,
   type BrandStyleProfile,
   type DesignPinComment,
 } from '../design-studio/brand-style.ts';
-import { approvedSnapshotBundle, designStudioBundle, linkedPreviewBundle } from './preview-bundle.ts';
+import { designStudioHtml } from './design-studio.ts';
+import { approvedSnapshotBundle, designStudioModel, linkedPreviewBundle } from './preview-bundle.ts';
 
 export const previews = new Map<string, { server: Server; url: string; urls: string[]; fingerprint: string }>();
 export const PREVIEW_IDLE_TIMEOUT_MS = 24 * 60 * 60_000;
 const MAX_JSON_BODY_BYTES = 256 * 1024;
+const VALID_PREP_MODES = new Set(['new', 'adopt-incremental', 'adopt-full', 'feature-update']);
+
+export type DesignStudioPrepMode = 'new' | 'adopt-incremental' | 'adopt-full' | 'feature-update';
 
 export interface DesignStudioServerHooks {
   getApprovedCommit?: () => string | undefined;
@@ -34,6 +41,89 @@ export interface DesignStudioServerHooks {
   onApprove?: (info: { digest: string; commitSha?: string; screenCount: number; archetype?: string }) => void | Promise<void>;
   onRequestChanges?: (info: { pins: DesignPinComment[]; note: string; activeScreen?: string; commitSha?: string }) => void | Promise<void>;
   onDiscardDraft?: (info: { restoredCommit: string; commitSha?: string }) => void | Promise<void>;
+  onPrepDesign?: (info: {
+    mode: DesignStudioPrepMode;
+    brief?: string;
+    archetype?: BrandStyleArchetypeId;
+    lockStyle?: boolean;
+  }) => Promise<{ ok: true; message?: string } | { ok: false; message: string }> | { ok: true; message?: string } | { ok: false; message: string };
+}
+
+function mimeForRelPath(relPath: string): string {
+  const ext = relPath.split('.').pop()?.toLowerCase() ?? '';
+  return (
+    ({
+      html: 'text/html; charset=utf-8',
+      htm: 'text/html; charset=utf-8',
+      css: 'text/css; charset=utf-8',
+      js: 'text/javascript; charset=utf-8',
+      mjs: 'text/javascript; charset=utf-8',
+      svg: 'image/svg+xml',
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      webp: 'image/webp',
+      gif: 'image/gif',
+      ico: 'image/x-icon',
+      json: 'application/json; charset=utf-8',
+      woff: 'font/woff',
+      woff2: 'font/woff2',
+      ttf: 'font/ttf',
+    } as Record<string, string>)[ext] ?? 'application/octet-stream'
+  );
+}
+
+function safeDecodeRelPath(rawSuffix: string): string | null {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawSuffix);
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded.includes('\0') || decoded.startsWith('/') || decoded.includes('\\')) return null;
+  const parts = decoded.split('/');
+  if (parts.some((p) => !p || p === '.' || p === '..')) return null;
+  return decoded;
+}
+
+function injectHttpMockupBridge(html: string): string {
+  const bridge =
+    `<script>(()=>{const route=Object.fromEntries(new URLSearchParams(location.search));` +
+    `function apply(){Object.assign(document.documentElement.dataset,route);dispatchEvent(new MessageEvent("message",{data:{type:"scrum:set-state",...route}}))}` +
+    `if(document.readyState==="loading"){addEventListener("DOMContentLoaded",apply)}else{apply()}` +
+    `addEventListener("load",apply);` +
+    `addEventListener("message",e=>{if(e.source!==parent)return;if(e.data?.type==="scrum:set-state")Object.assign(document.documentElement.dataset,e.data);` +
+    `if(e.data?.type==="factory:hotspot-flash"){const els=document.querySelectorAll("a[href],button,[data-screen],[role=button]");` +
+    `els.forEach(el=>{el.style.outline="2px solid #38bdf8";el.style.outlineOffset="2px";setTimeout(()=>{el.style.outline="";el.style.outlineOffset=""},650)})}});` +
+    `})();</script>`;
+  const closeIdx = html.toLowerCase().lastIndexOf('</body>');
+  if (closeIdx >= 0) return html.slice(0, closeIdx) + bridge + html.slice(closeIdx);
+  return html + bridge;
+}
+
+function sendStaticAsset(
+  response: ServerResponse,
+  method: string,
+  relPath: string,
+  rawBytes: Buffer,
+  cspPrefix: string,
+): void {
+  const contentType = mimeForRelPath(relPath);
+  const isHtml = contentType.startsWith('text/html');
+  const body = isHtml ? Buffer.from(injectHttpMockupBridge(rawBytes.toString('utf8')), 'utf8') : rawBytes;
+  const headers: Record<string, string | number> = {
+    'Content-Type': contentType,
+    'Content-Length': body.length,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+  };
+  if (isHtml) {
+    headers['Content-Security-Policy'] =
+      `default-src 'none'; script-src ${cspPrefix} 'unsafe-inline' data: blob:; style-src ${cspPrefix} 'unsafe-inline' data: blob:; img-src ${cspPrefix} data: blob:; font-src ${cspPrefix} data: blob:; frame-src ${cspPrefix} data: blob:; connect-src 'none'; form-action 'none';`;
+  }
+  response.writeHead(200, headers);
+  response.end(method === 'HEAD' ? undefined : body);
 }
 
 export function listReachableHostIps(): string[] {
@@ -126,6 +216,10 @@ export async function serveDesignStudio(
   previews.delete(key);
 
   const token = randomBytes(32).toString('hex');
+  const assetToken = randomBytes(24).toString('hex');
+  const assetBase = `/a/${assetToken}`;
+  const mockupsPrefix = `${assetBase}/mockups/`;
+  const approvedPrefix = `${assetBase}/approved/`;
   const port = process.env.PASEO_FACTORY_PREVIEW_PORT ? Number(process.env.PASEO_FACTORY_PREVIEW_PORT) : 0;
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new FactoryError('invalid-preview-port', 'port must be 0..65535');
@@ -133,29 +227,130 @@ export async function serveDesignStudio(
   const hosts = new Set<string>();
   let expiry: ReturnType<typeof setTimeout>;
   let cachedFp = '';
-  let cachedBundle = designStudioBundle(root, {
+  let cachedModel = designStudioModel(root, {
     approvedCommitOverride: hooks?.getApprovedCommit?.(),
     canMutate: true,
+    canPrep: Boolean(hooks?.onPrepDesign),
+    assetBase,
   });
+  let cachedApprovedCommit = '';
+  let cachedApprovedFiles = new Map<string, Buffer>();
 
-  const getBundle = () => {
+  const getModel = () => {
     const approvedCommit = hooks?.getApprovedCommit?.();
     const fp = currentFingerprint(root, approvedCommit);
     if (fp !== cachedFp) {
-      cachedBundle = designStudioBundle(root, {
+      cachedModel = designStudioModel(root, {
         approvedCommitOverride: approvedCommit,
         canMutate: true,
+        canPrep: Boolean(hooks?.onPrepDesign),
+        assetBase,
       });
       cachedFp = fp;
     }
-    return cachedBundle;
+    return cachedModel;
   };
   cachedFp = currentFingerprint(root, hooks?.getApprovedCommit?.());
 
+  const getApprovedFile = (approvedCommit: string, relPath: string): Buffer | undefined => {
+    if (approvedCommit !== cachedApprovedCommit) {
+      const entries = readApprovedDesignFilesFromGit(root, approvedCommit);
+      const next = new Map<string, Buffer>();
+      if (entries) {
+        for (const item of entries) next.set(item.path, Buffer.from(item.contentBase64, 'base64'));
+      }
+      cachedApprovedCommit = approvedCommit;
+      cachedApprovedFiles = next;
+    }
+    return cachedApprovedFiles.get(relPath);
+  };
+
   const server = createServer(async (request, response) => {
+    const hostHeader = request.headers.host ?? '';
+    if (!hosts.has(hostHeader)) {
+      response.writeHead(403);
+      response.end();
+      return;
+    }
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const method = request.method ?? 'GET';
+
+    if (method === 'OPTIONS' && url.pathname === '/healthz') {
+      response.writeHead(204, {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+        'Access-Control-Allow-Headers': 'x-studio-token',
+        'Cache-Control': 'no-store',
+      });
+      response.end();
+      return;
+    }
+
+    if (method === 'GET' || method === 'HEAD') {
+      if (url.pathname.startsWith(mockupsPrefix)) {
+        refresh();
+        const relPath = safeDecodeRelPath(url.pathname.slice(mockupsPrefix.length));
+        if (!relPath) {
+          response.writeHead(403);
+          response.end();
+          return;
+        }
+        try {
+          const full = assertContainedDesignFile(root, join('design', relPath));
+          if (!existsSync(full)) {
+            response.writeHead(404);
+            response.end('Not found');
+            return;
+          }
+          const st = lstatSync(full);
+          if (st.isSymbolicLink() || !st.isFile()) {
+            response.writeHead(403);
+            response.end();
+            return;
+          }
+          const canonicalDesign = realpathSync(join(root, 'design'));
+          const canonicalFile = realpathSync(full);
+          if (canonicalFile !== canonicalDesign && !canonicalFile.startsWith(canonicalDesign + sep)) {
+            response.writeHead(403);
+            response.end();
+            return;
+          }
+          const rawBytes = readFileSync(canonicalFile);
+          sendStaticAsset(response, method, relPath, rawBytes, `http://${hostHeader}${mockupsPrefix}`);
+        } catch {
+          response.writeHead(403);
+          response.end();
+        }
+        return;
+      }
+
+      if (url.pathname.startsWith(approvedPrefix)) {
+        refresh();
+        const relPath = safeDecodeRelPath(url.pathname.slice(approvedPrefix.length));
+        if (!relPath) {
+          response.writeHead(403);
+          response.end();
+          return;
+        }
+        const approvedCommit = hooks?.getApprovedCommit?.() ?? readDesignState(root)?.approvedCommit;
+        if (!approvedCommit) {
+          response.writeHead(404);
+          response.end('No approved snapshot recorded yet.');
+          return;
+        }
+        const rawBytes = getApprovedFile(approvedCommit, relPath);
+        if (!rawBytes) {
+          response.writeHead(404);
+          response.end('Not found');
+          return;
+        }
+        sendStaticAsset(response, method, relPath, rawBytes, `http://${hostHeader}${approvedPrefix}`);
+        return;
+      }
+    }
+
     const reqToken = url.searchParams.get('token') ?? String(request.headers['x-studio-token'] ?? '');
-    if (!hosts.has(request.headers.host ?? '') || reqToken !== token) {
+    if (reqToken !== token) {
       response.writeHead(403);
       response.end();
       return;
@@ -163,17 +358,20 @@ export async function serveDesignStudio(
     refresh();
 
     try {
-      const method = request.method ?? 'GET';
       if (method === 'GET' || method === 'HEAD') {
         if (url.pathname === '/healthz' || url.pathname === '/api/state') {
-          const bundle = getBundle();
-          response.writeHead(200, {
+          const model = getModel();
+          const headers: Record<string, string> = {
             'Content-Type': 'application/json; charset=utf-8',
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
             'Referrer-Policy': 'no-referrer',
-          });
-          response.end(method === 'HEAD' ? undefined : JSON.stringify(bundle.model));
+          };
+          if (url.pathname === '/healthz') {
+            headers['Access-Control-Allow-Origin'] = '*';
+          }
+          response.writeHead(200, headers);
+          response.end(method === 'HEAD' ? undefined : JSON.stringify(model));
           return;
         }
         if (url.pathname === '/api/approved-snapshot') {
@@ -192,14 +390,13 @@ export async function serveDesignStudio(
           return;
         }
         if (url.pathname === '/') {
-          const bundle = getBundle();
           response.writeHead(200, {
             'Content-Type': 'text/html; charset=utf-8',
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
             'Referrer-Policy': 'no-referrer',
           });
-          response.end(method === 'HEAD' ? undefined : bundle.studioHtml);
+          response.end(method === 'HEAD' ? undefined : designStudioHtml());
           return;
         }
         response.writeHead(404);
@@ -283,9 +480,41 @@ export async function serveDesignStudio(
         return;
       }
 
+      if (url.pathname === '/api/prep') {
+        const mode = typeof body.mode === 'string' ? body.mode.trim() : '';
+        if (!VALID_PREP_MODES.has(mode)) {
+          sendJson(response, 400, { ok: false, message: 'Invalid design prep mode.' });
+          return;
+        }
+        if (body.archetype !== undefined && body.archetype !== null && body.archetype !== '' && !isBrandStyleArchetypeId(body.archetype)) {
+          sendJson(response, 400, { ok: false, message: 'Invalid brand style archetype.' });
+          return;
+        }
+        if (!hooks?.onPrepDesign) {
+          sendJson(response, 501, { ok: false, message: 'Prepare / Update Design is unavailable in standalone mode.' });
+          return;
+        }
+        const brief = typeof body.brief === 'string' && body.brief.trim() ? body.brief.trim() : undefined;
+        const archetype = isBrandStyleArchetypeId(body.archetype) ? body.archetype : undefined;
+        const lockStyle = typeof body.lockStyle === 'boolean' ? body.lockStyle : undefined;
+        const result = await hooks.onPrepDesign({
+          mode: mode as DesignStudioPrepMode,
+          ...(brief !== undefined ? { brief } : {}),
+          ...(archetype !== undefined ? { archetype } : {}),
+          ...(lockStyle !== undefined ? { lockStyle } : {}),
+        });
+        cachedFp = '';
+        if (!result.ok) {
+          sendJson(response, 400, { ok: false, message: result.message });
+          return;
+        }
+        sendJson(response, 200, { ok: true, message: result.message ?? 'Design wave dispatched to Supervisor.' });
+        return;
+      }
+
       if (url.pathname === '/api/approve') {
         const prev = readDesignState(root);
-        const bundle = getBundle();
+        const model = getModel();
         const digest = computeDesignBundleDigest(root);
         const approvedCommitBefore = hooks?.getApprovedCommit?.() ?? prev?.approvedCommit;
         writeDesignState(root, {
@@ -318,8 +547,8 @@ export async function serveDesignStudio(
         await hooks?.onApprove?.({
           digest,
           ...(sha ? { commitSha: sha } : {}),
-          screenCount: bundle.model.screens.length,
-          ...(bundle.model.brandStyle?.archetype ? { archetype: bundle.model.brandStyle.archetype } : {}),
+          screenCount: model.screens.length,
+          ...(model.brandStyle?.archetype ? { archetype: model.brandStyle.archetype } : {}),
         });
         sendJson(response, 200, {
           ok: true,

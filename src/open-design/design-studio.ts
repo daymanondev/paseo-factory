@@ -34,8 +34,11 @@ main{flex:1;min-height:0;display:flex;overflow:hidden}
 #workspace{flex:1;min-width:0;position:relative;overflow:hidden}
 section[hidden]{display:none!important}
 #flow{height:100%;overflow:hidden;position:relative;touch-action:none;cursor:grab}
+#flow.interact{overflow:auto;touch-action:auto;cursor:default}
 #flow-content{width:5200px;height:3600px;position:absolute;transform-origin:0 0}
+#flow.interact #flow-content{position:relative;width:100%!important;height:100%!important;min-height:100%;transform:none!important}
 #flow-frame{width:100%;height:100%;pointer-events:none}
+#flow.interact #flow-frame{pointer-events:auto}
 #prototype{height:100%;overflow:auto;padding:18px;display:flex;flex-direction:column;align-items:center;gap:12px}
 .proto-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:center;background:var(--panel);border:1px solid var(--line);padding:8px 12px;border-radius:10px}
 #prototype-focus{width:max-content;margin:auto}
@@ -114,6 +117,7 @@ label{display:flex;gap:6px;align-items:center}
     <button data-tab="kit">Brand &amp; Design Kit</button>
   </nav>
   <div class="header-actions">
+    <button id="btn-prep" hidden>Prepare / Update Design…</button>
     <button id="btn-play-quick" class="primary">▶ Play</button>
     <button id="btn-request-changes" hidden>Request Changes</button>
     <button id="btn-discard-draft" class="danger" hidden>Discard Draft</button>
@@ -123,8 +127,9 @@ label{display:flex;gap:6px;align-items:center}
 <div class="toolbar">
   <label>State <select id="state"></select></label>
   <label>Screen <select id="screen"><option value="">All Screens</option></select></label>
-  <label>Viewport <select id="viewport"><option value="auto">Auto (By Surface)</option><option value="both">Desktop + Mobile</option><option value="desktop">Desktop 1280×800</option><option value="tablet">Tablet 820×1180</option><option value="mobile">Mobile 390×844</option></select></label>
+  <label>Viewport <select id="viewport"><option value="auto">Auto (By Surface)</option><option value="both">Desktop + Mobile</option><option value="desktop">Desktop 1280×800</option><option value="tablet-landscape">Tablet Landscape 1280×800</option><option value="tablet">Tablet Portrait 820×1180</option><option value="mobile">Mobile 390×844</option></select></label>
   <label id="changed-filter-wrap" hidden><input id="changed-only" type="checkbox">Changed / New Only</label>
+  <button id="flow-mode-toggle" hidden aria-pressed="true">Pan &amp; Zoom</button>
   <button id="fit">Fit all</button>
   <button id="actual">100%</button>
   <button id="zoom-out" aria-label="Zoom out">−</button>
@@ -137,12 +142,14 @@ label{display:flex;gap:6px;align-items:center}
 <main>
   <div id="workspace">
     <section id="canvas" aria-label="Artboard Canvas (Figma Overview)"><div id="board"></div></section>
-    <section id="flow" hidden aria-label="Story-grouped Flow Board"><div id="flow-content"><iframe id="flow-frame" title="User journeys flow board" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe></div></section>
+    <section id="flow" class="interact" hidden aria-label="Story-grouped Flow Board"><div id="flow-content"><iframe id="flow-frame" title="User journeys flow board" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe></div></section>
     <section id="prototype" hidden aria-label="Playable Interactive Prototype">
       <div class="proto-bar">
-        <label>Device <select id="proto-device"><option value="iphone">Mobile (iPhone)</option><option value="android">Mobile (Android)</option><option value="tablet">Tablet (820×1180)</option><option value="desktop">Desktop (1280×800)</option></select></label>
+        <label id="proto-entry-wrap" hidden>Entry <select id="proto-entry"></select></label>
+        <label>Device <select id="proto-device"><option value="iphone">Mobile (iPhone)</option><option value="android">Mobile (Android)</option><option value="tablet-landscape">Tablet Landscape (1280×800)</option><option value="tablet">Tablet Portrait (820×1180)</option><option value="desktop">Desktop (1280×800)</option></select></label>
         <button id="proto-restart">↺ Restart</button>
         <button id="proto-hotspots">Hotspot hints</button>
+        <button id="proto-open-standalone">Open Standalone Tab</button>
       </div>
       <div id="prototype-focus"></div>
     </section>
@@ -218,6 +225,32 @@ label{display:flex;gap:6px;align-items:center}
     </div>
   </div>
 </div>
+<div id="prep-modal" class="modal-backdrop" hidden>
+  <div class="modal-box" style="width:500px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+      <strong>Prepare / Update Design</strong>
+      <button id="prep-close">Close</button>
+    </div>
+    <div class="muted">Dispatch Supervisor → Lead → designer + reviewer to build or update your previewable prototype before coding.</div>
+    <label style="flex-direction:column;align-items:stretch;gap:4px">
+      <span>Mode</span>
+      <select id="prep-mode">
+        <option value="new">New App/Web Design (0 → 1)</option>
+        <option value="feature-update">Feature Update Preview</option>
+        <option value="adopt-incremental">Adopt Existing App (Incremental)</option>
+        <option value="adopt-full">Adopt Full Baseline</option>
+      </select>
+    </label>
+    <label style="flex-direction:column;align-items:stretch;gap:4px">
+      <span>Design brief</span>
+      <textarea id="prep-brief" placeholder="Describe the app, redesign, or new feature to preview…"></textarea>
+    </label>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button id="prep-cancel">Cancel</button>
+      <button id="prep-submit" class="primary">Start Design Wave</button>
+    </div>
+  </div>
+</div>
 <script>
 (async()=>{
 'use strict';
@@ -226,15 +259,41 @@ const endpoint=(path,params={})=>{if(window.__factoryBundle)return window.__fact
 const apiUrl=(path,params={})=>{const u=new URL(path,location.href);if(token)u.searchParams.set('token',token);Object.entries(params).forEach(([k,v])=>u.searchParams.set(k,v));return u.href};
 const apiPost=async(path,body)=>{const headers={'Content-Type':'application/json'};if(token)headers['x-studio-token']=token;const r=await fetch(apiUrl(path),{method:'POST',headers,body:JSON.stringify(body)});const d=await r.json().catch(()=>({ok:false,message:'Invalid response'}));if(!r.ok||d.ok===false)throw Error(d.message||('Request failed: '+r.status));return d};
 let model, zoom=.85, x=0, y=0, space=false, drag=null, focusedScreen='', focusedViewport='mobile', activeTab='canvas';
-let dropPinMode=false, pendingPin=null, pins=[], selectedArchetype='', changedMap=new Map(), protoDevice='iphone';
-const sizes={desktop:[1280,800],tablet:[820,1180],mobile:[390,844]};
+let dropPinMode=false, pendingPin=null, pins=[], selectedArchetype='', changedMap=new Map(), protoDevice='', selectedEntry='', flowInteract=true;
+const sizes={desktop:[1280,800],'tablet-landscape':[1280,800],tablet:[820,1180],mobile:[390,844]};
 const text=(tag,content)=>{const el=document.createElement(tag);el.textContent=content;return el};
 const message=s=>$('message').textContent=s;
 try{const r=await fetch(endpoint('/api/state'));if(!r.ok)throw Error('Preview session unavailable');model=await r.json()}catch(e){message(e.message);return}
+const mockupUrl=(entryPath,params={},approved=false)=>{
+  const clean=String(entryPath||model.defaultEntry||'index.html').replace(/^\/+/,'');
+  if(window.__factoryBundle)return window.__factoryBundle.endpoint(clean==='screens.html'?'/mockups/screens.html':'/mockup',params);
+  if(model.assetBase){
+    const u=new URL(model.assetBase+'/'+(approved?'approved':'mockups')+'/'+clean,location.href);
+    Object.entries(params).forEach(([k,v])=>{if(v!==undefined&&v!==null&&v!=='')u.searchParams.set(k,String(v))});
+    return u.href;
+  }
+  return endpoint('/mockups/'+clean,params);
+};
 pins=Array.isArray(model.pins)?[...model.pins]:[];
 changedMap=new Map((model.changedScreens||[]).map(c=>[c.id,c.change]));
 selectedArchetype=model.brandStyle?.archetype||'tactile-utility';
+selectedEntry=model.defaultEntry||(model.entries&&model.entries[0])||'index.html';
 const canMutate=Boolean(model.canMutate&&/^https?:$/.test(location.protocol));
+function parseVp(vp){const m=/^(\d+)\s*x\s*(\d+)$/i.exec(String(vp||''));return m?[Number(m[1]),Number(m[2])]:null}
+function screenEntry(s){return (s&&s.entry)||model.defaultEntry||selectedEntry||'index.html'}
+function frameSize(s,viewport){
+  const parsed=parseVp(s&&s.viewport);
+  if(viewport==='tablet-landscape')return [1280,800];
+  if(viewport==='tablet')return parsed&&parsed[1]>parsed[0]?parsed:sizes.tablet;
+  if(viewport==='desktop')return parsed&&parsed[0]>=parsed[1]&&parsed[0]>=1000?parsed:sizes.desktop;
+  return sizes[viewport]||sizes.mobile;
+}
+function defaultDeviceForScreen(s){
+  const parsed=parseVp(s&&s.viewport);
+  if(parsed){if(parsed[0]>=1000&&parsed[0]>=parsed[1])return 'tablet-landscape';if(parsed[1]>parsed[0]&&parsed[0]>=600)return 'tablet'}
+  if(s&&s.surface==='desktop')return 'desktop';
+  return 'iphone';
+}
 function refreshHeader(){
   $('project-title').textContent=model.projectName||model.runId||'Factory Design Studio';
   const changedCount=[...changedMap.values()].filter(v=>v==='new'||v==='modified').length;
@@ -249,6 +308,7 @@ function refreshHeader(){
   } else sb.hidden=true;
   $('revision').textContent=(model.source==='factory-native'?'Factory-native':'External link')+' · r'+(model.revision||0)+' · '+(model.design?.digest||'').slice(0,10);
   $('badge').textContent=model.screens.length+' screen'+(model.screens.length===1?'':'s');
+  $('btn-prep').hidden=!(canMutate&&model.canPrep!==false);
   $('btn-approve').hidden=!canMutate||model.screens.length===0;
   $('btn-request-changes').hidden=!canMutate;
   $('btn-request-changes').textContent=pins.length?'Request Changes ('+pins.length+')':'Request Changes';
@@ -261,10 +321,25 @@ function refreshHeader(){
 refreshHeader();
 model.states.forEach(s=>{const o=text('option',s);o.value=s;$('state').append(o)});$('state').value='populated';
 model.screens.forEach(s=>{const tag=changedMap.get(s.id);const o=text('option',(s.title||s.id)+(tag==='new'?' [NEW]':tag==='modified'?' [MODIFIED]':''));o.value=s.id;$('screen').append(o)});
-const viewports=s=>{const v=$('viewport').value;return v==='auto'?(s.surface==='mobile'?['mobile']:s.surface==='desktop'?['desktop']:['mobile','desktop']):v==='both'?['mobile','desktop']:[v]};
-function frame(screen,viewport,srcOverride){
-  const f=document.createElement('iframe');const [w,h]=sizes[viewport]||sizes.mobile;f.width=w;f.height=h;f.title=screen+' '+viewport;f.sandbox='allow-scripts';f.referrerPolicy='no-referrer';
-  f.src=srcOverride||endpoint('/mockup',{screen,state:$('state').value,viewport});
+const entryList=Array.isArray(model.entries)?model.entries:[];
+if(entryList.length>1){
+  $('proto-entry-wrap').hidden=false;
+  entryList.forEach(en=>{const o=text('option',en);o.value=en;$('proto-entry').append(o)});
+  $('proto-entry').value=selectedEntry;
+}
+const viewports=s=>{
+  const v=$('viewport').value;
+  if(v!=='auto')return v==='both'?['mobile','desktop']:[v];
+  const parsed=parseVp(s&&s.viewport);
+  if(parsed){
+    if(parsed[0]>=1000&&parsed[0]>=parsed[1])return ['tablet-landscape'];
+    if(parsed[1]>parsed[0]&&parsed[0]>=600)return ['tablet'];
+  }
+  return s.surface==='mobile'?['mobile']:s.surface==='desktop'?['desktop']:['mobile','desktop'];
+};
+function frame(screen,viewport,srcOverride,screenObj){
+  const f=document.createElement('iframe');const [w,h]=frameSize(screenObj,viewport);f.width=w;f.height=h;f.title=screen+' '+viewport;f.sandbox='allow-scripts';f.referrerPolicy='no-referrer';
+  f.src=srcOverride||mockupUrl(screenEntry(screenObj),{screen,state:$('state').value,viewport});
   f.addEventListener('load',()=>{try{f.contentWindow.postMessage({type:'scrum:set-state',screen,state:$('state').value,viewport},'*')}catch{}});
   return f;
 }
@@ -289,15 +364,16 @@ function drawBoard(){
     const col=text('div','');col.className='screen-column';const ch=changedMap.get(s.id);
     viewports(s).forEach(v=>{
       const figure=document.createElement('figure'),caption=text('figcaption','');
-      const title=text('span',(s.title||s.id)+' · '+v+' '+sizes[v].join('×'));title.className='title';caption.append(title);
+      const [fw,fh]=frameSize(s,v);
+      const title=text('span',(s.title||s.id)+' · '+v+' '+fw+'×'+fh);title.className='title';caption.append(title);
       if(ch==='new'||ch==='modified'){const b=text('span',ch==='new'?'NEW':'MODIFIED');b.className='pill '+ch;caption.append(b)}
-      const playBtn=text('button','▶ Play');playBtn.onclick=()=>{focusedScreen=s.id;focusedViewport=v;drawPrototype();selectTab('prototype')};
+      const playBtn=text('button','▶ Play');playBtn.onclick=()=>{focusedScreen=s.id;focusedViewport=v;selectedEntry=screenEntry(s);if(entryList.length>1)$('proto-entry').value=selectedEntry;protoDevice=defaultDeviceForScreen(s);drawPrototype();selectTab('prototype')};
       const pinBtn=text('button','Pin');pinBtn.onclick=()=>{focusedScreen=s.id;focusedViewport=v;dropPinMode=true;updatePinUi();drawFocus();selectTab('inspect')};
       caption.append(playBtn,pinBtn);
       if(model.hasApprovedSnapshot&&(ch==='modified'||!onlyChanged)){
         const cmp=text('button','Compare');cmp.onclick=()=>openCompare(s.id,v);caption.append(cmp);
       }
-      figure.append(caption);figure.append(device(frame(s.id,v),v));col.append(figure);
+      figure.append(caption);figure.append(device(frame(s.id,v,undefined,s),v));col.append(figure);
     });
     $('board').append(col);
   });
@@ -307,7 +383,7 @@ function drawFocus(){
   const s=model.screens.find(s=>s.id===focusedScreen)||model.screens[0];if(!s){$('focus').replaceChildren(text('div','No screens to inspect yet.'));return}
   focusedScreen=s.id;
   const stage=text('div','');stage.className='pin-stage';
-  const f=frame(focusedScreen,focusedViewport);
+  const f=frame(focusedScreen,focusedViewport,undefined,s);
   stage.append(device(f,focusedViewport));
   const overlay=text('div','');overlay.className='pin-overlay'+(dropPinMode?' active':'');
   overlay.onclick=e=>{
@@ -350,26 +426,39 @@ async function persistPins(){
 }
 function drawPrototype(){
   const s=model.screens.find(s=>s.id===focusedScreen)||model.screens[0];if(!s){$('prototype-focus').replaceChildren(text('div','No interactive prototype screens yet.'));return}
-  const dev=protoDevice|| (s.surface==='desktop'?'desktop':'iphone');
+  const dev=protoDevice||defaultDeviceForScreen(s);
+  protoDevice=dev;
   $('proto-device').value=dev;
-  const vp=dev==='desktop'?'desktop':dev==='tablet'?'tablet':'mobile';
-  const f=frame(s.id,vp);f.title='Interactive Prototype';
+  const vp=dev==='desktop'?'desktop':dev==='tablet-landscape'?'tablet-landscape':dev==='tablet'?'tablet':'mobile';
+  const activeEntry=selectedEntry||screenEntry(s);
+  if(entryList.length>1)$('proto-entry').value=activeEntry;
+  const [fw,fh]=frameSize(s,vp);
+  const f=document.createElement('iframe');f.width=fw;f.height=fh;f.title='Interactive Prototype';f.sandbox='allow-scripts';f.referrerPolicy='no-referrer';
+  f.src=mockupUrl(activeEntry,{screen:s.id,state:$('state').value,viewport:vp,frame:vp==='mobile'?dev:undefined});
+  f.addEventListener('load',()=>{try{f.contentWindow.postMessage({type:'scrum:set-state',screen:s.id,state:$('state').value,viewport:vp},'*')}catch{}});
   if(vp==='mobile'&&model.frames?.length){
     f.width=dev==='android'?440:430;f.height=900;
-    f.src=endpoint('/mockups/index.html',{screen:s.id,state:$('state').value,viewport:vp,frame:dev});
     $('prototype-focus').replaceChildren(f);
   } else $('prototype-focus').replaceChildren(device(f,vp));
 }
 async function openCompare(screenId,vp){
+  const s=model.screens.find(item=>item.id===screenId);
+  const [fw,fh]=frameSize(s,vp);
   $('compare-title').textContent='Compare vs Approved · '+screenId;
   $('compare-before').replaceChildren(text('div','Loading approved snapshot…'));
-  $('compare-after').replaceChildren(device(frame(screenId,vp),vp));
+  $('compare-after').replaceChildren(device(frame(screenId,vp,undefined,s),vp));
   $('compare-modal').hidden=false;
+  if(model.assetBase&&!window.__factoryBundle){
+    const f=document.createElement('iframe');f.width=fw;f.height=fh;f.sandbox='allow-scripts';f.referrerPolicy='no-referrer';
+    f.src=mockupUrl(screenEntry(s),{screen:screenId,state:$('state').value,viewport:vp},true);
+    $('compare-before').replaceChildren(device(f,vp));
+    return;
+  }
   try{
     const r=await fetch(apiUrl('/api/approved-snapshot'));
     const d=await r.json();
     if(!r.ok||!d.ok||!d.studioHtml){$('compare-before').replaceChildren(text('div','No approved snapshot available.'));return}
-    const f=document.createElement('iframe');f.width=sizes[vp][0];f.height=sizes[vp][1];f.sandbox='allow-scripts';f.referrerPolicy='no-referrer';
+    const f=document.createElement('iframe');f.width=fw;f.height=fh;f.sandbox='allow-scripts';f.referrerPolicy='no-referrer';
     f.srcdoc=d.studioHtml;
     $('compare-before').replaceChildren(device(f,vp));
   }catch(e){$('compare-before').replaceChildren(text('div',e.message))}
@@ -392,22 +481,30 @@ function renderBrandKit(){
 }
 renderBrandKit();
 function switchState(){document.querySelectorAll('iframe').forEach(f=>{try{const u=new URL(f.src);f.contentWindow.postMessage({type:'scrum:set-state',screen:u.searchParams.get('screen'),state:$('state').value,viewport:u.searchParams.get('viewport')},'*')}catch{}})}
-function transform(){(activeTab==='flow'?$('flow-content'):$('board')).style.transform='translate('+x+'px,'+y+'px) scale('+zoom+')';$('zoom').textContent=Math.round(zoom*100)+'%'}
+function transform(){if(activeTab==='flow'&&flowInteract){$('zoom').textContent='100%';return}(activeTab==='flow'?$('flow-content'):$('board')).style.transform='translate('+x+'px,'+y+'px) scale('+zoom+')';$('zoom').textContent=Math.round(zoom*100)+'%'}
 function scale(value){const old=zoom;zoom=Math.max(.08,Math.min(2,value));const c=$(activeTab==='flow'?'flow':'canvas').getBoundingClientRect();x=c.width/2-(c.width/2-x)*zoom/old;y=c.height/2-(c.height/2-y)*zoom/old;transform()}
-function fit(readable=true){const b=$(activeTab==='flow'?'flow-content':'board'),w=Math.max(1,b.scrollWidth),h=Math.max(1,b.scrollHeight),c=$(activeTab==='flow'?'flow':'canvas');zoom=Math.min((c.clientWidth-24)/w,(c.clientHeight-24)/h,1);zoom=Math.max(readable?.75:.08,zoom);x=12;y=12;transform()}
+function fit(readable=true){if(activeTab==='flow'&&flowInteract){transform();return}const b=$(activeTab==='flow'?'flow-content':'board'),w=Math.max(1,b.scrollWidth),h=Math.max(1,b.scrollHeight),c=$(activeTab==='flow'?'flow':'canvas');zoom=Math.min((c.clientWidth-24)/w,(c.clientHeight-24)/h,1);zoom=Math.max(readable?.75:.08,zoom);x=12;y=12;transform()}
 $('fit').onclick=()=>fit(false);$('actual').onclick=()=>scale(1);$('zoom-in').onclick=()=>scale(zoom*1.2);$('zoom-out').onclick=()=>scale(zoom/1.2);
-$('workspace').addEventListener('wheel',e=>{if(!['canvas','flow'].includes(activeTab))return;if(e.ctrlKey||e.metaKey){e.preventDefault();scale(zoom*Math.exp(-e.deltaY*.004))}else{e.preventDefault();x-=e.deltaX;y-=e.deltaY;transform()}},{passive:false});
+$('workspace').addEventListener('wheel',e=>{if(!['canvas','flow'].includes(activeTab)||(activeTab==='flow'&&flowInteract))return;if(e.ctrlKey||e.metaKey){e.preventDefault();scale(zoom*Math.exp(-e.deltaY*.004))}else{e.preventDefault();x-=e.deltaX;y-=e.deltaY;transform()}},{passive:false});
 document.addEventListener('keydown',e=>{if(e.code==='Space'&&!/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)){e.preventDefault();space=true;document.querySelectorAll('#board iframe').forEach(f=>f.style.pointerEvents='none')}});
 document.addEventListener('keyup',e=>{if(e.code==='Space'){space=false;document.querySelectorAll('#board iframe').forEach(f=>f.style.pointerEvents='')}});
 window.addEventListener('blur',()=>{space=false;drag=null;document.querySelectorAll('#board iframe').forEach(f=>f.style.pointerEvents='')});
-$('workspace').onpointerdown=e=>{if(['canvas','flow'].includes(activeTab)&&(space||e.button===0||e.button===1)&&!e.target.closest('button,select,input,a')){drag=[e.clientX,e.clientY,x,y];$('workspace').setPointerCapture(e.pointerId)}};
+$('workspace').onpointerdown=e=>{if(['canvas','flow'].includes(activeTab)&&!(activeTab==='flow'&&flowInteract)&&(space||e.button===0||e.button===1)&&!e.target.closest('button,select,input,a')){drag=[e.clientX,e.clientY,x,y];$('workspace').setPointerCapture(e.pointerId)}};
 $('workspace').onpointermove=e=>{if(drag){x=drag[2]+e.clientX-drag[0];y=drag[3]+e.clientY-drag[1];transform()}};$('workspace').onpointerup=()=>drag=null;$('workspace').onpointercancel=()=>drag=null;
-function filtersChanged(){const s=model.screens.find(s=>s.id===$('screen').value)||model.screens.find(s=>s.id===focusedScreen)||model.screens[0];if(s){focusedScreen=s.id;focusedViewport=viewports(s)[0]}drawBoard();drawFocus();drawPrototype();requestAnimationFrame(()=>fit())}
+function syncFlowModeUi(){$('flow').classList.toggle('interact',flowInteract);$('flow-mode-toggle').textContent=flowInteract?'Pan & Zoom':'Interact';$('flow-mode-toggle').setAttribute('aria-pressed',String(!flowInteract));transform()}
+$('flow-mode-toggle').onclick=()=>{flowInteract=!flowInteract;syncFlowModeUi();if(!flowInteract)requestAnimationFrame(()=>fit(false))};
+function filtersChanged(){const s=model.screens.find(s=>s.id===$('screen').value)||model.screens.find(s=>s.id===focusedScreen)||model.screens[0];if(s){focusedScreen=s.id;focusedViewport=viewports(s)[0];selectedEntry=screenEntry(s)}drawBoard();drawFocus();drawPrototype();requestAnimationFrame(()=>fit())}
 $('state').onchange=switchState;$('screen').onchange=filtersChanged;$('viewport').onchange=filtersChanged;$('changed-only').onchange=drawBoard;
+$('proto-entry').onchange=()=>{selectedEntry=$('proto-entry').value;drawPrototype()};
 $('proto-device').onchange=()=>{protoDevice=$('proto-device').value;drawPrototype()};
 $('proto-restart').onclick=()=>drawPrototype();
 $('proto-hotspots').onclick=()=>{document.querySelectorAll('#prototype iframe').forEach(f=>{try{f.contentWindow.postMessage({type:'factory:hotspot-flash'},'*')}catch{}})};
+$('proto-open-standalone').onclick=()=>{const s=model.screens.find(item=>item.id===focusedScreen)||model.screens[0];const target=mockupUrl(selectedEntry||screenEntry(s),{screen:s?s.id:undefined,state:$('state').value});window.open(target,'_blank','noopener')};
 $('btn-play-quick').onclick=()=>selectTab('prototype');
+$('btn-prep').onclick=()=>{$('prep-mode').value=model.screens.length?'feature-update':'new';$('prep-brief').value='';$('prep-modal').hidden=false;$('prep-brief').focus()};
+$('prep-close').onclick=()=>$('prep-modal').hidden=true;
+$('prep-cancel').onclick=()=>$('prep-modal').hidden=true;
+$('prep-submit').onclick=async()=>{try{const d=await apiPost('/api/prep',{mode:$('prep-mode').value,brief:$('prep-brief').value.trim(),archetype:model.brandStyle?.archetype,lockStyle:model.brandStyle?.locked});$('prep-modal').hidden=true;message(d.message||'Design wave dispatched to Supervisor.')}catch(e){message(e.message)}};
 $('btn-drop-pin').onclick=()=>{dropPinMode=!dropPinMode;updatePinUi()};
 $('pin-composer-cancel').onclick=()=>{pendingPin=null;$('pin-composer').hidden=true};
 $('pin-composer-save').onclick=async()=>{const note=$('pin-composer-note').value.trim();if(!note||!pendingPin)return;pins.push({id:'pin-'+Date.now()+'-'+Math.random().toString(36).slice(2,6),...pendingPin,note,createdAt:new Date().toISOString()});pendingPin=null;$('pin-composer').hidden=true;dropPinMode=false;updatePinUi();await persistPins();drawFocus()};
@@ -421,7 +518,7 @@ $('changes-cancel').onclick=()=>$('changes-modal').hidden=true;
 $('changes-submit').onclick=async()=>{try{const note=$('changes-note').value.trim();await apiPost('/api/request-changes',{pins,note,activeScreen:focusedScreen});$('changes-modal').hidden=true;model.status='draft';refreshHeader();message('Change request sent to Supervisor ('+pins.length+' pin(s)).')}catch(e){message(e.message)}};
 $('btn-discard-draft').onclick=async()=>{try{const d=await apiPost('/api/discard-draft',{});message('Draft discarded; restored '+String(d.restoredCommit||'').slice(0,7)+'. Reloading…');setTimeout(()=>location.reload(),600)}catch(e){message(e.message)}};
 $('compare-close').onclick=()=>$('compare-modal').hidden=true;
-function selectTab(tab){['flow','canvas','prototype','kit','inspect'].forEach(id=>$(id).hidden=id!==tab);activeTab=tab;document.querySelectorAll('[data-tab]').forEach(n=>n.setAttribute('aria-pressed',String(n.dataset.tab===tab)));if(tab==='canvas'||tab==='flow')requestAnimationFrame(()=>fit())}
+function selectTab(tab){['flow','canvas','prototype','kit','inspect'].forEach(id=>$(id).hidden=id!==tab);activeTab=tab;document.querySelectorAll('[data-tab]').forEach(n=>n.setAttribute('aria-pressed',String(n.dataset.tab===tab)));$('flow-mode-toggle').hidden=!(tab==='flow'&&model.flowBoard);if(tab==='flow')syncFlowModeUi();if(tab==='canvas'||(tab==='flow'&&!flowInteract))requestAnimationFrame(()=>fit())}
 window.addEventListener('message',e=>{if(e.source!==$('flow-frame').contentWindow||e.data?.type!=='scrum:flow-size')return;const {width,height}=e.data;if(!Number.isFinite(width)||!Number.isFinite(height))return;$('flow-content').style.width=Math.max(640,Math.min(200000,width))+'px';$('flow-content').style.height=Math.max(480,Math.min(200000,height))+'px'});
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>selectTab(b.dataset.tab));
 new ResizeObserver(()=>{if(!$('canvas').hidden)fit()}).observe($('canvas'));
@@ -435,10 +532,10 @@ $('experience').textContent=model.documents.experience||'';
 $('context').textContent=model.documents.context||'';
 const head=document.createElement('tr');['Screen',...model.states].forEach(s=>head.append(text('th',s)));$('matrix').append(head);
 model.screens.forEach(s=>{const tr=document.createElement('tr');tr.append(text('th',s.id));model.states.forEach(state=>{const c=(model.evidence?.states||[]).find(c=>(c.screen===s.id||(model.flowBoard&&state!=='populated'))&&c.state===state);tr.append(text('td',c&&c.keyboard&&c.passed?'Verified':'—'))});$('matrix').append(tr)});
-if(model.screens.length){focusedScreen=model.screens[0].id;focusedViewport=viewports(model.screens[0])[0]}
+if(model.screens.length){focusedScreen=model.screens[0].id;focusedViewport=viewports(model.screens[0])[0];selectedEntry=screenEntry(model.screens[0]);if(entryList.length>1)$('proto-entry').value=selectedEntry;protoDevice=defaultDeviceForScreen(model.screens[0])}
 drawBoard();drawFocus();drawPrototype();
 const flowTab=document.querySelector('[data-tab=flow]');flowTab.hidden=!model.flowBoard;
-if(model.screens.length===0){selectTab('kit')}else if(model.flowBoard){$('flow-frame').src=endpoint('/mockups/screens.html');selectTab('flow')}else{selectTab('canvas');requestAnimationFrame(()=>fit())}
+if(model.screens.length===0){selectTab('kit')}else if(model.flowBoard){$('flow-frame').src=mockupUrl('screens.html');selectTab('flow')}else{selectTab('canvas');requestAnimationFrame(()=>fit())}
 })();
 </script></body></html>`;
 }

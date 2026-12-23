@@ -4527,6 +4527,63 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
   });
   const offStateHub = deps.stateHub !== undefined ? snapshotCache.attachStateHub(deps.stateHub) : undefined;
 
+  const runDesignStudioPrep = async (
+    project: { root: string; slug: string },
+    input: {
+      mode: 'new' | 'adopt-incremental' | 'adopt-full' | 'feature-update';
+      brief?: string;
+      archetype?: BrandStyleArchetypeId;
+      lockStyle?: boolean;
+    },
+    context?: SurfaceCallContext,
+  ) => {
+    if (input.archetype) {
+      await withProjectIngressLock(deps.stateDir, project.slug, async () => {
+        const prev = readBrandStyle(project.root);
+        const profile = defaultBrandStyleProfile(input.archetype!, {
+          source: 'owner',
+          locked: input.lockStyle === true,
+          palette: prev && prev.archetype === input.archetype ? prev.palette : undefined,
+          typography: prev && prev.archetype === input.archetype ? prev.typography : undefined,
+          customNotes: prev?.customNotes,
+        });
+        writeBrandStyle(project.root, profile);
+        commitDesignStudioFilesOnRoot(project.root, {
+          commitMessage: 'chore(design): set brand style profile',
+        });
+      });
+      snapshotCache.invalidateAll();
+    }
+    const modeGuidance: Record<typeof input.mode, string> = {
+      new: 'Case 1 (0 -> 1 new product design): Dispatch Lead -> `designer` (`disposition: "designer"`, skills `frontend-design`, `web-design-guidelines`) to author `design/brand-style.json` (respect `locked: true` if already set), `design/DESIGN.md`, `design/EXPERIENCE.md`, `design/styles.css`, interactive playable `design/index.html` (`?screen=<id>&state=<state>`), story-grouped `design/screens.html`, `design/design-manifest.json`, `.od-frames/*`, and `design/design-state.json` (`source: "factory-native"`, `status: "draft"`, `adoptionMode: "new"`).',
+      'adopt-incremental': 'Case 2b (Incremental Adopt for existing app): Dispatch Lead -> `scout` (inspect existing app screens, colors, typography) -> `designer` to author `design/brand-style.json` and a baseline `design/` covering core screens plus upcoming feature screens (`adoptionMode: "incremental-adopt"`, `status: "draft"`).',
+      'adopt-full': 'Case 2b (Full Baseline Adopt for existing app): Dispatch Lead -> `scout` -> `designer` to author `design/brand-style.json` and baseline `design/` covering all primary app screens (`adoptionMode: "full-adopt"`, `status: "draft"`).',
+      'feature-update': 'Case 3 (Feature Update Preview on approved baseline): Preserve existing screens and approved navigation so `▶ Play Prototype` runs seamlessly from existing screens into new feature screens. Update/add only the requested feature screens, set `design/design-state.json` to `status: "draft"` with accurate `changedScreens` (`new` | `modified`), and keep `approvedCommit` intact for `Compare vs Approved`.',
+    };
+    const directive = [
+      `Factory Design Studio prep for \`${project.slug}\` (${project.root}, mode=${input.mode}).`,
+      ...(input.brief?.trim() ? [`Owner brief: ${input.brief.trim()}`] : []),
+      modeGuidance[input.mode],
+      'Verification & Design Gate:',
+      '1. Run `factory open-design lint --dir design` (archetype-aware rules from `design/brand-style.json`).',
+      '2. Dispatch a read-only `reviewer` peer to inspect the prototype screens, flow board, and visual craft against `design/brand-style.json`.',
+      '3. **Design Gate:** STOP once verified and ask the Owner to open **Design Studio** from the Project panel to preview (`▶ Play Prototype`, `Changed / New Only`, `Compare vs Approved`, Pin comments) and click **Approve Design**. Do NOT start `engineer` implementation waves until approved.',
+    ].join('\n');
+    const anchor = resolveSupervisorAnchorProject(project.slug, project.root);
+    const ensured = await serializeSeat(`${anchor.slug}:supervisor`, () =>
+      ensureSeatUnlocked('supervisor', { projectRoot: anchor.root, message: directive }, context, { roleProvider: true }),
+    );
+    if (!ensured.ok) return ensured;
+    return {
+      ok: true as const,
+      agentId: ensured.agentId,
+      created: ensured.created,
+      slug: project.slug,
+      projectRoot: project.root,
+      mode: input.mode,
+    };
+  };
+
   const handlers = {
     async openDesignCatalog(_input: {}) {
       try { return { ok: true as const, projects: discoverOpenDesignProjects(resolveSurfaceUserHome()) }; }
@@ -4597,6 +4654,12 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
             },
             onDiscardDraft: async () => {
               snapshotCache.invalidateAll();
+            },
+            onPrepDesign: async (info) => {
+              const res = await runDesignStudioPrep(project, info);
+              return res.ok
+                ? { ok: true as const, message: 'Design wave dispatched to Supervisor.' }
+                : { ok: false as const, message: res.error };
             },
           });
           return { ok: true as const, ...started };
@@ -4729,51 +4792,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     ) {
       try {
         const project = projectOrRefusal(input.projectRoot); if (!project.ok) return project;
-        if (input.archetype) {
-          await withProjectIngressLock(deps.stateDir, project.slug, async () => {
-            const prev = readBrandStyle(project.root);
-            const profile = defaultBrandStyleProfile(input.archetype!, {
-              source: 'owner',
-              locked: input.lockStyle === true,
-              palette: prev && prev.archetype === input.archetype ? prev.palette : undefined,
-              typography: prev && prev.archetype === input.archetype ? prev.typography : undefined,
-              customNotes: prev?.customNotes,
-            });
-            writeBrandStyle(project.root, profile);
-            commitDesignStudioFilesOnRoot(project.root, {
-              commitMessage: 'chore(design): set brand style profile',
-            });
-          });
-          snapshotCache.invalidateAll();
-        }
-        const modeGuidance: Record<typeof input.mode, string> = {
-          new: 'Case 1 (0 -> 1 new product design): Dispatch Lead -> `designer` (`disposition: "designer"`, skills `frontend-design`, `web-design-guidelines`) to author `design/brand-style.json` (respect `locked: true` if already set), `design/DESIGN.md`, `design/EXPERIENCE.md`, `design/styles.css`, interactive playable `design/index.html` (`?screen=<id>&state=<state>`), story-grouped `design/screens.html`, `design/design-manifest.json`, `.od-frames/*`, and `design/design-state.json` (`source: "factory-native"`, `status: "draft"`, `adoptionMode: "new"`).',
-          'adopt-incremental': 'Case 2b (Incremental Adopt for existing app): Dispatch Lead -> `scout` (inspect existing app screens, colors, typography) -> `designer` to author `design/brand-style.json` and a baseline `design/` covering core screens plus upcoming feature screens (`adoptionMode: "incremental-adopt"`, `status: "draft"`).',
-          'adopt-full': 'Case 2b (Full Baseline Adopt for existing app): Dispatch Lead -> `scout` -> `designer` to author `design/brand-style.json` and baseline `design/` covering all primary app screens (`adoptionMode: "full-adopt"`, `status: "draft"`).',
-          'feature-update': 'Case 3 (Feature Update Preview on approved baseline): Preserve existing screens and approved navigation so `▶ Play Prototype` runs seamlessly from existing screens into new feature screens. Update/add only the requested feature screens, set `design/design-state.json` to `status: "draft"` with accurate `changedScreens` (`new` | `modified`), and keep `approvedCommit` intact for `Compare vs Approved`.',
-        };
-        const directive = [
-          `Factory Design Studio prep for \`${project.slug}\` (${project.root}, mode=${input.mode}).`,
-          ...(input.brief?.trim() ? [`Owner brief: ${input.brief.trim()}`] : []),
-          modeGuidance[input.mode],
-          'Verification & Design Gate:',
-          '1. Run `factory open-design lint --dir design` (archetype-aware rules from `design/brand-style.json`).',
-          '2. Dispatch a read-only `reviewer` peer to inspect the prototype screens, flow board, and visual craft against `design/brand-style.json`.',
-          '3. **Design Gate:** STOP once verified and ask the Owner to open **Design Studio** from the Project panel to preview (`▶ Play Prototype`, `Changed / New Only`, `Compare vs Approved`, Pin comments) and click **Approve Design**. Do NOT start `engineer` implementation waves until approved.',
-        ].join('\n');
-        const anchor = resolveSupervisorAnchorProject(project.slug, project.root);
-        const ensured = await serializeSeat(`${anchor.slug}:supervisor`, () =>
-          ensureSeatUnlocked('supervisor', { projectRoot: anchor.root, message: directive }, context, { roleProvider: true }),
-        );
-        if (!ensured.ok) return ensured;
-        return {
-          ok: true as const,
-          agentId: ensured.agentId,
-          created: ensured.created,
-          slug: project.slug,
-          projectRoot: project.root,
-          mode: input.mode,
-        };
+        return await runDesignStudioPrep(project, input, context);
       } catch (error) { return failure(codeOf(error), messageOf(error)); }
     },
     async openDesignUnlink(input: { projectRoot: string }) {

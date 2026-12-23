@@ -241,3 +241,155 @@ test("designStudioAdoptOpenDesign migrates legacy Open Design link cleanly into 
     assert.ok(status.approvedCommit);
   }
 });
+
+test("serveDesignStudio serves lightweight HTML + direct static assets + approved files + CORS /healthz + /api/prep", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "factory-ds-static-"));
+  t.after(() => {
+    const entry = previews.get(`${root}:studio`);
+    entry?.server.close();
+    previews.delete(`${root}:studio`);
+    rmSync(root, { recursive: true, force: true });
+  });
+  initGitRepo(root);
+  mkdirSync(join(root, "design/tablet"), { recursive: true });
+  const bigPng = Buffer.alloc(300 * 1024, 0x42);
+  writeFileSync(join(root, "design/big.png"), bigPng);
+  writeFileSync(join(root, "design/tablet/tokens.css"), ":root { --brand: #087f68; }\n");
+  writeFileSync(
+    join(root, "design/tablet.html"),
+    "<html><body><h1>Tablet v1</h1><link rel='stylesheet' href='tablet/tokens.css'></body></html>",
+  );
+  writeFileSync(join(root, "design/index.html"), "<html><body><h1>Legacy Mobile</h1></body></html>");
+  writeFileSync(join(root, "design/screens.html"), "<html><body><h1>Flow Board</h1></body></html>");
+  writeFileSync(
+    join(root, "design/design-manifest.json"),
+    JSON.stringify({
+      entries: { tabletApp: "tablet.html", flowBoard: "screens.html", preservedMobileApp: "index.html" },
+      screens: [
+        { id: "sell-menu-landscape", title: "Sell", group: "Sales", viewport: "1280x800", files: ["tablet.html"] },
+      ],
+    }),
+  );
+  writeBrandStyle(root, defaultBrandStyleProfile("tactile-utility"));
+  writeDesignState(root, {
+    schemaVersion: 1,
+    source: "factory-native",
+    status: "draft",
+    revision: 1,
+    adoptionMode: "new",
+  });
+  const initCommit = commitDesignStudioFilesOnRoot(root, { commitMessage: "feat: tablet v1" });
+  assert.equal(initCommit.ok, true);
+
+  let approvedSha: string | undefined;
+  let lastPrep: { mode: string; brief?: string } | undefined;
+  const started = await serveDesignStudio(root, {
+    getApprovedCommit: () => approvedSha,
+    onApprove: (info) => {
+      approvedSha = info.commitSha;
+    },
+    onPrepDesign: (info) => {
+      lastPrep = { mode: info.mode, brief: info.brief };
+      return { ok: true, message: "Dispatched" };
+    },
+  });
+
+  const parsed = new URL(started.url);
+  const token = parsed.searchParams.get("token")!;
+
+  // Lightweight HTML (< 100 KB, no embedded base64 assets)
+  const indexRes = await fetch(started.url);
+  assert.equal(indexRes.status, 200);
+  const indexHtml = await indexRes.text();
+  assert.ok(Buffer.byteLength(indexHtml) < 100 * 1024, `expected lightweight HTML, got ${Buffer.byteLength(indexHtml)}`);
+  assert.ok(!indexHtml.includes(bigPng.subarray(0, 64).toString("base64")));
+
+  // CORS /healthz + multi-entry metadata
+  const optRes = await fetch(`${parsed.origin}/healthz`, { method: "OPTIONS" });
+  assert.equal(optRes.status, 204);
+  assert.equal(optRes.headers.get("access-control-allow-origin"), "*");
+
+  const healthRes = await fetch(`${parsed.origin}/healthz?token=${token}`);
+  assert.equal(healthRes.status, 200);
+  assert.equal(healthRes.headers.get("access-control-allow-origin"), "*");
+  const model = (await healthRes.json()) as {
+    assetBase: string;
+    defaultEntry: string;
+    entries: string[];
+    canPrep: boolean;
+    screens: Array<{ id: string; entry?: string; viewport?: string }>;
+  };
+  assert.ok(model.assetBase?.startsWith("/a/"));
+  assert.equal(model.defaultEntry, "tablet.html");
+  assert.ok(model.entries.includes("tablet.html") && model.entries.includes("index.html"));
+  assert.equal(model.canPrep, true);
+  assert.equal(model.screens[0]?.entry, "tablet.html");
+  assert.equal(model.screens[0]?.viewport, "1280x800");
+
+  // Direct static asset serving (HTML bridge + CSP, CSS, big binary PNG)
+  const tabletRes = await fetch(`${parsed.origin}${model.assetBase}/mockups/tablet.html`);
+  assert.equal(tabletRes.status, 200);
+  assert.match(tabletRes.headers.get("content-type") ?? "", /text\/html/);
+  assert.match(tabletRes.headers.get("content-security-policy") ?? "", /script-src .*\/mockups\//);
+  const tabletHtml = await tabletRes.text();
+  assert.match(tabletHtml, /Tablet v1/);
+  assert.match(tabletHtml, /scrum:set-state/);
+
+  const cssRes = await fetch(`${parsed.origin}${model.assetBase}/mockups/tablet/tokens.css`);
+  assert.equal(cssRes.status, 200);
+  assert.match(cssRes.headers.get("content-type") ?? "", /text\/css/);
+
+  const pngRes = await fetch(`${parsed.origin}${model.assetBase}/mockups/big.png`);
+  assert.equal(pngRes.status, 200);
+  assert.match(pngRes.headers.get("content-type") ?? "", /image\/png/);
+  const pngBuf = Buffer.from(await pngRes.arrayBuffer());
+  assert.equal(pngBuf.length, bigPng.length);
+
+  // Path traversal rejected
+  const trav1 = await fetch(`${parsed.origin}${model.assetBase}/mockups/../README.md`);
+  assert.ok(trav1.status === 403 || trav1.status === 404);
+  const trav2 = await fetch(`${parsed.origin}${model.assetBase}/mockups/%2e%2e/README.md`);
+  assert.ok(trav2.status === 403 || trav2.status === 404);
+
+  // assetToken cannot access studio API or mutations
+  const assetToken = model.assetBase.slice("/a/".length);
+  const stateWithAsset = await fetch(`${parsed.origin}/api/state?token=${assetToken}`);
+  assert.equal(stateWithAsset.status, 403);
+  const approveWithAsset = await fetch(`${parsed.origin}/api/approve?token=${assetToken}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-studio-token": assetToken },
+    body: "{}",
+  });
+  assert.equal(approveWithAsset.status, 403);
+
+  // Approve baseline, mutate disk, verify /approved/ serves committed v1
+  const approveRes = await fetch(`${parsed.origin}/api/approve?token=${token}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-studio-token": token },
+    body: "{}",
+  });
+  assert.equal(approveRes.status, 200);
+  assert.ok(approvedSha);
+
+  writeFileSync(join(root, "design/tablet.html"), "<html><body><h1>Tablet v2 Draft</h1></body></html>");
+  const curTablet = await (await fetch(`${parsed.origin}${model.assetBase}/mockups/tablet.html`)).text();
+  assert.match(curTablet, /Tablet v2 Draft/);
+  const oldTablet = await (await fetch(`${parsed.origin}${model.assetBase}/approved/tablet.html`)).text();
+  assert.match(oldTablet, /Tablet v1/);
+
+  // POST /api/prep validates mode and invokes onPrepDesign
+  const badPrep = await fetch(`${parsed.origin}/api/prep?token=${token}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-studio-token": token },
+    body: JSON.stringify({ mode: "invalid" }),
+  });
+  assert.equal(badPrep.status, 400);
+
+  const okPrep = await fetch(`${parsed.origin}/api/prep?token=${token}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-studio-token": token },
+    body: JSON.stringify({ mode: "feature-update", brief: "Add loyalty card screen" }),
+  });
+  assert.equal(okPrep.status, 200);
+  assert.deepEqual(lastPrep, { mode: "feature-update", brief: "Add loyalty card screen" });
+});

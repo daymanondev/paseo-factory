@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.60.4] - 2026-12-23
+
+### Design Studio
+
+- Fix `Open Design Studio` always opening as a standalone external browser web page (matching Store Asset Studio) instead of falling back to the embedded `StudioRelay` modal on Factory-native projects (removed bogus `'factory-native'` `/healthz` digest check and added CORS headers on `/healthz`).
+- Serve `design/` static assets and Git-backed approved snapshots directly over HTTP (`/a/<assetToken>/mockups/*` and `/a/<assetToken>/approved/*`) with read-only token isolation, CSP, and multi-entry/tablet viewport support (`tablet.html`, `1280×800`, etc.), reducing initial Studio HTML from multi-MB base64 blobs to ~43 KB.
+- Move `Prepare / Update Design…` (`POST /api/prep`) into the standalone Design Studio web app and slim down the Paseo Project panel Design Studio card.
+
 ## [0.60.3] - 2026-12-23
 
 ### Docs alignment

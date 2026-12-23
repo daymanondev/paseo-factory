@@ -789,7 +789,7 @@ export function parseDesignStudioState(raw: unknown): DesignStudioState | undefi
   return state;
 }
 
-function assertContainedDesignFile(root: string, relPath: string): string {
+export function assertContainedDesignFile(root: string, relPath: string): string {
   const canonicalRoot = existsSync(root) ? realpathSync(root) : resolve(root);
   const full = resolve(canonicalRoot, relPath);
   if (full !== canonicalRoot && !full.startsWith(canonicalRoot + sep)) {
