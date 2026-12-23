@@ -275,3 +275,106 @@ test("quota-reader fetches Codex + AGY quotas and turn-monitor triggers reactive
   assert.equal(calls[0]?.action, "replaceNow");
   assert.equal(calls[0]?.toAccountSlot, "tuan1");
 });
+
+test("GitHub Copilot quota guard, unlimited plan, missing token, and rotation", async (t) => {
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+
+  // 1. evaluateStepHealth checks Premium % against bucketMinPct (default 10)
+  const step = { id: "copilot-main", lane: "copilot/claude-sonnet-4.5", guard: { bucketMinPct: 15 } };
+  const low = evaluateStepHealth(step, { status: "available", bucketRemainingPct: 12, bucketLabel: "Premium (36/300)", bucketKey: "premium" }, {}, NOW);
+  assert.equal(low.snapshot.status, "low");
+  assert.equal(low.eligible, false);
+  assert.match(low.snapshot.reason ?? "", /Premium \(36\/300\) 12% < 15%/);
+
+  // 2. readCopilotQuota parses finite remaining %, unlimited, and missing token
+  const finiteReader = createQuotaReader({
+    stateDir,
+    now: () => NOW,
+    readCopilotToken: async () => "gho_test_token",
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({
+          copilot_plan: "individual_pro",
+          quota_reset_date_utc: "2027-01-01T00:00:00Z",
+          quota_snapshots: {
+            premium_interactions: { entitlement: 300, remaining: 180, percent_remaining: 60, unlimited: false },
+          },
+        }),
+        { status: 200 },
+      )) as typeof fetch,
+  });
+  const m1 = await finiteReader.readCopilotQuota({ force: true });
+  assert.equal(m1.status, "available");
+  assert.equal(m1.bucketRemainingPct, 60);
+  assert.equal(m1.bucketLabel, "Premium (180/300)");
+  assert.equal(m1.bucketKey, "premium");
+
+  const unlimitedReader = createQuotaReader({
+    stateDir,
+    now: () => NOW,
+    readCopilotToken: async () => "gho_test_token",
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({ quota_snapshots: { premium_interactions: { unlimited: true } } }),
+        { status: 200 },
+      )) as typeof fetch,
+  });
+  const m2 = await unlimitedReader.readCopilotQuota({ force: true });
+  assert.equal(m2.status, "available");
+  assert.equal(m2.bucketRemainingPct, 100);
+  assert.equal(m2.bucketLabel, "Premium (unlimited)");
+
+  const noTokenReader = createQuotaReader({
+    stateDir,
+    now: () => NOW,
+    readCopilotToken: async () => null,
+  });
+  const m3 = await noTokenReader.readCopilotQuota({ force: true });
+  assert.equal(m3.status, "unavailable");
+
+  // 3. Rotation: Codex low -> Copilot ok -> Copilot low -> AGY ok
+  const cfg: ProjectQuotaFallbackConfig = {
+    version: 1,
+    mode: "sticky",
+    returnMinPct: 25,
+    policy: { applyOnSpawnAndHandoff: true, proactiveHandoff: true, reactiveFallbackOn429: true },
+    roles: {
+      worker: {
+        chain: [
+          { id: "codex-main", lane: "codex/gpt-5.3-codex", guard: { fiveHourMinPct: 10, weeklyMinPct: 10 } },
+          step,
+          { id: "agy-gemini", lane: "antigravity/gemini-helium", guard: { bucketMinPct: 20 } },
+        ],
+      },
+      lead: { chain: [] },
+      supervisor: { chain: [] },
+    },
+  };
+  const r1 = selectQuotaFallbackStep({
+    config: cfg,
+    role: "worker",
+    activeStepId: "codex-main",
+    snapshotsByStepId: {
+      "codex-main": { stepId: "codex-main", status: "low", fiveHourRemainingPct: 5, weeklyRemainingPct: 50 },
+      "copilot-main": { stepId: "copilot-main", status: "ok", bucketRemainingPct: 60 },
+      "agy-gemini": { stepId: "agy-gemini", status: "ok", bucketRemainingPct: 72 },
+    },
+    nowMs: NOW,
+  });
+  assert.equal(r1.selected?.id, "copilot-main");
+
+  const r2 = selectQuotaFallbackStep({
+    config: cfg,
+    role: "worker",
+    activeStepId: "copilot-main",
+    snapshotsByStepId: {
+      "codex-main": { stepId: "codex-main", status: "low", fiveHourRemainingPct: 5, weeklyRemainingPct: 50 },
+      "copilot-main": { stepId: "copilot-main", status: "low", bucketRemainingPct: 10 },
+      "agy-gemini": { stepId: "agy-gemini", status: "ok", bucketRemainingPct: 72 },
+    },
+    nowMs: NOW,
+  });
+  assert.equal(r2.selected?.id, "agy-gemini");
+});

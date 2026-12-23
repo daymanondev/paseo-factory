@@ -48,6 +48,10 @@ function isAgyProvider(provider: string): boolean {
   return lower === "antigravity" || lower === "agy";
 }
 
+function isCopilotProvider(provider: string): boolean {
+  return provider.trim().toLowerCase() === "copilot";
+}
+
 function stepGuardSummary(step: QuotaFallbackStepView): string {
   const { provider } = splitLaneParts(step.lane);
   if (isCodexProvider(provider)) {
@@ -58,6 +62,10 @@ function stepGuardSummary(step: QuotaFallbackStepView): string {
   if (isAgyProvider(provider)) {
     const bucket = step.guard?.bucketMinPct ?? 20;
     return `bucket < ${bucket}%`;
+  }
+  if (isCopilotProvider(provider)) {
+    const bucket = step.guard?.bucketMinPct ?? 10;
+    return `Premium < ${bucket}%`;
   }
   return "Always available";
 }
@@ -82,6 +90,11 @@ function stepLiveSummary(step: QuotaFallbackStepView, status: QuotaStepStatusVie
     if (status.bucketRemainingPct == null) return status.reason || "manual refresh";
     const reset = formatResetCountdown(status.bucketResetsAt);
     return `${status.bucketLabel ? `${status.bucketLabel} ` : ""}${Math.round(status.bucketRemainingPct)}%${reset ? ` (${reset})` : ""}`;
+  }
+  if (isCopilotProvider(provider)) {
+    if (status.bucketRemainingPct == null) return status.reason || "quota not checked";
+    const reset = formatResetCountdown(status.bucketResetsAt);
+    return `${status.bucketLabel || "Premium"} ${Math.round(status.bucketRemainingPct)}%${reset ? ` (${reset})` : ""}`;
   }
   return "Always available";
 }
@@ -297,10 +310,11 @@ export function QuotaFallbackSection({
   };
 
   const openEdit = (index: number, step: QuotaFallbackStepView) => {
+    const { provider } = splitLaneParts(step.lane);
     setDraftAccount(step.account ?? "");
     setDraft5h(String(step.guard?.fiveHourMinPct ?? 10));
     setDraftWeekly(String(step.guard?.weeklyMinPct ?? 10));
-    setDraftBucket(String(step.guard?.bucketMinPct ?? 20));
+    setDraftBucket(String(step.guard?.bucketMinPct ?? (isCopilotProvider(provider) ? 10 : 20)));
     setEditing({ index, step });
   };
 
@@ -315,7 +329,9 @@ export function QuotaFallbackSection({
         }
       : isAgyProvider(provider)
         ? { bucketMinPct: parsePctInput(draftBucket, 20, 0, 99) }
-        : undefined;
+        : isCopilotProvider(provider)
+          ? { bucketMinPct: parsePctInput(draftBucket, 10, 0, 99) }
+          : undefined;
     const nextStep: QuotaFallbackStepView = {
       id: editing.index === null ? makeStepId(laneValue, account, chain) : editing.step.id,
       lane: laneValue,
@@ -676,6 +692,17 @@ export function QuotaFallbackSection({
                   return (
                     <View testID="factory-quota-modal-agy-options" style={{ flexDirection: "row", alignItems: "center", gap: SPACING[1.5], paddingTop: SPACING[1] }}>
                       <Text style={text(theme, "meta")}>Model bucket &lt;</Text>
+                      <View style={{ minHeight: CONTROL_SM, width: 52, justifyContent: "center", borderWidth: 1, borderColor: theme.colors.border, borderRadius: RADIUS.md, backgroundColor: theme.colors.surface1 }}>
+                        <TextInput testID="factory-quota-modal-bucket" value={draftBucket} onChangeText={setDraftBucket} keyboardType="numeric" style={{ paddingHorizontal: SPACING[1.5], paddingVertical: 2, color: theme.colors.foreground, fontSize: 12, fontFamily: MONO_FONT, textAlign: "center" }} />
+                      </View>
+                      <Text style={text(theme, "meta")}>%</Text>
+                    </View>
+                  );
+                }
+                if (isCopilotProvider(provider)) {
+                  return (
+                    <View testID="factory-quota-modal-copilot-options" style={{ flexDirection: "row", alignItems: "center", gap: SPACING[1.5], paddingTop: SPACING[1] }}>
+                      <Text style={text(theme, "meta")}>Premium &lt;</Text>
                       <View style={{ minHeight: CONTROL_SM, width: 52, justifyContent: "center", borderWidth: 1, borderColor: theme.colors.border, borderRadius: RADIUS.md, backgroundColor: theme.colors.surface1 }}>
                         <TextInput testID="factory-quota-modal-bucket" value={draftBucket} onChangeText={setDraftBucket} keyboardType="numeric" style={{ paddingHorizontal: SPACING[1.5], paddingVertical: 2, color: theme.colors.foreground, fontSize: 12, fontFamily: MONO_FONT, textAlign: "center" }} />
                       </View>

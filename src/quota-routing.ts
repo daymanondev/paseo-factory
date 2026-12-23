@@ -22,6 +22,7 @@ export const QUOTA_FALLBACK_MODES: readonly QuotaFallbackMode[] = ["off", "stick
 export const DEFAULT_CODEX_FIVE_HOUR_MIN_PCT = 10;
 export const DEFAULT_CODEX_WEEKLY_MIN_PCT = 10;
 export const DEFAULT_AGY_BUCKET_MIN_PCT = 20;
+export const DEFAULT_COPILOT_PREMIUM_MIN_PCT = 10;
 export const DEFAULT_RETURN_MIN_PCT = 25;
 export const DEFAULT_COOLDOWN_MS = 20 * 60_000;
 export const MAX_QUOTA_HANDOFFS_PER_EPISODE = 2;
@@ -155,6 +156,10 @@ export function isCodexLaneProvider(provider: string): boolean {
 
 export function isAntigravityLaneProvider(provider: string): boolean {
   return normalizeProviderIdForQuota(provider) === "antigravity";
+}
+
+export function isCopilotLaneProvider(provider: string): boolean {
+  return normalizeProviderIdForQuota(provider) === "copilot";
 }
 
 export function deriveStepIdFromLane(lane: string, account?: string, index = 0): string {
@@ -522,6 +527,35 @@ export function evaluateStepHealth(
     };
   }
 
+  if (isCopilotLaneProvider(provider)) {
+    const bucketMin = Math.max(step.guard?.bucketMinPct ?? DEFAULT_COPILOT_PREMIUM_MIN_PCT, floor ?? 0);
+    if (!measurement || measurement.status === "not_fetched" || measurement.status === "unavailable") {
+      return {
+        snapshot: {
+          ...baseSnapshot,
+          status: "unknown",
+          reason: measurement?.error ?? null,
+        },
+        eligible: true,
+      };
+    }
+    const bucket = measurement.bucketRemainingPct;
+    if (typeof bucket === "number" && Number.isFinite(bucket) && bucket < bucketMin) {
+      return {
+        snapshot: {
+          ...baseSnapshot,
+          status: "low",
+          reason: `${measurement.bucketLabel || "Premium"} ${Math.round(bucket)}% < ${bucketMin}%`,
+        },
+        eligible: false,
+      };
+    }
+    return {
+      snapshot: { ...baseSnapshot, status: "ok", reason: null },
+      eligible: true,
+    };
+  }
+
   return {
     snapshot: { ...baseSnapshot, status: "always", reason: null },
     eligible: true,
@@ -546,6 +580,10 @@ function meetsReturnFloor(
   }
   if (isAntigravityLaneProvider(provider)) {
     const bucketMin = Math.max(step.guard?.bucketMinPct ?? DEFAULT_AGY_BUCKET_MIN_PCT, returnMinPct);
+    return snapshot.bucketRemainingPct == null || snapshot.bucketRemainingPct >= bucketMin;
+  }
+  if (isCopilotLaneProvider(provider)) {
+    const bucketMin = Math.max(step.guard?.bucketMinPct ?? DEFAULT_COPILOT_PREMIUM_MIN_PCT, returnMinPct);
     return snapshot.bucketRemainingPct == null || snapshot.bucketRemainingPct >= bucketMin;
   }
   return true;

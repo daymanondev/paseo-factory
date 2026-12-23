@@ -49,6 +49,7 @@ import {
   hasConfiguredQuotaFallback,
   isAntigravityLaneProvider,
   isCodexLaneProvider,
+  isCopilotLaneProvider,
   pruneExpiredCooldowns,
   readProjectQuotaFallback,
   readQuotaRuntimeState,
@@ -3417,6 +3418,8 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           }
         } else if (parsed && isAntigravityLaneProvider(parsed.provider)) {
           measurement = { status: "not_fetched" };
+        } else if (parsed && isCopilotLaneProvider(parsed.provider)) {
+          measurement = quotaReader.getCachedCopilotQuota() ?? { status: "not_fetched" };
         } else {
           measurement = { status: "unsupported" };
         }

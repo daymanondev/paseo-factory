@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.61.2] - 2026-12-23
+
+### Copilot Quota Fallback
+
+- Add proactive GitHub Copilot premium-request quota reading in `quota-reader.ts` (`https://api.github.com/copilot_internal/user`, 5m cache, resolving tokens from `COPILOT_TOKEN`/`GITHUB_TOKEN`/`GITHUB_PAT`, `hosts.yml`, or `gh auth token`; handles finite `%`, `unlimited` plans, and missing-token degradation without logging tokens).
+- Support `copilot` threshold guarding (`DEFAULT_COPILOT_PREMIUM_MIN_PCT = 10`, `returnMinPct` hysteresis) in `src/quota-routing.ts` and cache projection in `plugin/server/surface-rpc.ts`.
+- Add `Premium < [ ] %` input and live `Premium (remaining/entitlement) X%` display for Copilot steps in `Quota fallback` UI.
+
 ## [0.61.1] - 2026-12-23
 
 ### Quota Fallback UI

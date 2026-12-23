@@ -28,6 +28,7 @@ import {
   inferAntigravityBucketKey,
   isAntigravityLaneProvider,
   isCodexLaneProvider,
+  isCopilotLaneProvider,
   pruneExpiredCooldowns,
   readProjectQuotaFallback,
   readQuotaRuntimeState,
@@ -48,6 +49,25 @@ const execFileAsync = promisify(execFile);
 
 export const CODEX_QUOTA_TTL_MS = 3 * 60_000;
 export const AGY_QUOTA_TTL_MS = 8 * 60_000;
+export const COPILOT_QUOTA_TTL_MS = 5 * 60_000;
+
+const copilotUsageResponseSchema = z.object({
+  copilot_plan: z.preprocess((v) => (v == null ? undefined : v), z.coerce.string().optional()),
+  quota_reset_date: z.preprocess((v) => (v == null ? undefined : v), z.coerce.string().optional()),
+  quota_reset_date_utc: z.preprocess((v) => (v == null ? undefined : v), z.coerce.string().optional()),
+  quota_snapshots: z
+    .object({
+      premium_interactions: z
+        .object({
+          entitlement: z.number().nonnegative().nullish(),
+          remaining: z.number().nullish(),
+          percent_remaining: z.number().nullish(),
+          unlimited: z.boolean().optional(),
+        })
+        .nullish(),
+    })
+    .nullish(),
+});
 
 const codexAuthSchema = z.object({
   tokens: z
@@ -161,6 +181,8 @@ export interface QuotaReader {
   readCodexSlotQuota(slotId?: string | null, opts?: { force?: boolean }): Promise<CodexQuotaReport>;
   getCachedCodexSlotQuota(slotId?: string | null): CodexQuotaReport | null;
   readAntigravityModelQuota(modelId: string, opts?: { force?: boolean }): Promise<QuotaMeasurement>;
+  readCopilotQuota(opts?: { force?: boolean }): Promise<QuotaMeasurement>;
+  getCachedCopilotQuota(): QuotaMeasurement | null;
   evaluateProjectRole(
     slug: string,
     role: QuotaFallbackRole,
@@ -185,6 +207,7 @@ export interface CreateQuotaReaderOptions {
   userHome?: string;
   fetchImpl?: typeof fetch;
   runAgyUsage?: () => Promise<string>;
+  readCopilotToken?: () => Promise<string | null>;
   now?: () => number;
   onLog?: (message: string) => void;
 }
@@ -271,6 +294,8 @@ export function createQuotaReader(options: CreateQuotaReaderOptions): QuotaReade
   const codexInFlight = new Map<string, Promise<CodexQuotaReport>>();
   let agyCache: AgyCacheEntry | null = null;
   let agyInFlight: Promise<AgyCacheEntry> | null = null;
+  let copilotCache: { fetchedAtMs: number; measurement: QuotaMeasurement } | null = null;
+  let copilotInFlight: Promise<QuotaMeasurement> | null = null;
   let lastQuotaRefreshAt: string | null = null;
 
   const resolveCodexHome = (slotId?: string | null): string => {
@@ -547,6 +572,133 @@ export function createQuotaReader(options: CreateQuotaReaderOptions): QuotaReade
     return measurementFromAgyEntry(entry, modelId);
   };
 
+  const extractGithubHostOAuthToken = (raw: string): string | null => {
+    let inGithub = false;
+    let baseIndent = 0;
+    for (const rawLine of raw.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const indent = rawLine.length - rawLine.trimStart().length;
+      if (/^["']?github\.com["']?\s*:/.test(trimmed)) {
+        inGithub = true;
+        baseIndent = indent;
+        continue;
+      }
+      if (inGithub && indent <= baseIndent) {
+        inGithub = false;
+      }
+      if (inGithub) {
+        const match = /^oauth_token\s*:\s*(.+)$/.exec(trimmed);
+        if (match?.[1]) {
+          const val = match[1].trim().replace(/^["']|["']$/g, "");
+          if (val !== "") return val;
+        }
+      }
+    }
+    return null;
+  };
+
+  const defaultReadCopilotToken = async (): Promise<string | null> => {
+    for (const key of ["COPILOT_TOKEN", "GITHUB_TOKEN", "GITHUB_PAT"] as const) {
+      const val = process.env[key]?.trim();
+      if (val) return val;
+    }
+    const candidates: string[] = [];
+    if (process.env.APPDATA) candidates.push(join(process.env.APPDATA, "GitHub CLI", "hosts.yml"));
+    candidates.push(join(userHome, ".config", "gh", "hosts.yml"));
+    for (const file of candidates) {
+      if (!existsSync(file)) continue;
+      try {
+        const token = extractGithubHostOAuthToken(readFileSync(file, "utf8"));
+        if (token) return token;
+      } catch {
+        // continue to next source
+      }
+    }
+    try {
+      const { stdout } = await execFileAsync("gh", ["auth", "token"], { timeout: 5_000, env: process.env });
+      const token = stdout.trim();
+      if (token !== "") return token;
+    } catch {
+      // gh CLI unavailable or not signed in
+    }
+    return null;
+  };
+
+  const fetchCopilotUsage = async (): Promise<QuotaMeasurement> => {
+    const token = await (options.readCopilotToken ?? defaultReadCopilotToken)();
+    if (!token) {
+      return { status: "unavailable", error: "No GitHub Copilot token found (check gh auth login or COPILOT_TOKEN)" };
+    }
+    try {
+      const response = await resolveFetch()("https://api.github.com/copilot_internal/user", {
+        signal: AbortSignal.timeout(15_000),
+        headers: {
+          Authorization: `token ${token}`,
+          Accept: "application/json",
+          "Editor-Version": "vscode/1.96.2",
+          "Editor-Plugin-Version": "copilot-chat/0.26.7",
+          "User-Agent": "GitHubCopilotChat/0.26.7",
+          "X-Github-Api-Version": "2025-04-01",
+        },
+      });
+      if (response.status === 401 || response.status === 403) {
+        return { status: "unavailable", error: `Copilot auth rejected (HTTP ${response.status})` };
+      }
+      if (!response.ok) {
+        return { status: "unavailable", error: `Copilot usage API returned HTTP ${response.status}` };
+      }
+      const resp = copilotUsageResponseSchema.parse(await response.json());
+      const premium = resp.quota_snapshots?.premium_interactions;
+      const resetsAt = normalizeResetIso(resp.quota_reset_date_utc || resp.quota_reset_date);
+      lastQuotaRefreshAt = new Date(now()).toISOString();
+      if (premium?.unlimited) {
+        return {
+          status: "available",
+          bucketRemainingPct: 100,
+          bucketResetsAt: null,
+          bucketLabel: "Premium (unlimited)",
+          bucketKey: "premium",
+        };
+      }
+      if (premium?.percent_remaining != null && Number.isFinite(premium.percent_remaining)) {
+        const label =
+          premium.remaining != null && premium.entitlement != null
+            ? `Premium (${Math.max(0, Math.round(premium.remaining))}/${Math.round(premium.entitlement)})`
+            : "Premium";
+        return {
+          status: "available",
+          bucketRemainingPct: clampPct(premium.percent_remaining),
+          bucketResetsAt: resetsAt,
+          bucketLabel: label,
+          bucketKey: "premium",
+        };
+      }
+      return { status: "unavailable", error: "No premium request quota reported by Copilot" };
+    } catch (error) {
+      log(`quota-reader: copilot usage fetch failed — ${String(error)}`);
+      return { status: "unavailable", error: "Copilot usage fetch failed or timed out" };
+    }
+  };
+
+  const readCopilotQuota = async (opts?: { force?: boolean }): Promise<QuotaMeasurement> => {
+    if (!opts?.force && copilotCache && now() - copilotCache.fetchedAtMs < COPILOT_QUOTA_TTL_MS) {
+      return copilotCache.measurement;
+    }
+    if (copilotInFlight) return copilotInFlight;
+    copilotInFlight = fetchCopilotUsage()
+      .then((measurement) => {
+        copilotCache = { fetchedAtMs: now(), measurement };
+        return measurement;
+      })
+      .finally(() => {
+        copilotInFlight = null;
+      });
+    return copilotInFlight;
+  };
+
+  const getCachedCopilotQuota = (): QuotaMeasurement | null => copilotCache?.measurement ?? null;
+
   const measureStep = async (
     step: QuotaFallbackStep,
     opts?: { force?: boolean; includeAntigravity?: boolean },
@@ -571,6 +723,11 @@ export function createQuotaReader(options: CreateQuotaReaderOptions): QuotaReade
         return measurementFromAgyEntry(agyCache, parsed.model);
       }
       return readAntigravityModelQuota(parsed.model, { force: opts?.force });
+    }
+    if (isCopilotLaneProvider(parsed.provider)) {
+      return opts?.force
+        ? readCopilotQuota({ force: true })
+        : (getCachedCopilotQuota() ?? (await readCopilotQuota()));
     }
     return { status: "unsupported" };
   };
@@ -665,11 +822,14 @@ export function createQuotaReader(options: CreateQuotaReaderOptions): QuotaReade
     readCodexSlotQuota,
     getCachedCodexSlotQuota,
     readAntigravityModelQuota,
+    readCopilotQuota,
+    getCachedCopilotQuota,
     evaluateProjectRole,
     evaluateProjectAllRoles,
     clearCache() {
       codexCache.clear();
       agyCache = null;
+      copilotCache = null;
     },
   };
 }

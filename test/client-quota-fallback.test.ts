@@ -176,6 +176,46 @@ test("QuotaFallbackSection edits stay local in draft until Apply is pressed", as
   assert.match(html, /returns to Codex only when AGY drops low/);
 });
 
+test("QuotaFallbackSection renders Copilot Premium threshold and live quota", async () => {
+  const { QuotaFallbackSection } = await loadClientModule("plugin/client/factory/quota-fallback.tsx");
+  const copilotView: ProjectQuotaFallbackView = {
+    ...quotaFallback,
+    config: {
+      ...quotaFallback.config,
+      roles: {
+        ...quotaFallback.config.roles,
+        worker: {
+          chain: [
+            { id: "copilot-main", lane: "copilot/claude-sonnet-4.5" },
+          ],
+        },
+      },
+    },
+    activeStepByRole: { worker: "copilot-main" },
+    stepStatusByRole: {
+      worker: [
+        { stepId: "copilot-main", status: "ok", bucketRemainingPct: 60, bucketLabel: "Premium (180/300)" },
+      ],
+      lead: [],
+      supervisor: [],
+    },
+  };
+  const html = renderToStaticMarkup(
+    createElement(QuotaFallbackSection, {
+      theme,
+      projectSlug: "proj-copilot",
+      quotaFallback: copilotView,
+      codexAccounts,
+      modelView,
+      mobile: false,
+      busy: false,
+      onSave: () => {},
+    }),
+  );
+  assert.match(html, /Premium &lt; 10%/);
+  assert.match(html, /Premium \(180\/300\) 60%/);
+});
+
 test("ProjectPanel Team tab renders account badges and Quota limit handoff reason, and Models tab marks profiles with fallback", async () => {
   const { ProjectPanel } = await loadPanelWithModal();
   const seatDefaults = { lane: { provider: "codex", model: "gpt-5.3-codex", scope: "project" as const }, pendingLane: null, markTokens: 160_000, allowedActions: ["switch-model", "hand-off-now"] as ("switch-model" | "hand-off-now")[] };
