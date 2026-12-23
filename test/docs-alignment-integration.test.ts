@@ -819,9 +819,11 @@ test("Gate 2 coverage 2: docs-alignment worker is never a Supervisor candidate a
 
 test("Gate 2 coverage 3: docs-alignment-runner resolves claude-code, agy, and legacy zcode Lead lanes via catalog aliases and migration", async (t) => {
   const cases = [
-    { name: "alias-claude", leadLane: "claude-code/claude-sonnet-4-6", daemonProvider: "claude", rawWrite: false },
-    { name: "alias-agy", leadLane: "agy/gemini-3-pro", daemonProvider: "antigravity", rawWrite: false },
-    { name: "legacy-zcode", leadLane: "zcode/glm-5.3", daemonProvider: "pi", rawWrite: true },
+    { name: "alias-claude", leadLane: "claude-code/claude-sonnet-4-6", daemonProvider: "claude", expectedProvider: "claude/claude-sonnet-4-6", expectedThinking: undefined, rawWrite: false },
+    { name: "alias-agy", leadLane: "agy/gemini-3-pro", daemonProvider: "antigravity", expectedProvider: "antigravity/gemini-3-pro", expectedThinking: undefined, rawWrite: false },
+    { name: "legacy-zcode", leadLane: "zcode/glm-5.3", daemonProvider: "pi", expectedProvider: "pi/zcode/glm-5.3", expectedThinking: undefined, rawWrite: true },
+    { name: "antigravity-direct", leadLane: "antigravity/gemini-pro-orchestrator-neon", daemonProvider: "antigravity", expectedProvider: "antigravity/gemini-pro-orchestrator-neon", expectedThinking: undefined, rawWrite: false },
+    { name: "pi-nested-thinking", leadLane: "pi/github-copilot/gpt-6.1-sol:high", daemonProvider: "pi", expectedProvider: "pi/github-copilot/gpt-6.1-sol", expectedThinking: "high", rawWrite: false },
   ] as const;
 
   for (const c of cases) {
@@ -847,7 +849,7 @@ test("Gate 2 coverage 3: docs-alignment-runner resolves claude-code, agy, and le
       });
     }
 
-    const createdConfigs: Array<{ provider: string; model?: string }> = [];
+    const createdConfigs: Array<{ provider: string; thinkingOptionId?: string; hasModelProp: boolean }> = [];
     let workerWorktree = "";
     const runner = createDocsAlignmentRunner({
       stateDir,
@@ -857,7 +859,15 @@ test("Gate 2 coverage 3: docs-alignment-runner resolves claude-code, agy, and le
         agents: {
           list: async () => ({ entries: [], pageInfo: {} }),
           create: async (req) => {
-            createdConfigs.push({ provider: req.config.provider, ...(req.config.model ? { model: req.config.model } : {}) });
+            const sep = req.config.provider.indexOf("/");
+            if (sep <= 0 || sep === req.config.provider.length - 1) {
+              throw new Error('Expected config.provider in "provider/model" format');
+            }
+            createdConfigs.push({
+              provider: req.config.provider,
+              ...(req.config.thinkingOptionId !== undefined ? { thinkingOptionId: req.config.thinkingOptionId } : {}),
+              hasModelProp: "model" in req.config,
+            });
             workerWorktree = req.cwd;
             return { id: `worker-${c.name}` };
           },
@@ -880,8 +890,11 @@ test("Gate 2 coverage 3: docs-alignment-runner resolves claude-code, agy, and le
     });
 
     const res = await runner.run({ projectRoot: repo, awaitCompletion: true });
-    assert.equal(res.ok, true, `${c.name} should not fail with provider-unavailable: ${res.ok ? "ok" : res.error}`);
+    assert.equal(res.ok, true, `${c.name} should not fail: ${res.ok ? "ok" : res.error}`);
     assert.equal(createdConfigs.length, 1);
+    assert.equal(createdConfigs[0]!.provider, c.expectedProvider);
+    assert.equal(createdConfigs[0]!.thinkingOptionId, c.expectedThinking);
+    assert.equal(createdConfigs[0]!.hasModelProp, false);
     assert.equal(readDocsAlignmentState(stateDir, slug)?.lastRun?.status, "succeeded");
   }
 });

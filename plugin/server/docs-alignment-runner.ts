@@ -53,7 +53,7 @@ export interface DocsAlignmentDaemonApi {
       filter?: { labels?: Record<string, string>; includeArchived?: boolean; includeBackground?: boolean };
     }): Promise<{ entries: { agent: SurfaceAgentSnapshot }[] }>;
     create(options: {
-      config: { provider: string; model?: string; thinkingOptionId?: string; featureValues?: Record<string, unknown> };
+      config: { provider: string; thinkingOptionId?: string; featureValues?: Record<string, unknown> };
       cwd: string;
       title: string;
       labels: Record<string, string>;
@@ -1056,9 +1056,10 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
 
         const created = await daemon.agents.create({
           config: {
-            ...laneConfig,
+            provider: `${laneConfig.provider}/${laneConfig.model}`,
+            ...(laneConfig.thinkingOptionId !== undefined ? { thinkingOptionId: laneConfig.thinkingOptionId } : {}),
             featureValues: { auto_accept: true },
-          } as unknown as { provider: string; thinkingOptionId?: string },
+          },
           cwd: worktreePath,
           title: "Docs Alignment",
           labels: {

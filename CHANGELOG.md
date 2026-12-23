@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.60.1] - 2026-12-23
+
+### Docs alignment
+
+- Fixed `Setup Docs` / `Re-align Docs` failing immediately with `Expected config.provider in "provider/model" format` by formatting the Lead lane as `"provider/model"` (with optional `thinkingOptionId`, omitting the separate `model` field) when spawning the isolated Docs Alignment worker via `@getpaseo/client`.
+
 ## [0.60.0] - 2026-12-22
 
 ### Supervisor screenshot decisions
