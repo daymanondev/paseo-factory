@@ -44,6 +44,7 @@ export interface RevivableSeatRecord {
   workspaceId: string | null;
   title: string | null;
   labels: Record<string, string>;
+  accountSlotId?: string | null;
   persistence: RevivablePersistenceHandle | null;
   /** True iff agent was status === "running" | "initializing" (or active in-flight turn) at archive. */
   wasRunningAtArchive: boolean;
@@ -314,6 +315,12 @@ function parseRevivableSeatRecord(
 
   const handoverPath =
     typeof raw.handoverPath === "string" && raw.handoverPath.trim() !== "" ? raw.handoverPath : undefined;
+  const accountSlotId =
+    raw.accountSlotId === null
+      ? null
+      : typeof raw.accountSlotId === "string" && raw.accountSlotId.trim() !== ""
+        ? raw.accountSlotId.trim()
+        : undefined;
 
   return {
     version: 1,
@@ -331,6 +338,7 @@ function parseRevivableSeatRecord(
     workspaceId: raw.workspaceId,
     title: raw.title,
     labels,
+    ...(accountSlotId !== undefined ? { accountSlotId } : {}),
     persistence,
     wasRunningAtArchive: raw.wasRunningAtArchive,
     archivedAt,

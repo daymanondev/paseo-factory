@@ -11,7 +11,7 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import type { TextStyle } from "react-native";
-import type { DocsAlignmentStatusView, DocsAlignmentView, GitHubPublishPreflightView, OsSandboxStatus, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelView, ProductPanelContext, ProductSummaryView, ProjectActivityView, ProjectHelperMcpView, Lanes, ReleaseSettingsView, StoreReleaseView } from "../../shared/view.ts";
+import type { CodexAccountView, DocsAlignmentStatusView, DocsAlignmentView, GitHubPublishPreflightView, OsSandboxStatus, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelView, ProductPanelContext, ProductSummaryView, ProjectActivityView, ProjectHelperMcpView, ProjectQuotaFallbackConfigView, Lanes, ReleaseSettingsView, StoreReleaseView } from "../../shared/view.ts";
 import { GitHubReleaseCard } from "./github-release-card.tsx";
 import type { GitHubReleaseActions, ReleaseCardFeedback } from "./github-release-card.tsx";
 import { StoreReleaseCard } from "./store-release-card.tsx";
@@ -29,6 +29,7 @@ import { FactoryTabErrorBoundary } from "./tab-error-boundary.tsx";
 import type { MenuSkillPack } from "./project-menu.tsx";
 import { LANE_CARDS, LaneModalBody, splitLaneParts } from "./lane-editor.tsx";
 import type { LaneMoreAction, LanePickerView } from "./lane-editor.tsx";
+import { QuotaFallbackSection } from "./quota-fallback.tsx";
 import type { ScopedLaneRef } from "../../shared/view.ts";
 
 export interface ProductContractUpdateInput {
@@ -89,6 +90,8 @@ export interface ProjectPanelActions {
   toggleSkillPack?(pack: string, enabled: boolean): void;
   saveProfile?(input: { id?: string; name: string; description?: string }): Promise<boolean> | void;
   setCodexAutoReview?(enabled: boolean): void;
+  setQuotaFallback?(config: ProjectQuotaFallbackConfigView): Promise<boolean> | boolean | void;
+  refreshQuotaFallback?(includeAntigravity: boolean): Promise<boolean> | boolean | void;
   resetProjectLanes?(): void;
   resetSkillPacks?(): void;
   manageSkillPacks?(): void;
@@ -574,7 +577,10 @@ function SeatRow({
         wide={wide}
         name={<RoleName theme={theme} role={row.role} label={name} />}
         status={<ToneBadge theme={theme} label={row.statusLabel} colour={statusBadgeColour(theme, row.statusLabel)} testID={`factory-seat-status-${row.role}`} />}
-        chip={<SeatModelChip theme={theme} seat={row.role} lane={row.lane} pendingLane={row.pendingLane} live={live} viewHandover={row.allowedActions.includes("view-handover")} editable={seatChipEditable(row)} />}
+        chip={<View style={{ flexDirection: "row", alignItems: "center", gap: SPACING[1], flexWrap: "wrap" }}>
+          <SeatModelChip theme={theme} seat={row.role} lane={row.lane} pendingLane={row.pendingLane} live={live} viewHandover={row.allowedActions.includes("view-handover")} editable={seatChipEditable(row)} />
+          {row.accountSlot ? <View testID={`factory-seat-account-${row.role}`}><Pill theme={theme} label={row.accountSlot} tone="foregroundMuted" /></View> : null}
+        </View>}
         context={<ContextBar theme={theme} context={row.context} />}
         actions={<>
           {live && agentId !== null ? <Btn theme={theme} small variant="secondary" testID={`factory-panel-open-${row.role}`} label="Open" onPress={() => actions.openAgent(agentId)} /> : null}
@@ -771,7 +777,10 @@ function PeerRowView({
             <ToneBadge theme={theme} label={row.disposition} colour={dispositionColour(theme, row.disposition)} dot={false} pill={false} testID={`factory-peer-disposition-${row.task}`} />
           </View>
         }
-        chip={<SeatModelChip theme={theme} seat={`peer-${row.task}`} target={`peer:${row.task}`} lane={row.lane} pendingLane={row.pendingLane} viewHandover={row.allowedActions.includes("view-handover")} editable={row.allowedActions.includes("switch-model") || canHandOff} />}
+        chip={<View style={{ flexDirection: "row", alignItems: "center", gap: SPACING[1], flexWrap: "wrap" }}>
+          <SeatModelChip theme={theme} seat={`peer-${row.task}`} target={`peer:${row.task}`} lane={row.lane} pendingLane={row.pendingLane} viewHandover={row.allowedActions.includes("view-handover")} editable={row.allowedActions.includes("switch-model") || canHandOff} />
+          {row.accountSlot ? <View testID={`factory-peer-account-${row.task}`}><Pill theme={theme} label={row.accountSlot} tone="foregroundMuted" /></View> : null}
+        </View>}
         context={<ContextBar theme={theme} context={row.context} />}
         actions={<>
           {!revivable ? <Btn theme={theme} small variant="secondary" testID={`factory-panel-open-peer-${row.task}`} label="Open" onPress={() => actions.openAgent(row.agentId)} /> : null}
@@ -1348,7 +1357,7 @@ export function HandoffBlock({ theme, handoffs, mobile, wide = false, actions }:
         {handoff.allowedActions.includes("view-handover") ? <Btn theme={theme} small variant="secondary" testID="factory-handoff-view" label="View handover" disabled={actions.busy} onPress={() => actions.viewHandover(handoff.seat)} /> : null}
       </>;
       return <AlertRow key={handoff.seat} theme={theme} testID={`factory-handoff-${handoff.seat}`} colour={colour} title={`${seatName} · ${stateLabel[handoff.state]}`} wide={wide} actions={alertActions(controls)}>
-        <Text style={text(theme, "meta")}>{`${handoff.reason === "context-mark" ? "Context mark" : handoff.reason === "provider-change" ? "Provider change" : "Owner requested"} · ${handoff.fromLane.provider}/${handoff.fromLane.model} → ${handoff.toLane.provider}/${handoff.toLane.model}${handoff.handover === "substitute" ? " · plugin-built handover" : ""}`}</Text>
+        <Text style={text(theme, "meta")}>{`${handoff.reason === "context-mark" ? "Context mark" : handoff.reason === "provider-change" ? "Provider change" : handoff.reason === "quota-limit" ? "Quota limit" : "Owner requested"} · ${handoff.fromLane.provider}/${handoff.fromLane.model} → ${handoff.toLane.provider}/${handoff.toLane.model}${handoff.toLane.accountSlot ? ` [${handoff.toLane.accountSlot}]` : ""}${handoff.handover === "substitute" ? " · plugin-built handover" : ""}`}</Text>
         {handoff.state !== "scheduled" ? null : <Text style={text(theme, "meta")}>Scheduled · waiting for {handoff.waitingPeers ?? 0} Peers</Text>}
         {handoff.failure === undefined ? null : <Text testID={`factory-handoff-error-${handoff.seat}`} style={{ ...text(theme, "meta"), color: palette.bad }}>{handoff.failure}</Text>}
         {/* Retry is Desktop-only; the deduped Needs-you card used to carry this hint on mobile. */}
@@ -2740,7 +2749,7 @@ function ProjectUsage({
 }
 
 /** Seat models (Supervisor, Lead, Default worker), then the Lane profile. Every chip opens the same modal as the Team tab. */
-function ModelsTab({ theme, panel, mobile, actions, modelView, machineLanes, hasProjectLaneOverride }: { theme: PluginTheme; panel: PanelView; mobile: boolean; actions: ProjectPanelActions; modelView?: LanePickerView; machineLanes?: Lanes; hasProjectLaneOverride: boolean }) {
+function ModelsTab({ theme, panel, mobile, actions, modelView, machineLanes, hasProjectLaneOverride, codexAccounts = [] }: { theme: PluginTheme; panel: PanelView; mobile: boolean; actions: ProjectPanelActions; modelView?: LanePickerView; machineLanes?: Lanes; hasProjectLaneOverride: boolean; codexAccounts?: readonly CodexAccountView[] }) {
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -2772,6 +2781,16 @@ function ModelsTab({ theme, panel, mobile, actions, modelView, machineLanes, has
           )}
         </View>
         <Text style={text(theme, "meta")}>Default worker applies to new Peers. Running Peers keep their model.</Text>
+        <QuotaFallbackSection
+          theme={theme}
+          quotaFallback={panel.quotaFallback}
+          codexAccounts={codexAccounts}
+          modelView={modelView}
+          mobile={mobile}
+          busy={actions.busy}
+          onSave={actions.setQuotaFallback}
+          onRefresh={actions.refreshQuotaFallback}
+        />
       </Section>
     ) : null}
     {!mobile && actions.setCodexAutoReview ? (
@@ -2797,7 +2816,10 @@ function ModelsTab({ theme, panel, mobile, actions, modelView, machineLanes, has
           <View>
             {profile.list.map((item, index) => (
               <View key={item.id} style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: SPACING[3], paddingVertical: SPACING[2], borderTopWidth: index === 0 ? 0 : 1, borderTopColor: theme.colors.border }}>
-                <Text style={text(theme, "label")} numberOfLines={1}>{item.name}</Text>
+                <Text style={text(theme, "label")} numberOfLines={1}>
+                  {item.name}
+                  {item.hasQuotaFallback ? <Text style={text(theme, "meta")}>{" · includes fallback"}</Text> : null}
+                </Text>
                 {item.id === profile.active?.id ? <Text style={text(theme, "meta")}>Active</Text> : <Btn theme={theme} small variant="secondary" testID={`factory-profile-apply-${item.id}`} label="Apply" disabled={actions.busy} onPress={() => actions.applyProfile?.(item.id)} />}
               </View>
             ))}
@@ -2860,6 +2882,7 @@ export function ProjectPanel({
   hasProjectLaneOverride = false,
   machineLanes,
   modelView,
+  codexAccounts = [],
   selfUpdate,
   release = null,
   publishPreflight = null,
@@ -2911,6 +2934,7 @@ export function ProjectPanel({
   osSandbox?: OsSandboxStatus;
   hasProjectLaneOverride?: boolean;
   machineLanes?: Lanes;
+  codexAccounts?: readonly CodexAccountView[];
   theme: PluginTheme;
   panel: PanelView;
   projectSlug?: string;
@@ -2971,7 +2995,7 @@ export function ProjectPanel({
         actions={actions}
       />
     );
-  const models = <ModelsTab theme={theme} panel={panel} mobile={mobile} actions={actions} modelView={modelView} machineLanes={machineLanes} hasProjectLaneOverride={hasProjectLaneOverride} />;
+  const models = <ModelsTab theme={theme} panel={panel} mobile={mobile} actions={actions} modelView={modelView} machineLanes={machineLanes} hasProjectLaneOverride={hasProjectLaneOverride} codexAccounts={codexAccounts} />;
   const packs = <SkillPacks theme={theme} packs={skillPacks} explicit={skillPacksExplicit} {...(!mobile ? { onReset: actions.resetSkillPacks, onManage: actions.manageSkillPacks } : {})} initiallyExpanded={initialUi?.expandedSkillPacks ?? []} busy={actions.busy} {...(!mobile && actions.toggleSkillPack !== undefined ? { onToggle: actions.toggleSkillPack } : {})} />;
   const helperMcpsCard = (
     <ProjectHelperMcps

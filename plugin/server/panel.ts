@@ -308,6 +308,7 @@ function seatRow(role: SeatRole, agent: AgentView | null, input: PanelInput): Pa
     hint: status.tone === "error" ? (agent.lastError ?? null) : null,
     context: contextOf(role, agent),
     ...(agent.backgroundWorkCount === undefined ? {} : { backgroundWorkCount: agent.backgroundWorkCount }),
+    ...(agent.accountSlot !== undefined ? { accountSlot: agent.accountSlot } : {}),
   };
 }
 
@@ -367,6 +368,7 @@ function peerRows(input: PanelInput): PanelPeerRow[] {
       tone: pausedByOwner ? "waiting" : status.tone,
       model: modelOf(agent),
       ...(agent.backgroundWorkCount === undefined ? {} : { backgroundWorkCount: agent.backgroundWorkCount }),
+    ...(agent.accountSlot !== undefined ? { accountSlot: agent.accountSlot } : {}),
       ...(matchedQueue === undefined ? {} : { gateQueue: matchedQueue }),
       ...(pausedByOwner
         ? {

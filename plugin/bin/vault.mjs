@@ -4732,6 +4732,11 @@ function findProductByProject(stateDir, projectSlug) {
 // src/lane-profiles.ts
 import { existsSync as existsSync10, readFileSync as readFileSync14, rmSync as rmSync9 } from "node:fs";
 import { join as join16 } from "node:path";
+
+// src/quota-routing.ts
+var DEFAULT_COOLDOWN_MS = 20 * 6e4;
+
+// src/lane-profiles.ts
 function laneProfilesPath(stateDir) {
   return join16(stateDir, "profiles.json");
 }

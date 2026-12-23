@@ -9,7 +9,7 @@ import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
-import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, codexAutoReviewSet, lanesSet, lanesReset, lanesSetBatch, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, peerResume, peerHandBack, seatReopen, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, openDesignPreview, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, helperMcpsSetProject, helperMcpsResetProject, helperMcpsApproveRepo, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, storeReleaseStudioOpen, storeReleaseAssetsPrep, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, docsAlignmentRun, snapshot, overview, productSetMemberContract, productSetPrimary, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultInspectProjects, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
+import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, codexAutoReviewSet, accountsImportCodex, accountsLoginCodex, accountsTestCodex, accountsRemoveCodex, quotaFallbackSet, quotaFallbackRefresh, lanesSet, lanesReset, lanesSetBatch, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, peerResume, peerHandBack, seatReopen, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, openDesignPreview, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, helperMcpsSetProject, helperMcpsResetProject, helperMcpsApproveRepo, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, storeReleaseStudioOpen, storeReleaseAssetsPrep, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, docsAlignmentRun, snapshot, overview, productSetMemberContract, productSetPrimary, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultInspectProjects, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
 import { GH_LOGIN_CMD } from "./github-release-card.tsx";
 import type { GitHubPublishSubmitInput, ReleaseCardFeedback } from "./github-release-card.tsx";
 import { isSafeStudioUrl } from "./store-release-card.tsx";
@@ -37,6 +37,8 @@ import { SeatsPane } from "./seats.tsx";
 import { PluginsPane, SkillsToolsPane } from "./plugins.tsx";
 import type { PluginsActions } from "./plugins.tsx";
 import { DiagnosticsBody, PrerequisiteSetupCard, SettingsReadOnly, SettingsScreen } from "./settings.tsx";
+import { AccountsSettingsBody } from "./accounts-settings.tsx";
+import type { ProjectQuotaFallbackConfigView } from "../../shared/view.ts";
 import { settingsWarnings } from "./settings-state.ts";
 import { isCoreSelfRestartError, resolveCoreRestartWatch } from "./plugin-feedback.ts";
 import type { ActivePluginAct, PluginsNote } from "./plugin-feedback.ts";
@@ -80,6 +82,12 @@ export function FactoryShell({
   const toast = useToast();
   const snapshotCall = useRpc(snapshot);
   const codexAutoReviewSetCall = useRpc(codexAutoReviewSet);
+  const accountsImportCodexCall = useRpc(accountsImportCodex);
+  const accountsLoginCodexCall = useRpc(accountsLoginCodex);
+  const accountsTestCodexCall = useRpc(accountsTestCodex);
+  const accountsRemoveCodexCall = useRpc(accountsRemoveCodex);
+  const quotaFallbackSetCall = useRpc(quotaFallbackSet);
+  const quotaFallbackRefreshCall = useRpc(quotaFallbackRefresh);
   const lanesSetCall = useRpc(lanesSet);
   // Per-seat handoff contracts are shared by live rows and independent recovery entries.
   const handoffStartCall = useRpc(handoffStart);
@@ -743,6 +751,16 @@ export function FactoryShell({
     if (projectRoot === undefined || mobile) return;
     void act("Update Codex permissions", () => codexAutoReviewSetCall({ projectRoot, enabled }));
   };
+  const setQuotaFallback = async (config: ProjectQuotaFallbackConfigView): Promise<boolean> => {
+    if (projectRoot === undefined || mobile) return false;
+    return await act("Update quota fallback", () => quotaFallbackSetCall({ projectRoot, config }));
+  };
+  const refreshQuotaFallback = async (includeAntigravity: boolean): Promise<boolean> => {
+    if (mobile) return false;
+    return await act("Refresh quota", () =>
+      quotaFallbackRefreshCall({ ...(projectRoot ? { projectRoot } : {}), includeAntigravity }),
+    );
+  };
   const resetProjectLanes = (): void => {
     if (projectRoot === undefined || mobile) return;
     void act("Reset Project models", () => lanesResetCall({ projectRoot }));
@@ -1266,6 +1284,7 @@ export function FactoryShell({
         mobile
           ? {
               models: <SettingsReadOnly theme={theme} view={view} section="models" />,
+              accounts: <SettingsReadOnly theme={theme} view={view} section="accounts" />,
               "skills-tools": <SettingsReadOnly theme={theme} view={view} section="skills-tools" />,
               plugins: <SettingsReadOnly theme={theme} view={view} section="plugins" />,
               vault: <SettingsReadOnly theme={theme} view={view} section="vault" />,
@@ -1310,6 +1329,35 @@ export function FactoryShell({
                     },
                     // The machine table has no override to reset — the control is a Project-panel act.
                     resetLanes: () => {},
+                  }}
+                />
+              ),
+              accounts: (
+                <AccountsSettingsBody
+                  theme={theme}
+                  accounts={view.codexAccounts ?? []}
+                  actions={{
+                    busy: busy || activePluginAct !== null,
+                    importCodex: async (input) => {
+                      const reply = await accountsImportCodexCall(input);
+                      if (reply.ok) void refresh();
+                      return reply.ok ? { ok: true, message: `Imported "${reply.account.id}".` } : { ok: false, message: reply.error };
+                    },
+                    loginCodex: async (input) => {
+                      const reply = await accountsLoginCodexCall(input);
+                      if (reply.ok) void refresh();
+                      return reply.ok ? { ok: true, message: reply.message } : { ok: false, message: reply.error };
+                    },
+                    testCodex: async (id) => {
+                      const reply = await accountsTestCodexCall({ id });
+                      if (reply.ok) void refresh();
+                      return reply.ok ? { ok: true } : { ok: false, message: reply.error };
+                    },
+                    removeCodex: async (id) => {
+                      const reply = await accountsRemoveCodexCall({ id });
+                      if (reply.ok) void refresh();
+                      return reply.ok ? { ok: true } : { ok: false, message: reply.error };
+                    },
                   }}
                 />
               ),
@@ -1453,7 +1501,8 @@ export function FactoryShell({
             mobile={mobile}
             now={now}
             daemonError={view.daemonError}
-            actions={{ openAgent, installPrerequisites, handoffStart: startHandoff, handoffReplaceNow: replaceHandoff, handoffCancel: cancelHandoff, handoffRetry: retryHandoff, viewHandover, startSupervisor, reopenSeat, syncOpenDesign, openDesignStudio, adoptSupervisor, saveSeatModel, setMachineDefault, applyProfile: applyProjectProfile, toggleSkillPack: toggleProjectSkillPack, resetSkillPacks: resetProjectSkillPacks, ...(!mobile ? { setCodexAutoReview, setProjectHelperMcp, resetProjectHelperMcps, approveRepoHelperMcp, onSetProductMemberContract: setProductMemberContract, onSetProductPrimary: setProductPrimary } : {}), saveProfile: saveProjectProfile, resetProjectLanes, cancelGateQueueItem, resumePeer, handBackPeerToLead, approveSetupProposal, declineSetupProposal, dismissSetupProposal, manageSkillPacks: () => { if (!mobile) openSettings?.(); }, busy: busy || activePluginAct !== null }}
+            codexAccounts={view.codexAccounts ?? []}
+            actions={{ openAgent, installPrerequisites, handoffStart: startHandoff, handoffReplaceNow: replaceHandoff, handoffCancel: cancelHandoff, handoffRetry: retryHandoff, viewHandover, startSupervisor, reopenSeat, syncOpenDesign, openDesignStudio, adoptSupervisor, saveSeatModel, setMachineDefault, applyProfile: applyProjectProfile, toggleSkillPack: toggleProjectSkillPack, resetSkillPacks: resetProjectSkillPacks, ...(!mobile ? { setCodexAutoReview, setQuotaFallback, refreshQuotaFallback, setProjectHelperMcp, resetProjectHelperMcps, approveRepoHelperMcp, onSetProductMemberContract: setProductMemberContract, onSetProductPrimary: setProductPrimary } : {}), saveProfile: saveProjectProfile, resetProjectLanes, cancelGateQueueItem, resumePeer, handBackPeerToLead, approveSetupProposal, declineSetupProposal, dismissSetupProposal, manageSkillPacks: () => { if (!mobile) openSettings?.(); }, busy: busy || activePluginAct !== null }}
             openDesignActions={
               !mobile && view.project !== null && view.project.missingRoot !== true ? (
                 <OpenDesignControl

@@ -12,7 +12,7 @@ import { BrandStyleArchetypeSchema, OpenDesignProjectLinkSchema } from "./view.t
  */
 import * as paseoPlugin from "@getpaseo/plugin";
 import { z } from "zod";
-import { DocsAlignmentViewSchema, FactoryOverviewViewSchema, GateQueueViewSchema, GitHubPublishPreflightViewSchema, HelperMcpViewSchema, ImportMaterializationSchema, ImportStatusSchema, FactoryViewSchema, LaneNameSchema, LaneProfileViewSchema, LanesSchema, LanesUpdateSchema, ProductSummaryViewSchema, ProjectDirectoryEntrySchema, ProjectHelperMcpViewSchema, ProjectViewSchema, ReleaseModeSchema, ReleaseSettingsViewSchema, SeatDirectoryEntrySchema, StoreAssetsStatusSchema, StoreReleaseModeSchema, StoreReleaseViewSchema, VaultProjectInspectSchema, VaultStatusViewSchema } from "./view.ts";
+import { CodexAccountViewSchema, DocsAlignmentViewSchema, FactoryOverviewViewSchema, GateQueueViewSchema, GitHubPublishPreflightViewSchema, HelperMcpViewSchema, ImportMaterializationSchema, ImportStatusSchema, FactoryViewSchema, LaneNameSchema, LaneProfileViewSchema, LanesSchema, LanesUpdateSchema, ProductSummaryViewSchema, ProjectDirectoryEntrySchema, ProjectHelperMcpViewSchema, ProjectQuotaFallbackConfigSchema, ProjectQuotaFallbackViewSchema, ProjectViewSchema, ReleaseModeSchema, ReleaseSettingsViewSchema, SeatDirectoryEntrySchema, StoreAssetsStatusSchema, StoreReleaseModeSchema, StoreReleaseViewSchema, VaultProjectInspectSchema, VaultStatusViewSchema } from "./view.ts";
 
 const { defineRpc } = paseoPlugin;
 
@@ -1514,6 +1514,100 @@ const stateUpdatesDefinition = {
  * plain contract descriptor on `< 0.16.0` hosts where `defineSubscription` is
  * absent so module load never crashes.
  */
+export const accountsImportCodex = defineRpc({
+  name: "factory.accounts.import_codex",
+  input: z.object({
+    id: z.string().min(1),
+    label: z.string().optional(),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      account: CodexAccountViewSchema,
+      accounts: z.array(CodexAccountViewSchema),
+    }),
+    Failure,
+  ]),
+});
+
+export const accountsLoginCodex = defineRpc({
+  name: "factory.accounts.login_codex",
+  input: z.object({
+    id: z.string().min(1),
+    label: z.string().optional(),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      status: z.enum(["started", "authenticated"]),
+      account: CodexAccountViewSchema,
+      accounts: z.array(CodexAccountViewSchema),
+      message: z.string(),
+    }),
+    Failure,
+  ]),
+});
+
+export const accountsTestCodex = defineRpc({
+  name: "factory.accounts.test_codex",
+  input: z.object({
+    id: z.string().min(1),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      account: CodexAccountViewSchema,
+      accounts: z.array(CodexAccountViewSchema),
+    }),
+    Failure,
+  ]),
+});
+
+export const accountsRemoveCodex = defineRpc({
+  name: "factory.accounts.remove_codex",
+  input: z.object({
+    id: z.string().min(1),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      accounts: z.array(CodexAccountViewSchema),
+    }),
+    Failure,
+  ]),
+});
+
+export const quotaFallbackSet = defineRpc({
+  name: "factory.quota_fallback.set",
+  input: z.object({
+    projectRoot: z.string().min(1),
+    config: ProjectQuotaFallbackConfigSchema,
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      quotaFallback: ProjectQuotaFallbackViewSchema,
+    }),
+    Failure,
+  ]),
+});
+
+export const quotaFallbackRefresh = defineRpc({
+  name: "factory.quota_fallback.refresh",
+  input: z.object({
+    projectRoot: z.string().optional(),
+    includeAntigravity: z.boolean().optional(),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      codexAccounts: z.array(CodexAccountViewSchema),
+      quotaFallback: ProjectQuotaFallbackViewSchema.optional(),
+    }),
+    Failure,
+  ]),
+});
+
 export const stateUpdates: paseoPlugin.PluginSubscriptionContract<
   typeof StateUpdatesInputSchema,
   typeof StateUpdatesEventSchema

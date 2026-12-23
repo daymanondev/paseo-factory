@@ -42,11 +42,116 @@ export type LanesUpdate = z.infer<typeof LanesUpdateSchema>;
  * `<stateDir>/profiles.json`, always whole (Copy-on-Apply), never a live
  * pointer into a Project's `lanes.json`.
  */
+export const QuotaFallbackModeSchema = z.enum(["off", "sticky", "priority"]);
+export type QuotaFallbackMode = z.infer<typeof QuotaFallbackModeSchema>;
+
+export const QuotaFallbackRoleSchema = z.enum(["worker", "lead", "supervisor"]);
+export type QuotaFallbackRole = z.infer<typeof QuotaFallbackRoleSchema>;
+
+export const QuotaGuardSchema = z.object({
+  fiveHourMinPct: z.number().finite().min(0).max(99).optional(),
+  weeklyMinPct: z.number().finite().min(0).max(99).optional(),
+  bucketMinPct: z.number().finite().min(0).max(99).optional(),
+});
+export type QuotaGuardView = z.infer<typeof QuotaGuardSchema>;
+
+export const QuotaFallbackStepSchema = z.object({
+  id: z.string(),
+  lane: z.string(),
+  account: z.string().optional(),
+  guard: QuotaGuardSchema.optional(),
+});
+export type QuotaFallbackStepView = z.infer<typeof QuotaFallbackStepSchema>;
+
+export const QuotaHandoffPolicySchema = z.object({
+  applyOnSpawnAndHandoff: z.boolean(),
+  proactiveHandoff: z.boolean(),
+  reactiveFallbackOn429: z.boolean(),
+});
+
+export const ProjectQuotaFallbackConfigSchema = z.object({
+  version: z.literal(1),
+  mode: QuotaFallbackModeSchema,
+  returnMinPct: z.number().finite().min(1).max(100),
+  policy: QuotaHandoffPolicySchema,
+  roles: z.object({
+    worker: z.object({ chain: z.array(QuotaFallbackStepSchema) }),
+    lead: z.object({ chain: z.array(QuotaFallbackStepSchema) }),
+    supervisor: z.object({ chain: z.array(QuotaFallbackStepSchema) }),
+  }),
+});
+export type ProjectQuotaFallbackConfigView = z.infer<typeof ProjectQuotaFallbackConfigSchema>;
+
+export const QuotaStepStatusViewSchema = z.object({
+  stepId: z.string(),
+  status: z.enum(["ok", "low", "cooldown", "unknown", "always"]),
+  fiveHourRemainingPct: z.number().nullable().optional(),
+  fiveHourResetsAt: z.string().nullable().optional(),
+  weeklyRemainingPct: z.number().nullable().optional(),
+  weeklyResetsAt: z.string().nullable().optional(),
+  bucketRemainingPct: z.number().nullable().optional(),
+  bucketResetsAt: z.string().nullable().optional(),
+  bucketLabel: z.string().nullable().optional(),
+  cooldownUntil: z.string().nullable().optional(),
+  reason: z.string().nullable().optional(),
+});
+export type QuotaStepStatusView = z.infer<typeof QuotaStepStatusViewSchema>;
+
+export const ProjectQuotaFallbackViewSchema = z.object({
+  config: ProjectQuotaFallbackConfigSchema,
+  activeStepByRole: z.object({
+    worker: z.string().optional(),
+    lead: z.string().optional(),
+    supervisor: z.string().optional(),
+  }),
+  stepStatusByRole: z.object({
+    worker: z.array(QuotaStepStatusViewSchema),
+    lead: z.array(QuotaStepStatusViewSchema),
+    supervisor: z.array(QuotaStepStatusViewSchema),
+  }),
+  allExhaustedByRole: z.object({
+    worker: z.boolean(),
+    lead: z.boolean(),
+    supervisor: z.boolean(),
+  }),
+  earliestResetAtByRole: z.object({
+    worker: z.string().nullable(),
+    lead: z.string().nullable(),
+    supervisor: z.string().nullable(),
+  }),
+  lastQuotaRefreshAt: z.string().nullable(),
+});
+export type ProjectQuotaFallbackView = z.infer<typeof ProjectQuotaFallbackViewSchema>;
+
+export const CodexAccountQuotaViewSchema = z.object({
+  status: z.enum(["available", "unavailable", "not_fetched"]),
+  fiveHourRemainingPct: z.number().nullable(),
+  fiveHourResetsAt: z.string().nullable(),
+  weeklyRemainingPct: z.number().nullable(),
+  weeklyResetsAt: z.string().nullable(),
+  fetchedAt: z.string().nullable(),
+  error: z.string().nullable(),
+});
+export type CodexAccountQuotaView = z.infer<typeof CodexAccountQuotaViewSchema>;
+
+export const CodexAccountViewSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  email: z.string().nullable(),
+  plan: z.string().nullable(),
+  hasAuth: z.boolean(),
+  codexHome: z.string(),
+  quota: CodexAccountQuotaViewSchema.nullable(),
+});
+export type CodexAccountView = z.infer<typeof CodexAccountViewSchema>;
+
 export const LaneProfileViewSchema = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string().nullable(),
   lanes: LanesSchema,
+  quotaFallback: ProjectQuotaFallbackConfigSchema.optional(),
+  hasQuotaFallback: z.boolean().optional(),
   updatedAt: z.string(),
 });
 export type LaneProfileView = z.infer<typeof LaneProfileViewSchema>;
@@ -217,6 +322,8 @@ export const AgentViewSchema = z.object({
   lastError: z.string().nullable().optional(),
   /** Running background shells/monitors reported by the daemon (>=0.16.0); absent when unreported. */
   backgroundWorkCount: z.number().int().nonnegative().optional(),
+  /** Codex account slot id when running on an isolated account pool slot. */
+  accountSlot: z.string().nullable().optional(),
   cwd: z.string().nullable(),
 });
 export type AgentView = z.infer<typeof AgentViewSchema>;
@@ -613,6 +720,8 @@ export const PanelSeatRowSchema = z.object({
   revivable: z.boolean().optional(),
   /** Prior archived agent id held by the revivable seat record, when known. */
   revivableAgentId: z.string().nullable().optional(),
+  /** Codex account slot id when running on an isolated account pool slot. */
+  accountSlot: z.string().nullable().optional(),
 });
 export type PanelSeatRow = z.infer<typeof PanelSeatRowSchema>;
 
@@ -723,6 +832,8 @@ export const PanelPeerRowSchema = z.object({
   canReopen: z.boolean().optional(),
   /** True iff the Peer was mid-turn (`running`/`initializing`) when archived outside the plugin. */
   wasRunningAtArchive: z.boolean().optional(),
+  /** Codex account slot id when running on an isolated account pool slot. */
+  accountSlot: z.string().nullable().optional(),
 });
 export type PanelPeerRow = z.infer<typeof PanelPeerRowSchema>;
 
@@ -944,6 +1055,8 @@ export const PanelViewSchema = z.object({
   product: z.lazy(() => ProductPanelContextSchema).nullable().optional(),
   /** Project Docs Alignment & Repo Manifest status (ADR 0100). */
   docsAlignment: DocsAlignmentViewSchema.nullable().optional(),
+  /** Per-Project Quota Fallback routing config & live step health. */
+  quotaFallback: ProjectQuotaFallbackViewSchema.optional(),
 });
 export type PanelView = z.infer<typeof PanelViewSchema>;
 
@@ -1168,6 +1281,8 @@ export const FactoryViewSchema = z.object({
   companions: z.array(CompanionPluginViewSchema),
   /** Host-level companion tools & skill packs (`factory-skills-pack`) inspected per snapshot (ADR 0036 §5). */
   companionTools: z.array(CompanionPluginViewSchema).optional(),
+  /** Machine-wide Codex account pool slots for quota fallback routing. */
+  codexAccounts: z.array(CodexAccountViewSchema).optional(),
   helperMcps: z.array(HelperMcpViewSchema).optional(),
   projectHelperMcps: z.array(ProjectHelperMcpViewSchema).optional(),
   projectHelperMcpsExplicit: z.boolean().optional(),

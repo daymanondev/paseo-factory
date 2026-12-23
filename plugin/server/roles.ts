@@ -16,6 +16,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { provisionAgyPlugin, ensureFactoryBinScripts } from "./core/agy-home.ts";
+import { resolveCodexHomeForSlot } from "./core/account-pool.ts";
 import { CorrelationRegistry } from "./core/correlations.ts";
 import { normalizeLaneWithProviders, parseLane } from "./core/lanes.ts";
 import type { LaneThinkingCatalogEntry } from "./core/lanes.ts";
@@ -349,6 +350,8 @@ export interface AgentCreateRequest {
     };
   };
   env?: Record<string, string>;
+  labels?: Record<string, string>;
+  metadata?: Record<string, unknown>;
 }
 
 // ---- deterministic seat identity by provider id (v0.0.27, ADR 0017 §2) ----------------------
@@ -1001,16 +1004,45 @@ export function applyProviderExecutionFence<T extends AgentCreateRequest["config
  * §2): the role title stamped by `injectRoleOnCreate` must survive the return
  * trip so Paseo names the Agent tab `Supervisor` / `Lead` / `Peer · <Task>`.
  */
-export function sanitizeAgentCreateHookResult<R extends { config: unknown; env?: Record<string, string> }>(result: R): {
+export function sanitizeAgentCreateHookResult<
+  R extends { config: unknown; env?: Record<string, string>; metadata?: unknown },
+>(result: R): {
   config: R["config"];
   env?: Record<string, string>;
+  metadata?: R["metadata"];
 } {
   const cleanConfig = { ...(result.config as Record<string, unknown>) };
   delete cleanConfig.labels;
   return {
     config: cleanConfig as R["config"],
     ...(result.env !== undefined ? { env: result.env } : {}),
+    ...(result.metadata !== undefined ? { metadata: result.metadata } : {}),
   };
+}
+
+/**
+ * Resolves `CODEX_HOME` + `PASEO_FACTORY_ACCOUNT_SLOT` for a Codex session
+ * carrying an account slot in labels, metadata, or existing env.
+ */
+export function resolveSlotCodexHomeEnv(
+  stateDir: string,
+  effectiveFamily: string,
+  context: {
+    labels?: Readonly<Record<string, unknown>>;
+    metadata?: Readonly<Record<string, unknown>>;
+    env?: Readonly<Record<string, string | undefined>>;
+  },
+): { slotId: string; codexHome: string } | undefined {
+  const rawSlot =
+    (typeof context.labels?.factoryAccountSlot === "string" ? context.labels.factoryAccountSlot : undefined) ??
+    (typeof context.metadata?.factoryAccountSlot === "string" ? context.metadata.factoryAccountSlot : undefined) ??
+    (typeof context.env?.PASEO_FACTORY_ACCOUNT_SLOT === "string" ? context.env.PASEO_FACTORY_ACCOUNT_SLOT : undefined);
+  const slotId = rawSlot?.trim();
+  if (!slotId) return undefined;
+  if (effectiveFamily !== "codex") return undefined;
+  const codexHome = resolveCodexHomeForSlot(stateDir, slotId);
+  if (!codexHome) return undefined;
+  return { slotId, codexHome };
 }
 
 /** Resolve only after role binding, including native picker aliases and managed worktrees. */
@@ -1225,9 +1257,26 @@ export function injectRoleOnCreate<R extends AgentCreateRequest>(
       environment: request.env,
       ...(typeof request.config.cwd === "string" && request.config.cwd.trim() !== "" ? { worktreeRoot: request.config.cwd } : {}),
     });
+    const slotEnv = resolveSlotCodexHomeEnv(stateDir, effectiveFamily, {
+      labels:
+        (request as { labels?: Record<string, string> }).labels ??
+        (request.config as { labels?: Record<string, string> }).labels,
+      metadata: request.metadata,
+      env: request.env,
+    });
+    const mergedEnv = buildCreateEnv(request.env, nextFactoryEnv, isLiveContract, target.role);
+    if (slotEnv !== undefined) {
+      mergedEnv.CODEX_HOME = slotEnv.codexHome;
+      mergedEnv.PASEO_FACTORY_ACCOUNT_SLOT = slotEnv.slotId;
+    }
+    const nextMetadata =
+      slotEnv !== undefined
+        ? { ...(request.metadata ?? {}), factoryAccountSlot: slotEnv.slotId }
+        : request.metadata;
     return sanitizeAgentCreateHookResult({
       config: fencedConfig,
-      env: buildCreateEnv(request.env, nextFactoryEnv, isLiveContract, target.role),
+      env: mergedEnv,
+      ...(nextMetadata !== undefined ? { metadata: nextMetadata } : {}),
     }) as R;
   };
 
@@ -1608,6 +1657,7 @@ export function injectSessionEnv<
     title?: string | null;
     /** The Paseo 0.14.0/0.15.0 `PluginSessionOpenRequest` seat labels (`{ seat, project }`) — the fallback identity when the provider was rewritten (v0.0.91, ADR 0026). */
     labels?: Readonly<Record<string, string>>;
+    metadata?: Readonly<Record<string, unknown>>;
     config?: { env?: Record<string, string> };
     /** Optional session / persistence identifiers for revivable seat matching. */
     sessionId?: string | null;
@@ -1685,6 +1735,15 @@ export function injectSessionEnv<
       stateDir,
       resolved.promptProject.slug,
     );
+    const slotEnv = resolveSlotCodexHomeEnv(stateDir, effectiveFamily, {
+      labels: request.labels,
+      metadata: request.metadata,
+      env: nextEnv,
+    });
+    if (slotEnv !== undefined) {
+      nextEnv.CODEX_HOME = slotEnv.codexHome;
+      nextEnv.PASEO_FACTORY_ACCOUNT_SLOT = slotEnv.slotId;
+    }
     const hadRequestLiveContract =
       request.env?.PASEO_FACTORY_CONTRACT_MODE === "live" ||
       request.config?.env?.PASEO_FACTORY_CONTRACT_MODE === "live";

@@ -32,12 +32,21 @@ import {
 } from "./lanes.ts";
 import type { LaneName, Lanes, LaneThinkingCatalogEntry } from "./lanes.ts";
 
-/** One saved profile — the six lanes whole, an Owner-given name, and the last edit's ISO timestamp. */
+import {
+  hasConfiguredQuotaFallback,
+  readProjectQuotaFallback,
+  saveProjectQuotaFallback,
+  validateQuotaFallbackConfig,
+} from "./quota-routing.ts";
+import type { ProjectQuotaFallbackConfig } from "./quota-routing.ts";
+
+/** One saved profile — the six lanes whole, optional quota fallback preset, an Owner-given name, and the last edit's ISO timestamp. */
 export interface LaneProfile {
   id: string;
   name: string;
   description?: string;
   lanes: Lanes;
+  quotaFallback?: ProjectQuotaFallbackConfig;
   updatedAt: string;
 }
 
@@ -185,7 +194,15 @@ export function validatedProfileLanes(lanes: Lanes): Lanes {
  */
 export function saveLaneProfile(
   stateDir: string,
-  input: { id?: string; name: string; description?: string; lanes: Lanes; updatedAt?: string; projectSlug?: string },
+  input: {
+    id?: string;
+    name: string;
+    description?: string;
+    lanes: Lanes;
+    quotaFallback?: ProjectQuotaFallbackConfig;
+    updatedAt?: string;
+    projectSlug?: string;
+  },
 ): LaneProfile {
   if (typeof input.name !== "string" || input.name.trim() === "") {
     throw new FactoryError("invalid-profile", "profile name must be a non-empty string");
@@ -200,11 +217,21 @@ export function saveLaneProfile(
   const lanes = validatedProfileLanes(input.lanes);
   const description = input.description?.trim() === "" ? undefined : input.description?.trim();
   const updatedAt = input.updatedAt ?? new Date().toISOString();
+  let quotaFallback: ProjectQuotaFallbackConfig | undefined;
+  if (input.quotaFallback !== undefined) {
+    quotaFallback = validateQuotaFallbackConfig(input.quotaFallback);
+  } else if (input.projectSlug !== undefined && input.projectSlug.trim() !== "") {
+    const projectFallback = readProjectQuotaFallback(stateDir, input.projectSlug.trim());
+    if (hasConfiguredQuotaFallback(projectFallback)) {
+      quotaFallback = projectFallback;
+    }
+  }
   const file = readLaneProfilesFile(stateDir);
   file.profiles[id] = {
     name: input.name.trim(),
     ...(description === undefined ? {} : { description }),
     lanes,
+    ...(quotaFallback !== undefined ? { quotaFallback } : {}),
     updatedAt,
   };
   if (file.deleted !== undefined) delete file.deleted[id];
@@ -270,6 +297,9 @@ export function applyLaneProfile(
   // file at the target layer — named, never a guessed default.
   const saved = saveLanes(stateDir, lanes, slug);
   if (!saved.ok) throw new FactoryError("lanes-unreadable", saved.reason);
+  if (slug !== undefined && profile.quotaFallback !== undefined) {
+    saveProjectQuotaFallback(stateDir, slug, profile.quotaFallback);
+  }
   const file = readLaneProfilesFile(stateDir);
   file.activeProfileByScope = { ...(file.activeProfileByScope ?? {}), [profileScope(slug)]: id };
   writeLaneProfilesFile(stateDir, file);

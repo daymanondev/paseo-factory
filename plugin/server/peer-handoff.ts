@@ -38,6 +38,7 @@ import {
 } from "./handoff-text.ts";
 
 import { handoffMarkTokens, PEER_CONTEXT_MARK_TOKENS } from "./handoff-limits.ts";
+import { MAX_QUOTA_HANDOFFS_PER_EPISODE } from "./core/quota-routing.ts";
 
 export const PEER_HANDOFF_TOKENS = PEER_CONTEXT_MARK_TOKENS;
 const MAX_PEER_HANDOFFS = 1;
@@ -61,7 +62,7 @@ function groupEventsByTask(events: readonly LedgerEvent[]): Map<string, LedgerEv
 
 export function renderPeerHandoffExtractionPrompt(input: {
   task: string;
-  reason: "context-mark" | "owner";
+  reason: "context-mark" | "owner" | "quota-limit";
   mark?: number;
   maxBytes?: number;
 }): string {
@@ -69,7 +70,9 @@ export function renderPeerHandoffExtractionPrompt(input: {
   const triggerLine =
     input.reason === "context-mark"
       ? `Your context crossed ${(input.mark ?? PEER_HANDOFF_TOKENS).toLocaleString("en-US")} tokens. ${EXTRACTION_SHARED_CLAUSES.startNoNewPeerWork}`
-      : `The Owner requested a successor. ${EXTRACTION_SHARED_CLAUSES.startNoNewPeerWork}`;
+      : input.reason === "quota-limit"
+        ? `The current account/model quota dropped below threshold; handing off to a fresh Peer. ${EXTRACTION_SHARED_CLAUSES.startNoNewPeerWork}`
+        : `The Owner requested a successor. ${EXTRACTION_SHARED_CLAUSES.startNoNewPeerWork}`;
   return [
     `# Peer handoff extraction — Task ${input.task}`,
     triggerLine,
@@ -87,15 +90,17 @@ export function renderPeerHandoffExtractionPrompt(input: {
 interface PeerHandoffState {
   contractEpochSeq: number;
   peerHandoffCount: number;
+  quotaHandoffCount?: number;
   andonCheckpointEpochSeq?: number;
   phase: "idle" | "extracting" | "retiring" | "spawning" | "blocked";
   outgoingId?: string;
   requestedAt?: number;
   localHandoffStamp?: string | null;
   worktree?: string;
-  reason?: "owner" | "context-mark";
+  reason?: "owner" | "context-mark" | "quota-limit";
   haltReason?: "read-only-ceiling" | "zero-progress-ceiling";
   ownerLane?: string;
+  toAccountSlot?: string;
   fromLane?: string;
   toLane?: string;
   handover?: "extracted" | "substitute";
@@ -185,7 +190,9 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
   const extractionTimeout = (state: PeerHandoffState) => state.reason === "owner" ? deps.ownerTimeoutMs ?? 90_000 : deps.timeoutMs;
   const progress = (slug: string, task: string, state: PeerHandoffState, phase: HandoffProgress["state"], failure?: string) => {
     const now = new Date().toISOString();
-    writeHandoffProgress(deps.stateDir, slug, { seat: `peer:${task}`, reason: state.reason ?? "context-mark", state: phase, fromLane: laneRef(state.fromLane ?? "unknown/unknown"), toLane: laneRef(state.toLane ?? state.ownerLane ?? "worker"), handover: state.handover, failure, startedAt: new Date(state.requestedAt ?? Date.now()).toISOString(), updatedAt: now });
+    const toRef = laneRef(state.toLane ?? state.ownerLane ?? "worker");
+    if (state.toAccountSlot) toRef.accountSlot = state.toAccountSlot;
+    writeHandoffProgress(deps.stateDir, slug, { seat: `peer:${task}`, reason: state.reason ?? "context-mark", state: phase, fromLane: laneRef(state.fromLane ?? "unknown/unknown"), toLane: toRef, handover: state.handover, failure, startedAt: new Date(state.requestedAt ?? Date.now()).toISOString(), updatedAt: now });
   };
   const arm = (slug: string, task: string, requestedAt: number, timeoutMs: number) => {
     const key = `${slug}:${task}`;
@@ -358,10 +365,16 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
       }
       if (!eligible(slug, contract)) return;
       try { clearRevivablePeer(deps.stateDir, slug, task); } catch { /* ignore invalid id */ }
-      state.phase = state.reason !== "owner" && state.peerHandoffCount >= MAX_PEER_HANDOFFS ? "blocked" : "spawning";
+      const isQuotaLimit = state.reason === "quota-limit";
+      const quotaExceeded = isQuotaLimit && (state.quotaHandoffCount ?? 0) >= MAX_QUOTA_HANDOFFS_PER_EPISODE;
+      const contextExceeded = state.reason === "context-mark" && state.peerHandoffCount >= MAX_PEER_HANDOFFS;
+      state.phase = quotaExceeded || contextExceeded ? "blocked" : "spawning";
       // Reserve the sole successor before creating it. Restart recovery adopts
       // a matching labelled session instead of creating a second successor.
-      if (state.phase === "spawning" && state.reason !== "owner") state.peerHandoffCount = 1;
+      if (state.phase === "spawning") {
+        if (state.reason === "context-mark") state.peerHandoffCount = 1;
+        else if (isQuotaLimit) state.quotaHandoffCount = (state.quotaHandoffCount ?? 0) + 1;
+      }
       save(slug, task, state);
     }
     const digest = worktreeDigest(state.worktree!, contract);
@@ -393,7 +406,14 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
       const provider = await successorProviderFor(slug, task, state.ownerLane);
       state.toLane = provider; save(slug, task, state); progress(slug, task, state, "creating-successor");
       const meta = await resolveSpawnWorkspaceAndParent(factoryOf(slug, task), daemon, task, state.worktree, deps.home);
-      const labels = { seat: "agent", project: slug, task, epoch: String(contract.seq), peerHandoff: handoffKey };
+      const labels = {
+        seat: "agent",
+        project: slug,
+        task,
+        epoch: String(contract.seq),
+        peerHandoff: handoffKey,
+        ...(state.toAccountSlot ? { factoryAccountSlot: state.toAccountSlot } : {}),
+      };
       // The unified disposition-aware continuation prompt (ADR 0054 §3, ADR 0069, ADR 0075 Q6/Q11).
       const linkedProjects = buildLinkedSiblingManifest(deps.stateDir, slug);
       const prompt = buildPeerContinuationPrompt({
@@ -648,14 +668,20 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
         const worktree = factoryOf(input.slug, task).worktreeFor(task);
         if (!worktree) return { ok: false, code: "peer-worktree-unavailable", error: "Task has no worktree" };
         try { worktreeDigest(worktree, contract); } catch (error) { return { ok: false, code: "peer-worktree-unavailable", error: String(error) }; }
-        const ownerLane = input.lane ?? state.ownerLane;
+        const ownerLane = input.lane ?? (input.reason === "quota-limit" ? input.toLane : undefined) ?? state.ownerLane;
+        const handoffReason = input.reason === "quota-limit" ? "quota-limit" : "owner";
+        if (handoffReason === "quota-limit" && (state.quotaHandoffCount ?? 0) >= MAX_QUOTA_HANDOFFS_PER_EPISODE) {
+          return { ok: false, code: "quota-handoff-limit", error: "Quota handoff limit reached for this task epoch" };
+        }
         const priorHandover = !isNewEpoch ? readPriorHandoverExcerpt([summaryPath(input.slug, task)]) : undefined;
         state = {
           contractEpochSeq: contract.seq,
           peerHandoffCount: state.peerHandoffCount,
+          ...(state.quotaHandoffCount !== undefined ? { quotaHandoffCount: state.quotaHandoffCount } : {}),
           ...(state.andonCheckpointEpochSeq === undefined ? {} : { andonCheckpointEpochSeq: state.andonCheckpointEpochSeq }),
           ownerLane,
-          reason: "owner",
+          ...(input.toAccountSlot ? { toAccountSlot: input.toAccountSlot } : {}),
+          reason: handoffReason,
           phase: "extracting",
           outgoingId: peer.id,
           requestedAt: Date.now(),
@@ -672,7 +698,7 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
           try {
             if (peerIsRunning(peer)) await stopPeer(peer.id, Math.max(1, state.requestedAt! + extractionTimeout(state) - Date.now()));
             if (!eligible(input.slug, contract)) return { ok: false, code: "peer-task-ineligible", error: "A Claim started during handoff" };
-            await bounded(deps.daemon().agents.ref(peer.id).send(renderPeerHandoffExtractionPrompt({ task, reason: "owner" })), Math.max(1, state.requestedAt! + extractionTimeout(state) - Date.now()));
+            await bounded(deps.daemon().agents.ref(peer.id).send(renderPeerHandoffExtractionPrompt({ task, reason: handoffReason })), Math.max(1, state.requestedAt! + extractionTimeout(state) - Date.now()));
             return { ok: true, progress: current() };
           } catch (error) { deps.log(`Peer Owner extraction bypassed: ${String(error)}`); }
         }

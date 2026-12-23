@@ -114,7 +114,7 @@ export function renderSupervisorHandoffExtractionPrompt(maxBytes = SUPERVISOR_HA
     `${EXTRACTION_SUPERVISOR_CLAUSES.captureProjectGoals} — ${EXTRACTION_SUPERVISOR_CLAUSES.neverRecordSchemas} ${EXTRACTION_SUPERVISOR_CLAUSES.freshToolingBoot} ${EXTRACTION_SUPERVISOR_CLAUSES.doNotDispatchLead} ${EXTRACTION_SUPERVISOR_CLAUSES.handsHeldReports}`,
   ].join('\n\n');
 }
-const EpisodeSchema = z.object({ outgoingId: z.string(), requestedAt: z.string(), interruptedOwnerTurn: z.boolean().optional(), successorId: z.string().optional(), text: z.string().optional(), kickoff: z.string().optional(), kickoffDelivered: z.boolean().optional(), noticeSent: z.boolean().optional() });
+const EpisodeSchema = z.object({ outgoingId: z.string(), requestedAt: z.string(), interruptedOwnerTurn: z.boolean().optional(), successorId: z.string().optional(), toAccountSlot: z.string().optional(), text: z.string().optional(), kickoff: z.string().optional(), kickoffDelivered: z.boolean().optional(), noticeSent: z.boolean().optional() });
 type Episode = z.infer<typeof EpisodeSchema>;
 
 interface ResolvedSupervisorScope {
@@ -269,6 +269,7 @@ export function createSupervisorHandoffRuntime(deps: {
           seat: 'supervisor',
           project: scope.projectSlug,
           ...(scope.product !== undefined ? { product: scope.product.slug } : {}),
+          ...(data.toAccountSlot !== undefined && data.toAccountSlot !== '' ? { factoryAccountSlot: data.toAccountSlot } : {}),
         };
         const input = { config, title: 'Supervisor', labels };
         const handle = scope.workspaceId && deps.daemon().workspaces
@@ -413,9 +414,12 @@ export function createSupervisorHandoffRuntime(deps: {
       const lanes = loadLanes(deps.stateDir, scope.projectSlug); if (!lanes.ok) return { ok: false, code: 'lanes-unreadable', error: lanes.reason };
       const outgoing = (await live()).find(a => a.id === scope.supervisor);
       if (!outgoing && !scope.supervisor) return { ok: false, code: 'no-supervisor', error: 'Start a Supervisor before handing it off' };
-      const now = new Date().toISOString(); const data: Episode = { outgoingId: scope.supervisor!, requestedAt: now, interruptedOwnerTurn: outgoing?.status === 'running' || outgoing?.status === 'initializing' };
+      const now = new Date().toISOString(); const data: Episode = { outgoingId: scope.supervisor!, requestedAt: now, interruptedOwnerTurn: outgoing?.status === 'running' || outgoing?.status === 'initializing', ...(input.toAccountSlot ? { toAccountSlot: input.toAccountSlot } : {}) };
       save(slug, data);
-      writeHandoffProgress(deps.stateDir, progressKeyFor(slug), { seat: 'supervisor', reason: input.reason ?? 'owner', state: 'handing-over', fromLane: laneRef(input.fromLane ?? lanes.lanes.supervisor), toLane: laneRef(input.toLane ?? lanes.lanes.supervisor), startedAt: now, updatedAt: now });
+      const fromRef = laneRef(input.fromLane ?? lanes.lanes.supervisor);
+      const toRef = laneRef(input.toLane ?? lanes.lanes.supervisor);
+      if (input.toAccountSlot) toRef.accountSlot = input.toAccountSlot;
+      writeHandoffProgress(deps.stateDir, progressKeyFor(slug), { seat: 'supervisor', reason: input.reason ?? 'owner', state: 'handing-over', fromLane: fromRef, toLane: toRef, startedAt: now, updatedAt: now });
       if (input.action === 'replaceNow' || !outgoing || outgoing.status === 'error') await complete(slug);
       else {
         arm(slug, deps.timeoutMs);

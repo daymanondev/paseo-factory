@@ -4,6 +4,8 @@ import { withProjectIngressLock } from "./core/project-ingress-lock.ts";
 import { resolveProjectSkillPacks } from "./core/skill-hub.ts";
 import { enrichSpoolPeerPrompt, ensurePeerDispositionGuidance } from "./core/peer-prompt.ts";
 import { validScreenshotPlan, type ScreenshotPlan, normalizeStoreReleasePlatforms, readProjectSettings } from "./core/project-settings.ts";
+import { readProjectQuotaFallback } from "./core/quota-routing.ts";
+import type { QuotaReader } from "./quota-reader.ts";
 import { derivePaseoHomeFromStateDir } from "./core/store-release-probe.ts";
 import { safeId } from "./core/safe-id.ts";
 import { recordUpgradeControlReceipt } from "./core/history-upgrade.ts";
@@ -3199,7 +3201,7 @@ export async function handleSpoolRequest(
 }
 
 async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolRequest, deps: SpoolDeps, registry?: FactoryRegistry, routedSlug?: string): Promise<SpoolReply> {
-  const { ask: askHandler, leadRotate: leadRotateHandler, leadDispatch: leadDispatchHandler, peerMail: peerMailHook, supervisorDispatch: supervisorDispatchHandler, supervisorReport: supervisorReportHandler, daemon, projectReset: projectResetHandler, projectRotate: projectRotateHandler, projectDelete: projectDeleteHandler, projectRegister: projectRegisterHandler, sanitizeLane, home, usageMeter, recordUsage, gateQueue } = deps;
+  const { ask: askHandler, leadRotate: leadRotateHandler, leadDispatch: leadDispatchHandler, peerMail: peerMailHook, supervisorDispatch: supervisorDispatchHandler, supervisorReport: supervisorReportHandler, daemon, projectReset: projectResetHandler, projectRotate: projectRotateHandler, projectDelete: projectDeleteHandler, projectRegister: projectRegisterHandler, sanitizeLane, home, usageMeter, recordUsage, gateQueue, quotaReader } = deps;
   const resolvedDaemon = resolveDaemonArg(daemon);
   try {
     const effectiveSeat = await resolveEffectiveSeat(factory, resolvedDaemon, request);
@@ -4408,10 +4410,26 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
       // plugin-side create (below) launches under it; a promptless (driver)
       // spawn receives it as `resolvedProvider` so its own create does too.
       const basePeerLane = await resolvePeerSpawnProvider(factory, sanitizedProvider, spawnMeta.projectSlug);
+      let routedLane = basePeerLane;
+      let routedAccountSlot: string | undefined;
+      if (quotaReader !== undefined && spawnMeta.projectSlug !== undefined) {
+        try {
+          const routingConfig = readProjectQuotaFallback(factory.stateDir, spawnMeta.projectSlug);
+          if (routingConfig.mode !== "off" && routingConfig.policy.applyOnSpawnAndHandoff) {
+            const ev = await quotaReader.evaluateProjectRole(spawnMeta.projectSlug, "worker", { commit: true });
+            if (ev.selected !== null) {
+              routedLane = ev.selected.lane;
+              routedAccountSlot = ev.selected.account;
+            }
+          }
+        } catch (err) {
+          deps.onLog?.(`quota-routing: worker routing fallback to configured lane — ${String(err)}`);
+        }
+      }
       const resolvedLane = resolvePeerThinkingLane(
-        basePeerLane,
+        routedLane,
         request.thinking,
-        await providerCatalogForLane(resolvedDaemon, basePeerLane),
+        await providerCatalogForLane(resolvedDaemon, routedLane),
       );
       const resolvedSpawnProvider =
         request.thinking !== undefined || resolvedLane !== basePeerLane ? resolvedLane : undefined;
@@ -4440,8 +4458,17 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
             skillPacks,
           });
         }
-        spawnedAgentId = await createTaskPeer({ factory, daemon: resolvedDaemon, task: request.task,
-          worktree: spawnWorktree.worktree, provider: peerProvider, prompt: effectivePrompt, home, spawnMeta });
+        spawnedAgentId = await createTaskPeer({
+          factory,
+          daemon: resolvedDaemon,
+          task: request.task,
+          worktree: spawnWorktree.worktree,
+          provider: peerProvider,
+          prompt: effectivePrompt,
+          home,
+          spawnMeta,
+          ...(routedAccountSlot !== undefined ? { extraLabels: { factoryAccountSlot: routedAccountSlot } } : {}),
+        });
       }
       return {
         id: request.id,
@@ -5231,6 +5258,8 @@ export interface SpoolOptions {
   daemon?: SurfaceDaemonApi | (() => SurfaceDaemonApi | undefined);
   /** Sanitizes `<provider>/<model>[:<thinking>]` lane strings before spawn/respawn (v0.0.24, ADR 0015 §1). */
   sanitizeLane?: SanitizeLaneHandler;
+  /** Optional quota fallback reader consulted on new Peer spawn. */
+  quotaReader?: QuotaReader;
   /**
    * The daemon `home` the accept path's worktree-record sweep targets
    * (v0.0.27, ADR 0017 §4) — the resolved `<paseoHome>`, never the

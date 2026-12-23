@@ -44,11 +44,11 @@ function healthyView(over: Record<string, unknown> = {}): FactoryView {
   } as unknown as FactoryView;
 }
 
-const SECTION_IDS = ["models", "skills-tools", "plugins", "vault", "diagnostics"];
+const SECTION_IDS = ["models", "accounts", "skills-tools", "plugins", "vault", "diagnostics"];
 
 test("a healthy machine raises no Settings warnings", async () => {
   const { settingsWarnings } = await loadClientModule("plugin/client/factory/settings-state.ts");
-  assert.deepEqual(settingsWarnings(healthyView()), { models: null, "skills-tools": null, plugins: null, vault: null, diagnostics: null });
+  assert.deepEqual(settingsWarnings(healthyView()), { models: null, accounts: null, "skills-tools": null, plugins: null, vault: null, diagnostics: null });
 });
 
 test("each section's warning comes from its own machine-wide signal", async () => {
@@ -69,7 +69,7 @@ test("each section's warning comes from its own machine-wide signal", async () =
 const theme = testTheme as never;
 const body = (id: string) => createElement("div", { "data-testid": `body-${id}` }, id);
 const slots = Object.fromEntries(SECTION_IDS.map((id) => [id, body(id)]));
-const noWarnings = { models: null, "skills-tools": null, plugins: null, vault: null, diagnostics: null };
+const noWarnings = { models: null, accounts: null, "skills-tools": null, plugins: null, vault: null, diagnostics: null };
 
 test("the Settings screen lists the five sections in order and opens only the ones with a warning", async () => {
   const { SettingsScreen } = await loadClientModule("plugin/client/factory/settings.tsx");

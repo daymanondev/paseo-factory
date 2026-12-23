@@ -131,6 +131,7 @@ export function LaneModalBody({
   moreActions = [],
   explanation,
   summary: summaryOf,
+  extraContent,
   fill = false,
 }: {
   theme: PluginTheme;
@@ -148,6 +149,8 @@ export function LaneModalBody({
   explanation?: (value: string) => string;
   /** The footer's short summary of the act (`pi → antigravity · new session`); defaults to `current → new`. */
   summary?: (value: string) => string;
+  /** Optional extra controls rendered directly above the footer (e.g. account slot & quota guard). */
+  extraContent?: (value: string) => ReactNode;
   fill?: boolean;
 }) {
   const current = currentValue ?? card.value(view.lanes);
@@ -471,6 +474,8 @@ export function LaneModalBody({
       ) : null}
 
       {!hasMore && explanationText !== null ? <Text style={text(theme, "meta")}>{explanationText}</Text> : null}
+
+      {extraContent ? extraContent(value) : null}
 
       {/* Footer: always the last thing in the body, one line. Left the summary of the act; right `⋯`, Cancel, then the one primary. */}
       <View style={{ gap: SPACING[2], paddingTop: SPACING[2.5], borderTopWidth: 1, borderTopColor: theme.colors.border }}>

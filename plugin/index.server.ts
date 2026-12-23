@@ -35,6 +35,8 @@ import { createGateQueueSettler, spoolRootFor, startSpool } from "./server/spool
 import { createGateQueue } from "./server/gate-queue.ts";
 import { createUsageRuntime } from "./server/usage-rollup.ts";
 import { createSurfaceHandlers, registerSurfaceRpc } from "./server/surface-rpc.ts";
+import { createQuotaReader } from "./server/quota-reader.ts";
+import { createQuotaTurnMonitor } from "./server/quota-turn-hook.ts";
 import { sweepSettledTaskArtifacts } from "./server/commands.ts";
 import { createStateHub } from "./server/state-hub.ts";
 import { onHandoffProgressChange } from "./server/handoff-progress.ts";
@@ -56,7 +58,7 @@ import { migrateLegacyRootState } from "./server/core/ledger-migration.ts";
 import { consumeStudioEventsSweep, hasActiveStoreReleases, onStoreReleaseActivityChange } from "./server/store-release.ts";
 import { readJsonObject } from "./server/core/store-release-probe.ts";
 
-const SHELL_VERSION = "0.60.4";
+const SHELL_VERSION = "0.61.0";
 
 const log = (message: string) => console.log(`[${PLUGIN_ID}] ${message}`);
 
@@ -657,8 +659,15 @@ export default function contribute(server: PluginServerContext) {
     onLog: log,
   });
 
+  const quotaReader = createQuotaReader({
+    stateDir,
+    userHome: homedir(),
+    onLog: log,
+  });
+
   const surface = createSurfaceHandlers({
     ...surfaceDeps,
+    quotaReader,
     stateHub,
     productService,
     handoff: input => leadMail.handoff(input),
@@ -1037,6 +1046,24 @@ export default function contribute(server: PluginServerContext) {
   // for both registered Lead and registered Supervisor seats and drives the
   // Lead-mark (160k) rotation state machine for the Project whose registered Lead ended
   // the turn.
+  const quotaTurnMonitor = createQuotaTurnMonitor({
+    stateDir,
+    quotaReader,
+    handoff: (input) => leadMail.handoff(input),
+    lookupAgent: async (agentId) => {
+      const api = paseoApi as { agents?: { ref?: (id: string) => { fetch?: () => Promise<unknown> } } } | undefined;
+      const fetched = await api?.agents?.ref?.(agentId)?.fetch?.();
+      if (!fetched || typeof fetched !== "object") return null;
+      const a = fetched as { provider?: unknown; labels?: unknown; metadata?: unknown };
+      return {
+        provider: typeof a.provider === "string" ? a.provider : null,
+        labels: a.labels && typeof a.labels === "object" ? (a.labels as Record<string, string>) : undefined,
+        metadata: a.metadata && typeof a.metadata === "object" ? (a.metadata as Record<string, unknown>) : undefined,
+      };
+    },
+    onLog: log,
+  });
+
   const settleTurn = (input: LeadTurnEndedInput, context: PluginHookContext, projectRoot?: string): void => {
     capturePaseo(context);
     activeTurnAgents.delete(input.agentId);
@@ -1047,6 +1074,7 @@ export default function contribute(server: PluginServerContext) {
     usage.recordTurnEnd(input.agentId).catch((error) => log(`usage: turn capture deferred — ${String(error)}`));
     docsAlignmentRunner.notifyTurnAfter({ agentId: input.agentId, outcome: input.outcome });
     void leadMail.onLeadTurnEnded(input).catch((error) => log(`lead-mailbox: turn settle deferred — ${String(error)}`));
+    void quotaTurnMonitor.handleTurnAfter({ agentId: input.agentId, outcome: input.outcome }).catch((error) => log(`quota-routing: turn monitor deferred — ${String(error)}`));
   };
   // The unified hook removed timeline in 0.16. Legacy on() hosts may still
   // supply it and may have no turn identity at all.
@@ -1082,6 +1110,7 @@ export default function contribute(server: PluginServerContext) {
   const spool = startSpool(stateDir, factory, {
     ordinaryReady: () => booted && mailRecovered && gateQueueRecovered,
     onLog: log,
+    quotaReader,
     ask: choke.spoolAskHandler,
     // Legacy CLI spelling now enters the same handoff engine as the Owner surface.
     leadRotate: async (request) => {

@@ -6,10 +6,10 @@
  */
 import type { FactoryView } from "../../shared/view.ts";
 
-export type SettingsSectionId = "models" | "skills-tools" | "plugins" | "vault" | "diagnostics";
+export type SettingsSectionId = "models" | "accounts" | "skills-tools" | "plugins" | "vault" | "diagnostics";
 
-/** Display order — the spec's: models, skills & tools, plugins, vault, diagnostics. */
-export const SETTINGS_SECTION_ORDER: readonly SettingsSectionId[] = ["models", "skills-tools", "plugins", "vault", "diagnostics"];
+/** Display order — the spec's: models, accounts, skills & tools, plugins, vault, diagnostics. */
+export const SETTINGS_SECTION_ORDER: readonly SettingsSectionId[] = ["models", "accounts", "skills-tools", "plugins", "vault", "diagnostics"];
 
 export type SettingsWarnings = Record<SettingsSectionId, string | null>;
 
@@ -45,8 +45,11 @@ export function settingsWarnings(view: FactoryView): SettingsWarnings {
   );
   if (updatable.length > 0) plugins.push(`${plural(updatable.length, "update")} available`);
 
+  const brokenAccounts = (view.codexAccounts ?? []).filter((a) => !a.hasAuth || a.quota?.status === "unavailable");
+
   return {
     models: unavailable.length === 0 ? null : `Provider ${unavailable.join(", ")} unavailable — a lane uses it`,
+    accounts: brokenAccounts.length === 0 ? null : `${plural(brokenAccounts.length, "Codex account")} need${brokenAccounts.length === 1 ? "s" : ""} attention`,
     "skills-tools": join(skillsTools),
     plugins: join(plugins),
     vault: view.vault.error,

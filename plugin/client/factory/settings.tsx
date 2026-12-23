@@ -21,6 +21,7 @@ import type { SettingsSectionId, SettingsWarnings } from "./settings-state.ts";
 
 const TITLES: Record<SettingsSectionId, string> = {
   models: "Default models & Lane profiles",
+  accounts: "Accounts",
   "skills-tools": "Skills & Tools",
   plugins: "Plugins",
   vault: "Vault",
@@ -117,6 +118,23 @@ export function SettingsReadOnly({ theme, view, section }: { theme: PluginTheme;
     case "models":
       rows = Object.entries(view.lanes).map(([lane, value]) => <Row key={lane} theme={theme} label={lane} value={value} />);
       break;
+    case "accounts": {
+      const accounts = view.codexAccounts ?? [];
+      rows =
+        accounts.length === 0
+          ? [<Text key="empty" style={text(theme, "meta")}>No Codex account slots configured.</Text>]
+          : accounts.map((acc) => {
+              const q = acc.quota;
+              const summary =
+                q?.status === "available"
+                  ? `5h ${q.fiveHourRemainingPct == null ? "–" : `${Math.round(q.fiveHourRemainingPct)}%`} · wk ${q.weeklyRemainingPct == null ? "–" : `${Math.round(q.weeklyRemainingPct)}%`}`
+                  : acc.hasAuth
+                    ? "ready"
+                    : "no auth";
+              return <Row key={acc.id} theme={theme} label={acc.label} value={acc.email ? `${acc.email} · ${summary}` : summary} />;
+            });
+      break;
+    }
     case "skills-tools":
       rows = [
         ...(view.companionTools ?? []).map((t) => <Row key={t.id} theme={theme} label={t.title} value={t.error ?? t.status.replace("_", " ")} />),

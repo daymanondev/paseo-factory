@@ -310,7 +310,7 @@ export interface LeadMailRuntimeDeps {
    * implementation — find-or-create the standing `seat=lead` agent at the
    * Project's root under its lane.
    */
-  ensureLead: (input: { projectRoot: string; message?: string }) => Promise<EnsureLeadResult>;
+  ensureLead: (input: { projectRoot: string; message?: string; accountSlot?: string; laneOverride?: string }) => Promise<EnsureLeadResult>;
   /**
    * Retire a Project's Lead (v0.0.20, ADR 0013 §5): the surface handlers'
    * `leadRotate` is the implementation — the `retireSeat` sequence of
@@ -2305,7 +2305,19 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     clearLeadAutoReviveGuard(deps.stateDir, slug);
     updateProgress(slug, { state: "creating-successor", failure: undefined });
     let ensured: EnsureLeadResult;
-    try { ensured = await deps.ensureLead({ projectRoot: root }); } catch (error) { ensured = { ok: false, code: "successor-create-failed", error: messageOf(error) }; }
+    const progressBeforeEnsure = progressOf(slug);
+    const targetAccountSlot = progressBeforeEnsure?.toLane?.accountSlot;
+    const targetLaneOverride =
+      progressBeforeEnsure?.reason === "quota-limit" && progressBeforeEnsure.toLane.model !== ""
+        ? `${progressBeforeEnsure.toLane.provider}/${progressBeforeEnsure.toLane.model}${progressBeforeEnsure.toLane.thinking ? `:${progressBeforeEnsure.toLane.thinking}` : ""}`
+        : undefined;
+    try {
+      ensured = await deps.ensureLead({
+        projectRoot: root,
+        ...(targetAccountSlot !== undefined && targetAccountSlot !== "" ? { accountSlot: targetAccountSlot } : {}),
+        ...(targetLaneOverride !== undefined ? { laneOverride: targetLaneOverride } : {}),
+      });
+    } catch (error) { ensured = { ok: false, code: "successor-create-failed", error: messageOf(error) }; }
     if (!stillCurrent(slug, "handoff completion")) {
       if (ensured.ok) await abandonSupersededLead(slug, root);
       return;
@@ -3781,8 +3793,10 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
       clearLeadAutoReviveGuard(deps.stateDir, input.slug);
       if (!current || current.state === "done") {
         const loaded = loadLanes(deps.stateDir, input.slug); const lane = loaded.ok ? loaded.lanes.lead : "pi/zcode/glm-5.3";
+        const toRef = laneRef(input.toLane ?? lane);
+        if (input.toAccountSlot) toRef.accountSlot = input.toAccountSlot;
         writeHandoffProgress(deps.stateDir, input.slug, null);
-        updateProgress(input.slug, { reason: input.reason ?? "owner", state: "scheduled", fromLane: laneRef(input.fromLane ?? lane), toLane: laneRef(input.toLane ?? lane) });
+        updateProgress(input.slug, { reason: input.reason ?? "owner", state: "scheduled", fromLane: laneRef(input.fromLane ?? lane), toLane: toRef });
       }
       writeRotationState(input.slug, reg.root, { rotationState: "rotation_pending" });
       if (input.action === "replaceNow") await completeHandoff(input.slug, reg.root, { agentId: reg.lead ?? "", outcome: { kind: "failed" }, timeline: [], fuseReason: "extraction-send-failed" });

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.61.0] - 2026-12-23
+
+## [0.61.0] - 2026-12-23
+
+### Quota Fallback & Codex Account Pool
+
+- Add machine-wide **Codex Account Pool** (`Settings → Accounts`, `<stateDir>/accounts.json`) with isolated `CODEX_HOME` slots under `<stateDir>/accounts/codex/<id>` (symlinking `config.toml` and `skills`, `0600` `auth.json`, zero OAuth token leakage). Supports **+ Import from current `~/.codex`**, **+ Login new Codex account**, live `5h`/`wk` quota checks (`Test`), and two-step removal (`Remove`).
+- Add per-Project **Quota Fallback Routing** (`Project Panel → Models → Quota fallback`, `<projectStateDir>/lane-routing.json` + `lane-routing-state.json`) supporting `Off | Sticky | Priority` modes across `Worker`, `Lead`, and `Supervisor` roles — routing seamlessly across multiple Codex account slots and cross-provider lanes (e.g. Codex ↔ Antigravity / any fallback lane) with `returnMinPct` hysteresis.
+- Integrate quota routing into runtime spawn & handoff: inject `CODEX_HOME` + `PASEO_FACTORY_ACCOUNT_SLOT` per session via `agent.create.before` / `agent.open.before` (preserving `metadata`), preserve `accountSlotId` on revivable seats, trigger reactive `429` cooldown + substitute handover (`replaceNow`), and trigger proactive extraction handoffs (`reason: "quota-limit"`, Lead `quietPoint: true`) when quota drops below threshold.
+- Save and Copy-on-Apply `quotaFallback` inside `Lane profiles` so standard team setups apply whole to new Projects, render subtle `[account]` badges on the Team tab, display `Quota limit` on handoff banners, and keep mobile strictly view-only.
+
 ## [0.60.4] - 2026-12-23
 
 ### Design Studio

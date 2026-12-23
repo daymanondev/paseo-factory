@@ -36,6 +36,28 @@ import { cancelProjectGates, gateItemBelongsToProject, resolveGateProjectTarget 
 import type { GateQueue } from "./gate-queue.ts";
 import { GATE_QUEUE_FILENAME, readPersistedGateQueue, snapshotFromGateQueueFile } from "./core/gate-queue-status.ts";
 import type { GateQueueItem, GateQueueSnapshot } from "./core/gate-queue-status.ts";
+import {
+  importCurrentCodexAccount,
+  listCodexAccounts,
+  readCodexAuthMetadata,
+  registerCodexAccountSlot,
+  removeCodexAccount,
+} from "./core/account-pool.ts";
+import {
+  QUOTA_FALLBACK_ROLES,
+  evaluateStepHealth,
+  hasConfiguredQuotaFallback,
+  isAntigravityLaneProvider,
+  isCodexLaneProvider,
+  pruneExpiredCooldowns,
+  readProjectQuotaFallback,
+  readQuotaRuntimeState,
+  saveProjectQuotaFallback,
+  selectQuotaFallbackStep,
+} from "./core/quota-routing.ts";
+import type { ProjectQuotaFallbackConfig, QuotaFallbackRole, QuotaStepSnapshot } from "./core/quota-routing.ts";
+import { createQuotaReader } from "./quota-reader.ts";
+import type { QuotaReader } from "./quota-reader.ts";
 import { attemptEvidenceName } from "./core/factory.ts";
 import { boundTaskPeers } from "./task-peers.ts";
 import { peerHandoffsInProgress, projectOwnAndTaskEventsOf, projectPeersInFlight } from "./peer-in-flight.ts";
@@ -64,6 +86,7 @@ export { acceptanceSummary, archiveAcceptedTaskWorkspace } from "./commands.ts";
  * cancelling a running agent) ride the CLI bridge in daemon-cli.ts.
  */
 import { execFile, spawn, spawnSync } from "node:child_process";
+import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
@@ -220,9 +243,15 @@ import {
   historyImports,
   vaultPush,
   vaultSync,
+  accountsImportCodex,
+  accountsLoginCodex,
+  accountsTestCodex,
+  accountsRemoveCodex,
+  quotaFallbackSet,
+  quotaFallbackRefresh,
 } from "../shared/rpc.ts";
 import type { OnboardingPhase, OnboardingPhaseId, OnboardingRun, OnboardingRunResult } from "../shared/rpc.ts";
-import type { CompanionPluginView, AgentView, LaneName, LaneProfileView, Lanes, ProjectDirectoryEntry, ProjectView, SeatDirectoryEntry, VaultStatusView } from "../shared/view.ts";
+import type { CodexAccountView, CompanionPluginView, AgentView, LaneName, LaneProfileView, Lanes, ProjectDirectoryEntry, ProjectQuotaFallbackView, ProjectView, SeatDirectoryEntry, VaultStatusView } from "../shared/view.ts";
 import type { UsageRuntime } from "./usage-rollup.ts";
 import type { TurnTimelineSource } from "./turn-timeline.ts";
 
@@ -238,6 +267,7 @@ export interface SurfaceAgentSnapshot {
   thinkingOptionId?: string | null;
   lastError?: string | null;
   labels: Record<string, string>;
+  metadata?: Record<string, unknown>;
   archivedAt: string | null;
   requiresAttention: boolean;
   attentionReason: string | null;
@@ -552,8 +582,9 @@ export interface SurfaceDeps {
    * fixtures, zero network.
    */
   vaultRunner?: VaultRunner;
-  /**
-   * The per-Project usage rollup runtime (v0.0.87, ADR 0043 §4–§5): the
+  /** Optional quota fallback reader (created internally when omitted). */
+  quotaReader?: QuotaReader;
+  /** Optional per-Project usage rollup runtime (v0.0.87, ADR 0043 §4–§5): the
    * snapshot's `projectUsage` gather, the retiring seat flushes, and the
    * reset/delete hygiene all ride it. Optional so unwired tests degrade to a
    * null usage half, never a failed snapshot.
@@ -605,6 +636,13 @@ function messageOf(err: unknown): string {
 
 function codeOf(err: unknown): string {
   return err instanceof FactoryError ? err.code : "failed";
+}
+
+function accountSlotOf(agent: SurfaceAgentSnapshot): string | undefined {
+  const fromLabel = typeof agent.labels?.factoryAccountSlot === "string" ? agent.labels.factoryAccountSlot.trim() : "";
+  if (fromLabel !== "") return fromLabel;
+  const fromMeta = typeof agent.metadata?.factoryAccountSlot === "string" ? agent.metadata.factoryAccountSlot.trim() : "";
+  return fromMeta !== "" ? fromMeta : undefined;
 }
 
 /** Extracts a validated non-negative integer background-work count, or undefined when absent/invalid. */
@@ -1713,6 +1751,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       queuedMailCount = snapshotCache.getMailboxSummary(join(projectStateDir(deps.stateDir, projectSlug), "mailbox.jsonl")).queuedCount;
     }
     const backgroundWorkCount = backgroundWorkCountOf(agent);
+    const accountSlot = accountSlotOf(agent);
     return {
       lane,
       pendingLane: handoffProgress?.reason === "provider-change" && handoffProgress.state === "scheduled" ? { ...handoffProgress.toLane, scope: lane.scope } : null,
@@ -1735,6 +1774,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       attentionReason: agent.attentionReason,
       ...(agent.lastError === undefined ? {} : { lastError: agent.lastError }),
       ...(backgroundWorkCount === undefined ? {} : { backgroundWorkCount }),
+      ...(accountSlot === undefined ? {} : { accountSlot }),
       cwd: agent.cwd,
     };
   };
@@ -1942,7 +1982,11 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     try { return await pending; }
     finally { if (seatOperations.get(key) === pending) seatOperations.delete(key); }
   };
-  const ensureSeat = (seat: SeatName, input: { projectRoot: string; message?: string }, context?: SurfaceCallContext) => {
+  const ensureSeat = (
+    seat: SeatName,
+    input: { projectRoot: string; message?: string; accountSlot?: string; laneOverride?: string },
+    context?: SurfaceCallContext,
+  ) => {
     const project = projectOrRefusal(input.projectRoot);
     if (!project.ok) return Promise.resolve(project);
     if (seat === "supervisor") {
@@ -2582,7 +2626,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
 
   const ensureSeatUnlocked = async (
     seat: SeatName,
-    input: { projectRoot: string; message?: string },
+    input: { projectRoot: string; message?: string; accountSlot?: string; laneOverride?: string },
     context?: SurfaceCallContext,
     options?: { roleProvider?: boolean },
   ): Promise<{ ok: true; agentId: string; created: boolean; projectRoot: string; slug: string } | { ok: false; code: string; error: string }> => {
@@ -2600,7 +2644,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     } catch {
       // best-effort provider catalog lookup
     }
-    const lane = sanitizeLaneWithProviders(lanes.lanes[seat], providers);
+    const lane = sanitizeLaneWithProviders(input.laneOverride ?? lanes.lanes[seat], providers);
     const parsed = parseLane(lane);
     let agent: SurfaceAgentSnapshot | undefined;
     try {
@@ -2763,6 +2807,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         seat,
         project: project.slug,
         ...(supervisorProduct !== undefined ? { product: supervisorProduct.slug } : {}),
+        ...(input.accountSlot !== undefined && input.accountSlot !== "" ? { factoryAccountSlot: input.accountSlot } : {}),
       };
       const createInWorkspace = async (targetWorkspaceId: string): Promise<{ id: string }> =>
         daemon.workspaces!.ref(targetWorkspaceId).agents.create({
@@ -3290,11 +3335,123 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
   // ---- the Lane profile gather + the machine-anchored reconcile (v0.0.38, ADR 0026 §1–§2) -------
 
   /** One core `LaneProfile` → the wire `LaneProfileView` (description normalized to null). */
+  const quotaReader: QuotaReader =
+    deps.quotaReader ?? createQuotaReader({ stateDir: deps.stateDir, userHome: deps.userHome ?? homedir(), onLog: log });
+
+  const buildCodexAccountView = (slot: ReturnType<typeof listCodexAccounts>[number]): CodexAccountView => {
+    const meta = readCodexAuthMetadata(slot.codexHome);
+    const cached = quotaReader.getCachedCodexSlotQuota(slot.id);
+    return {
+      id: slot.id,
+      label: slot.label,
+      email: cached?.email ?? slot.email ?? meta.email ?? null,
+      plan: cached?.plan ?? slot.plan ?? meta.plan ?? null,
+      hasAuth: meta.hasAuth,
+      codexHome: slot.codexHome,
+      quota: cached
+        ? {
+            status: cached.status,
+            fiveHourRemainingPct: cached.fiveHourRemainingPct,
+            fiveHourResetsAt: cached.fiveHourResetsAt,
+            weeklyRemainingPct: cached.weeklyRemainingPct,
+            weeklyResetsAt: cached.weeklyResetsAt,
+            fetchedAt: cached.fetchedAt,
+            error: cached.error,
+          }
+        : null,
+    };
+  };
+
+  const buildCodexAccountsView = (): CodexAccountView[] => {
+    try {
+      return listCodexAccounts(deps.stateDir).map(buildCodexAccountView);
+    } catch {
+      return [];
+    }
+  };
+
+  const buildCachedProjectQuotaFallbackView = (slug: string): ProjectQuotaFallbackView => {
+    const config = readProjectQuotaFallback(deps.stateDir, slug);
+    const runtime = readQuotaRuntimeState(deps.stateDir, slug);
+    const nowMs = Date.now();
+    const cooldowns = pruneExpiredCooldowns(runtime.cooldowns, nowMs);
+    const activeStepByRole: ProjectQuotaFallbackView["activeStepByRole"] = {};
+    const stepStatusByRole: ProjectQuotaFallbackView["stepStatusByRole"] = {
+      worker: [],
+      lead: [],
+      supervisor: [],
+    };
+    const allExhaustedByRole: ProjectQuotaFallbackView["allExhaustedByRole"] = {
+      worker: false,
+      lead: false,
+      supervisor: false,
+    };
+    const earliestResetAtByRole: ProjectQuotaFallbackView["earliestResetAtByRole"] = {
+      worker: null,
+      lead: null,
+      supervisor: null,
+    };
+    let lastRefresh: string | null = null;
+    for (const role of QUOTA_FALLBACK_ROLES) {
+      const chain = config.roles[role].chain;
+      const snapshotsByStepId: Record<string, QuotaStepSnapshot> = {};
+      for (const step of chain) {
+        const parsed = parseLane(step.lane);
+        let measurement: Parameters<typeof evaluateStepHealth>[1];
+        if (parsed && isCodexLaneProvider(parsed.provider)) {
+          const cached = quotaReader.getCachedCodexSlotQuota(step.account);
+          if (cached) {
+            if (cached.fetchedAt && (lastRefresh === null || cached.fetchedAt > lastRefresh)) {
+              lastRefresh = cached.fetchedAt;
+            }
+            measurement = {
+              status: cached.status,
+              fiveHourRemainingPct: cached.fiveHourRemainingPct,
+              fiveHourResetsAt: cached.fiveHourResetsAt,
+              weeklyRemainingPct: cached.weeklyRemainingPct,
+              weeklyResetsAt: cached.weeklyResetsAt,
+              error: cached.error,
+            };
+          } else {
+            measurement = { status: "not_fetched" };
+          }
+        } else if (parsed && isAntigravityLaneProvider(parsed.provider)) {
+          measurement = { status: "not_fetched" };
+        } else {
+          measurement = { status: "unsupported" };
+        }
+        const { snapshot } = evaluateStepHealth(step, measurement, cooldowns, nowMs);
+        snapshotsByStepId[step.id] = snapshot;
+        stepStatusByRole[role].push(snapshot);
+      }
+      const selection = selectQuotaFallbackStep({
+        config,
+        role,
+        activeStepId: runtime.activeStepByRole[role] ?? null,
+        snapshotsByStepId,
+        nowMs,
+      });
+      if (selection.activeStepId) activeStepByRole[role] = selection.activeStepId;
+      allExhaustedByRole[role] = selection.allExhausted;
+      earliestResetAtByRole[role] = selection.earliestResetAt;
+    }
+    return {
+      config,
+      activeStepByRole,
+      stepStatusByRole,
+      allExhaustedByRole,
+      earliestResetAtByRole,
+      lastQuotaRefreshAt: lastRefresh,
+    };
+  };
+
   const laneProfileViewOf = (profile: LaneProfile, providers: readonly ProviderEntry[] = []): LaneProfileView => ({
     id: profile.id,
     name: profile.name,
     description: profile.description ?? null,
     lanes: normalizeLanesWithProviders(profile.lanes, providers),
+    ...(profile.quotaFallback !== undefined ? { quotaFallback: profile.quotaFallback } : {}),
+    hasQuotaFallback: hasConfiguredQuotaFallback(profile.quotaFallback),
     updatedAt: profile.updatedAt,
   });
 
@@ -4826,7 +4983,22 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     },
 
     async snapshot(input: { projectRoot?: string }, context?: SurfaceCallContext) {
-      return snapshotCache.gatherSnapshot(input, context);
+      const reply = await snapshotCache.gatherSnapshot(input, context);
+      if (!reply.ok) return reply;
+      const codexAccounts = buildCodexAccountsView();
+      const projectSlug = reply.view.project?.slug;
+      const quotaFallback = projectSlug ? buildCachedProjectQuotaFallbackView(projectSlug) : undefined;
+      return {
+        ok: true as const,
+        view: {
+          ...reply.view,
+          codexAccounts,
+          panel: {
+            ...reply.view.panel,
+            ...(quotaFallback !== undefined ? { quotaFallback } : {}),
+          },
+        },
+      };
     },
 
     /**
@@ -4943,6 +5115,135 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         return { ok: true as const };
       } catch (error) {
         return failure("project-settings-invalid", messageOf(error));
+      }
+    },
+
+    async accountsImportCodex(input: { id: string; label?: string }) {
+      try {
+        const sourceCodexHome = process.env.CODEX_HOME || join(deps.userHome ?? homedir(), ".codex");
+        const slot = importCurrentCodexAccount(deps.stateDir, {
+          id: input.id,
+          ...(input.label !== undefined ? { label: input.label } : {}),
+          sourceCodexHome,
+        });
+        await quotaReader.readCodexSlotQuota(slot.id, { force: true }).catch(() => undefined);
+        const accounts = buildCodexAccountsView();
+        const account = accounts.find((a) => a.id === slot.id) ?? buildCodexAccountView(slot);
+        return { ok: true as const, account, accounts };
+      } catch (error) {
+        return failure(codeOf(error), messageOf(error));
+      }
+    },
+
+    async accountsLoginCodex(input: { id: string; label?: string }) {
+      try {
+        const sourceCodexHome = process.env.CODEX_HOME || join(deps.userHome ?? homedir(), ".codex");
+        const slot = registerCodexAccountSlot(deps.stateDir, {
+          id: input.id,
+          ...(input.label !== undefined ? { label: input.label } : {}),
+          sourceCodexHome,
+        });
+        const meta = readCodexAuthMetadata(slot.codexHome);
+        if (meta.hasAuth) {
+          await quotaReader.readCodexSlotQuota(slot.id, { force: true }).catch(() => undefined);
+          const accounts = buildCodexAccountsView();
+          const account = accounts.find((a) => a.id === slot.id) ?? buildCodexAccountView(slot);
+          return {
+            ok: true as const,
+            status: "authenticated" as const,
+            account,
+            accounts,
+            message: `Slot "${slot.id}" is already authenticated.`,
+          };
+        }
+        try {
+          const child = spawn("codex", ["login"], {
+            env: { ...process.env, CODEX_HOME: slot.codexHome },
+            stdio: "ignore",
+            detached: true,
+          });
+          child.unref();
+        } catch (err) {
+          const accounts = buildCodexAccountsView();
+          const account = accounts.find((a) => a.id === slot.id) ?? buildCodexAccountView(slot);
+          return {
+            ok: true as const,
+            status: "started" as const,
+            account,
+            accounts,
+            message: `Slot created at ${slot.codexHome}. Run: CODEX_HOME="${slot.codexHome}" codex login (${messageOf(err)})`,
+          };
+        }
+        const accounts = buildCodexAccountsView();
+        const account = accounts.find((a) => a.id === slot.id) ?? buildCodexAccountView(slot);
+        return {
+          ok: true as const,
+          status: "started" as const,
+          account,
+          accounts,
+          message: `Started "codex login" for slot "${slot.id}". Complete sign-in in your browser, then click Test.`,
+        };
+      } catch (error) {
+        return failure(codeOf(error), messageOf(error));
+      }
+    },
+
+    async accountsTestCodex(input: { id: string }) {
+      try {
+        const slot = listCodexAccounts(deps.stateDir).find((a) => a.id === input.id.trim());
+        if (!slot) return failure("account-not-found", `No Codex account slot "${input.id}"`);
+        await quotaReader.readCodexSlotQuota(slot.id, { force: true });
+        const accounts = buildCodexAccountsView();
+        const account = accounts.find((a) => a.id === slot.id) ?? buildCodexAccountView(slot);
+        return { ok: true as const, account, accounts };
+      } catch (error) {
+        return failure(codeOf(error), messageOf(error));
+      }
+    },
+
+    async accountsRemoveCodex(input: { id: string }) {
+      try {
+        const removed = removeCodexAccount(deps.stateDir, input.id);
+        if (!removed) return failure("account-not-found", `No Codex account slot "${input.id}"`);
+        return { ok: true as const, accounts: buildCodexAccountsView() };
+      } catch (error) {
+        return failure(codeOf(error), messageOf(error));
+      }
+    },
+
+    async quotaFallbackSet(input: { projectRoot: string; config: ProjectQuotaFallbackConfig }) {
+      const project = projectOrRefusal(input.projectRoot);
+      if (!project.ok) return project;
+      try {
+        saveProjectQuotaFallback(deps.stateDir, project.slug, input.config);
+        const quotaFallback = buildCachedProjectQuotaFallbackView(project.slug);
+        return { ok: true as const, quotaFallback };
+      } catch (error) {
+        return failure(codeOf(error), messageOf(error));
+      }
+    },
+
+    async quotaFallbackRefresh(input: { projectRoot?: string; includeAntigravity?: boolean }) {
+      try {
+        const slots = listCodexAccounts(deps.stateDir);
+        await Promise.all(slots.map((s) => quotaReader.readCodexSlotQuota(s.id, { force: true }).catch(() => undefined)));
+        let quotaFallback: ProjectQuotaFallbackView | undefined;
+        if (input.projectRoot) {
+          const project = projectOrRefusal(input.projectRoot);
+          if (!project.ok) return project;
+          const ev = await quotaReader.evaluateProjectAllRoles(project.slug, {
+            force: true,
+            includeAntigravity: input.includeAntigravity === true,
+          });
+          quotaFallback = ev;
+        }
+        return {
+          ok: true as const,
+          codexAccounts: buildCodexAccountsView(),
+          ...(quotaFallback !== undefined ? { quotaFallback } : {}),
+        };
+      } catch (error) {
+        return failure(codeOf(error), messageOf(error));
       }
     },
 
@@ -5327,7 +5628,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       return startSupervisor(input, context);
     },
 
-    async leadEnsure(input: { projectRoot: string; message?: string }, context?: SurfaceCallContext) {
+    async leadEnsure(input: { projectRoot: string; message?: string; accountSlot?: string; laneOverride?: string }, context?: SurfaceCallContext) {
       return ensureSeat("lead", input, context);
     },
 
@@ -8656,6 +8957,12 @@ export function registerSurfaceRpc(
   server.handle(designStudioAdoptOpenDesign, input => handlers.designStudioAdoptOpenDesign(input));
   server.handle(designStudioPrep, (input, context) => handlers.designStudioPrep(input, pass(context)));
   server.handle(codexAutoReviewSet, input => handlers.codexAutoReviewSet(input));
+  server.handle(accountsImportCodex, input => handlers.accountsImportCodex(input));
+  server.handle(accountsLoginCodex, input => handlers.accountsLoginCodex(input));
+  server.handle(accountsTestCodex, input => handlers.accountsTestCodex(input));
+  server.handle(accountsRemoveCodex, input => handlers.accountsRemoveCodex(input));
+  server.handle(quotaFallbackSet, input => handlers.quotaFallbackSet(input));
+  server.handle(quotaFallbackRefresh, input => handlers.quotaFallbackRefresh(input));
   server.handle(lanesSet, (input, context) => handlers.lanesSet(input, pass(context)));
   server.handle(lanesSetBatch, (input, context) => handlers.lanesSetBatch(input, pass(context)));
   server.handle(lanesReset, (input, context) => handlers.lanesReset(input, pass(context)));
