@@ -130,6 +130,8 @@ test("QuotaFallbackSection renders mode, role tabs, ordered steps with badges, a
   assert.match(html, /data-testid="factory-quota-policy-spawn"/);
   assert.match(html, /data-testid="factory-quota-policy-proactive"/);
   assert.match(html, /data-testid="factory-quota-policy-reactive"/);
+  assert.match(html, /data-testid="factory-quota-discard"/);
+  assert.match(html, /data-testid="factory-quota-apply"/);
 });
 
 test("QuotaFallbackSection stays strictly read-only on mobile", async () => {
@@ -149,7 +151,29 @@ test("QuotaFallbackSection stays strictly read-only on mobile", async () => {
   assert.doesNotMatch(html, /data-testid="factory-quota-step-edit-/);
   assert.doesNotMatch(html, /data-testid="factory-quota-step-delete-/);
   assert.doesNotMatch(html, /data-testid="factory-quota-policy-/);
+  assert.doesNotMatch(html, /data-testid="factory-quota-apply"/);
+  assert.doesNotMatch(html, /data-testid="factory-quota-discard"/);
   assert.doesNotMatch(html, /<input/);
+});
+
+test("QuotaFallbackSection edits stay local in draft until Apply is pressed", async () => {
+  const { QuotaFallbackSection } = await loadClientModule("plugin/client/factory/quota-fallback.tsx");
+  let savedCount = 0;
+  const html = renderToStaticMarkup(
+    createElement(QuotaFallbackSection, {
+      theme,
+      projectSlug: "proj-a",
+      quotaFallback,
+      codexAccounts,
+      modelView,
+      mobile: false,
+      busy: false,
+      onSave: () => { savedCount += 1; },
+    }),
+  );
+  assert.equal(savedCount, 0);
+  assert.match(html, /All changes applied/);
+  assert.match(html, /returns to Codex only when AGY drops low/);
 });
 
 test("ProjectPanel Team tab renders account badges and Quota limit handoff reason, and Models tab marks profiles with fallback", async () => {

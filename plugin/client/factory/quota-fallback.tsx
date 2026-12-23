@@ -8,7 +8,7 @@
  */
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Modal, TextInput } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type {
   CodexAccountView,
@@ -172,6 +172,7 @@ function PolicyRow({
 
 export function QuotaFallbackSection({
   theme,
+  projectSlug,
   quotaFallback,
   codexAccounts,
   modelView,
@@ -181,6 +182,7 @@ export function QuotaFallbackSection({
   onRefresh,
 }: {
   theme: PluginTheme;
+  projectSlug?: string;
   quotaFallback?: ProjectQuotaFallbackView;
   codexAccounts: readonly CodexAccountView[];
   modelView?: LanePickerView;
@@ -190,9 +192,15 @@ export function QuotaFallbackSection({
   onRefresh?: (includeAntigravity: boolean) => Promise<boolean> | boolean | void;
 }) {
   const palette = factoryPalette(theme);
-  const config = quotaFallback?.config ?? defaultConfig();
+  const savedConfig = quotaFallback?.config ?? defaultConfig();
+  const savedSerialized = JSON.stringify(savedConfig);
+  const [draft, setDraft] = useState<ProjectQuotaFallbackConfigView>(savedConfig);
+  const [returnDraft, setReturnDraft] = useState(String(savedConfig.returnMinPct));
+  const [saving, setSaving] = useState(false);
+  const lastSavedRef = useRef(savedSerialized);
+  const lastProjectRef = useRef(projectSlug);
+
   const [role, setRole] = useState<QuotaFallbackRole>("worker");
-  const [returnDraft, setReturnDraft] = useState(String(config.returnMinPct));
   const [editing, setEditing] = useState<null | { index: number | null; step: QuotaFallbackStepView }>(null);
   const [draftAccount, setDraftAccount] = useState<string>("");
   const [draft5h, setDraft5h] = useState("10");
@@ -200,10 +208,33 @@ export function QuotaFallbackSection({
   const [draftBucket, setDraftBucket] = useState("20");
 
   useEffect(() => {
-    setReturnDraft(String(config.returnMinPct));
-  }, [config.returnMinPct]);
+    const projectChanged = lastProjectRef.current !== projectSlug;
+    const savedChanged = lastSavedRef.current !== savedSerialized;
+    if (projectChanged) {
+      lastProjectRef.current = projectSlug;
+      lastSavedRef.current = savedSerialized;
+      setDraft(savedConfig);
+      setReturnDraft(String(savedConfig.returnMinPct));
+      setEditing(null);
+      return;
+    }
+    if (savedChanged) {
+      const hadUnsavedEdits = JSON.stringify(draft) !== lastSavedRef.current;
+      lastSavedRef.current = savedSerialized;
+      if (!hadUnsavedEdits) {
+        setDraft(savedConfig);
+        setReturnDraft(String(savedConfig.returnMinPct));
+      }
+    }
+  }, [projectSlug, savedSerialized, savedConfig, draft]);
 
   const canWrite = !mobile && onSave !== undefined && modelView !== undefined;
+  const config = canWrite ? draft : savedConfig;
+  const parsedReturnPct = parsePctInput(returnDraft, config.returnMinPct, 1, 100);
+  const effectiveDraft: ProjectQuotaFallbackConfigView =
+    canWrite && parsedReturnPct !== config.returnMinPct ? { ...config, returnMinPct: parsedReturnPct } : config;
+  const isDirty = canWrite && JSON.stringify(effectiveDraft) !== savedSerialized;
+
   const chain = config.roles[role].chain;
   const statuses = quotaFallback?.stepStatusByRole[role] ?? [];
   const activeId = quotaFallback?.activeStepByRole[role];
@@ -215,7 +246,33 @@ export function QuotaFallbackSection({
 
   const commitConfig = (next: ProjectQuotaFallbackConfigView) => {
     if (!canWrite) return;
-    void onSave(next);
+    setDraft(next);
+  };
+
+  const applyChanges = async () => {
+    if (!canWrite || !isDirty || busy || saving) return;
+    const finalConfig: ProjectQuotaFallbackConfigView = {
+      ...draft,
+      returnMinPct: parsePctInput(returnDraft, draft.returnMinPct, 1, 100),
+    };
+    setReturnDraft(String(finalConfig.returnMinPct));
+    setSaving(true);
+    try {
+      const ok = await onSave(finalConfig);
+      if (ok !== false) {
+        const serialized = JSON.stringify(finalConfig);
+        lastSavedRef.current = serialized;
+        setDraft(finalConfig);
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const discardChanges = () => {
+    setDraft(savedConfig);
+    setReturnDraft(String(savedConfig.returnMinPct));
+    setEditing(null);
   };
 
   const setRoleChain = (nextChain: QuotaFallbackStepView[]) => {
@@ -285,9 +342,9 @@ export function QuotaFallbackSection({
 
   const modeHint =
     config.mode === "sticky"
-      ? "Sticky: stays on the active step until quota drops below its threshold, then rotates forward."
+      ? "Sticky: stays on the active step until its quota drops below threshold, then rotates to the next step (e.g. Codex → AGY, returns to Codex only when AGY drops low)."
       : config.mode === "priority"
-        ? "Priority: prefers the highest healthy step; returns once quota recovers above the return threshold."
+        ? "Priority: always prefers #1 — borrows lower steps while #1 is low, then returns to #1 as soon as it recovers ≥ Return %."
         : "Off: seats use their configured model directly with no automatic quota rotation.";
 
   const laneCard = LANE_CARDS.find((c) => c.id === role) ?? LANE_CARDS[2]!;
@@ -501,7 +558,7 @@ export function QuotaFallbackSection({
               testID="factory-quota-policy-reactive"
               label="Auto-fallback on 429 / quota exhausted (substitute handover)"
               checked={config.policy.reactiveFallbackOn429}
-              disabled={busy}
+              disabled={busy || saving}
               onToggle={() =>
                 commitConfig({
                   ...config,
@@ -509,6 +566,49 @@ export function QuotaFallbackSection({
                 })
               }
             />
+          </View>
+
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: SPACING[2],
+              paddingTop: SPACING[2],
+              borderTopWidth: 1,
+              borderTopColor: theme.colors.border,
+            }}
+          >
+            <View style={{ minWidth: 0, flexShrink: 1 }}>
+              {isDirty ? (
+                <Text testID="factory-quota-dirty" style={text(theme, "meta", "statusWarning")}>
+                  Unsaved changes
+                </Text>
+              ) : (
+                <Text style={text(theme, "meta")}>All changes applied</Text>
+              )}
+            </View>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: SPACING[1.5] }}>
+              <Btn
+                testID="factory-quota-discard"
+                theme={theme}
+                small
+                variant="ghost"
+                label="Discard"
+                disabled={!isDirty || busy || saving}
+                onPress={discardChanges}
+              />
+              <Btn
+                testID="factory-quota-apply"
+                theme={theme}
+                small
+                solid
+                label={saving ? "Applying…" : "Apply"}
+                disabled={!isDirty || busy || saving}
+                onPress={() => { void applyChanges(); }}
+              />
+            </View>
           </View>
         </View>
       ) : (

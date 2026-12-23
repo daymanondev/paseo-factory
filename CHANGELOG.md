@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.61.0] - 2026-12-23
+## [0.61.1] - 2026-12-23
+
+### Quota Fallback UI
+
+- Edit `Quota fallback` settings (`Off | Sticky | Priority`, step add/edit/reorder/delete, `Return ≥ %`, handoff policies) synchronously in local draft state with zero RPC latency while configuring.
+- Add explicit **`Apply`** and **`Discard`** bar (with `Unsaved changes` indicator, desktop-only) so changes only save and trigger a snapshot refresh when confirmed.
+- Clarify the `Sticky` vs `Priority` mode descriptions right below the switcher.
 
 ## [0.61.0] - 2026-12-23
 

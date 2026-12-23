@@ -2749,7 +2749,7 @@ function ProjectUsage({
 }
 
 /** Seat models (Supervisor, Lead, Default worker), then the Lane profile. Every chip opens the same modal as the Team tab. */
-function ModelsTab({ theme, panel, mobile, actions, modelView, machineLanes, hasProjectLaneOverride, codexAccounts = [] }: { theme: PluginTheme; panel: PanelView; mobile: boolean; actions: ProjectPanelActions; modelView?: LanePickerView; machineLanes?: Lanes; hasProjectLaneOverride: boolean; codexAccounts?: readonly CodexAccountView[] }) {
+function ModelsTab({ theme, panel, projectSlug, mobile, actions, modelView, machineLanes, hasProjectLaneOverride, codexAccounts = [] }: { theme: PluginTheme; panel: PanelView; projectSlug?: string; mobile: boolean; actions: ProjectPanelActions; modelView?: LanePickerView; machineLanes?: Lanes; hasProjectLaneOverride: boolean; codexAccounts?: readonly CodexAccountView[] }) {
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -2783,6 +2783,7 @@ function ModelsTab({ theme, panel, mobile, actions, modelView, machineLanes, has
         <Text style={text(theme, "meta")}>Default worker applies to new Peers. Running Peers keep their model.</Text>
         <QuotaFallbackSection
           theme={theme}
+          projectSlug={projectSlug}
           quotaFallback={panel.quotaFallback}
           codexAccounts={codexAccounts}
           modelView={modelView}
@@ -2995,7 +2996,7 @@ export function ProjectPanel({
         actions={actions}
       />
     );
-  const models = <ModelsTab theme={theme} panel={panel} mobile={mobile} actions={actions} modelView={modelView} machineLanes={machineLanes} hasProjectLaneOverride={hasProjectLaneOverride} codexAccounts={codexAccounts} />;
+  const models = <ModelsTab theme={theme} panel={panel} projectSlug={projectSlug} mobile={mobile} actions={actions} modelView={modelView} machineLanes={machineLanes} hasProjectLaneOverride={hasProjectLaneOverride} codexAccounts={codexAccounts} />;
   const packs = <SkillPacks theme={theme} packs={skillPacks} explicit={skillPacksExplicit} {...(!mobile ? { onReset: actions.resetSkillPacks, onManage: actions.manageSkillPacks } : {})} initiallyExpanded={initialUi?.expandedSkillPacks ?? []} busy={actions.busy} {...(!mobile && actions.toggleSkillPack !== undefined ? { onToggle: actions.toggleSkillPack } : {})} />;
   const helperMcpsCard = (
     <ProjectHelperMcps
