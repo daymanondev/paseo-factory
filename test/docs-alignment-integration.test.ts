@@ -414,11 +414,21 @@ test("Runner Path B: spawns isolated worker outside worktrees/, runs 3-attempt G
   let archivedCount = 0;
   let turnCount = 0;
   let workerWorktree = "";
+  const cleanupCalls: Array<{ home: string | undefined; worktreesDir: string; targetWorktreePath?: string; existedAtCall: boolean }> = [];
 
   const runner = createDocsAlignmentRunner({
     stateDir,
     home,
     factory,
+    cleanupWorkspaces: async (targetHome, input) => {
+      cleanupCalls.push({
+        home: targetHome,
+        worktreesDir: input.worktreesDir,
+        ...(input.targetWorktreePath !== undefined ? { targetWorktreePath: input.targetWorktreePath } : {}),
+        existedAtCall: input.targetWorktreePath !== undefined ? existsSync(input.targetWorktreePath) : false,
+      });
+      return { ok: true, removedWorkspaceIds: [], removedProjectIds: [] };
+    },
     daemon: () => ({
       agents: {
         list: async () => ({ entries: [], pageInfo: {} }),
@@ -530,6 +540,14 @@ test("Runner Path B: spawns isolated worker outside worktrees/, runs 3-attempt G
   // Worktree, branch, and worker cleaned up
   assert.equal(existsSync(workerWorktree), false);
   assert.equal(archivedCount, 1);
+  assert.deepEqual(cleanupCalls, [
+    {
+      home,
+      worktreesDir: docsAlignmentWorktreeDir(stateDir, slug),
+      targetWorktreePath: workerWorktree,
+      existedAtCall: false,
+    },
+  ]);
 
   // Re-running when Owner already configured skillPacks NEVER overwrites them
   setProjectSkillPacks(stateDir, slug, ["science"]);
@@ -544,11 +562,21 @@ test("Runner Path B failure: 3 failed Gate attempts persist failed state, leave 
   const factory = createFactory({ stateDir });
   const headBefore = gitOut(repo, ["rev-parse", "HEAD"]);
   let workerWorktree = "";
+  const cleanupCalls: Array<{ home: string | undefined; worktreesDir: string; targetWorktreePath?: string; existedAtCall: boolean }> = [];
 
   const runner = createDocsAlignmentRunner({
     stateDir,
     home,
     factory,
+    cleanupWorkspaces: async (targetHome, input) => {
+      cleanupCalls.push({
+        home: targetHome,
+        worktreesDir: input.worktreesDir,
+        ...(input.targetWorktreePath !== undefined ? { targetWorktreePath: input.targetWorktreePath } : {}),
+        existedAtCall: input.targetWorktreePath !== undefined ? existsSync(input.targetWorktreePath) : false,
+      });
+      return { ok: true, removedWorkspaceIds: [], removedProjectIds: [] };
+    },
     daemon: () => ({
       agents: {
         list: async () => ({ entries: [], pageInfo: {} }),
@@ -588,6 +616,14 @@ test("Runner Path B failure: 3 failed Gate attempts persist failed state, leave 
   assert.equal(gitOut(repo, ["rev-parse", "HEAD"]), headBefore);
   assert.equal(gitOut(repo, ["status", "--porcelain"]), "");
   assert.equal(existsSync(workerWorktree), false);
+  assert.deepEqual(cleanupCalls, [
+    {
+      home,
+      worktreesDir: docsAlignmentWorktreeDir(stateDir, slug),
+      targetWorktreePath: workerWorktree,
+      existedAtCall: false,
+    },
+  ]);
 });
 
 test("Lifecycle & Surface: recoverInterruptedRuns, projectReset vs projectRotate, inspectFactoryForProject, and align_project_docs setup action", async (t) => {
@@ -610,10 +646,15 @@ test("Lifecycle & Surface: recoverInterruptedRuns, projectReset vs projectRotate
     },
   });
 
+  const recoverCleanupCalls: Array<{ home: string | undefined; worktreesDir: string }> = [];
   const runner = createDocsAlignmentRunner({
     stateDir,
     home,
     factory,
+    cleanupWorkspaces: async (targetHome, input) => {
+      recoverCleanupCalls.push({ home: targetHome, worktreesDir: input.worktreesDir });
+      return { ok: true, removedWorkspaceIds: [], removedProjectIds: [] };
+    },
     daemon: () => ({
       agents: {
         list: async () => ({ entries: [], pageInfo: {} }),
@@ -626,11 +667,14 @@ test("Lifecycle & Surface: recoverInterruptedRuns, projectReset vs projectRotate
       },
     }),
   });
-  runner.recoverInterruptedRuns();
+  await runner.recoverInterruptedRuns();
   const afterRecover = readDocsAlignmentState(stateDir, slug);
   assert.equal(afterRecover?.activeRun, undefined);
   assert.equal(afterRecover?.lastRun?.status, "failed");
   assert.equal(existsSync(orphanWt), false);
+  assert.deepEqual(recoverCleanupCalls, [
+    { home, worktreesDir: docsAlignmentWorktreeDir(stateDir, slug) },
+  ]);
 
   // 2. inspectFactoryForProject includes bounded 1-line docsAlignment summary
   const inspectSnap = await inspectFactoryForProject(

@@ -37,7 +37,7 @@ import { listProjectRegistrations, readProjectRegistration, resolveProject } fro
 import { readProjectSettings, setProjectSkillPacks } from "./core/project-settings.ts";
 import { projectSkillPackInventory } from "./core/skill-hub.ts";
 import { findDirtyNonSeatDocPaths, reapWorktreeProcesses } from "./core/workspace.ts";
-import { stopAgentViaCli } from "./daemon-cli.ts";
+import { cleanupDaemonWorkspacesAndProjectsViaWs, stopAgentViaCli } from "./daemon-cli.ts";
 import { projectPeersInFlight, taskFactoryOf } from "./peer-in-flight.ts";
 import { resolveTargetProject, type FactoryRegistry } from "./projects.ts";
 import { laneProviderConfig, resolveRoleLane, type ProviderCatalogEntry } from "./provider-lanes.ts";
@@ -119,6 +119,7 @@ export interface DocsAlignmentRunnerDeps {
   onLog?: (message: string) => void;
   onStateChange?: (event: { projectSlug: string; projectRoot: string; status: DocsAlignmentStatus }) => void;
   stopAgent?: (agentId: string, home?: string) => Promise<unknown>;
+  cleanupWorkspaces?: typeof cleanupDaemonWorkspacesAndProjectsViaWs;
   awaitTurnCompletion?: (input: {
     agentId: string;
     timeoutMs: number;
@@ -357,9 +358,24 @@ async function resolveProviderCatalog(
 
 export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAlignmentRunner {
   const log = deps.onLog ?? (() => {});
+  const cleanupWorkspaces = deps.cleanupWorkspaces ?? cleanupDaemonWorkspacesAndProjectsViaWs;
   const activeRuns = new Map<string, ActiveRunHandle>();
   const reservedSlugs = new Set<string>();
   const turnWaiters = new Map<string, { settle: (res: TurnOutcome) => void }>();
+
+  const sweepRetiredDocsAlignmentWorkspaces = async (
+    slug: string,
+    targetWorktreePath?: string,
+  ): Promise<void> => {
+    try {
+      await cleanupWorkspaces(deps.home, {
+        worktreesDir: docsAlignmentWorktreeDir(deps.stateDir, slug),
+        ...(targetWorktreePath !== undefined ? { targetWorktreePath } : {}),
+      });
+    } catch {
+      // best-effort daemon workspace sweep
+    }
+  };
 
   const emitState = (projectSlug: string, projectRoot: string, status: DocsAlignmentStatus): void => {
     deps.onStateChange?.({ projectSlug, projectRoot, status });
@@ -656,17 +672,20 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
     }
   };
 
-  const recoverInterruptedRuns = (): Promise<void> => {
+  const recoverInterruptedRuns = async (): Promise<void> => {
     const nowIso = new Date().toISOString();
     for (const reg of listProjectRegistrations(deps.stateDir)) {
       try {
+        let shouldSweep = false;
         const existing = readDocsAlignmentState(deps.stateDir, reg.slug);
         if (existing?.activeRun?.status === "running" && !isRunActive(reg.slug, existing.activeRun.runId)) {
           recoverInterruptedDocsAlignmentState(deps.stateDir, reg.slug, nowIso);
           emitState(reg.slug, reg.root, "failed");
+          shouldSweep = true;
         }
         const wtDir = docsAlignmentWorktreeDir(deps.stateDir, reg.slug);
         if (existsSync(wtDir)) {
+          shouldSweep = true;
           for (const entry of readdirSync(wtDir, { withFileTypes: true })) {
             if (!entry.isDirectory()) continue;
             if (isRunActive(reg.slug, entry.name)) continue;
@@ -675,11 +694,13 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
             cleanupWorktreeAndBranchSync(reg.root, wtPath, branchName);
           }
         }
+        if (shouldSweep) {
+          await sweepRetiredDocsAlignmentWorkspaces(reg.slug);
+        }
       } catch (err) {
         log(`docs-alignment: boot recovery failed for ${reg.slug}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    return Promise.resolve();
   };
 
   const cancelForProject = async (slug: string): Promise<void> => {
@@ -1356,6 +1377,7 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
         reservedSlugs.delete(slug);
         await stopAndArchiveWorker(handle.agentId);
         await cleanupWorktreeAndBranch(projectRoot, worktreePath, branchName);
+        await sweepRetiredDocsAlignmentWorkspaces(slug, worktreePath);
       }
     };
 

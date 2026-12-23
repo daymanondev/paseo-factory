@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.60.2] - 2026-12-23
+
+### Docs alignment
+
+- Automatically archive the temporary Paseo workspace created for `Docs alignment` runs when alignment finishes, fails, cancels, or recovers on daemon startup so retired `factory/docs-alignment-*` workspaces do not linger in the sidebar.
+
 ## [0.60.1] - 2026-12-23
 
 ### Docs alignment
