@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "archetype": "tactile-utility",
+  "source": "inferred",
+  "locked": false,
+  "palette": {
+    "canvas": "#0e1013",
+    "surface": "#15181d",
+    "primaryInk": "#edf0f5",
+    "mutedInk": "#a1aab8",
+    "accent": "#0F766E",
+    "secondaryAccent": "#D97706",
+    "mode": "adaptive"
+  },
+  "typography": {
+    "displayFont": "be-vietnam-pro",
+    "bodyFont": "plus-jakarta-sans",
+    "monoFont": "jetbrains-mono",
+    "scale": "display-tight"
+  },
+  "updatedAt": "2026-12-23T11:21:08.226Z",
+  "shapeAndDepth": {
+    "radiusScale": "balanced",
+    "elevationStyle": "soft-shadow",
+    "borderStyle": "hairline"
+  },
+  "iconLanguage": {
+    "style": "physical-instrument",
+    "strokeOrFill": "tactile-2d-bevel-silhouette",
+    "motifNotes": "Grounded in real hardware or paper metaphor with specular rim lighting."
+  },
+  "voiceAndTone": {
+    "tone": "Direct, trustworthy, practical",
+    "microcopyRules": "Highlight speed, offline reliability, and real-world task completion.",
+    "forbiddenPatterns": [
+      "fluffy metaphors unrelated to utility",
+      "vague AI slogans"
+    ]
+  }
+}
