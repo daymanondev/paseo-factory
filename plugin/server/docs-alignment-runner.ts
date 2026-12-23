@@ -1,6 +1,18 @@
 import { execFile, execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  rmdirSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { DocsAlignmentView } from "../shared/view.ts";
@@ -11,10 +23,10 @@ import {
   DOCS_ALIGNMENT_BRANCH_PREFIX,
   DOCS_ALIGNMENT_DEFAULT_TIMEOUT_MS,
   DOCS_ALIGNMENT_MAX_ATTEMPTS,
+  DOCS_ALIGNMENT_MAX_TURN_TIMEOUT_MS,
   REPO_MANIFEST_PATH,
   buildDocsAlignmentWorkerPrompt,
   docsAlignmentWorktreeDir,
-  docsAlignmentWorktreePath,
   inspectProjectDocsAlignment,
   parseRepoManifest,
   readDocsAlignmentState,
@@ -37,7 +49,12 @@ import { listProjectRegistrations, readProjectRegistration, resolveProject } fro
 import { readProjectSettings, setProjectSkillPacks } from "./core/project-settings.ts";
 import { projectSkillPackInventory } from "./core/skill-hub.ts";
 import { findDirtyNonSeatDocPaths, reapWorktreeProcesses } from "./core/workspace.ts";
-import { cleanupDaemonWorkspacesAndProjectsViaWs, stopAgentViaCli } from "./daemon-cli.ts";
+import {
+  cleanupDaemonWorkspacesAndProjectsViaWs,
+  isPaseoWorkspaceArchivedOnDisk,
+  restoreDaemonWorkspaceViaWs,
+  stopAgentViaCli,
+} from "./daemon-cli.ts";
 import { projectPeersInFlight, taskFactoryOf } from "./peer-in-flight.ts";
 import { resolveTargetProject, type FactoryRegistry } from "./projects.ts";
 import { laneProviderConfig, resolveRoleLane, type ProviderCatalogEntry } from "./provider-lanes.ts";
@@ -67,6 +84,19 @@ export interface DocsAlignmentDaemonApi {
       timeline?: Pick<TurnTimelineSource, "refetch">;
     };
   };
+  workspaces?: {
+    open?(input: { cwd: string }): Promise<{ id?: string; projectId?: string }>;
+    ref(id: string): {
+      agents: {
+        create(options: {
+          config: { provider: string; thinkingOptionId?: string; featureValues?: Record<string, unknown> };
+          title: string;
+          labels: Record<string, string>;
+          prompt?: string;
+        }): Promise<{ id: string }>;
+      };
+    };
+  };
   providers?: {
     listAvailable(): Promise<{ providers: { provider: string; available: boolean }[] }>;
     listModels?(provider: string): Promise<{
@@ -85,6 +115,7 @@ export interface DocsAlignmentRunInput {
   project?: string;
   reason?: string;
   timeoutMs?: number;
+  maxTurnTimeoutMs?: number;
   awaitCompletion?: boolean;
 }
 
@@ -120,6 +151,7 @@ export interface DocsAlignmentRunnerDeps {
   onStateChange?: (event: { projectSlug: string; projectRoot: string; status: DocsAlignmentStatus }) => void;
   stopAgent?: (agentId: string, home?: string) => Promise<unknown>;
   cleanupWorkspaces?: typeof cleanupDaemonWorkspacesAndProjectsViaWs;
+  pollIntervalMs?: number;
   awaitTurnCompletion?: (input: {
     agentId: string;
     timeoutMs: number;
@@ -143,6 +175,7 @@ export interface DocsAlignmentRunner {
   notifyTurnAfter(input: DocsAlignmentTurnEndedInput): void;
   isRunActive(slug: string, runId: string): boolean;
   isWorktreeCwd(cwd: string): boolean;
+  isActiveAgent(agentId: string): boolean;
 }
 
 interface ActiveRunHandle {
@@ -165,6 +198,255 @@ interface WorkerSummary {
   removed: string[];
   warnings: string[];
   notes: string[];
+}
+
+interface AllowedFileSnapshot {
+  existed: boolean;
+  isSymlink: boolean;
+  content?: Buffer;
+  symlinkTarget?: string;
+}
+
+interface PreExistingOtherEntry {
+  tracked: boolean;
+  fingerprint: string;
+  content?: Buffer;
+}
+
+interface ProjectPreRunSnapshot {
+  baseSha: string;
+  allowedFiles: Map<string, AllowedFileSnapshot>;
+  existedDirs: Record<".paseo-factory" | "docs", boolean>;
+  preExistingOtherFiles: Map<string, PreExistingOtherEntry>;
+}
+
+const DEFAULT_POLL_INTERVAL_MS = 1_500;
+const IDLE_COMPLETION_GRACE_MS = 500;
+
+function fingerprintPath(absPath: string): string {
+  try {
+    const lst = lstatSync(absPath);
+    if (lst.isSymbolicLink()) {
+      return `symlink:${readlinkSync(absPath)}`;
+    }
+    if (lst.isDirectory()) {
+      return "dir";
+    }
+    if (lst.isFile()) {
+      const hash = createHash("sha256").update(readFileSync(absPath)).digest("hex");
+      return `file:${lst.size}:${Math.trunc(lst.mtimeMs)}:${hash}`;
+    }
+    return `other:${lst.mode}:${lst.size}`;
+  } catch {
+    return "missing";
+  }
+}
+
+function allowedDocsFingerprint(projectRoot: string): string {
+  const parts: string[] = [];
+  for (const rel of DOCS_ALIGNMENT_ALLOWED_RELATIVE_FILES) {
+    const abs = join(projectRoot, rel);
+    try {
+      const lst = lstatSync(abs);
+      if (lst.isSymbolicLink()) {
+        parts.push(`${rel}:sym:${readlinkSync(abs)}`);
+      } else {
+        parts.push(`${rel}:${lst.size}:${Math.trunc(lst.mtimeMs)}`);
+      }
+    } catch {
+      parts.push(`${rel}:missing`);
+    }
+  }
+  return parts.join("|");
+}
+
+function extractTimelineTailKey(entries: readonly unknown[]): string {
+  if (entries.length === 0) return "";
+  const last = entries[entries.length - 1];
+  if (typeof last !== "object" || last === null) return `${entries.length}:non-obj`;
+  const obj = last as Record<string, unknown>;
+  const item = typeof obj.item === "object" && obj.item !== null ? (obj.item as Record<string, unknown>) : obj;
+  const id = String(obj.id ?? item.id ?? item.callId ?? "");
+  const seq = String(obj.seq ?? obj.seq_start ?? "");
+  const ts = String(obj.timestamp ?? "");
+  const type = String(item.type ?? obj.type ?? "");
+  const status = String(item.status ?? obj.status ?? "");
+  const textLen =
+    (typeof item.text === "string" ? item.text.length : 0) +
+    (typeof obj.text === "string" ? obj.text.length : 0) +
+    (typeof item.content === "string" ? item.content.length : 0) +
+    (typeof obj.content === "string" ? obj.content.length : 0);
+  return `${entries.length}|${id}|${seq}|${ts}|${type}|${status}|${textLen}`;
+}
+
+function parsePorcelainStatusZ(stdout: string): Array<{ path: string; tracked: boolean }> {
+  if (stdout === "") return [];
+  const entries: Array<{ path: string; tracked: boolean }> = [];
+  const tokens = stdout.split("\0");
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token === "") continue;
+    const x = token[0] ?? " ";
+    const y = token[1] ?? " ";
+    const tracked = !(x === "?" && y === "?");
+    const file1 = token.slice(3).replace(/\\/g, "/");
+    if (file1 !== "") entries.push({ path: file1, tracked });
+    if (x === "R" || x === "C" || y === "R" || y === "C") {
+      const file2 = (tokens[i + 1] ?? "").replace(/\\/g, "/");
+      if (file2 !== "") entries.push({ path: file2, tracked });
+      i += 1;
+    }
+  }
+  return entries;
+}
+
+function safeRealpath(target: string): string {
+  try {
+    return realpathSync(target);
+  } catch {
+    return resolve(target);
+  }
+}
+
+async function captureProjectPreRunSnapshot(
+  projectRoot: string,
+  baseSha: string,
+): Promise<ProjectPreRunSnapshot> {
+  const allowedFiles = new Map<string, AllowedFileSnapshot>();
+  for (const rel of DOCS_ALIGNMENT_ALLOWED_RELATIVE_FILES) {
+    const abs = join(projectRoot, rel);
+    try {
+      const lst = lstatSync(abs);
+      if (lst.isSymbolicLink()) {
+        allowedFiles.set(rel, {
+          existed: true,
+          isSymlink: true,
+          symlinkTarget: readlinkSync(abs),
+        });
+      } else if (lst.isFile()) {
+        allowedFiles.set(rel, {
+          existed: true,
+          isSymlink: false,
+          content: readFileSync(abs),
+        });
+      } else {
+        allowedFiles.set(rel, { existed: true, isSymlink: false });
+      }
+    } catch {
+      allowedFiles.set(rel, { existed: false, isSymlink: false });
+    }
+  }
+  const existedDirs: Record<".paseo-factory" | "docs", boolean> = {
+    ".paseo-factory": existsSync(join(projectRoot, ".paseo-factory")),
+    docs: existsSync(join(projectRoot, "docs")),
+  };
+  const preExistingOtherFiles = new Map<string, PreExistingOtherEntry>();
+  const statusRes = await runGit(projectRoot, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+  if (statusRes.ok) {
+    for (const entry of parsePorcelainStatusZ(statusRes.stdout)) {
+      if (ALLOWED_RELATIVE_FILE_SET.has(entry.path)) continue;
+      const absOther = join(projectRoot, entry.path);
+      let content: Buffer | undefined;
+      if (!entry.tracked && !entry.path.startsWith("node_modules/")) {
+        try {
+          const lst = lstatSync(absOther);
+          if (lst.isFile() && lst.size <= 10 * 1024 * 1024) {
+            content = readFileSync(absOther);
+          }
+        } catch {
+          // ignore unreadable files
+        }
+      }
+      preExistingOtherFiles.set(entry.path, {
+        tracked: entry.tracked,
+        fingerprint: fingerprintPath(absOther),
+        ...(content !== undefined ? { content } : {}),
+      });
+    }
+  }
+  return { baseSha, allowedFiles, existedDirs, preExistingOtherFiles };
+}
+
+function computeUnchangedPreExistingPaths(
+  projectRoot: string,
+  snapshot: ProjectPreRunSnapshot,
+): Set<string> {
+  const unchanged = new Set<string>();
+  for (const [relPath, entry] of snapshot.preExistingOtherFiles.entries()) {
+    const currentFp = fingerprintPath(join(projectRoot, relPath));
+    if (currentFp === entry.fingerprint) {
+      unchanged.add(relPath);
+    }
+  }
+  return unchanged;
+}
+
+async function rollbackProjectSnapshot(
+  projectRoot: string,
+  snapshot: ProjectPreRunSnapshot,
+): Promise<void> {
+  if (!existsSync(projectRoot)) return;
+  await runGit(projectRoot, ["reset", "-q", "HEAD", "--", ...DOCS_ALIGNMENT_ALLOWED_RELATIVE_FILES]);
+  for (const [relPath, fileSnap] of snapshot.allowedFiles.entries()) {
+    const absPath = join(projectRoot, relPath);
+    try {
+      if (!fileSnap.existed) {
+        rmSync(absPath, { force: true, recursive: true });
+      } else if (fileSnap.isSymlink && fileSnap.symlinkTarget !== undefined) {
+        mkdirSync(dirname(absPath), { recursive: true });
+        rmSync(absPath, { force: true, recursive: true });
+        symlinkSync(fileSnap.symlinkTarget, absPath);
+      } else if (fileSnap.content !== undefined) {
+        mkdirSync(dirname(absPath), { recursive: true });
+        try {
+          if (lstatSync(absPath).isSymbolicLink()) rmSync(absPath, { force: true });
+        } catch {
+          // file missing
+        }
+        writeFileSync(absPath, fileSnap.content);
+      }
+    } catch {
+      // best-effort restore
+    }
+  }
+  for (const dirRel of [".paseo-factory", "docs"] as const) {
+    if (snapshot.existedDirs[dirRel]) continue;
+    const absDir = join(projectRoot, dirRel);
+    try {
+      if (existsSync(absDir) && readdirSync(absDir).length === 0) {
+        rmdirSync(absDir);
+      }
+    } catch {
+      // best-effort empty dir cleanup
+    }
+  }
+  const statusRes = await runGit(projectRoot, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+  if (!statusRes.ok) return;
+  for (const entry of parsePorcelainStatusZ(statusRes.stdout)) {
+    if (ALLOWED_RELATIVE_FILE_SET.has(entry.path)) continue;
+    const preExisting = snapshot.preExistingOtherFiles.get(entry.path);
+    const absPath = join(projectRoot, entry.path);
+    if (preExisting !== undefined && fingerprintPath(absPath) === preExisting.fingerprint) {
+      continue;
+    }
+    if (preExisting?.content !== undefined) {
+      try {
+        mkdirSync(dirname(absPath), { recursive: true });
+        writeFileSync(absPath, preExisting.content);
+      } catch {
+        // best-effort restore
+      }
+    } else if (!entry.tracked) {
+      try {
+        rmSync(absPath, { recursive: true, force: true });
+      } catch {
+        // best-effort cleanup
+      }
+    } else {
+      await runGit(projectRoot, ["reset", "-q", "HEAD", "--", entry.path]);
+      await runGit(projectRoot, ["checkout", "-q", "--", entry.path]);
+    }
+  }
 }
 
 const DEFAULT_GIT_AUTHOR = [
@@ -399,6 +681,14 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
     return false;
   };
 
+  const isActiveAgent = (agentId: string): boolean => {
+    if (typeof agentId !== "string" || agentId.trim() === "") return false;
+    for (const active of activeRuns.values()) {
+      if (active.agentId === agentId) return true;
+    }
+    return false;
+  };
+
   const resolveProjectTarget = (input: {
     projectRoot?: string;
     project?: string;
@@ -460,22 +750,6 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
     }
   };
 
-  const cleanupWorktreeAndBranch = async (
-    projectRoot: string,
-    worktreePath: string,
-    branchName: string,
-  ): Promise<void> => {
-    cleanupWorktreeLocal(worktreePath);
-    if (existsSync(projectRoot)) {
-      await runGit(projectRoot, ["worktree", "remove", "--force", worktreePath]);
-    }
-    cleanupWorktreeLocal(worktreePath);
-    if (existsSync(projectRoot)) {
-      await runGit(projectRoot, ["worktree", "prune"]);
-      await runGit(projectRoot, ["branch", "-D", branchName]);
-    }
-  };
-
   const stopAndArchiveWorker = async (agentId: string | undefined): Promise<void> => {
     if (!agentId) return;
     const stopFn = deps.stopAgent ?? stopAgentViaCli;
@@ -492,9 +766,24 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
     }
   };
 
+  const captureTimelineTailKey = async (agentId: string): Promise<string | undefined> => {
+    const daemon = deps.daemon();
+    const timeline = daemon?.agents?.ref(agentId).timeline;
+    if (!timeline?.refetch) return undefined;
+    try {
+      const page = await timeline.refetch({ direction: "tail", limit: 3 });
+      return extractTimelineTailKey(page.entries ?? []);
+    } catch {
+      return undefined;
+    }
+  };
+
   const prepareTurnWaiter = (
     agentId: string,
-    timeoutMs: number,
+    inactivityTimeoutMs: number,
+    maxTurnTimeoutMs: number,
+    projectRoot: string,
+    baselineTimelineKey: string | undefined,
     isCancelled: () => boolean,
     registerCancelHook: (hook: () => void) => void,
   ): { promise: Promise<TurnOutcome>; cancel: () => void } => {
@@ -513,25 +802,35 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
         };
         cancelFn = () => done({ outcome: "cancelled" });
         registerCancelHook(cancelFn);
-        deps.awaitTurnCompletion!({ agentId, timeoutMs }).then(done, (err) =>
+        deps.awaitTurnCompletion!({ agentId, timeoutMs: inactivityTimeoutMs }).then(done, (err) =>
           done({ outcome: "error", error: err instanceof Error ? err.message : String(err) }),
         );
       });
       return { promise, cancel: cancelFn };
     }
 
+    const pollIntervalMs = deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+    const baselineDocsFp = allowedDocsFingerprint(projectRoot);
     let cancelFn = () => {};
     const promise = new Promise<TurnOutcome>((resolveTurn) => {
       let settled = false;
       let sawRunning = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      let pollCount = 0;
+      let timelineProbeInFlight = false;
+      let lastAgentTsKey: string | undefined;
+      let lastDocsFp = baselineDocsFp;
+      let lastTimelineKey = baselineTimelineKey;
+      let currentTimelineKey = baselineTimelineKey;
+      let inactivityTimer: ReturnType<typeof setTimeout> | undefined;
+      let hardTimer: ReturnType<typeof setTimeout> | undefined;
       let pollTimer: ReturnType<typeof setInterval> | undefined;
       let idleGraceTimer: ReturnType<typeof setTimeout> | undefined;
 
       const finish = (res: TurnOutcome) => {
         if (settled) return;
         settled = true;
-        if (timer !== undefined) clearTimeout(timer);
+        if (inactivityTimer !== undefined) clearTimeout(inactivityTimer);
+        if (hardTimer !== undefined) clearTimeout(hardTimer);
         if (pollTimer !== undefined) clearInterval(pollTimer);
         if (idleGraceTimer !== undefined) clearTimeout(idleGraceTimer);
         if (turnWaiters.get(agentId)?.settle === finish) {
@@ -540,13 +839,33 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
         resolveTurn(res);
       };
 
+      const armInactivityTimer = () => {
+        if (settled) return;
+        if (inactivityTimer !== undefined) clearTimeout(inactivityTimer);
+        inactivityTimer = setTimeout(() => {
+          finish({
+            outcome: "timeout",
+            error: `Docs alignment worker stalled with no progress for ${inactivityTimeoutMs}ms`,
+          });
+        }, inactivityTimeoutMs);
+      };
+
+      const noteProgress = () => {
+        if (settled) return;
+        armInactivityTimer();
+      };
+
       cancelFn = () => finish({ outcome: "cancelled" });
       registerCancelHook(cancelFn);
       turnWaiters.set(agentId, { settle: finish });
 
-      timer = setTimeout(() => {
-        finish({ outcome: "timeout", error: `Docs alignment worker timed out after ${timeoutMs}ms` });
-      }, timeoutMs);
+      armInactivityTimer();
+      hardTimer = setTimeout(() => {
+        finish({
+          outcome: "timeout",
+          error: `Docs alignment worker exceeded max turn timeout (${maxTurnTimeoutMs}ms)`,
+        });
+      }, maxTurnTimeoutMs);
 
       pollTimer = setInterval(() => {
         if (settled) return;
@@ -554,6 +873,7 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
           finish({ outcome: "cancelled" });
           return;
         }
+        pollCount += 1;
         const daemon = deps.daemon();
         if (!daemon?.agents?.list) return;
         void daemon.agents
@@ -565,24 +885,89 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
               finish({ outcome: "error", error: "Docs alignment worker was archived before finishing" });
               return;
             }
-            if (found.status === "running" || found.status === "initializing") {
-              sawRunning = true;
-              return;
-            }
             if (found.status === "error") {
               finish({ outcome: "error", error: found.lastError ?? "Docs alignment worker entered error state" });
               return;
             }
-            if (sawRunning && found.status === "idle" && idleGraceTimer === undefined) {
-              idleGraceTimer = setTimeout(() => {
-                finish({ outcome: "completed" });
-              }, 250);
+
+            const isActiveStatus = found.status === "running" || found.status === "initializing";
+            const tsKey = `${found.updatedAt ?? ""}|${(found as { lastActivityAt?: string }).lastActivityAt ?? ""}`;
+            let agentTsChanged = false;
+            if (lastAgentTsKey === undefined) {
+              lastAgentTsKey = tsKey;
+            } else if (tsKey !== lastAgentTsKey) {
+              lastAgentTsKey = tsKey;
+              agentTsChanged = true;
+            }
+
+            const docsFp = allowedDocsFingerprint(projectRoot);
+            const docsChanged = docsFp !== lastDocsFp;
+            if (docsChanged) {
+              lastDocsFp = docsFp;
+            }
+
+            if (isActiveStatus && (agentTsChanged || docsChanged)) {
+              noteProgress();
+            }
+
+            if ((pollCount % 4 === 0 || !agentTsChanged) && !timelineProbeInFlight) {
+              const timeline = daemon.agents.ref(agentId).timeline;
+              if (timeline?.refetch) {
+                timelineProbeInFlight = true;
+                void timeline
+                  .refetch({ direction: "tail", limit: 3 })
+                  .then((page) => {
+                    if (settled) return;
+                    const nextKey = extractTimelineTailKey(page.entries ?? []);
+                    currentTimelineKey = nextKey;
+                    if (lastTimelineKey === undefined) {
+                      lastTimelineKey = nextKey;
+                    } else if (nextKey !== lastTimelineKey) {
+                      lastTimelineKey = nextKey;
+                      if (isActiveStatus) {
+                        noteProgress();
+                      }
+                    }
+                  })
+                  .catch(() => {
+                    // ignore transient timeline probe failures
+                  })
+                  .finally(() => {
+                    timelineProbeInFlight = false;
+                  });
+              }
+            }
+
+            if (isActiveStatus) {
+              sawRunning = true;
+              if (idleGraceTimer !== undefined) {
+                clearTimeout(idleGraceTimer);
+                idleGraceTimer = undefined;
+                armInactivityTimer();
+              }
+              return;
+            }
+            if (found.status === "idle") {
+              const timelineProgressed =
+                currentTimelineKey !== undefined &&
+                currentTimelineKey !== "" &&
+                currentTimelineKey !== baselineTimelineKey;
+              const docsProgressed = docsFp !== baselineDocsFp;
+              if ((sawRunning || timelineProgressed || docsProgressed) && idleGraceTimer === undefined) {
+                if (inactivityTimer !== undefined) {
+                  clearTimeout(inactivityTimer);
+                  inactivityTimer = undefined;
+                }
+                idleGraceTimer = setTimeout(() => {
+                  finish({ outcome: "completed" });
+                }, IDLE_COMPLETION_GRACE_MS);
+              }
             }
           })
           .catch(() => {
             // ignore transient list poll failures
           });
-      }, 1_500);
+      }, pollIntervalMs);
     });
     return { promise, cancel: cancelFn };
   };
@@ -685,10 +1070,10 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
         }
         const wtDir = docsAlignmentWorktreeDir(deps.stateDir, reg.slug);
         if (existsSync(wtDir)) {
-          shouldSweep = true;
           for (const entry of readdirSync(wtDir, { withFileTypes: true })) {
             if (!entry.isDirectory()) continue;
             if (isRunActive(reg.slug, entry.name)) continue;
+            shouldSweep = true;
             const wtPath = join(wtDir, entry.name);
             const branchName = `${DOCS_ALIGNMENT_BRANCH_PREFIX}${entry.name}`;
             cleanupWorktreeAndBranchSync(reg.root, wtPath, branchName);
@@ -765,16 +1150,17 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
     // Check writable in-flight Peers (exact quiet-point predicate from factory-setup-runner).
     const daemon = deps.daemon();
     const rootFactory = deps.registry?.root ?? deps.factory;
+    let liveAgents: SurfaceAgentSnapshot[] = [];
     if (daemon?.agents?.list !== undefined) {
       const listed = await daemon.agents.list({ filter: { includeArchived: false, includeBackground: true } });
-      const live = listed.entries.map((entry) => entry.agent).filter((agent) => agent.archivedAt === null);
+      liveAgents = listed.entries.map((entry) => entry.agent).filter((agent) => agent.archivedAt === null);
       const source = { factory: rootFactory, ...(deps.registry === undefined ? {} : { registry: deps.registry }) };
       const inFlight = projectPeersInFlight({
         stateDir: deps.stateDir,
         slug,
         root: projectRoot,
         source,
-        live,
+        live: liveAgents,
         law: "quiet-point",
       });
       const writable = inFlight.find((round) => {
@@ -963,19 +1349,50 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
       };
     }
     const baseSha = baseHeadRes.stdout.trim();
-    const branchName = `${DOCS_ALIGNMENT_BRANCH_PREFIX}${runId}`;
-    const worktreePath = docsAlignmentWorktreePath(deps.stateDir, slug, runId);
-    mkdirSync(dirname(worktreePath), { recursive: true });
+    const preRunSnapshot = await captureProjectPreRunSnapshot(projectRoot, baseSha);
 
-    const wtRes = await runGit(projectRoot, ["worktree", "add", "-b", branchName, worktreePath, baseSha]);
-    if (!wtRes.ok) {
-      return {
-        ok: false,
-        code: "worktree-failed",
-        error: `Failed to create isolated docs alignment worktree: ${wtRes.message}`,
-        project: slug,
-        projectRoot,
-      };
+    // Resolve the Project's own Paseo workspace id (never create a temporary sidebar workspace).
+    const realProjectRoot = safeRealpath(projectRoot);
+    const regWorkspaceId = readProjectRegistration(deps.stateDir, slug)?.workspaceId;
+    const seatWorkspaceCandidates: string[] = [];
+    for (const agent of liveAgents) {
+      if (agent.labels?.project !== slug) continue;
+      if (agent.labels?.seat !== "supervisor" && agent.labels?.seat !== "lead") continue;
+      const wsId = typeof agent.workspaceId === "string" ? agent.workspaceId.trim() : "";
+      if (wsId === "") continue;
+      if (typeof agent.cwd === "string" && agent.cwd.trim() !== "" && safeRealpath(agent.cwd) !== realProjectRoot) {
+        continue;
+      }
+      if (!seatWorkspaceCandidates.includes(wsId)) {
+        seatWorkspaceCandidates.push(wsId);
+      }
+    }
+    const candidateWorkspaceIds = [
+      ...seatWorkspaceCandidates,
+      ...(typeof regWorkspaceId === "string" && regWorkspaceId.trim() !== "" && !seatWorkspaceCandidates.includes(regWorkspaceId.trim())
+        ? [regWorkspaceId.trim()]
+        : []),
+    ];
+    let targetWorkspaceId =
+      candidateWorkspaceIds.find((id) => !isPaseoWorkspaceArchivedOnDisk(deps.home, id)) ??
+      candidateWorkspaceIds[0];
+
+    if (targetWorkspaceId !== undefined && isPaseoWorkspaceArchivedOnDisk(deps.home, targetWorkspaceId)) {
+      try {
+        await restoreDaemonWorkspaceViaWs(deps.home, targetWorkspaceId);
+      } catch {
+        // fall through; createWorkerInProjectWorkspace retries recovery if needed
+      }
+    }
+    if (targetWorkspaceId === undefined && typeof daemon.workspaces?.open === "function") {
+      try {
+        const opened = await daemon.workspaces.open({ cwd: projectRoot });
+        if (typeof opened?.id === "string" && opened.id.trim() !== "") {
+          targetWorkspaceId = opened.id.trim();
+        }
+      } catch (err) {
+        log(`docs-alignment: workspaces.open(${projectRoot}) did not resolve (${err instanceof Error ? err.message : String(err)})`);
+      }
     }
 
     const activeRunRecord: DocsAlignmentRunRecord = {
@@ -987,25 +1404,17 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
       lane: leadLane,
       warnings: [...preScan.warnings],
     };
-    let runningState: DocsAlignmentState;
-    try {
-      runningState = writeDocsAlignmentState(deps.stateDir, slug, {
-        schemaVersion: 1,
-        activeRun: activeRunRecord,
-        ...(existingDiskState?.lastRun ? { lastRun: existingDiskState.lastRun } : {}),
-      });
-    } catch (err) {
-      await cleanupWorktreeAndBranch(projectRoot, worktreePath, branchName);
-      throw err;
-    }
+    const runningState = writeDocsAlignmentState(deps.stateDir, slug, {
+      schemaVersion: 1,
+      activeRun: activeRunRecord,
+      ...(existingDiskState?.lastRun ? { lastRun: existingDiskState.lastRun } : {}),
+    });
 
     let cancelled = false;
     let cancelTurnHook: (() => void) | undefined;
     const handle: ActiveRunHandle = {
       runId,
       projectRoot,
-      worktreePath,
-      branchName,
       cancel: () => {
         cancelled = true;
         cancelTurnHook?.();
@@ -1022,7 +1431,10 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
     activeRuns.set(slug, handle);
     emitState(slug, projectRoot, "running");
 
-    const timeoutMs = input.timeoutMs ?? DOCS_ALIGNMENT_DEFAULT_TIMEOUT_MS;
+    const inactivityTimeoutMs = input.timeoutMs ?? DOCS_ALIGNMENT_DEFAULT_TIMEOUT_MS;
+    const maxTurnTimeoutMs =
+      input.maxTurnTimeoutMs ??
+      (input.timeoutMs !== undefined ? Math.max(input.timeoutMs * 4, input.timeoutMs) : DOCS_ALIGNMENT_MAX_TURN_TIMEOUT_MS);
     const userHome = deps.userHome ?? deps.home;
     const availableSkillPackIds = projectSkillPackInventory({
       stateDir: deps.stateDir,
@@ -1031,8 +1443,62 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
       projectRoot,
     }).map((p) => p.id);
 
+    const createWorkerInProjectWorkspace = async (): Promise<{ id: string }> => {
+      const workerConfig = {
+        provider: `${laneConfig.provider}/${laneConfig.model}`,
+        ...(laneConfig.thinkingOptionId !== undefined ? { thinkingOptionId: laneConfig.thinkingOptionId } : {}),
+        featureValues: { auto_accept: true },
+      };
+      const workerLabels = {
+        factoryInternal: "docs-alignment",
+        project: slug,
+        runId,
+      };
+      if (targetWorkspaceId !== undefined && daemon.workspaces?.ref !== undefined) {
+        const wsRefCreate = (wsId: string) =>
+          daemon.workspaces!.ref(wsId).agents.create({
+            config: workerConfig,
+            title: "Docs Alignment",
+            labels: workerLabels,
+          });
+        try {
+          return await wsRefCreate(targetWorkspaceId);
+        } catch (wsErr) {
+          log(
+            `docs-alignment: workspaces.ref(${targetWorkspaceId}).agents.create failed ` +
+              `(${wsErr instanceof Error ? wsErr.message : String(wsErr)}) — attempting recovery`,
+          );
+          const restored = await restoreDaemonWorkspaceViaWs(deps.home, targetWorkspaceId);
+          if (restored.ok) {
+            try {
+              return await wsRefCreate(targetWorkspaceId);
+            } catch {
+              // fall through to workspaces.open
+            }
+          }
+          if (typeof daemon.workspaces.open === "function") {
+            try {
+              const reopened = await daemon.workspaces.open({ cwd: projectRoot });
+              if (typeof reopened?.id === "string" && reopened.id.trim() !== "") {
+                return await wsRefCreate(reopened.id.trim());
+              }
+            } catch {
+              // fall through to daemon.agents.create
+            }
+          }
+        }
+      }
+      return await daemon.agents.create({
+        config: workerConfig,
+        cwd: projectRoot,
+        title: "Docs Alignment",
+        labels: workerLabels,
+      });
+    };
+
     const runPipeline = async (): Promise<DocsAlignmentRunResult> => {
       let currentAttempt = 1;
+      let landed = false;
       let workerSummary: WorkerSummary | undefined;
       let lastGateFailures: string[] | undefined;
 
@@ -1075,20 +1541,7 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
           return failRun("cancelled", "Docs alignment was cancelled before spawning worker.");
         }
 
-        const created = await daemon.agents.create({
-          config: {
-            provider: `${laneConfig.provider}/${laneConfig.model}`,
-            ...(laneConfig.thinkingOptionId !== undefined ? { thinkingOptionId: laneConfig.thinkingOptionId } : {}),
-            featureValues: { auto_accept: true },
-          },
-          cwd: worktreePath,
-          title: "Docs Alignment",
-          labels: {
-            factoryInternal: "docs-alignment",
-            project: slug,
-            runId,
-          },
-        });
+        const created = await createWorkerInProjectWorkspace();
         handle.agentId = created.id;
 
         if (cancelled) {
@@ -1112,21 +1565,24 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
               ? buildDocsAlignmentWorkerPrompt({
                   projectSlug: slug,
                   projectRoot,
-                  worktreePath,
-                  branchName,
+                  worktreePath: projectRoot,
                   preScan,
                   availableSkillPackIds,
-                  packageScripts: readPackageScripts(worktreePath),
+                  packageScripts: readPackageScripts(projectRoot),
                 })
               : [
                   `Mechanical Docs Gate failed on attempt ${currentAttempt - 1}/${DOCS_ALIGNMENT_MAX_ATTEMPTS}.`,
-                  `Fix ONLY these gate violations inside your worktree (${worktreePath}) and keep your response brief:`,
+                  `Fix ONLY these gate violations inside repository (${projectRoot}) and keep your response brief:`,
                   ...(lastGateFailures ?? []).map((err) => `- ${err}`),
                 ].join("\n");
 
+          const baselineTimelineKey = await captureTimelineTailKey(created.id);
           const turnWaiter = prepareTurnWaiter(
             created.id,
-            timeoutMs,
+            inactivityTimeoutMs,
+            maxTurnTimeoutMs,
+            projectRoot,
+            baselineTimelineKey,
             () => cancelled,
             (hook) => {
               cancelTurnHook = hook;
@@ -1151,7 +1607,10 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
             return failRun("cancelled", "Docs alignment was cancelled.");
           }
           if (turnOutcome.outcome === "timeout") {
-            return failRun("worker-timeout", turnOutcome.error ?? `Docs alignment timed out after ${timeoutMs}ms.`);
+            return failRun(
+              "worker-timeout",
+              turnOutcome.error ?? `Docs alignment stalled with no progress for ${inactivityTimeoutMs}ms.`,
+            );
           }
           if (turnOutcome.outcome === "error") {
             return failRun("worker-failed", turnOutcome.error ?? "Docs alignment worker turn failed.");
@@ -1175,10 +1634,12 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
             // optional timeline extraction
           }
 
+          const ignoredPreExistingPaths = computeUnchangedPreExistingPaths(projectRoot, preRunSnapshot);
           const gate = runMechanicalDocsGate({
-            worktreePath,
+            worktreePath: projectRoot,
             baseSha,
             hadContextMdAtBase: preScan.hasContextMd,
+            ignoredPreExistingPaths,
           });
           if (gate.ok) {
             passedGate = true;
@@ -1205,7 +1666,7 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
         }
 
         // Server-side provenance stamping (single source of truth for alignedAt & docsDigest).
-        const rawManifestPath = join(worktreePath, REPO_MANIFEST_PATH);
+        const rawManifestPath = join(projectRoot, REPO_MANIFEST_PATH);
         let parsedManifestRes;
         try {
           const parsedJson = JSON.parse(readFileSync(rawManifestPath, "utf8")) as unknown;
@@ -1224,14 +1685,16 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
           );
         }
 
-        const stampedManifest = stampRepoManifestProvenance(parsedManifestRes.manifest, worktreePath);
+        const stampedManifest = stampRepoManifestProvenance(parsedManifestRes.manifest, projectRoot);
         writeFileSync(rawManifestPath, `${JSON.stringify(stampedManifest, null, 2)}\n`, "utf8");
 
-        // Re-verify gate with strict provenance before committing & landing.
+        // Re-verify gate with strict provenance before committing.
+        const postStampIgnored = computeUnchangedPreExistingPaths(projectRoot, preRunSnapshot);
         const postStampGate = runMechanicalDocsGate({
-          worktreePath,
+          worktreePath: projectRoot,
           baseSha,
           hadContextMdAtBase: preScan.hasContextMd,
+          ignoredPreExistingPaths: postStampIgnored,
         });
         if (!postStampGate.ok) {
           return failRun(
@@ -1241,40 +1704,21 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
           );
         }
 
-        // Stage only changed/untracked allowed doc files and commit on the worktree branch.
-        const statusRes = await runGit(worktreePath, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
-        if (!statusRes.ok) {
-          return failRun("land-failed", `Could not inspect worktree git status: ${statusRes.message}`);
-        }
-        const toStage = listChangedFilesNullDelimited(statusRes.stdout).filter((f) => ALLOWED_RELATIVE_FILE_SET.has(f));
-        if (toStage.length > 0) {
-          const addRes = await runGit(worktreePath, ["add", "--", ...toStage]);
-          if (!addRes.ok) {
-            return failRun("land-failed", `Failed to stage aligned docs in worktree: ${addRes.message}`);
-          }
-          const commitBodyLines: string[] = [];
-          if (workerSummary?.merged.length) commitBodyLines.push(`Merged: ${workerSummary.merged.join(", ")}`);
-          if (workerSummary?.removed.length) commitBodyLines.push(`Removed: ${workerSummary.removed.join(", ")}`);
-          const authorArgs = await gitAuthorPrefix(worktreePath);
-          const commitArgs = [
-            ...authorArgs,
-            "commit",
-            "--no-verify",
-            "-m",
-            DOCS_ALIGNMENT_ALIGN_COMMIT_SUBJECT,
-            ...(commitBodyLines.length > 0 ? ["-m", commitBodyLines.join("\n")] : []),
-          ];
-          const commitRes = await runGit(worktreePath, commitArgs);
-          if (!commitRes.ok) {
-            return failRun("land-failed", `Failed to commit aligned docs in worktree: ${commitRes.message}`);
-          }
-        }
-
         if (cancelled) {
           return failRun("cancelled", "Docs alignment was cancelled before landing.");
         }
 
-        // Re-verify <project-root> cleanliness right before landing.
+        // Fail closed if HEAD moved externally during the run (rollback will only revert doc edits).
+        const rootHeadRes = await runGit(projectRoot, ["rev-parse", "--verify", "HEAD"]);
+        const currentRootHead = rootHeadRes.ok ? rootHeadRes.stdout.trim() : "";
+        if (currentRootHead !== baseSha) {
+          return failRun(
+            "land-failed",
+            `Project root HEAD changed during docs alignment (expected ${baseSha.slice(0, 7)}, got ${currentRootHead.slice(0, 7) || "unknown"}).`,
+          );
+        }
+
+        // Re-verify <project-root> has no dirty non-seat-doc files before committing.
         const dirtyBeforeLand = findDirtyNonSeatDocPaths(projectRoot);
         if (!dirtyBeforeLand.ok) {
           return failRun("land-failed", `Could not check project root cleanliness: ${dirtyBeforeLand.error}`);
@@ -1286,31 +1730,35 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
           );
         }
 
-        const rootHeadRes = await runGit(projectRoot, ["rev-parse", "--verify", "HEAD"]);
-        const currentRootHead = rootHeadRes.ok ? rootHeadRes.stdout.trim() : "";
-        if (currentRootHead === baseSha) {
-          const ffRes = await runGit(projectRoot, ["merge", "--ff-only", branchName]);
-          if (!ffRes.ok) {
-            return failRun("land-failed", `Failed to fast-forward merge ${branchName}: ${ffRes.message}`);
+        // Stage only changed/untracked allowed doc files and commit directly on projectRoot.
+        const statusRes = await runGit(projectRoot, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+        if (!statusRes.ok) {
+          return failRun("land-failed", `Could not inspect project git status: ${statusRes.message}`);
+        }
+        const toStage = listChangedFilesNullDelimited(statusRes.stdout).filter((f) => ALLOWED_RELATIVE_FILE_SET.has(f));
+        if (toStage.length > 0) {
+          const addRes = await runGit(projectRoot, ["add", "--", ...toStage]);
+          if (!addRes.ok) {
+            return failRun("land-failed", `Failed to stage aligned docs: ${addRes.message}`);
           }
-        } else {
+          const commitBodyLines: string[] = [];
+          if (workerSummary?.merged.length) commitBodyLines.push(`Merged: ${workerSummary.merged.join(", ")}`);
+          if (workerSummary?.removed.length) commitBodyLines.push(`Removed: ${workerSummary.removed.join(", ")}`);
           const authorArgs = await gitAuthorPrefix(projectRoot);
-          const mergeRes = await runGit(projectRoot, [
+          const commitArgs = [
             ...authorArgs,
-            "merge",
-            "--no-edit",
+            "commit",
+            "--no-verify",
             "-m",
             DOCS_ALIGNMENT_ALIGN_COMMIT_SUBJECT,
-            branchName,
-          ]);
-          if (!mergeRes.ok) {
-            await runGit(projectRoot, ["merge", "--abort"]);
-            return failRun(
-              "land-failed",
-              `Merge conflict landing ${branchName} onto project root: ${mergeRes.message}`,
-            );
+            ...(commitBodyLines.length > 0 ? ["-m", commitBodyLines.join("\n")] : []),
+          ];
+          const commitRes = await runGit(projectRoot, commitArgs);
+          if (!commitRes.ok) {
+            return failRun("land-failed", `Failed to commit aligned docs: ${commitRes.message}`);
           }
         }
+        landed = true;
 
         const finalHeadRes = await runGit(projectRoot, ["rev-parse", "--verify", "HEAD"]);
         const finalCommitSha = finalHeadRes.ok ? finalHeadRes.stdout.trim() : undefined;
@@ -1376,8 +1824,9 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
         }
         reservedSlugs.delete(slug);
         await stopAndArchiveWorker(handle.agentId);
-        await cleanupWorktreeAndBranch(projectRoot, worktreePath, branchName);
-        await sweepRetiredDocsAlignmentWorkspaces(slug, worktreePath);
+        if (!landed) {
+          await rollbackProjectSnapshot(projectRoot, preRunSnapshot);
+        }
       }
     };
 
@@ -1417,5 +1866,6 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
     notifyTurnAfter,
     isRunActive,
     isWorktreeCwd,
+    isActiveAgent,
   };
 }

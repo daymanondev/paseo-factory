@@ -8,6 +8,7 @@ import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import {
   DOCS_ALIGNMENT_ALIGN_COMMIT_SUBJECT,
   DOCS_ALIGNMENT_BOOTSTRAP_COMMIT_SUBJECT,
+  DOCS_ALIGNMENT_BRANCH_PREFIX,
   REPO_DOCS_PROFILE,
   REPO_MANIFEST_PATH,
   computeDocsDigest,
@@ -41,7 +42,7 @@ import { createFactory } from "../plugin/server/core/factory.ts";
 import { createDocsAlignmentRunner } from "../plugin/server/docs-alignment-runner.ts";
 import { executeFactorySetup, inspectFactoryForProject } from "../plugin/server/factory-setup-runner.ts";
 import { checkRepoReleaseIntegrity } from "../plugin/server/release.ts";
-import { isSupervisorCandidate } from "../plugin/server/roles.ts";
+import { injectRoleOnCreate, injectSessionEnv, isSupervisorCandidate } from "../plugin/server/roles.ts";
 import { createSurfaceHandlers } from "../plugin/server/surface-rpc.ts";
 import type { SurfaceDaemonApi } from "../plugin/server/surface-rpc.ts";
 import { disposeDir, gitCommitAll, gitCommitChanges, makeTempDir } from "./helpers.ts";
@@ -405,43 +406,53 @@ test("Runner Path A: greenfield bootstrap on unborn 0-commit repo without git au
   }
 });
 
-test("Runner Path B: spawns isolated worker outside worktrees/, runs 3-attempt Gate retry, stamps provenance, lands fast-forward, and applies recommendedSkillPacks only when unset", async (t) => {
+test("Runner Path B: spawns worker inside project workspaceId (no temp worktree), runs 3-attempt Gate retry, stamps provenance, commits directly, and applies recommendedSkillPacks only when unset", async (t) => {
   const { home, stateDir, repo, slug } = makeCodeRepo(t, "path-b");
+  const projectWsId = "wks_project_path_b";
+  writeProjectRegistration(stateDir, slug, { root: repo, name: "path-b", workspaceId: projectWsId });
   const factory = createFactory({ stateDir });
 
-  const createCalls: Array<{ cwd?: string; title?: string; labels?: Record<string, string>; workspaceId?: string; config?: Record<string, unknown> }> = [];
+  const wsCreateCalls: Array<{ wsId: string; title?: string; labels?: Record<string, string>; config?: Record<string, unknown> }> = [];
+  const directCreateCalls: Array<{ cwd?: string; title?: string; labels?: Record<string, string>; config?: Record<string, unknown> }> = [];
   const sentPrompts: string[] = [];
   let archivedCount = 0;
   let turnCount = 0;
-  let workerWorktree = "";
-  const cleanupCalls: Array<{ home: string | undefined; worktreesDir: string; targetWorktreePath?: string; existedAtCall: boolean }> = [];
+  const cleanupCalls: Array<{ home: string | undefined; worktreesDir: string }> = [];
 
   const runner = createDocsAlignmentRunner({
     stateDir,
     home,
     factory,
     cleanupWorkspaces: async (targetHome, input) => {
-      cleanupCalls.push({
-        home: targetHome,
-        worktreesDir: input.worktreesDir,
-        ...(input.targetWorktreePath !== undefined ? { targetWorktreePath: input.targetWorktreePath } : {}),
-        existedAtCall: input.targetWorktreePath !== undefined ? existsSync(input.targetWorktreePath) : false,
-      });
+      cleanupCalls.push({ home: targetHome, worktreesDir: input.worktreesDir });
       return { ok: true, removedWorkspaceIds: [], removedProjectIds: [] };
     },
     daemon: () => ({
+      workspaces: {
+        ref: (wsId) => ({
+          agents: {
+            create: async (req) => {
+              wsCreateCalls.push({
+                wsId,
+                title: req.title,
+                labels: req.labels,
+                config: req.config as Record<string, unknown>,
+              });
+              return { id: "docs-worker-1" };
+            },
+          },
+        }),
+      },
       agents: {
         list: async () => ({ entries: [], pageInfo: {} }),
         create: async (req) => {
-          createCalls.push({
+          directCreateCalls.push({
             cwd: req.cwd,
             title: req.title,
             labels: req.labels,
-            workspaceId: req.workspaceId,
             config: req.config as Record<string, unknown>,
           });
-          workerWorktree = req.cwd ?? "";
-          return { id: "docs-worker-1" };
+          return { id: "docs-worker-fallback" };
         },
         ref: () => ({
           send: async (msg) => {
@@ -464,12 +475,12 @@ test("Runner Path B: spawns isolated worker outside worktrees/, runs 3-attempt G
       turnCount += 1;
       if (turnCount === 1) {
         // Attempt 1: Gate RED (bad CLAUDE.md + forbidden topology term)
-        writeFileSync(join(workerWorktree, "AGENTS.md"), "# Rules\nCall supervisor_dispatch_lead.\n");
-        writeFileSync(join(workerWorktree, "CLAUDE.md"), "# Not a shim\n");
-        writeFileSync(join(workerWorktree, "ARCHITECTURE.md"), "# Architecture\nLayer 1.\n");
-        mkdirSync(join(workerWorktree, ".paseo-factory"), { recursive: true });
+        writeFileSync(join(repo, "AGENTS.md"), "# Rules\nCall supervisor_dispatch_lead.\n");
+        writeFileSync(join(repo, "CLAUDE.md"), "# Not a shim\n");
+        writeFileSync(join(repo, "ARCHITECTURE.md"), "# Architecture\nLayer 1.\n");
+        mkdirSync(join(repo, ".paseo-factory"), { recursive: true });
         writeFileSync(
-          join(workerWorktree, REPO_MANIFEST_PATH),
+          join(repo, REPO_MANIFEST_PATH),
           JSON.stringify({
             schemaVersion: 1,
             docsProfile: REPO_DOCS_PROFILE,
@@ -481,12 +492,12 @@ test("Runner Path B: spawns isolated worker outside worktrees/, runs 3-attempt G
         );
       } else {
         // Attempt 2: Gate GREEN (valid docs, placeholder provenance, valid + unknown skill packs)
-        writeFileSync(join(workerWorktree, "AGENTS.md"), "# Rules\n- Run `npm test`.\n");
-        writeFileSync(join(workerWorktree, "CLAUDE.md"), "@AGENTS.md\n");
-        writeFileSync(join(workerWorktree, "ARCHITECTURE.md"), "# Architecture\nCore layer.\n");
-        mkdirSync(join(workerWorktree, ".paseo-factory"), { recursive: true });
+        writeFileSync(join(repo, "AGENTS.md"), "# Rules\n- Run `npm test`.\n");
+        writeFileSync(join(repo, "CLAUDE.md"), "@AGENTS.md\n");
+        writeFileSync(join(repo, "ARCHITECTURE.md"), "# Architecture\nCore layer.\n");
+        mkdirSync(join(repo, ".paseo-factory"), { recursive: true });
         writeFileSync(
-          join(workerWorktree, REPO_MANIFEST_PATH),
+          join(repo, REPO_MANIFEST_PATH),
           JSON.stringify({
             schemaVersion: 1,
             docsProfile: REPO_DOCS_PROFILE,
@@ -509,25 +520,28 @@ test("Runner Path B: spawns isolated worker outside worktrees/, runs 3-attempt G
     assert.equal(res.state.lastRun?.attempts, 2);
   }
 
-  // Worker isolation & create request invariants
-  assert.equal(createCalls.length, 1);
-  const req = createCalls[0]!;
+  // Spawned directly in the Project's own Paseo workspace — zero extra workspace/worktree created
+  assert.equal(wsCreateCalls.length, 1);
+  assert.equal(directCreateCalls.length, 0);
+  const req = wsCreateCalls[0]!;
+  assert.equal(req.wsId, projectWsId);
   assert.equal(req.title, "Docs Alignment");
-  assert.equal(req.workspaceId, undefined);
   assert.equal(req.labels?.factoryInternal, "docs-alignment");
   assert.equal(req.labels?.project, slug);
   assert.equal(req.labels?.seat, undefined);
   assert.equal(req.labels?.task, undefined);
   assert.notEqual(req.config?.provider, "factory-lead");
-  assert.ok(req.cwd?.startsWith(docsAlignmentWorktreeDir(stateDir, slug)));
-  assert.equal(parseTaskWorktreePath(stateDir, req.cwd!), null);
+  assert.equal(existsSync(docsAlignmentWorktreeDir(stateDir, slug)), false);
+  assert.equal(gitOut(repo, ["branch", "--list", `${DOCS_ALIGNMENT_BRANCH_PREFIX}*`]), "");
+  assert.equal(cleanupCalls.length, 0, "must never sweep workspaces during in-workspace run");
 
   // Attempt 2 prompt received Gate errors from Attempt 1
   assert.equal(sentPrompts.length, 2);
   assert.match(sentPrompts[1]!, /supervisor_dispatch_lead|CLAUDE\.md/i);
 
-  // Server stamped provenance & landed fast-forward commit
+  // Server stamped provenance & committed directly on projectRoot
   assert.equal(gitOut(repo, ["log", "-1", "--pretty=%s"]), DOCS_ALIGNMENT_ALIGN_COMMIT_SUBJECT);
+  assert.equal(gitOut(repo, ["status", "--porcelain"]), "");
   const landedManifest = readRepoManifest(repo);
   assert.equal(landedManifest.ok, true);
   if (landedManifest.ok) {
@@ -536,18 +550,7 @@ test("Runner Path B: spawns isolated worker outside worktrees/, runs 3-attempt G
 
   // Valid recommendedSkillPacks enabled when previously unset
   assert.deepEqual(readProjectSettings(stateDir, slug).skillPacks, ["expo"]);
-
-  // Worktree, branch, and worker cleaned up
-  assert.equal(existsSync(workerWorktree), false);
   assert.equal(archivedCount, 1);
-  assert.deepEqual(cleanupCalls, [
-    {
-      home,
-      worktreesDir: docsAlignmentWorktreeDir(stateDir, slug),
-      targetWorktreePath: workerWorktree,
-      existedAtCall: false,
-    },
-  ]);
 
   // Re-running when Owner already configured skillPacks NEVER overwrites them
   setProjectSkillPacks(stateDir, slug, ["science"]);
@@ -555,35 +558,68 @@ test("Runner Path B: spawns isolated worker outside worktrees/, runs 3-attempt G
   const rerun = await runner.run({ projectRoot: repo, awaitCompletion: true });
   assert.equal(rerun.ok, true);
   assert.deepEqual(readProjectSettings(stateDir, slug).skillPacks, ["science"]);
+
+  // Fallback to daemon.agents.create({ cwd: repo }) when daemon.workspaces is absent
+  const fallbackCreates: Array<{ cwd?: string }> = [];
+  const fallbackRunner = createDocsAlignmentRunner({
+    stateDir,
+    home,
+    factory,
+    daemon: () => ({
+      agents: {
+        list: async () => ({ entries: [], pageInfo: {} }),
+        create: async (createReq) => {
+          fallbackCreates.push({ cwd: createReq.cwd });
+          return { id: "docs-worker-fb" };
+        },
+        ref: () => ({ send: async () => {}, archive: async () => ({}), timeline: { refetch: async () => ({ entries: [] }) } }),
+      },
+      providers: {
+        listAvailable: async () => ({ providers: [{ provider: "codex", available: true }] }),
+        listModels: async () => ({ models: [] }),
+      },
+    }),
+    stopAgent: async () => ({ ok: true }),
+    awaitTurnCompletion: async () => {
+      writeValidAlignedFiles(repo, { architecture: "ARCHITECTURE.md" });
+      return { outcome: "completed" };
+    },
+  });
+  const fbRes = await fallbackRunner.run({ projectRoot: repo, awaitCompletion: true });
+  assert.equal(fbRes.ok, true, fbRes.ok ? "ok" : fbRes.error);
+  assert.deepEqual(fallbackCreates, [{ cwd: repo }]);
 });
 
-test("Runner Path B failure: 3 failed Gate attempts persist failed state, leave project-root clean, and clean up worktree", async (t) => {
+test("Runner Path B failure: 3 failed Gate attempts persist failed state and roll back project-root to exact pre-run state without sweeping workspace", async (t) => {
   const { home, stateDir, repo, slug } = makeCodeRepo(t, "path-b-fail");
+  const originalAgents = "# Original\n- Keep me.\n";
+  writeFileSync(join(repo, "AGENTS.md"), originalAgents);
+  gitCommitChanges(repo, "add original AGENTS.md");
+  writeProjectRegistration(stateDir, slug, { root: repo, name: "path-b-fail", workspaceId: "wks_path_b_fail" });
+
   const factory = createFactory({ stateDir });
   const headBefore = gitOut(repo, ["rev-parse", "HEAD"]);
-  let workerWorktree = "";
-  const cleanupCalls: Array<{ home: string | undefined; worktreesDir: string; targetWorktreePath?: string; existedAtCall: boolean }> = [];
+  const cleanupCalls: Array<{ home: string | undefined; worktreesDir: string }> = [];
 
   const runner = createDocsAlignmentRunner({
     stateDir,
     home,
     factory,
     cleanupWorkspaces: async (targetHome, input) => {
-      cleanupCalls.push({
-        home: targetHome,
-        worktreesDir: input.worktreesDir,
-        ...(input.targetWorktreePath !== undefined ? { targetWorktreePath: input.targetWorktreePath } : {}),
-        existedAtCall: input.targetWorktreePath !== undefined ? existsSync(input.targetWorktreePath) : false,
-      });
+      cleanupCalls.push({ home: targetHome, worktreesDir: input.worktreesDir });
       return { ok: true, removedWorkspaceIds: [], removedProjectIds: [] };
     },
     daemon: () => ({
+      workspaces: {
+        ref: () => ({
+          agents: {
+            create: async () => ({ id: "docs-worker-fail" }),
+          },
+        }),
+      },
       agents: {
         list: async () => ({ entries: [], pageInfo: {} }),
-        create: async (req) => {
-          workerWorktree = req.cwd ?? "";
-          return { id: "docs-worker-fail" };
-        },
+        create: async () => ({ id: "unused" }),
         ref: () => ({
           send: async () => {},
           archive: async () => ({ archivedAt: new Date().toISOString() }),
@@ -597,8 +633,11 @@ test("Runner Path B failure: 3 failed Gate attempts persist failed state, leave 
     }),
     stopAgent: async () => ({ ok: true }),
     awaitTurnCompletion: async () => {
-      // Never write valid docs -> Gate always RED
-      writeFileSync(join(workerWorktree, "CLAUDE.md"), "broken\n");
+      // Corrupt pre-existing AGENTS.md and create invalid new files -> Gate always RED
+      writeFileSync(join(repo, "AGENTS.md"), "# Corrupted\n");
+      writeFileSync(join(repo, "CLAUDE.md"), "broken\n");
+      mkdirSync(join(repo, ".paseo-factory"), { recursive: true });
+      writeFileSync(join(repo, REPO_MANIFEST_PATH), "{broken");
       return { outcome: "completed" };
     },
   });
@@ -615,15 +654,10 @@ test("Runner Path B failure: 3 failed Gate attempts persist failed state, leave 
   assert.equal(persisted?.lastRun?.attempts, 3);
   assert.equal(gitOut(repo, ["rev-parse", "HEAD"]), headBefore);
   assert.equal(gitOut(repo, ["status", "--porcelain"]), "");
-  assert.equal(existsSync(workerWorktree), false);
-  assert.deepEqual(cleanupCalls, [
-    {
-      home,
-      worktreesDir: docsAlignmentWorktreeDir(stateDir, slug),
-      targetWorktreePath: workerWorktree,
-      existedAtCall: false,
-    },
-  ]);
+  assert.equal(readFileSync(join(repo, "AGENTS.md"), "utf8"), originalAgents);
+  assert.equal(existsSync(join(repo, "CLAUDE.md")), false);
+  assert.equal(existsSync(join(repo, ".paseo-factory")), false);
+  assert.equal(cleanupCalls.length, 0);
 });
 
 test("Lifecycle & Surface: recoverInterruptedRuns, projectReset vs projectRotate, inspectFactoryForProject, and align_project_docs setup action", async (t) => {
@@ -745,10 +779,8 @@ test("Lifecycle & Surface: recoverInterruptedRuns, projectReset vs projectRotate
 
 // ---- Gate 2 Permanent Coverage Gaps ---------------------------------------------------------------
 
-test("Gate 2 coverage 1: choke decideDocsAlignmentAsk allows AGENTS.md writes & .paseo-factory/docs mkdirs while denying factory CLI", async (t) => {
-  const { stateDir, slug } = makeCodeRepo(t, "choke-da");
-  const worktree = docsAlignmentWorktreePath(stateDir, slug, "run-choke-1");
-  mkdirSync(worktree, { recursive: true });
+test("Gate 2 coverage 1: choke decideDocsAlignmentAsk at projectRoot allows AGENTS.md writes & .paseo-factory/docs mkdirs while denying product writes, git commit, factory CLI, and state reads", async (t) => {
+  const { stateDir, repo, slug } = makeCodeRepo(t, "choke-da");
 
   const factory = createFactory({ stateDir });
   const choke = createChoke({ factory, homeDir: "/fake-home" });
@@ -768,7 +800,7 @@ test("Gate 2 coverage 1: choke decideDocsAlignmentAsk allows AGENTS.md writes & 
       {
         agent: {
           id: "da-worker-choke",
-          cwd: worktree,
+          cwd: repo,
           labels: { factoryInternal: "docs-alignment", project: slug, runId: "run-choke-1" },
         },
         request: {
@@ -776,7 +808,7 @@ test("Gate 2 coverage 1: choke decideDocsAlignmentAsk allows AGENTS.md writes & 
           provider: "codex",
           name: "Bash",
           kind: "tool",
-          detail: { type: "shell", command, cwd: worktree },
+          detail: { type: "shell", command, cwd: repo },
         },
       },
       paseo,
@@ -788,6 +820,10 @@ test("Gate 2 coverage 1: choke decideDocsAlignmentAsk allows AGENTS.md writes & 
   assert.equal((await askShell("da-allow-mkdir-pf", "mkdir -p .paseo-factory")).behavior, "allow");
   assert.equal((await askShell("da-allow-mkdir-docs", "mkdir -p docs")).behavior, "allow");
 
+  assert.equal((await askShell("da-deny-src", "echo bad > src/index.ts")).behavior, "deny");
+  assert.equal((await askShell("da-deny-commit", "git commit -m nope")).behavior, "deny");
+  assert.equal((await askShell("da-deny-state", `cat ${join(stateDir, "ledger.jsonl")}`)).behavior, "deny");
+
   const deniedCli = await askShell("da-deny-cli", "factory status");
   assert.equal(deniedCli.behavior, "deny");
   if (deniedCli.behavior === "deny") {
@@ -795,7 +831,7 @@ test("Gate 2 coverage 1: choke decideDocsAlignmentAsk allows AGENTS.md writes & 
   }
 });
 
-test("Gate 2 coverage 2: docs-alignment worker is never a Supervisor candidate and never auto-adopted by supervisorSessionOpened", async (t) => {
+test("Gate 2 coverage 2: docs-alignment worker at projectRoot is never a Supervisor candidate, never auto-adopted, and skipped by injectRoleOnCreate/injectSessionEnv", async (t) => {
   const { home, stateDir, repo, slug } = makeCodeRepo(t, "sup-guard");
   saveLanes(stateDir, {
     supervisor: "codex/gpt-5.4",
@@ -804,10 +840,7 @@ test("Gate 2 coverage 2: docs-alignment worker is never a Supervisor candidate a
     watch: "pi/zai/glm-5.3",
     freshEyes: "eye.json",
   });
-
-  const worktreePath = docsAlignmentWorktreePath(stateDir, slug, "run-sup-guard");
-  mkdirSync(join(worktreePath, ".."), { recursive: true });
-  execFileSync("git", ["worktree", "add", "-q", "-b", "factory/docs-alignment-run-sup-guard", worktreePath, "HEAD"], { cwd: repo });
+  writeProjectRegistration(stateDir, slug, { root: repo, name: "sup-guard", workspaceId: "wks_proj_sup_guard" });
 
   const workerAgent = {
     id: "da-worker-sup-guard",
@@ -816,16 +849,47 @@ test("Gate 2 coverage 2: docs-alignment worker is never a Supervisor candidate a
     status: "running",
     model: "gpt-5.4",
     labels: { factoryInternal: "docs-alignment", project: slug, runId: "run-sup-guard" },
+    workspaceId: "wks_proj_sup_guard",
     archivedAt: null,
     requiresAttention: false,
     attentionReason: null,
     updatedAt: new Date().toISOString(),
-    cwd: worktreePath,
+    cwd: repo,
   };
 
   assert.equal(
     isSupervisorCandidate(workerAgent, { stateDir, slug, providers: [{ provider: "codex" }] }),
     false,
+  );
+  assert.equal(
+    injectRoleOnCreate(
+      {
+        config: { provider: "codex/gpt-5.4", cwd: repo, title: "Docs Alignment" },
+        labels: { factoryInternal: "docs-alignment", project: slug, runId: "run-sup-guard" },
+        env: {},
+      } as never,
+      stateDir,
+      home,
+    ),
+    undefined,
+  );
+  assert.equal(
+    injectSessionEnv(
+      {
+        agentId: workerAgent.id,
+        cwd: repo,
+        env: {},
+        provider: "codex/gpt-5.4",
+        reason: "create",
+        purpose: "interactive",
+        title: "Docs Alignment",
+        labels: { factoryInternal: "docs-alignment", project: slug, runId: "run-sup-guard" },
+        workspaceId: "wks_proj_sup_guard",
+      },
+      stateDir,
+      home,
+    ),
+    undefined,
   );
 
   let sendCount = 0;
@@ -856,7 +920,7 @@ test("Gate 2 coverage 2: docs-alignment worker is never a Supervisor candidate a
     usagePaths: { userHome: home, stateDir },
   });
 
-  await handlers.supervisorSessionOpened({ agentId: workerAgent.id, cwd: worktreePath });
+  await handlers.supervisorSessionOpened({ agentId: workerAgent.id, cwd: repo, workspaceId: "wks_proj_sup_guard" });
   assert.equal(readProjectRegistration(stateDir, slug)?.supervisor, undefined);
   assert.equal(sendCount, 0);
 });
@@ -988,4 +1052,197 @@ test("Gate 2 coverage 4: docs-alignment-runner real notifyTurnAfter path settles
   }
   assert.equal(createdAgentId, "da-sync-notify-1");
   assert.equal(inspectProjectDocsAlignment(repo, stateDir, slug).status, "aligned");
+});
+
+test("Regression: active worker advancing past inactivity timeout succeeds instead of timing out", async (t) => {
+  const { home, stateDir, repo, slug } = makeCodeRepo(t, "active-progress");
+  const factory = createFactory({ stateDir });
+  let status: "running" | "idle" = "running";
+  let tick = 0;
+  let updatedAt = "2026-12-23T10:00:00.000Z";
+  let timelineEntries: Array<{ seq: number; timestamp: string; type: string; text: string }> = [];
+  let timers: ReturnType<typeof setTimeout>[] = [];
+
+  const runner = createDocsAlignmentRunner({
+    stateDir,
+    home,
+    factory,
+    pollIntervalMs: 30,
+    daemon: () => ({
+      agents: {
+        list: async () => ({
+          entries: [
+            {
+              agent: {
+                id: "da-active-1",
+                provider: "codex/gpt-5.4",
+                title: "Docs Alignment",
+                status,
+                model: "gpt-5.4",
+                labels: { factoryInternal: "docs-alignment", project: slug },
+                archivedAt: null,
+                requiresAttention: false,
+                attentionReason: null,
+                updatedAt,
+                cwd: repo,
+              },
+            },
+          ],
+          pageInfo: {},
+        }),
+        create: async () => ({ id: "da-active-1" }),
+        ref: () => ({
+          send: async () => {
+            // Advance progress every 50ms for ~250ms (well past inactivity timeoutMs: 150ms)
+            for (let i = 1; i <= 5; i += 1) {
+              timers.push(
+                setTimeout(() => {
+                  tick += 1;
+                  updatedAt = `2026-12-23T10:00:0${tick}.000Z`;
+                  timelineEntries = [{ seq: tick, timestamp: updatedAt, type: "tool_call", text: `step ${tick}` }];
+                  if (i === 5) {
+                    writeValidAlignedFiles(repo, { architecture: "ARCHITECTURE.md" });
+                    status = "idle";
+                  }
+                }, i * 50),
+              );
+            }
+          },
+          archive: async () => ({ archivedAt: new Date().toISOString() }),
+          timeline: { refetch: async () => ({ entries: timelineEntries }) },
+        }),
+      },
+      providers: {
+        listAvailable: async () => ({ providers: [{ provider: "codex", available: true }] }),
+        listModels: async () => ({ models: [] }),
+      },
+    }),
+    stopAgent: async () => ({ ok: true }),
+  });
+
+  try {
+    const res = await runner.run({
+      projectRoot: repo,
+      awaitCompletion: true,
+      timeoutMs: 150,
+      maxTurnTimeoutMs: 2_000,
+    });
+    assert.equal(res.ok, true, res.ok ? "ok" : res.error);
+    if (res.ok) {
+      assert.equal(res.inspection.status, "aligned");
+      assert.equal(res.state.lastRun?.status, "succeeded");
+    }
+  } finally {
+    for (const timer of timers) clearTimeout(timer);
+  }
+});
+
+test("Regression: truly stalled worker times out with stall message and rolls back partial edits", async (t) => {
+  const { home, stateDir, repo, slug } = makeCodeRepo(t, "stalled-worker");
+  const factory = createFactory({ stateDir });
+  const headBefore = gitOut(repo, ["rev-parse", "HEAD"]);
+
+  const runner = createDocsAlignmentRunner({
+    stateDir,
+    home,
+    factory,
+    pollIntervalMs: 30,
+    daemon: () => ({
+      agents: {
+        list: async () => ({
+          entries: [
+            {
+              agent: {
+                id: "da-stalled-1",
+                provider: "codex/gpt-5.4",
+                title: "Docs Alignment",
+                status: "running",
+                model: "gpt-5.4",
+                labels: { factoryInternal: "docs-alignment", project: slug },
+                archivedAt: null,
+                requiresAttention: false,
+                attentionReason: null,
+                updatedAt: "2026-12-23T10:00:00.000Z",
+                cwd: repo,
+              },
+            },
+          ],
+          pageInfo: {},
+        }),
+        create: async () => ({ id: "da-stalled-1" }),
+        ref: () => ({
+          send: async () => {
+            writeFileSync(join(repo, "AGENTS.md"), "# Partial write\n");
+            mkdirSync(join(repo, ".paseo-factory"), { recursive: true });
+            writeFileSync(join(repo, REPO_MANIFEST_PATH), "{partial");
+          },
+          archive: async () => ({ archivedAt: new Date().toISOString() }),
+          timeline: { refetch: async () => ({ entries: [] }) },
+        }),
+      },
+      providers: {
+        listAvailable: async () => ({ providers: [{ provider: "codex", available: true }] }),
+        listModels: async () => ({ models: [] }),
+      },
+    }),
+    stopAgent: async () => ({ ok: true }),
+  });
+
+  const res = await runner.run({
+    projectRoot: repo,
+    awaitCompletion: true,
+    timeoutMs: 120,
+    maxTurnTimeoutMs: 2_000,
+  });
+  assert.equal(res.ok, false);
+  if (!res.ok) {
+    assert.equal(res.code, "worker-timeout");
+    assert.match(res.error, /stalled with no progress/i);
+  }
+  assert.equal(gitOut(repo, ["rev-parse", "HEAD"]), headBefore);
+  assert.equal(gitOut(repo, ["status", "--porcelain"]), "");
+  assert.equal(existsSync(join(repo, "AGENTS.md")), false);
+  assert.equal(existsSync(join(repo, ".paseo-factory")), false);
+});
+
+test("Regression: pre-existing untouched install artifacts in projectRoot do not trip scope-violation and are not committed", async (t) => {
+  const { home, stateDir, repo } = makeCodeRepo(t, "install-artifacts");
+  mkdirSync(join(repo, "node_modules", "dep"), { recursive: true });
+  writeFileSync(join(repo, "node_modules", "dep", "index.js"), "module.exports = 1;\n");
+  writeFileSync(join(repo, "package-lock.json"), '{"lockfileVersion":3}\n');
+  const factory = createFactory({ stateDir });
+
+  const runner = createDocsAlignmentRunner({
+    stateDir,
+    home,
+    factory,
+    daemon: () => ({
+      agents: {
+        list: async () => ({ entries: [], pageInfo: {} }),
+        create: async () => ({ id: "da-install-1" }),
+        ref: () => ({
+          send: async () => {},
+          archive: async () => ({ archivedAt: new Date().toISOString() }),
+          timeline: { refetch: async () => ({ entries: [] }) },
+        }),
+      },
+      providers: {
+        listAvailable: async () => ({ providers: [{ provider: "codex", available: true }] }),
+        listModels: async () => ({ models: [] }),
+      },
+    }),
+    stopAgent: async () => ({ ok: true }),
+    awaitTurnCompletion: async () => {
+      writeValidAlignedFiles(repo, { architecture: "ARCHITECTURE.md" });
+      return { outcome: "completed" };
+    },
+  });
+
+  const res = await runner.run({ projectRoot: repo, awaitCompletion: true });
+  assert.equal(res.ok, true, res.ok ? "ok" : res.error);
+  const committedFiles = gitOut(repo, ["show", "--pretty=", "--name-only", "HEAD"]).split("\n").filter(Boolean);
+  assert.equal(committedFiles.includes("package-lock.json"), false);
+  assert.equal(committedFiles.some((f) => f.startsWith("node_modules/")), false);
+  assert.equal(existsSync(join(repo, "package-lock.json")), true);
+  assert.equal(existsSync(join(repo, "node_modules", "dep", "index.js")), true);
 });

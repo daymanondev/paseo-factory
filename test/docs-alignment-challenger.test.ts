@@ -213,12 +213,11 @@ test("Challenger: git-shim blocks contracted Peer commits to ARCHITECTURE.md and
   assert.match(rManifest.stderr, /memory-write-fenced/);
 });
 
-test("Challenger: cancelForProject during active run and recommendedSkillPacks non-overwrite of explicit []", async (t) => {
-  const { home, stateDir, repo, slug } = makeCodeRepo(t, "cancel-and-empty-packs");
+test("Challenger: cancelForProject during active run rolls back partial edits and recommendedSkillPacks non-overwrite of explicit []", async (t) => {
+  const { home, stateDir, repo, slug, baseSha } = makeCodeRepo(t, "cancel-and-empty-packs");
   const factory = createFactory({ stateDir });
   setProjectSkillPacks(stateDir, slug, []);
 
-  let wt = "";
   let stopCalled = 0;
   let archiveCalled = 0;
   let turnStartedResolve!: () => void;
@@ -234,7 +233,7 @@ test("Challenger: cancelForProject during active run and recommendedSkillPacks n
       agents: {
         list: async () => ({ entries: [] }),
         create: async (req) => {
-          wt = req.cwd;
+          assert.equal(req.cwd, repo);
           return { id: "w-cancel" };
         },
         ref: () => ({
@@ -255,6 +254,9 @@ test("Challenger: cancelForProject during active run and recommendedSkillPacks n
       return { ok: true };
     },
     awaitTurnCompletion: async () => {
+      writeFileSync(join(repo, "AGENTS.md"), "# Partial before cancel\n");
+      mkdirSync(join(repo, ".paseo-factory"), { recursive: true });
+      writeFileSync(join(repo, REPO_MANIFEST_PATH), "{partial");
       turnStartedResolve();
       return await new Promise(() => {});
     },
@@ -264,13 +266,15 @@ test("Challenger: cancelForProject during active run and recommendedSkillPacks n
   assert.equal(started.ok, true);
   await turnStarted;
   await cancelRunner.cancelForProject(slug);
-  assert.equal(existsSync(wt), false);
+  assert.equal(gitOut(repo, ["rev-parse", "HEAD"]), baseSha);
+  assert.equal(gitOut(repo, ["status", "--porcelain"]), "");
+  assert.equal(existsSync(join(repo, "AGENTS.md")), false);
+  assert.equal(existsSync(join(repo, ".paseo-factory")), false);
   assert.equal(gitOut(repo, ["branch", "--list", `${DOCS_ALIGNMENT_BRANCH_PREFIX}*`]), "");
   assert.equal(readDocsAlignmentState(stateDir, slug)?.lastRun?.errorCode, "cancelled");
   assert.ok(stopCalled >= 1 && archiveCalled >= 1);
 
   // Explicit skillPacks: [] must remain [] after alignment succeeds with recommendedSkillPacks
-  let wt2 = "";
   const okRunner = createDocsAlignmentRunner({
     stateDir,
     home,
@@ -279,7 +283,7 @@ test("Challenger: cancelForProject during active run and recommendedSkillPacks n
       agents: {
         list: async () => ({ entries: [] }),
         create: async (req) => {
-          wt2 = req.cwd;
+          assert.equal(req.cwd, repo);
           return { id: "w-ok" };
         },
         ref: () => ({ send: async () => {}, archive: async () => ({}) }),
@@ -291,12 +295,12 @@ test("Challenger: cancelForProject during active run and recommendedSkillPacks n
     }),
     stopAgent: async () => ({ ok: true }),
     awaitTurnCompletion: async () => {
-      writeFileSync(join(wt2, "AGENTS.md"), "# Rules\n");
-      writeFileSync(join(wt2, "CLAUDE.md"), "@AGENTS.md\n");
-      writeFileSync(join(wt2, "ARCHITECTURE.md"), "# Arch\n");
-      mkdirSync(join(wt2, ".paseo-factory"), { recursive: true });
+      writeFileSync(join(repo, "AGENTS.md"), "# Rules\n");
+      writeFileSync(join(repo, "CLAUDE.md"), "@AGENTS.md\n");
+      writeFileSync(join(repo, "ARCHITECTURE.md"), "# Arch\n");
+      mkdirSync(join(repo, ".paseo-factory"), { recursive: true });
       writeFileSync(
-        join(wt2, REPO_MANIFEST_PATH),
+        join(repo, REPO_MANIFEST_PATH),
         JSON.stringify({
           schemaVersion: 1,
           docsProfile: REPO_DOCS_PROFILE,
@@ -312,6 +316,60 @@ test("Challenger: cancelForProject during active run and recommendedSkillPacks n
   const okRes = await okRunner.run({ projectRoot: repo, awaitCompletion: true });
   assert.equal(okRes.ok, true);
   assert.deepEqual(readProjectSettings(stateDir, slug).skillPacks, []);
+});
+
+test("Challenger: modifying a pre-existing ignored install artifact (package-lock.json) trips scope-violation", async (t) => {
+  const { home, stateDir, repo } = makeCodeRepo(t, "mutated-lockfile");
+  const originalLock = '{"lockfileVersion":3}\n';
+  writeFileSync(join(repo, "package-lock.json"), originalLock);
+  const factory = createFactory({ stateDir });
+
+  const runner = createDocsAlignmentRunner({
+    stateDir,
+    home,
+    factory,
+    daemon: () => ({
+      agents: {
+        list: async () => ({ entries: [] }),
+        create: async () => ({ id: "w-lock" }),
+        ref: () => ({ send: async () => {}, archive: async () => ({}) }),
+      },
+      providers: {
+        listAvailable: async () => ({ providers: [{ provider: "codex", available: true }] }),
+        listModels: async () => ({ models: [] }),
+      },
+    }),
+    stopAgent: async () => ({ ok: true }),
+    awaitTurnCompletion: async () => {
+      writeFileSync(join(repo, "AGENTS.md"), "# Rules\n");
+      writeFileSync(join(repo, "CLAUDE.md"), "@AGENTS.md\n");
+      writeFileSync(join(repo, "ARCHITECTURE.md"), "# Arch\n");
+      mkdirSync(join(repo, ".paseo-factory"), { recursive: true });
+      writeFileSync(
+        join(repo, REPO_MANIFEST_PATH),
+        JSON.stringify({
+          schemaVersion: 1,
+          docsProfile: REPO_DOCS_PROFILE,
+          mode: "aligned",
+          docs: { entry: "AGENTS.md", claudeShim: "CLAUDE.md", architecture: "ARCHITECTURE.md" },
+          verification: {},
+          defaults: {},
+        }),
+      );
+      writeFileSync(join(repo, "package-lock.json"), '{"lockfileVersion":3,"tampered":true}\n');
+      return { outcome: "completed" };
+    },
+  });
+
+  const res = await runner.run({ projectRoot: repo, awaitCompletion: true });
+  assert.equal(res.ok, false);
+  if (!res.ok) {
+    assert.equal(res.code, "gate-failed");
+    assert.ok(res.gateFailures?.some((e) => e.includes("scope-violation") && e.includes("package-lock.json")));
+  }
+  assert.equal(readFileSync(join(repo, "package-lock.json"), "utf8"), originalLock);
+  assert.equal(existsSync(join(repo, "AGENTS.md")), false);
+  assert.equal(existsSync(join(repo, ".paseo-factory")), false);
 });
 
 // ---- Regression tests for real bugs uncovered in Gate 2 challenger probes ----

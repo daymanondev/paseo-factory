@@ -56,7 +56,7 @@ import { migrateLegacyRootState } from "./server/core/ledger-migration.ts";
 import { consumeStudioEventsSweep, hasActiveStoreReleases, onStoreReleaseActivityChange } from "./server/store-release.ts";
 import { readJsonObject } from "./server/core/store-release-probe.ts";
 
-const SHELL_VERSION = "0.60.2";
+const SHELL_VERSION = "0.60.3";
 
 const log = (message: string) => console.log(`[${PLUGIN_ID}] ${message}`);
 
@@ -1300,7 +1300,8 @@ export default function contribute(server: PluginServerContext) {
         const openLabels = (next as { labels?: Record<string, string> }).labels;
         const isFactoryInternal =
           (typeof openLabels?.factoryInternal === "string" && openLabels.factoryInternal.trim() !== "") ||
-          docsAlignmentRunner.isWorktreeCwd(next.cwd);
+          docsAlignmentRunner.isWorktreeCwd(next.cwd) ||
+          docsAlignmentRunner.isActiveAgent(request.agentId);
         if (!isFactoryInternal) {
           const openedWorkspaceId =
             typeof next.workspaceId === "string" && next.workspaceId.trim() !== "" ? next.workspaceId.trim() : undefined;

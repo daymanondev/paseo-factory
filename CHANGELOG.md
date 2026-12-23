@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.60.3] - 2026-12-23
+
+### Docs alignment
+
+- Run `Docs alignment` workers directly inside the Project's own Paseo workspace (`projectRoot`) via `workspaces.ref(workspaceId).agents.create(...)` instead of spawning a temporary git worktree and extra sidebar workspace on every run/retry.
+- Add pre-run doc/status snapshot with deterministic rollback on failure, timeout, or cancellation, and ignore pre-existing untouched install artifacts/seat docs in `runMechanicalDocsGate`.
+- Replace the fixed 300s wall-clock turn timeout with an inactivity/progress-aware stall timeout (`300s` without observable progress, `20m` hard ceiling per attempt) and cancel the inactivity timer during `idle` completion grace so active workers finishing near 5 minutes are not killed prematurely.
+- Tighten `choke.ts`, `roles.ts` (`injectRoleOnCreate` / `injectSessionEnv`), and `agent.open.before` guards so in-workspace `docs-alignment` workers remain strictly write-fenced and never bind or interfere with Project seats.
+
 ## [0.60.2] - 2026-12-23
 
 ### Docs alignment

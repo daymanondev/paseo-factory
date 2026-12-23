@@ -1078,6 +1078,9 @@ export function injectRoleOnCreate<R extends AgentCreateRequest>(
   const reqLabels =
     (request as { labels?: Record<string, string> }).labels ??
     (request.config as { labels?: Record<string, string> }).labels;
+  if (typeof reqLabels?.factoryInternal === "string" && reqLabels.factoryInternal.trim() !== "") {
+    return undefined;
+  }
   const correlations = new CorrelationRegistry(stateDir);
   const oldUiHome = request.env?.PASEO_FACTORY_UI_HOME;
   request = { ...request, env: restoreLegacyUiEnvironment(request.env ?? {}), config: { ...request.config } };
@@ -1622,6 +1625,9 @@ export function injectSessionEnv<
   userHome?: string,
   options?: InjectSessionEnvOptions,
 ): (R & { appendSystemPrompt?: string[] }) | undefined {
+  if (typeof request.labels?.factoryInternal === "string" && request.labels.factoryInternal.trim() !== "") {
+    return undefined;
+  }
   if (
     typeof request.cwd === "string" &&
     request.cwd.trim() !== "" &&

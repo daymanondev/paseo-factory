@@ -37,6 +37,7 @@ import type { Factory } from "./core/factory.ts";
 import type { ContractSet, PendingEvent } from "./core/events.ts";
 import { FactoryError } from "./core/errors.ts";
 import { DOCS_ALIGNMENT_ALLOWED_RELATIVE_FILES, docsAlignmentWorktreeDir } from "./core/docs-alignment.ts";
+import { readProjectRegistration } from "./core/project.ts";
 import {
   inspectShellHeredocs,
   quoteAwareWords,
@@ -1124,29 +1125,48 @@ export function createChoke(options: ChokeOptions): Choke {
         reason: "docs-alignment worker is missing labels.project",
       };
     }
-    const worktreesParent = docsAlignmentWorktreeDir(factory.stateDir, slug);
-    let realParent: string;
     let realCwd: string;
     try {
-      realParent = realpathSync(worktreesParent);
       realCwd = realpathSync(agent.cwd);
     } catch {
       return {
         behavior: "deny",
         rule: "docs-alignment-worktree",
-        reason: "docs-alignment worker cwd could not be verified inside docs-alignment-worktrees",
+        reason: "docs-alignment worker cwd could not be verified inside project root or docs-alignment-worktrees",
       };
     }
-    if (realCwd === realParent || !realCwd.startsWith(`${realParent}${sep}`)) {
+    const worktreesParent = docsAlignmentWorktreeDir(factory.stateDir, slug);
+    let realWorktree: string | undefined;
+    const regRoot = readProjectRegistration(factory.stateDir, slug)?.root;
+    if (typeof regRoot === "string" && regRoot.trim() !== "") {
+      try {
+        const realProjectRoot = realpathSync(regRoot);
+        if (realCwd === realProjectRoot || realCwd.startsWith(`${realProjectRoot}${sep}`)) {
+          realWorktree = realProjectRoot;
+        }
+      } catch {
+        // fall back to legacy worktree parent check
+      }
+    }
+    if (realWorktree === undefined) {
+      try {
+        const realParent = realpathSync(worktreesParent);
+        if (realCwd !== realParent && realCwd.startsWith(`${realParent}${sep}`)) {
+          const relFromParent = relative(realParent, realCwd);
+          const runFolder = relFromParent.split(sep)[0] ?? "";
+          realWorktree = join(realParent, runFolder);
+        }
+      } catch {
+        // fall through to deny
+      }
+    }
+    if (realWorktree === undefined) {
       return {
         behavior: "deny",
         rule: "docs-alignment-worktree",
-        reason: `docs-alignment worker cwd (${agent.cwd}) must reside inside ${worktreesParent}`,
+        reason: `docs-alignment worker cwd (${agent.cwd}) must reside inside project root or ${worktreesParent}`,
       };
     }
-    const relFromParent = relative(realParent, realCwd);
-    const runFolder = relFromParent.split(sep)[0] ?? "";
-    const realWorktree = join(realParent, runFolder);
     const realStateDir = realpathSafePath(factory.stateDir);
 
     if (isForbiddenPaseoToolName(request.name, request.mcp)) {

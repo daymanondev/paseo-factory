@@ -32,6 +32,7 @@ export const DOCS_ALIGNMENT_ALIGN_COMMIT_SUBJECT =
 
 export const DOCS_ALIGNMENT_MAX_ATTEMPTS = 3 as const;
 export const DOCS_ALIGNMENT_DEFAULT_TIMEOUT_MS = 300_000 as const;
+export const DOCS_ALIGNMENT_MAX_TURN_TIMEOUT_MS = 1_200_000 as const;
 
 // Anti-bloat caps enforced by Mechanical Docs Gate (ADR 0100 Q6, .scratch §3.4)
 export const DOCS_ALIGNMENT_AGENTS_MAX_LINES = 100 as const;
@@ -1287,7 +1288,7 @@ export function buildDocsAlignmentWorkerPrompt(input: {
   projectSlug: string;
   projectRoot: string;
   worktreePath: string;
-  branchName: string;
+  branchName?: string;
   preScan: DocsAlignmentPreScan;
   availableSkillPackIds: readonly string[];
   packageScripts: Record<string, string>;
@@ -1296,9 +1297,14 @@ export function buildDocsAlignmentWorkerPrompt(input: {
   const archFile = preScan.hasContextMd ? "CONTEXT.md" : "ARCHITECTURE.md";
   const scriptEntries = Object.entries(packageScripts);
 
+  const locationLine =
+    branchName !== undefined && branchName.trim() !== ""
+      ? `Work ONLY inside worktree \`${worktreePath}\` on branch \`${branchName}\`. Do NOT commit or push; the server commits after the Mechanical Docs Gate passes.`
+      : `Work ONLY inside repository \`${worktreePath}\`. Do NOT commit, push, or modify any product source/config files; the server validates the Mechanical Docs Gate and commits after you finish.`;
+
   const lines: string[] = [
     `Align repository documentation and \`.paseo-factory/manifest.json\` for project \`${projectSlug}\`.`,
-    `Work ONLY inside worktree \`${worktreePath}\` on branch \`${branchName}\`. Do NOT commit or push; the server commits after the Mechanical Docs Gate passes.`,
+    locationLine,
     "",
     "## Pre-Scan Summary",
     `- hasContextMd: ${preScan.hasContextMd} (rule: ${preScan.hasContextMd ? "edit CONTEXT.md; do NOT create ARCHITECTURE.md" : "create/edit ARCHITECTURE.md; do NOT create CONTEXT.md"})`,
@@ -1346,6 +1352,7 @@ export function buildDocsAlignmentWorkerPrompt(input: {
     "   - `.paseo-factory/manifest.json`",
     "   - `docs/product-spec.md` (OPTIONAL — only if repo already has product spec/feature docs or needs alignment)",
     "   Do NOT touch `.github/copilot-instructions.md`, `GEMINI.md`, `.cursorrules`, or any product source/config file.",
+    "   - Keep repository inspection fast and targeted: read existing docs, build/test manifests, and top-level directory layout rather than exhaustively reading every source file.",
     "2. **Preserve-first + anti-bloat caps**:",
     "   - Preserve real domain facts, non-obvious commands, runtime quirks, and landmines.",
     "   - Trim discoverable boilerplate and remove rules conflicting with isolated worktree development or fast-slice vs. full-gate verification.",
@@ -1445,8 +1452,9 @@ export function runMechanicalDocsGate(options: {
   baseSha: string | null;
   hadContextMdAtBase: boolean;
   maxFileBytes?: number;
+  ignoredPreExistingPaths?: ReadonlySet<string>;
 }): DocsAlignmentGateResult {
-  const { worktreePath, baseSha, hadContextMdAtBase, maxFileBytes } = options;
+  const { worktreePath, baseSha, hadContextMdAtBase, maxFileBytes, ignoredPreExistingPaths } = options;
   const errors: string[] = [];
 
   // Check 1: Scope lock
@@ -1454,7 +1462,13 @@ export function runMechanicalDocsGate(options: {
   if (!diffRes.ok) {
     return { ok: false, errors: [`scope-violation: ${diffRes.error}`], changedFiles: [] };
   }
-  const changedFiles = diffRes.files;
+  const changedFiles =
+    ignoredPreExistingPaths !== undefined && ignoredPreExistingPaths.size > 0
+      ? diffRes.files.filter((filePath) => {
+          const normalized = filePath.replace(/\\/g, "/");
+          return !(ignoredPreExistingPaths.has(normalized) && !ALLOWED_RELATIVE_FILE_SET.has(normalized));
+        })
+      : diffRes.files;
   if (changedFiles.length === 0) {
     errors.push("scope-violation: no doc or manifest changes detected");
   }
