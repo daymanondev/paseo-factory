@@ -1,12 +1,13 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFactory } from "../plugin/server/core/factory.ts";
 import { withProjectIngressLock } from "../plugin/server/core/project-ingress-lock.ts";
 import { ensureProjectRegistered, projectStateDir, readProjectRegistration, writeProjectRegistration } from "../plugin/server/core/project.ts";
 import { readLeadMailbox } from "../plugin/server/core/mailbox.ts";
+import { saveVaultConfig } from "../plugin/server/core/vault.ts";
 import { createGateQueue } from "../plugin/server/gate-queue.ts";
 import { createLeadMailRuntime } from "../plugin/server/lead-mailbox.ts";
 import { createFactoryRegistry, resolveProject } from "../plugin/server/projects.ts";
@@ -1152,5 +1153,206 @@ test("Ticket 02: default Date.now() and 600s replayTtlMs expire stale requests a
   assert.equal(freshReply.ok, true);
   assert.equal(registry.factoryForProject(reg.slug).contractFor("T-DEF-STALE"), undefined);
   assert.ok(registry.factoryForProject(reg.slug).contractFor("T-DEF-FRESH") !== undefined);
+});
+
+function setupBareVault(dir: string, paseoHome: string): string {
+  const bareVault = join(dir, "vault.git");
+  execFileSync("git", ["init", "--bare", "-b", "main", bareVault], { stdio: "pipe" });
+  const seedClone = join(dir, "seed-vault");
+  execFileSync("git", ["clone", bareVault, seedClone], { stdio: "pipe" });
+  execFileSync("git", ["-C", seedClone, "checkout", "-B", "main"], { stdio: "pipe" });
+  writeFileSync(join(seedClone, "README.md"), "# Vault\n");
+  execFileSync("git", ["-C", seedClone, "add", "."], { stdio: "pipe" });
+  execFileSync("git", ["-C", seedClone, "-c", "user.name=Test", "-c", "user.email=t@test.invalid", "commit", "-m", "init"], { stdio: "pipe" });
+  execFileSync("git", ["-C", seedClone, "push", "-u", "origin", "main"], { stdio: "pipe" });
+  execFileSync("git", ["clone", "-b", "main", bareVault, join(paseoHome, "vault")], { stdio: "pipe" });
+  saveVaultConfig(paseoHome, { repo: bareVault, branch: "main", nodeId: "test-node" });
+  return bareVault;
+}
+
+test("Deadlock #6a: store-notebook-write with Vault push never ABBA-deadlocks against concurrent leadMail sweepPeers/pumpProjectLead or single-factory re-entrancy", async (t) => {
+  const h = setupRuntime(t, { withGateQueue: true });
+  const bareVault = setupBareVault(h.dir, h.home);
+
+  // Register a second Project to verify cross-project lead_dispatch drains cleanly once maintenance releases.
+  const repoB = join(h.dir, "repo-b");
+  mkdirSync(repoB, { recursive: true });
+  writeFileSync(join(repoB, "README.md"), "# repo-b\n");
+  gitCommitAll(repoB, "init-b");
+  const regB = ensureProjectRegistered(h.stateDir, repoB);
+  assert.ok(regB.ok);
+  const slugB = regB.slug;
+  h.fake.agents.push(h.fake.buildAgent({ id: "lead-b", provider: "factory-lead", status: "idle", labels: { seat: "lead", project: slugB }, cwd: regB.root }));
+  writeProjectRegistration(h.stateDir, slugB, { root: regB.root, lead: "lead-b" });
+
+  // Part (a): hold root.history.runOperation so store-notebook-write parks waiting for root.history.withExclusiveMaintenance.
+  const rootHold = makeLatch() as Latch & { wait: () => Promise<void> };
+  const heldRootOp = h.registry.root.history.runOperation(() => rootHold.wait());
+  t.after(() => rootHold.release());
+  await withTimeout(rootHold.entered, "root history operation held");
+
+  const spoolRoot = spoolRootFor(h.stateDir);
+  const noteContent = "# Test App\n\n- Deadlock #6a regression note\n";
+  dropRequest(spoolRoot, {
+    id: "note-abba-1",
+    kind: "store-notebook-write",
+    target: "app",
+    appKey: "test-app",
+    content: noteContent,
+    workspace: h.root,
+    projectSlug: h.slug,
+    submitter: "lead-1",
+  });
+
+  // Give the spool loop time to pick up store-notebook-write, write runtime file, and park on root.history.withExclusiveMaintenance.
+  await until(() => {
+    assert.ok(existsSync(join(h.home, "vault-runtime", "store-memory", "apps", "test-app.md")));
+  });
+  await new Promise((resolve) => setTimeout(resolve, POLL_MS * 4));
+
+  // Queue a lead_dispatch on Project B while store-notebook-write is parked on maintenance.
+  dropRequest(spoolRoot, {
+    id: "dispatch-b-1",
+    kind: "lead_dispatch",
+    project: slugB,
+    workspace: regB.root,
+    message: "After store-notebook-write",
+    from: "supervisor",
+    submitter: "owner",
+  });
+
+  // Concurrently invoke sweepPeers() and pumpProjectLead(h.slug): neither may hold root.#active while waiting on projectIngressLock!
+  const sweepPromise = withTimeout(h.leadMail.sweepPeers(), "sweepPeers while store-notebook-write waits on maintenance");
+  const pumpPromise = withTimeout(h.leadMail.pumpProjectLead(h.slug), "pumpProjectLead while store-notebook-write waits on maintenance");
+  await Promise.all([sweepPromise, pumpPromise]);
+
+  // Verify the vault push has NOT committed yet while rootHold is active, then release rootHold.
+  assert.equal(existsSync(join(h.home, "vault", "store-memory", "apps", "test-app.md")), false);
+  rootHold.release();
+  await heldRootOp;
+
+  await until(() => {
+    const noteReply = readReply(spoolRoot, "note-abba-1");
+    assert.equal(noteReply.ok, true, JSON.stringify(noteReply));
+    assert.equal(noteReply.pushed, true, JSON.stringify(noteReply));
+    const dispatchReply = readReply(spoolRoot, "dispatch-b-1");
+    assert.equal(dispatchReply.ok, true, JSON.stringify(dispatchReply));
+  });
+  assert.equal(readFileSync(join(h.home, "vault", "store-memory", "apps", "test-app.md"), "utf8"), noteContent);
+  const remoteLog = execFileSync("git", ["-C", bareVault, "log", "-n", "1", "--oneline"], { encoding: "utf8" });
+  assert.match(remoteLog, /vault push from test-node/);
+
+  // Part (b): single-factory mode (registry === undefined) must not throw history-maintenance-reentrant.
+  const singleDir = makeTempDir("single-note-");
+  disposeDir(t, singleDir);
+  const singleHome = join(singleDir, "home");
+  const singleState = join(singleHome, "plugin-state", "paseo-factory");
+  setupBareVault(singleDir, singleHome);
+  const singleFactory = createFactory({ stateDir: singleState });
+  t.after(() => singleFactory.history.stop());
+  const singleReply = await withTimeout(
+    handleSpoolRequest(
+      singleFactory,
+      {
+        id: "note-single-1",
+        kind: "store-notebook-write",
+        target: "app",
+        appKey: "single-app",
+        content: "# Single App\n",
+        submitter: "owner",
+      },
+      { home: singleHome },
+    ),
+    "single-factory store-notebook-write",
+  );
+  assert.equal(singleReply.ok, true, JSON.stringify(singleReply));
+  if (singleReply.ok) assert.equal(singleReply.pushed, true);
+});
+
+test("Deadlock #6b: leadMail async methods acquire withProjectIngressLock before root.history.runOperation, preventing 3-way deadlock with root.history.withExclusiveMaintenance", async (t) => {
+  const h = setupRuntime(t, { withGateQueue: true });
+  const ingressLatch = makeLatch() as Latch & { wait: () => Promise<void> };
+
+  const heldIngress = withProjectIngressLock(h.stateDir, h.slug, async () => {
+    await ingressLatch.wait();
+    return await h.registry.root.history.runOperation(() => "inner-new-work", { newWork: true });
+  });
+  t.after(() => ingressLatch.release());
+  await withTimeout(ingressLatch.entered, "project ingress lock held before inner root.history op");
+
+  // Trigger exclusive maintenance on root (sets root.#maintenance = 1).
+  const maintPromise = withTimeout(
+    h.registry.root.history.withExclusiveMaintenance(() => "maint-ok"),
+    "root exclusive maintenance resolves without waiting on leadMail",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 15));
+
+  // Concurrently invoke leadMail async methods that target h.slug.
+  // Because leadMail no longer wraps async calls in outer root.history.runOperation,
+  // they park on withProjectIngressLock BEFORE touching root.history.#active,
+  // so root.history.withExclusiveMaintenance completes immediately!
+  const sweepPromise = withTimeout(h.leadMail.sweepPeers(), "sweepPeers completes after ingress release");
+  const pumpPromise = withTimeout(h.leadMail.pumpProjectLead(h.slug), "pumpProjectLead completes after ingress release");
+
+  assert.equal(await maintPromise, "maint-ok");
+
+  ingressLatch.release();
+  assert.equal(await heldIngress, "inner-new-work");
+  await Promise.all([sweepPromise, pumpPromise]);
+});
+
+test("Cross-project isolation: onLeadTurnEnded, sweepPeers, and pumpAll for Project A never block on Project B's held ingress lock", async (t) => {
+  const h = setupRuntime(t, { withGateQueue: true });
+
+  const repoB = join(h.dir, "repo-iso-b");
+  mkdirSync(repoB, { recursive: true });
+  writeFileSync(join(repoB, "README.md"), "# iso-b\n");
+  gitCommitAll(repoB, "init-iso-b");
+  const regB = ensureProjectRegistered(h.stateDir, repoB);
+  assert.ok(regB.ok);
+  const slugB = regB.slug;
+  h.fake.agents.push(h.fake.buildAgent({ id: "lead-iso-b", provider: "factory-lead", status: "idle", labels: { seat: "lead", project: slugB }, cwd: regB.root }));
+  writeProjectRegistration(h.stateDir, slugB, { root: regB.root, lead: "lead-iso-b" });
+
+  // Queue mail 1 in Project A and deliver it so it is inFlight on lead-1, then queue mail 2.
+  await h.leadMail.enqueueLeadMail(h.slug, { from: "owner", kind: "directive", text: "Project A mail 1" });
+  await h.leadMail.pumpProjectLead(h.slug);
+  await h.leadMail.enqueueLeadMail(h.slug, { from: "owner", kind: "directive", text: "Project A mail 2" });
+  const mboxPathA = join(projectStateDir(h.stateDir, h.slug), "mailbox.jsonl");
+  assert.equal(readLeadMailbox(mboxPathA).inFlight?.toAgentId, "lead-1");
+  assert.equal(readLeadMailbox(mboxPathA).queued.length, 1);
+
+  // Hold Project B's ingress lock on a latch.
+  const bLatch = makeLatch() as Latch & { wait: () => Promise<void> };
+  const heldB = withProjectIngressLock(h.stateDir, slugB, () => bLatch.wait());
+  t.after(() => bLatch.release());
+  await withTimeout(bLatch.entered, "Project B ingress lock held");
+
+  // 1) onLeadTurnEnded for Project A's Lead must ack mail 1 and deliver mail 2 WITHOUT waiting on Project B!
+  await withTimeout(
+    h.leadMail.onLeadTurnEnded({ agentId: "lead-1", outcome: { kind: "completed" }, timeline: [] }),
+    "onLeadTurnEnded for Project A while Project B locked",
+  );
+  await until(() => {
+    const mbox = readLeadMailbox(mboxPathA);
+    assert.equal(mbox.ackedCount, 1);
+    assert.ok(h.fake.sent.some((s) => s.agentId === "lead-1" && s.text.includes("Project A mail 2")));
+  });
+
+  // 2) Complete Project A's turn, queue mail 3, and confirm pumpAll delivers mail 3 BEFORE Project B unlocks!
+  await withTimeout(
+    h.leadMail.onLeadTurnEnded({ agentId: "lead-1", outcome: { kind: "completed" }, timeline: [] }),
+    "onLeadTurnEnded clearing mail 2",
+  );
+  await h.leadMail.enqueueLeadMail(h.slug, { from: "owner", kind: "directive", text: "Project A mail 3" });
+  const pumpAllPromise = withTimeout(h.leadMail.pumpAll(), "pumpAll finishes after Project B releases");
+  await until(() => {
+    assert.ok(h.fake.sent.some((s) => s.agentId === "lead-1" && s.text.includes("Project A mail 3")));
+  });
+
+  // 3) sweepPeers also must not hang once Project B unlocks (and while held, Project A is unaffected).
+  const sweepPromise = withTimeout(h.leadMail.sweepPeers(), "sweepPeers finishes after Project B releases");
+  bLatch.release();
+  await Promise.all([heldB, pumpAllPromise, sweepPromise]);
 });
 

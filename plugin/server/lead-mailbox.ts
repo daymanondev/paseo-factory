@@ -1818,16 +1818,11 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     });
   };
   const sweepPeers = async (): Promise<void> => {
-    for (const project of listProjectRegistrations(deps.stateDir)) await observePeers(project);
+    await Promise.allSettled(listProjectRegistrations(deps.stateDir).map((project) => observePeers(project)));
   };
   const onLeadTurnEnded = async (input: LeadTurnEndedInput): Promise<void> => {
     const products = listProductRegistrations(deps.stateDir);
-    const productSupervisorSlugs = new Set(products.map((p) => p.supervisor).filter((id): id is string => typeof id === "string"));
-    for (const project of listProjectRegistrations(deps.stateDir)) {
-      if (project.lead !== input.agentId && project.supervisor !== input.agentId && !productSupervisorSlugs.has(input.agentId)) {
-        await observePeers(project, input);
-      }
-    }
+    const projects = listProjectRegistrations(deps.stateDir);
     // Check registered Product Supervisors first.
     let ownedProductSupervisor: ProductRegistration | undefined;
     for (const product of products) {
@@ -1844,6 +1839,40 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
       } catch {
         // ignore unreadable product mailbox during lookup
       }
+    }
+    // Which Project's Lead or Supervisor ended a turn: the registry's durable binding names it.
+    let ownedLead: { slug: string; root: string } | undefined;
+    let ownedSupervisor: { slug: string; root: string } | undefined;
+    for (const registration of projects) {
+      if (registration.lead === input.agentId) {
+        ownedLead = { slug: registration.slug, root: registration.root };
+      } else {
+        try {
+          const state = readLeadMailbox(mailboxPath(registration.slug));
+          if (state.inFlight?.toAgentId === input.agentId) {
+            ownedLead = { slug: registration.slug, root: registration.root };
+          }
+        } catch {
+          // ignore unreadable mailbox during lookup
+        }
+      }
+      if (ownedProductSupervisor === undefined) {
+        if (registration.supervisor === input.agentId) {
+          ownedSupervisor = { slug: registration.slug, root: registration.root };
+        } else {
+          try {
+            const state = readLeadMailbox(mailboxPath(registration.slug));
+            if (state.supervisorInFlight?.toAgentId === input.agentId) {
+              ownedSupervisor = { slug: registration.slug, root: registration.root };
+            }
+          } catch {
+            // ignore unreadable mailbox during lookup
+          }
+        }
+      }
+    }
+    if (ownedProductSupervisor === undefined && ownedSupervisor === undefined && ownedLead === undefined) {
+      await Promise.allSettled(projects.map((project) => observePeers(project, input)));
     }
     if (ownedProductSupervisor !== undefined) {
       const product = ownedProductSupervisor;
@@ -1893,37 +1922,6 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
           log(`lead-mailbox: turn boundary of Product ${product.slug}'s supervisor failed — the state stands, mail is held (${messageOf(err)})`);
         }
       });
-    }
-    // Which Project's Lead or Supervisor ended a turn: the registry's durable binding names it.
-    let ownedLead: { slug: string; root: string } | undefined;
-    let ownedSupervisor: { slug: string; root: string } | undefined;
-    for (const registration of listProjectRegistrations(deps.stateDir)) {
-      if (registration.lead === input.agentId) {
-        ownedLead = { slug: registration.slug, root: registration.root };
-      } else {
-        try {
-          const state = readLeadMailbox(mailboxPath(registration.slug));
-          if (state.inFlight?.toAgentId === input.agentId) {
-            ownedLead = { slug: registration.slug, root: registration.root };
-          }
-        } catch {
-          // ignore unreadable mailbox during lookup
-        }
-      }
-      if (ownedProductSupervisor === undefined) {
-        if (registration.supervisor === input.agentId) {
-          ownedSupervisor = { slug: registration.slug, root: registration.root };
-        } else {
-          try {
-            const state = readLeadMailbox(mailboxPath(registration.slug));
-            if (state.supervisorInFlight?.toAgentId === input.agentId) {
-              ownedSupervisor = { slug: registration.slug, root: registration.root };
-            }
-          } catch {
-            // ignore unreadable mailbox during lookup
-          }
-        }
-      }
     }
     if (ownedSupervisor !== undefined) {
       const { slug } = ownedSupervisor;
@@ -3189,15 +3187,16 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
    * by an early spool drain (before `paseoApi` arrived) delivers immediately.
    */
   const pumpAll = async (): Promise<void> => {
-    for (const registration of listProjectRegistrations(deps.stateDir)) {
+    const projectPumps = listProjectRegistrations(deps.stateDir).map(async (registration) => {
       try { await pumpProjectLead(registration.slug); } catch (error) { log(`lead mailbox of ${registration.slug} deferred: ${messageOf(error)}`); }
       if (supervisorProductOf(registration.slug) === undefined) {
         try { await pumpProjectSupervisor(registration.slug); } catch (error) { log(`supervisor mailbox of ${registration.slug} deferred: ${messageOf(error)}`); }
       }
-    }
-    for (const product of listProductRegistrations(deps.stateDir)) {
+    });
+    const productPumps = listProductRegistrations(deps.stateDir).map(async (product) => {
       try { await pumpProductSupervisor(product.slug); } catch (error) { log(`supervisor mailbox of Product ${product.slug} deferred: ${messageOf(error)}`); }
-    }
+    });
+    await Promise.allSettled([...projectPumps, ...productPumps]);
   };
 
   /**
@@ -4241,7 +4240,8 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
   return new Proxy(runtime, { get(target, key, receiver) {
     const value = Reflect.get(target, key, receiver);
     if (typeof value !== "function" || key === "stop") return value;
-    return (...args: unknown[]) => sync.has(String(key)) ? deps.factory.history.runSync(() => value.apply(receiver, args)) : deps.factory.history.runOperation(() => value.apply(receiver, args));
+    if (!sync.has(String(key))) return value.bind(receiver);
+    return (...args: unknown[]) => deps.factory.history.runSync(() => value.apply(receiver, args));
   } });
 }
 

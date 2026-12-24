@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.61.5] - 2026-12-24
+
+### Fixed
+
+- Bypass the outer `withProjectIngressLock` and `history.runOperation` wrappers for `store-notebook-write` in `plugin/server/spool.ts` (matching `vault-import` and `vault-keystore-writeback`) while preserving `routeSpoolRequest` validation, eliminating the AB-BA deadlock when `recordStoreNote()` pushes to the Private Vault via `LedgerAdmission.withStateMaintenance()` (and preventing `history-maintenance-reentrant` in single-factory mode).
+- Remove the outer `deps.factory.history.runOperation` wrapper from async methods in the `leadMail` Proxy (`plugin/server/lead-mailbox.ts`) so `productLane` and `projectLane` always acquire locks in strict monotonic order (`withProductIngressLock` → `withProjectIngressLock` → `history.runOperation`).
+- Isolate cross-project mailbox handling in `plugin/server/lead-mailbox.ts`: run `sweepPeers()` and `pumpAll()` concurrently across registered Projects/Products via `Promise.allSettled`, and skip `observePeers()` in `onLeadTurnEnded()` when the completed turn belongs to a registered or in-flight Lead/Supervisor so one stalled Project never blocks acking or delivering mail for another.
+
 ## [0.61.4] - 2026-12-24
 
 ### Codex permissions

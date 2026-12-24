@@ -3186,9 +3186,10 @@ export async function handleSpoolRequest(
     request.kind === "history_import" ||
     request.kind === "history_import_status" ||
     request.kind === "vault-import" ||
-    request.kind === "vault-keystore-writeback"
+    request.kind === "vault-keystore-writeback" ||
+    request.kind === "store-notebook-write"
   ) {
-    return handleAdmittedSpoolRequest(effective, request, deps);
+    return handleAdmittedSpoolRequest(effective, request, deps, registry, routing.slug);
   }
   if (takesExclusiveMaintenance(request.kind)) {
     if (!effective.history.maintenanceActive) {
@@ -5727,7 +5728,12 @@ async function handleRequestFile(id: string, requestPath: string, replyPath: str
     }
   } catch { /* malformed requests still receive a reply */ }
   const work = () => handleAdmittedRequestFile(id, requestPath, replyPath, processedPath, admitted, log, deps, registry);
-  if (kind === "upgrade" || kind === "vault-import" || kind === "vault-keystore-writeback") await work();
+  if (
+    kind === "upgrade" ||
+    kind === "vault-import" ||
+    kind === "vault-keystore-writeback" ||
+    kind === "store-notebook-write"
+  ) await work();
   else if (takesExclusiveMaintenance(kind)) {
     if (parsedRequest !== undefined && (parsedRequest.kind === "reset" || parsedRequest.kind === "delete")) {
       await cancelProjectGatesBeforeMaintenance(factory, parsedRequest, deps);
