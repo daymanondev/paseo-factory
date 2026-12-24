@@ -135,7 +135,7 @@ var PEER_DISPOSITION_CONTRACTS = {
   },
   designer: {
     roleTitle: "independent product & brand designer",
-    constraints: "Design-in-Code & 1s UI-Anchored Glance: Bespoke HTML/CSS/SVG tokens grounded in product subject \u2014 >=60% real app UI in bezel on 100% of slides (Apple 2.3.3/Play policy), >=7% display type, accessible contrast. Zero flat `<rect>` clipart, uniform ALL-CAPS eyebrows, subhead paragraphs, 4-line callouts, 0%-UI posters, >135% chrome-stripping crops, or Settings/FAQ dumps. Never write taste unit tests, touch logic outside scope, or pre-run Gate.",
+    constraints: "Design-in-Code & 1s UI-Anchored Glance: Bespoke HTML/CSS/SVG tokens for product subject \u2014 >=60% real app UI in bezel on all slides (Apple 2.3.3/Play), >=7% display type, accessible contrast. No flat `<rect>` clipart, uniform ALL-CAPS eyebrows, subhead prose, 4-line callouts, 0%-UI posters, >135% chrome-stripping crops, or Settings/FAQ dumps. No taste unit tests, out-of-scope logic, or pre-running Gate.",
     workflow: "Open `frontend-design` (plus `mobile-store-release`/`open-design` when relevant) and inspect all real raw screenshots/screens FIRST. Plan domain palette/type/archetypes, build bespoke templates/artboards in code, render previews, and visually self-critique full-res PNGs (60pt silhouette, crop edges, locale match, declutter) before `git commit` (check exit code) and `agent_claim`; end turn when `queued`. Call `agent_ask` on broken premises or missing assets.",
     outputRule: '`designer` requires a committed `commit` SHA for `outcome: "complete"`, with `verification` naming the full-res rendered PNGs visually inspected; `reopen`, `blocked`, or `partial` hand back without full verification.'
   },

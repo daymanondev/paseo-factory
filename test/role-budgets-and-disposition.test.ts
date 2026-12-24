@@ -36,6 +36,7 @@ import type { PeerDisposition } from "../src/events.ts";
 import { renderBrief } from "../plugin/bin/driver.mjs";
 import { injectRoleOnCreate, injectSessionEnv } from "../plugin/server/roles.ts";
 import type { AgentCreateRequest } from "../plugin/server/roles.ts";
+import { sharedTools } from "../src/mcp/shared.ts";
 import { disposeDir, makeTempDir } from "./helpers.ts";
 
 const utf8Bytes = (text: string): number => Buffer.byteLength(text, "utf8");
@@ -593,4 +594,44 @@ test("roles.ts resolves contract.disposition dynamically on injectSessionEnv cre
     { liveRoleContract: true },
   );
   assert.equal("appendSystemPrompt" in (piOpen ?? {}), false, "Pi keeps appendSystemPrompt absent (shared APPEND_SYSTEM.md)");
+});
+
+test("English-only internal pipeline law spans Supervisor, Lead, Peer, and MCP schemas while preserving Owner conversation language", () => {
+  const supEnglishClause = "in English (except UI/i18n copy)";
+  const sup = renderRoleContract("supervisor");
+  assert.ok(SUPERVISOR_OUTCOME_BOUNDARY.includes(supEnglishClause));
+  assert.ok(sup.includes(supEnglishClause));
+  assert.ok(sup.includes("matching Owner's active conversation language"));
+
+  const internalEnglishLaw = LEAD_WAVE_LAWS.find((law) => law.startsWith("Internal English Law:"));
+  assert.ok(internalEnglishLaw !== undefined, "LEAD_WAVE_LAWS includes Internal English Law");
+  assert.ok(!internalEnglishLaw.includes("\n"), "Internal English Law must stay single-line");
+  assert.ok(renderRoleContract("lead").includes(internalEnglishLaw));
+
+  const peerEnglishClause = "Write claims, asks, handoffs, and docs in English (non-English only for UI/i18n copy).";
+  const neutralPeer = renderRoleContract("agent");
+  assert.ok(neutralPeer.includes(peerEnglishClause));
+  assertTopologyBlind(neutralPeer, "peer:english:neutral");
+  assert.ok(utf8Bytes(neutralPeer) <= Math.floor(ROLE_PROMPT_BYTE_BUDGETS.agent * 0.95));
+  for (const disposition of DISPOSITIONS) {
+    const scoped = renderRoleContract("agent", { task: "T-01", project: { root: "/w/repo", slug: "repo-123" }, disposition });
+    assert.ok(scoped.includes(peerEnglishClause), `peer:${disposition} includes English-only rule`);
+    assertTopologyBlind(scoped, `peer:english:${disposition}`);
+    assert.ok(utf8Bytes(scoped) <= Math.floor(ROLE_PROMPT_BYTE_BUDGETS.agent * 0.95), `peer:${disposition} stays within 95% budget`);
+  }
+
+  const schemaChecks: Array<[string, string]> = [
+    ["supervisor_dispatch_lead.message", String((sharedTools.supervisor_dispatch_lead.inputSchema.properties.message as { description?: string }).description)],
+    ["lead_set_contract.description", String((sharedTools.lead_set_contract.inputSchema.properties.description as { description?: string }).description)],
+    ["lead_reply_peer.message", String((sharedTools.lead_reply_peer.inputSchema.properties.message as { description?: string }).description)],
+    ["lead_repoke_agent.message", String((sharedTools.lead_repoke_agent.inputSchema.properties.message as { description?: string }).description)],
+    ["lead_update_notebook.content", String((sharedTools.lead_update_notebook.inputSchema.properties.content as { description?: string }).description)],
+    ["lead_needs_human.summary", String((sharedTools.lead_needs_human.inputSchema.properties.summary as { description?: string }).description)],
+    ["lead_report_to_supervisor.message", String((sharedTools.lead_report_to_supervisor.inputSchema.properties.message as { description?: string }).description)],
+    ["agent_claim.description", sharedTools.agent_claim.description],
+    ["agent_ask.summary", String((sharedTools.agent_ask.inputSchema.properties.summary as { description?: string }).description)],
+  ];
+  for (const [label, desc] of schemaChecks) {
+    assert.match(desc, /\bEnglish\b/, `${label} specifies English`);
+  }
 });

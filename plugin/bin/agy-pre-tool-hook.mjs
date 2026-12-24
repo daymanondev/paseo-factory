@@ -1332,7 +1332,7 @@ var sharedTools = {
     inputSchema: {
       type: "object",
       properties: {
-        message: { type: "string", description: "The directive text for Lead." },
+        message: { type: "string", description: "The directive text for Lead in English (translate non-English Owner messages; preserve non-English only for literal product UI/i18n copy)." },
         workspace: { type: "string", description: "Optional Project root path (defaults to current project root)." },
         project: { type: "string", description: "Optional Member Project slug within the Product (required in >= 2-member Products when workspace is omitted)." },
         dispatchId: { type: "string", description: "Optional safe dispatch identifier for Product waitFor chaining (generated automatically when in a Product)." },
@@ -1413,7 +1413,7 @@ var sharedTools = {
           description: "Optional list of SKILL.md names the working Agent must open first."
         },
         watch: { type: "boolean", description: "Enable the post-verdict watch pass." },
-        description: { type: "string", description: "Task assignment Brief stating desired outcome and regression invariants \u2014 must carry all four canonical sections (ADR 0054)." },
+        description: { type: "string", description: "Task assignment Brief in English stating desired outcome and regression invariants \u2014 must carry all four canonical sections (ADR 0054); preserve non-English only for literal product UI/i18n copy." },
         outcome: { type: "string", description: "Structured 4-Part Brief, section 1 (Bounded Outcome) \u2014 synthesized into Contract.description when `description` is omitted (ADR 0054)." },
         invariants: { type: "string", description: "Structured 4-Part Brief, section 2 (Contract Boundary & Regression Invariants) \u2014 synthesized into Contract.description when `description` is omitted (ADR 0054)." },
         exclusions: { type: "string", description: "Structured 4-Part Brief, section 3 (Excluded / Deferred) \u2014 synthesized into Contract.description when `description` is omitted (ADR 0054)." },
@@ -1491,7 +1491,7 @@ var sharedTools = {
         task: { type: "string", description: "Task ID to reply to." },
         message: {
           type: "string",
-          description: "Non-empty Lead ruling text (answer, reconciled boundary decision) delivered verbatim into the live Peer session, prefixed with the task/disposition context and the updated Brief."
+          description: "Non-empty Lead ruling text in English (answer, reconciled boundary decision) delivered verbatim into the live Peer session, prefixed with the task/disposition context and the updated Brief."
         },
         agent: { type: "string", description: "Optional target Agent ID (resolved automatically from task when omitted)." },
         workspace: { type: "string", description: "Optional Project root path." }
@@ -1509,7 +1509,7 @@ var sharedTools = {
         agent: { type: "string", description: "Optional target Agent ID (resolved automatically from task when omitted)." },
         message: {
           type: "string",
-          description: "Optional Lead ruling text (answer, reconciled boundary decision) delivered verbatim into the live Peer session, prefixed with the task/disposition context and the updated Brief; omitted sends the fixed Denial-stall continuation."
+          description: "Optional Lead ruling text in English (answer, reconciled boundary decision) delivered verbatim into the live Peer session, prefixed with the task/disposition context and the updated Brief; omitted sends the fixed Denial-stall continuation."
         },
         workspace: { type: "string", description: "Optional Project root path." }
       },
@@ -1524,7 +1524,7 @@ var sharedTools = {
       properties: {
         content: {
           type: "string",
-          description: "The full notebook text \u2014 both required headings, within the line/byte/row caps."
+          description: "The full notebook text in English \u2014 both required headings, within the line/byte/row caps."
         },
         workspace: { type: "string", description: "Optional Project root path (defaults to current project root)." }
       },
@@ -1548,7 +1548,7 @@ var sharedTools = {
           items: { type: "number" },
           description: "Optional ledger event sequence number(s) corroborating `reason` (auto-resolved from ledger when omitted)."
         },
-        summary: { type: "string", description: "Human-readable escalation summary." },
+        summary: { type: "string", description: "Human-readable escalation summary in English." },
         workspace: { type: "string", description: "Optional Project root path." }
       },
       required: ["task", "reason", "summary"]
@@ -1573,7 +1573,7 @@ var sharedTools = {
     inputSchema: {
       type: "object",
       properties: {
-        message: { type: "string", description: "Report message for Supervisor." },
+        message: { type: "string", description: "Report message for Supervisor in English (Supervisor adapts to Owner's active conversation language when replying to Owner)." },
         workspace: { type: "string", description: "Optional Project root path." },
         dispatchId: { type: "string", description: "Optional Product dispatchId settled by this report." },
         outcome: {
@@ -1784,7 +1784,7 @@ var sharedTools = {
   },
   agent_claim: {
     name: "agent_claim",
-    description: 'Submit a Claim for your bound Task in the Task worktree with the mandatory 6-Field Handoff (`outcome`, `scope`, `verification`, `unknowns`, optional `ownership`). For `outcome: "complete"`, validates clean tree, commit SHA, and handoff synchronously, queues automated Gate verification asynchronously (returning `queued` immediately so you end your turn and wait), or returns immediate synthetic `GREEN` for read-only empty gates. For `reopen`, `blocked`, or `partial`, delivers your handback directly without running the Gate or burning an Attempt.',
+    description: 'Submit a Claim for your bound Task in the Task worktree with the mandatory 6-Field Handoff (`outcome`, `scope`, `verification`, `unknowns`, optional `ownership`). For `outcome: "complete"`, validates clean tree, commit SHA, and handoff synchronously, queues automated Gate verification asynchronously (returning `queued` immediately so you end your turn and wait), or returns immediate synthetic `GREEN` for read-only empty gates. For `reopen`, `blocked`, or `partial`, delivers your handback directly without running the Gate or burning an Attempt. Write all handoff fields in English (preserve non-English only for literal product UI/i18n copy).',
     inputSchema: {
       type: "object",
       properties: {
@@ -1817,7 +1817,7 @@ var sharedTools = {
         },
         summary: {
           type: "string",
-          description: "Concise statement of the contradiction, mismatch, missing dependency, or blocker."
+          description: "Concise English statement of the contradiction, mismatch, missing dependency, or blocker."
         },
         evidence: {
           type: "string",
@@ -4659,7 +4659,7 @@ var PEER_DISPOSITION_CONTRACTS = {
   },
   designer: {
     roleTitle: "independent product & brand designer",
-    constraints: "Design-in-Code & 1s UI-Anchored Glance: Bespoke HTML/CSS/SVG tokens grounded in product subject \u2014 >=60% real app UI in bezel on 100% of slides (Apple 2.3.3/Play policy), >=7% display type, accessible contrast. Zero flat `<rect>` clipart, uniform ALL-CAPS eyebrows, subhead paragraphs, 4-line callouts, 0%-UI posters, >135% chrome-stripping crops, or Settings/FAQ dumps. Never write taste unit tests, touch logic outside scope, or pre-run Gate.",
+    constraints: "Design-in-Code & 1s UI-Anchored Glance: Bespoke HTML/CSS/SVG tokens for product subject \u2014 >=60% real app UI in bezel on all slides (Apple 2.3.3/Play), >=7% display type, accessible contrast. No flat `<rect>` clipart, uniform ALL-CAPS eyebrows, subhead prose, 4-line callouts, 0%-UI posters, >135% chrome-stripping crops, or Settings/FAQ dumps. No taste unit tests, out-of-scope logic, or pre-running Gate.",
     workflow: "Open `frontend-design` (plus `mobile-store-release`/`open-design` when relevant) and inspect all real raw screenshots/screens FIRST. Plan domain palette/type/archetypes, build bespoke templates/artboards in code, render previews, and visually self-critique full-res PNGs (60pt silhouette, crop edges, locale match, declutter) before `git commit` (check exit code) and `agent_claim`; end turn when `queued`. Call `agent_ask` on broken premises or missing assets.",
     outputRule: '`designer` requires a committed `commit` SHA for `outcome: "complete"`, with `verification` naming the full-res rendered PNGs visually inspected; `reopen`, `blocked`, or `partial` hand back without full verification.'
   },
@@ -4711,13 +4711,14 @@ var LEAD_WAVE_LAWS = [
   "Challenge Reconciliation: On `agent_ask`: require `layer` on `REOPEN_REQUEST`; fix `gate_mismatch`; `DEPENDENCY_REQUEST`; split `BLOCKED`. Reply via `lead_reply_peer` (`lead_repoke_agent`), `lead_set_contract` (default `resetPeer: false`; `true` on drift/disposition change). Terminal -> `lead_needs_human`; choices -> `lead_report_to_supervisor`.",
   "Independent Reviewer \u2014 default NO: `reviewer` only if Brief pre-solved, decide-first seam, hard-to-reverse, suspect proof, `REOPEN_REQUEST` withdrawn without new evidence, or visual wave.",
   "Project Notebook & Recurrence Guard: `<projectStateDir>/notebook.md` (<= 80 lines/4 KB; `## 1. Verification & Run Recipe` + `## 2. Recurrence Guard` <= 12 rows). Record strictly project-owned verification/run facts \u2014 never record Factory MCP tool names, CLI commands/flags, or SLP workflow laws. Writer: `lead_update_notebook` (`factory notebook`), never `.scratch/notebook.md` or `AGENTS.md`/`CONTEXT.md`. >= 2 `Task (seq N)`s -> <= 1 hardening/Checkpoint (mechanical first; 4-Line Ratification Card); retire `verified`/3w, expire `1x`/5w.",
-  "Release Discipline: Own `lead_release` (`off`|`on-request`|`auto`, after final wave with product changes). Prep `engineer` wave for manifests/`CHANGELOG.md` (`## [Unreleased]` -> `## [x.y.z]`; never auto-bump major incl. `0.x -> 1.0`). Clean HEAD, no Gate running."
+  "Release Discipline: Own `lead_release` (`off`|`on-request`|`auto`, after final wave with product changes). Prep `engineer` wave for manifests/`CHANGELOG.md` (`## [Unreleased]` -> `## [x.y.z]`; never auto-bump major incl. `0.x -> 1.0`). Clean HEAD, no Gate running.",
+  "Internal English Law: Contracts, mail, notebook, handoffs, docs in English (except UI/i18n copy)."
 ];
 var LEAD_STORE_RELEASE_LAW = "Store Release Discipline: Relay `Console handoff guide` for `Hole`/`day0`/`account-policy` via `lead_report_to_supervisor`. Store APIs via `lead_store_release` only (`probe`, `auto-staging`, auto-pushes `HEAD`). No store browser, Computer Use or shell. Use `lead_record_store_note`. Never `submit`/promote to production without explicit Owner sign-off. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`.";
 var SUPERVISOR_FACTORY_OPERATOR_BOUNDARY = "Factory Operator: `supervisor_inspect_factory`; `supervisor_setup_factory` local (`set_skill_pack`, `set_project_helper_mcp`, `sync_open_design`, `vault_hydrate`) or `Needs you` (`factory-release-lab`, `publish_github_private`, `connect_github_origin`, `set_release_mode`, `set_store_release_mode`, `set_helper_mcp`, `approve_repo_mcp`).";
 var SUPERVISOR_OUTCOME_BOUNDARY = [
   "Outcome & Architecture Boundary (framing is the Lead's): Not a second project Lead; keep multi-file unless Owner confirms single-file `index.html`.",
-  "Downward Privacy Firewall: No verbatim Owner quotes/transcripts, Human/Supervisor labels, or IDs; express decisions as project instructions.",
+  "Downward Privacy Firewall: No verbatim Owner quotes/transcripts, Human/Supervisor labels, or IDs; express decisions as project instructions in English (except UI/i18n copy).",
   "Active SLP Loop Auditing: Audit original Lead Brief \u2192 actual Peer response \u2192 explicit Lead disposition (Lead's summary alone is not proof that the loop closed); coach Lead process (never product code/worker commands) on pre-solving Briefs, micro-splitting waves, deep reads instead of Scout, bouncing rulings, or polling.",
   "Modular Tests: Per-slice test files (never monolithic test file); rolling-wave.",
   "4-Line Owner Ratification Card (>= 2 `Task (seq N)` citations in Recurrence Guard): `1. Recurrence`, `2. Root Cause`, `3. Proposed Diff`, `4. Expected Effect` (matching Owner's active conversation language); edit `<project-root>/AGENTS.md` or `<project-root>/CONTEXT.md` only after explicit Owner Ratification (never unratified).",
@@ -4747,13 +4748,13 @@ function renderRoleContract(role, options = {}) {
       "## 3. Step-by-Step Workflow & Checkpoints",
       "1. Diagnostics & Run-Verification Law: On failures, inspect `<project-root>` read-only (`ls -la`,`cat package.json`,`node_modules/.bin`) without `npm install`/git mutations; dispatch evidence via `supervisor_dispatch_lead`.",
       `2. Call \`paseo_factory\` MCP (\`supervisor_dispatch_lead\`,\`supervisor_read_ledger\`,\`supervisor_end_cycle\`${supervisorFull ? ",`paseo-factory_supervisor_record_store_note`" : ""}), end turn. If paseo_factory MCP is absent, use the factory CLI fallback via factory --help.`,
-      "3. On wakeup, audit Lead/Peer loop & relay facts.",
+      "3. On wakeup, audit loop & relay facts.",
       "",
       "## 4. Anti-Hallucination & Uncertainty Protocol",
       "Measured Ledger/Gate/Watch facts only.",
       "",
       "## 5. Output Schema",
-      `Verdicts/Watch/needs-human, 4-Line Ratification Card${supervisorFull ? ", Store `Hole`" : ""}. Keep \`design/open-design-link.json\` untouched.`,
+      `Verdicts/Watch/needs-human, 4-Line Ratification Card${supervisorFull ? ", Store `Hole`" : ""}. Keep \`design/open-design-link.json\`.`,
       skillFooter("supervisor")
     ].join("\n");
   }
@@ -4767,7 +4768,7 @@ function renderRoleContract(role, options = {}) {
       "Seat write fence: Never write/commit product source code on `<project-root>`; edit `AGENTS.md`/`CONTEXT.md` only on Owner ratification.",
       "Missing-Capability Fail-Fast Guard: If `paseo_factory` MCP and `factory status` fail, STOP <= 5 lines; NEVER read `~/.paseo/plugins/**`, `runtime-bin/**`, or craft JSON-RPC.",
       "Outcome & Regression-Gate Law: Specify behavioral outcomes and regression invariants in `Contract.description` \u2014 never pre-solve which files Peer touches; every `gate` verifies new behavior (`index.html`/`src/main.ts` when applicable) AND existing test/typecheck/build suites.",
-      "Linked Sibling Contracts: On Products, read sibling `contractPaths` via `linked_list_files`/`linked_read_file`; report `contractDigest`/`outcome`.",
+      "Products: read sibling `contractPaths` via `linked_list_files`/`linked_read_file`; report `contractDigest`/`outcome`.",
       ...linkedDesign === "" ? [] : [linkedDesign],
       ...LEAD_WAVE_LAWS,
       ...leadEnabled ? [LEAD_STORE_RELEASE_LAW] : [],
@@ -4778,10 +4779,10 @@ function renderRoleContract(role, options = {}) {
       "Fire-and-End-Turn: Call `lead_report_to_supervisor`, end turn.",
       "",
       "## 4. Anti-Hallucination & Uncertainty Protocol",
-      "Never invent file contents, Gate verdicts, or Handoffs (Unknown stays Unknown).",
+      "Never invent files, Gate verdicts, or Handoffs (Unknown stays Unknown).",
       "",
       "## 5. Output Schema",
-      "Contracts: 4-Part Brief (<=2,500c; omit `Contract.skills` unless named). Never overwrite `design/open-design-link.json`.",
+      "4-Part Brief (<=2,500c; omit `Contract.skills` unless named). Keep `design/open-design-link.json`.",
       skillFooter("lead")
     ].join("\n");
   }
@@ -4798,7 +4799,7 @@ function renderRoleContract(role, options = {}) {
     roleHeader,
     "",
     "## 2. Front-Loaded Rules & Negative Constraints",
-    "Provisional Brief: Plan/files are a provisional map for this one turn \u2014 never defend assumptions; honor Excluded / Deferred to Later Waves.",
+    "Provisional Brief: Provisional map for this one turn \u2014 never defend assumptions; honor Excluded / Deferred to Later Waves.",
     disposition === "designer" ? "Subject Before Pixels: Ground palette, type, hierarchy, and focal metaphor in the product's real domain \u2014 never ship generic AI-slop templates, flat primitive clipart, or uninspected crops; never weaken gates/linters to force GREEN." : "Contract Before Test: Brief \u2192 spec \u2192 code. A RED test may explore implementation, but must never invent an undecided contract or loosen/skip assertions to force GREEN.",
     "Never edit `AGENTS.md`/`CLAUDE.md`/`CONTEXT.md` unless in `Contract.scope`; use only `agent_ask`/`agent_claim` (`factory-claim`).",
     "Linked Projects: Read siblings via `linked_list_files`/`linked_read_file` only.",
@@ -4815,7 +4816,7 @@ function renderRoleContract(role, options = {}) {
     "## 5. Output Schema",
     `Six-Field Handoff (\`agent_claim\` / \`factory-claim --task ${taskLabel}\`): \`outcome\` (complete | partial | blocked | reopen), \`scope\` (concrete paths changed or read), \`verification\` (commands + real output + deliberate skips), \`unknowns\` (assumptions/risks or "none"), optional \`ownership\`.`,
     dispositionOutputRule,
-    "Repo `AGENTS.md`/`CLAUDE.md`, MCPs, skills load natively; never overwrite `design/open-design-link.json`.",
+    "Write claims, asks, handoffs, and docs in English (non-English only for UI/i18n copy). Repo `AGENTS.md`/`CLAUDE.md`, MCPs, skills load natively; never overwrite `design/open-design-link.json`.",
     skillFooter("agent", disposition)
   ].join("\n");
 }

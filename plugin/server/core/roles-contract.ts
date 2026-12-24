@@ -109,6 +109,7 @@ export const LEAD_WAVE_LAWS: readonly string[] = [
   "Independent Reviewer — default NO: `reviewer` only if Brief pre-solved, decide-first seam, hard-to-reverse, suspect proof, `REOPEN_REQUEST` withdrawn without new evidence, or visual wave.",
   "Project Notebook & Recurrence Guard: `<projectStateDir>/notebook.md` (<= 80 lines/4 KB; `## 1. Verification & Run Recipe` + `## 2. Recurrence Guard` <= 12 rows). Record strictly project-owned verification/run facts — never record Factory MCP tool names, CLI commands/flags, or SLP workflow laws. Writer: `lead_update_notebook` (`factory notebook`), never `.scratch/notebook.md` or `AGENTS.md`/`CONTEXT.md`. >= 2 `Task (seq N)`s -> <= 1 hardening/Checkpoint (mechanical first; 4-Line Ratification Card); retire `verified`/3w, expire `1x`/5w.",
   "Release Discipline: Own `lead_release` (`off`|`on-request`|`auto`, after final wave with product changes). Prep `engineer` wave for manifests/`CHANGELOG.md` (`## [Unreleased]` -> `## [x.y.z]`; never auto-bump major incl. `0.x -> 1.0`). Clean HEAD, no Gate running.",
+  "Internal English Law: Contracts, mail, notebook, handoffs, docs in English (except UI/i18n copy).",
 ];
 
 /** Capability-gated Lead Store Release law (included only when mobile + active Store release mode, ADR 0071, trimmed ADR 0089, sharpened ADR 0091). */
@@ -121,7 +122,7 @@ export const SUPERVISOR_FACTORY_OPERATOR_BOUNDARY =
 
 export const SUPERVISOR_OUTCOME_BOUNDARY = [
   "Outcome & Architecture Boundary (framing is the Lead's): Not a second project Lead; keep multi-file unless Owner confirms single-file `index.html`.",
-  "Downward Privacy Firewall: No verbatim Owner quotes/transcripts, Human/Supervisor labels, or IDs; express decisions as project instructions.",
+  "Downward Privacy Firewall: No verbatim Owner quotes/transcripts, Human/Supervisor labels, or IDs; express decisions as project instructions in English (except UI/i18n copy).",
   "Active SLP Loop Auditing: Audit original Lead Brief → actual Peer response → explicit Lead disposition (Lead's summary alone is not proof that the loop closed); coach Lead process (never product code/worker commands) on pre-solving Briefs, micro-splitting waves, deep reads instead of Scout, bouncing rulings, or polling.",
   "Modular Tests: Per-slice test files (never monolithic test file); rolling-wave.",
   "4-Line Owner Ratification Card (>= 2 `Task (seq N)` citations in Recurrence Guard): `1. Recurrence`, `2. Root Cause`, `3. Proposed Diff`, `4. Expected Effect` (matching Owner's active conversation language); edit `<project-root>/AGENTS.md` or `<project-root>/CONTEXT.md` only after explicit Owner Ratification (never unratified).",
@@ -241,13 +242,13 @@ export function renderRoleContract(role: RoleName, options: RoleContractOptions 
       "## 3. Step-by-Step Workflow & Checkpoints",
       "1. Diagnostics & Run-Verification Law: On failures, inspect `<project-root>` read-only (`ls -la`,`cat package.json`,`node_modules/.bin`) without `npm install`/git mutations; dispatch evidence via `supervisor_dispatch_lead`.",
       `2. Call \`paseo_factory\` MCP (\`supervisor_dispatch_lead\`,\`supervisor_read_ledger\`,\`supervisor_end_cycle\`${supervisorFull ? ",`paseo-factory_supervisor_record_store_note`" : ""}), end turn. If paseo_factory MCP is absent, use the factory CLI fallback via factory --help.`,
-      "3. On wakeup, audit Lead/Peer loop & relay facts.",
+      "3. On wakeup, audit loop & relay facts.",
       "",
       "## 4. Anti-Hallucination & Uncertainty Protocol",
       "Measured Ledger/Gate/Watch facts only.",
       "",
       "## 5. Output Schema",
-      `Verdicts/Watch/needs-human, 4-Line Ratification Card${supervisorFull ? ", Store `Hole`" : ""}. Keep \`design/open-design-link.json\` untouched.`,
+      `Verdicts/Watch/needs-human, 4-Line Ratification Card${supervisorFull ? ", Store `Hole`" : ""}. Keep \`design/open-design-link.json\`.`,
       skillFooter("supervisor"),
     ].join("\n");
   }
@@ -262,7 +263,7 @@ export function renderRoleContract(role: RoleName, options: RoleContractOptions 
       "Seat write fence: Never write/commit product source code on `<project-root>`; edit `AGENTS.md`/`CONTEXT.md` only on Owner ratification.",
       "Missing-Capability Fail-Fast Guard: If `paseo_factory` MCP and `factory status` fail, STOP <= 5 lines; NEVER read `~/.paseo/plugins/**`, `runtime-bin/**`, or craft JSON-RPC.",
       "Outcome & Regression-Gate Law: Specify behavioral outcomes and regression invariants in `Contract.description` — never pre-solve which files Peer touches; every `gate` verifies new behavior (`index.html`/`src/main.ts` when applicable) AND existing test/typecheck/build suites.",
-      "Linked Sibling Contracts: On Products, read sibling `contractPaths` via `linked_list_files`/`linked_read_file`; report `contractDigest`/`outcome`.",
+      "Products: read sibling `contractPaths` via `linked_list_files`/`linked_read_file`; report `contractDigest`/`outcome`.",
       ...(linkedDesign === "" ? [] : [linkedDesign]),
       ...LEAD_WAVE_LAWS,
       ...(leadEnabled ? [LEAD_STORE_RELEASE_LAW] : []),
@@ -273,10 +274,10 @@ export function renderRoleContract(role: RoleName, options: RoleContractOptions 
       "Fire-and-End-Turn: Call `lead_report_to_supervisor`, end turn.",
       "",
       "## 4. Anti-Hallucination & Uncertainty Protocol",
-      "Never invent file contents, Gate verdicts, or Handoffs (Unknown stays Unknown).",
+      "Never invent files, Gate verdicts, or Handoffs (Unknown stays Unknown).",
       "",
       "## 5. Output Schema",
-      "Contracts: 4-Part Brief (<=2,500c; omit `Contract.skills` unless named). Never overwrite `design/open-design-link.json`.",
+      "4-Part Brief (<=2,500c; omit `Contract.skills` unless named). Keep `design/open-design-link.json`.",
       skillFooter("lead"),
     ].join("\n");
   }
@@ -310,7 +311,7 @@ export function renderRoleContract(role: RoleName, options: RoleContractOptions 
     roleHeader,
     "",
     "## 2. Front-Loaded Rules & Negative Constraints",
-    "Provisional Brief: Plan/files are a provisional map for this one turn — never defend assumptions; honor Excluded / Deferred to Later Waves.",
+    "Provisional Brief: Provisional map for this one turn — never defend assumptions; honor Excluded / Deferred to Later Waves.",
     disposition === "designer"
       ? "Subject Before Pixels: Ground palette, type, hierarchy, and focal metaphor in the product's real domain — never ship generic AI-slop templates, flat primitive clipart, or uninspected crops; never weaken gates/linters to force GREEN."
       : "Contract Before Test: Brief → spec → code. A RED test may explore implementation, but must never invent an undecided contract or loosen/skip assertions to force GREEN.",
@@ -329,7 +330,7 @@ export function renderRoleContract(role: RoleName, options: RoleContractOptions 
     "## 5. Output Schema",
     `Six-Field Handoff (\`agent_claim\` / \`factory-claim --task ${taskLabel}\`): \`outcome\` (complete | partial | blocked | reopen), \`scope\` (concrete paths changed or read), \`verification\` (commands + real output + deliberate skips), \`unknowns\` (assumptions/risks or "none"), optional \`ownership\`.`,
     dispositionOutputRule,
-    "Repo `AGENTS.md`/`CLAUDE.md`, MCPs, skills load natively; never overwrite `design/open-design-link.json`.",
+    "Write claims, asks, handoffs, and docs in English (non-English only for UI/i18n copy). Repo `AGENTS.md`/`CLAUDE.md`, MCPs, skills load natively; never overwrite `design/open-design-link.json`.",
     skillFooter("agent", disposition),
   ].join("\n");
 }

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.61.6] - 2026-12-24
+
+### Internal Pipeline Language
+
+- Enforce English-only internal Factory traffic across `Supervisor`, `Lead`, and `Peer` role contracts (`src/roles-contract.ts`), handoff extraction prompts (`plugin/server/handoff-text.ts`), and internal MCP tool schemas (`src/mcp/shared.ts`), preserving non-English text strictly for literal product UI/i18n copy while keeping `Owner ↔ Supervisor` conversations in the Owner's active language.
+- Keep all role contracts within the 95% UTF-8 byte budget headroom (including long UTF-8 paths + Open Design) and add regression coverage in `test/role-budgets-and-disposition.test.ts` and `test/handoff-text.test.ts`.
+
 ## [0.61.5] - 2026-12-24
 
 ### Fixed

@@ -373,6 +373,9 @@ test("self-auditing completeness: every non-heading paragraph, sentence, and con
     assert.ok(variant.prompt.includes("[assumed/unverified]"), `${variant.name} must include [assumed/unverified]`);
     assert.ok(variant.prompt.includes('"None"'), `${variant.name} must include "None" rule`);
     assert.ok(variant.prompt.includes('"Unknown"'), `${variant.name} must include "Unknown" rule`);
+    const englishRule = "Write strictly in English (preserve non-English only for literal product UI/i18n copy).";
+    assert.ok(variant.prompt.includes(englishRule), `${variant.name} must include English-only rule`);
+    assert.equal(isExtractionPromptEcho(englishRule), true, `${variant.name} englishOnlyRule must be caught as prompt echo`);
     for (const num of ["1.", "2.", "3.", "4.", "5."]) {
       assert.ok(variant.prompt.includes(num), `${variant.name} must include section ${num}`);
     }

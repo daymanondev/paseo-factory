@@ -275,6 +275,7 @@ export const EXTRACTION_SHARED_CLAUSES = {
   fiveSectionsIntro: "Use exactly these five sections in order:",
   noneUnknownRule: 'Write "None" for any section with no items, and "Unknown" for any undetermined fact',
   neverOmitOrFabricate: "(never omit sections or fabricate certainty).",
+  englishOnlyRule: "Write strictly in English (preserve non-English only for literal product UI/i18n copy).",
   endTurnDocument: "End your turn after the complete Markdown document.",
 } as const;
 
@@ -322,7 +323,7 @@ export const EXTRACTION_SUPERVISOR_CLAUSES = {
 } as const;
 
 export function renderExtractionTaggingParagraph(source: string, unverified: string): string {
-  return `Tag every factual claim as [verified] (directly observed in ${source}) or [assumed/unverified] (${unverified}). ${EXTRACTION_SHARED_CLAUSES.noneUnknownRule} ${EXTRACTION_SHARED_CLAUSES.neverOmitOrFabricate}`;
+  return `Tag every factual claim as [verified] (directly observed in ${source}) or [assumed/unverified] (${unverified}). ${EXTRACTION_SHARED_CLAUSES.noneUnknownRule} ${EXTRACTION_SHARED_CLAUSES.neverOmitOrFabricate} ${EXTRACTION_SHARED_CLAUSES.englishOnlyRule}`;
 }
 
 function normalizeForPromptEchoMatch(text: string): string {
@@ -343,6 +344,7 @@ const NORMALIZED_ECHO_STATIC_CLAUSES: readonly string[] = [
   EXTRACTION_SHARED_CLAUSES.fiveSectionsIntro,
   EXTRACTION_SHARED_CLAUSES.noneUnknownRule,
   "never omit sections or fabricate certainty",
+  EXTRACTION_SHARED_CLAUSES.englishOnlyRule,
   EXTRACTION_SHARED_CLAUSES.endTurnDocument,
   // Peer clauses (paired owner trigger instead of standalone "The Owner requested a successor.")
   EXTRACTION_PEER_CLAUSES.describeCodeOnly,

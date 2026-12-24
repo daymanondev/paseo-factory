@@ -20,7 +20,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
     inputSchema: {
       type: "object",
       properties: {
-        message: { type: "string", description: "The directive text for Lead." },
+        message: { type: "string", description: "The directive text for Lead in English (translate non-English Owner messages; preserve non-English only for literal product UI/i18n copy)." },
         workspace: { type: "string", description: "Optional Project root path (defaults to current project root)." },
         project: { type: "string", description: "Optional Member Project slug within the Product (required in >= 2-member Products when workspace is omitted)." },
         dispatchId: { type: "string", description: "Optional safe dispatch identifier for Product waitFor chaining (generated automatically when in a Product)." },
@@ -102,7 +102,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
           description: "Optional list of SKILL.md names the working Agent must open first.",
         },
         watch: { type: "boolean", description: "Enable the post-verdict watch pass." },
-        description: { type: "string", description: "Task assignment Brief stating desired outcome and regression invariants — must carry all four canonical sections (ADR 0054)." },
+        description: { type: "string", description: "Task assignment Brief in English stating desired outcome and regression invariants — must carry all four canonical sections (ADR 0054); preserve non-English only for literal product UI/i18n copy." },
         outcome: { type: "string", description: "Structured 4-Part Brief, section 1 (Bounded Outcome) — synthesized into Contract.description when `description` is omitted (ADR 0054)." },
         invariants: { type: "string", description: "Structured 4-Part Brief, section 2 (Contract Boundary & Regression Invariants) — synthesized into Contract.description when `description` is omitted (ADR 0054)." },
         exclusions: { type: "string", description: "Structured 4-Part Brief, section 3 (Excluded / Deferred) — synthesized into Contract.description when `description` is omitted (ADR 0054)." },
@@ -187,7 +187,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
         message: {
           type: "string",
           description:
-            "Non-empty Lead ruling text (answer, reconciled boundary decision) delivered verbatim into the live Peer session, prefixed with the task/disposition context and the updated Brief.",
+            "Non-empty Lead ruling text in English (answer, reconciled boundary decision) delivered verbatim into the live Peer session, prefixed with the task/disposition context and the updated Brief.",
         },
         agent: { type: "string", description: "Optional target Agent ID (resolved automatically from task when omitted)." },
         workspace: { type: "string", description: "Optional Project root path." },
@@ -207,7 +207,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
         message: {
           type: "string",
           description:
-            "Optional Lead ruling text (answer, reconciled boundary decision) delivered verbatim into the live Peer session, prefixed with the task/disposition context and the updated Brief; omitted sends the fixed Denial-stall continuation.",
+            "Optional Lead ruling text in English (answer, reconciled boundary decision) delivered verbatim into the live Peer session, prefixed with the task/disposition context and the updated Brief; omitted sends the fixed Denial-stall continuation.",
         },
         workspace: { type: "string", description: "Optional Project root path." },
       },
@@ -223,7 +223,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
       properties: {
         content: {
           type: "string",
-          description: "The full notebook text — both required headings, within the line/byte/row caps.",
+          description: "The full notebook text in English — both required headings, within the line/byte/row caps.",
         },
         workspace: { type: "string", description: "Optional Project root path (defaults to current project root)." },
       },
@@ -248,7 +248,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
           items: { type: "number" },
           description: "Optional ledger event sequence number(s) corroborating `reason` (auto-resolved from ledger when omitted).",
         },
-        summary: { type: "string", description: "Human-readable escalation summary." },
+        summary: { type: "string", description: "Human-readable escalation summary in English." },
         workspace: { type: "string", description: "Optional Project root path." },
       },
       required: ["task", "reason", "summary"],
@@ -275,7 +275,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
     inputSchema: {
       type: "object",
       properties: {
-        message: { type: "string", description: "Report message for Supervisor." },
+        message: { type: "string", description: "Report message for Supervisor in English (Supervisor adapts to Owner's active conversation language when replying to Owner)." },
         workspace: { type: "string", description: "Optional Project root path." },
         dispatchId: { type: "string", description: "Optional Product dispatchId settled by this report." },
         outcome: {
@@ -492,7 +492,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
   agent_claim: {
     name: "agent_claim",
     description:
-      "Submit a Claim for your bound Task in the Task worktree with the mandatory 6-Field Handoff (`outcome`, `scope`, `verification`, `unknowns`, optional `ownership`). For `outcome: \"complete\"`, validates clean tree, commit SHA, and handoff synchronously, queues automated Gate verification asynchronously (returning `queued` immediately so you end your turn and wait), or returns immediate synthetic `GREEN` for read-only empty gates. For `reopen`, `blocked`, or `partial`, delivers your handback directly without running the Gate or burning an Attempt.",
+      "Submit a Claim for your bound Task in the Task worktree with the mandatory 6-Field Handoff (`outcome`, `scope`, `verification`, `unknowns`, optional `ownership`). For `outcome: \"complete\"`, validates clean tree, commit SHA, and handoff synchronously, queues automated Gate verification asynchronously (returning `queued` immediately so you end your turn and wait), or returns immediate synthetic `GREEN` for read-only empty gates. For `reopen`, `blocked`, or `partial`, delivers your handback directly without running the Gate or burning an Attempt. Write all handoff fields in English (preserve non-English only for literal product UI/i18n copy).",
     inputSchema: {
       type: "object",
       properties: {
@@ -526,7 +526,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
         },
         summary: {
           type: "string",
-          description: "Concise statement of the contradiction, mismatch, missing dependency, or blocker.",
+          description: "Concise English statement of the contradiction, mismatch, missing dependency, or blocker.",
         },
         evidence: {
           type: "string",
