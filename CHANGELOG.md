@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.62.1] - 2026-12-24
+
+### Lean Lead Review & Relaxed Brief Cap
+
+- Embed a bounded `git diff --stat` digest (`<= 2 KB`, 0 LLM tokens, via `buildVerdictDiffStat`) directly into writable GREEN verdict mail (`plugin/server/spool.ts`) alongside a concise `Lean review` guidance line, and update `Closure & Integration` in `src/roles-contract.ts` to skip redundant `report-<task>-<n>.md` re-reads and whole-file `git show` / `output.txt` dumps in favor of risk-gated review (`lead_merge` directly or `<= 3 KB` targeted diff for low-risk GREEN; narrow per-file diff or read-only `reviewer` Peer for high-risk waves).
+- Raise the mechanical Lead 4-Part Brief hard cap (`BRIEF_MAX_CHARS`) from `2,500` to `5,000` chars in `src/factory.ts` while retaining `BRIEF_SOFT_TARGET_CHARS = 2,500` as a non-blocking informational note in `lead_set_contract` replies (`plugin/server/spool.ts`), eliminating ~25% wasted contract-rejection turns without losing the hard upper bound.
+
 ## [0.62.0] - 2026-12-24
 
 ### Scout Reference Handoff & Zero-Progress Early Stop

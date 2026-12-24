@@ -2,7 +2,7 @@ import { spoolRequestSemanticKey } from "./core/mcp/transport.ts";
 export { spoolRequestSemanticKey } from "./core/mcp/transport.ts";
 import { withProjectIngressLock } from "./core/project-ingress-lock.ts";
 import { resolveProjectSkillPacks } from "./core/skill-hub.ts";
-import { findRecentUnreferencedScouts, resolveContractReferences } from "./core/factory.ts";
+import { BRIEF_MAX_CHARS, BRIEF_SOFT_TARGET_CHARS, findRecentUnreferencedScouts, resolveContractReferences } from "./core/factory.ts";
 import { materializeOverflowReferences } from "./core/worktree-policy.ts";
 import { enrichSpoolPeerPrompt, ensurePeerDispositionGuidance } from "./core/peer-prompt.ts";
 import { validScreenshotPlan, type ScreenshotPlan, normalizeStoreReleasePlatforms, readProjectSettings } from "./core/project-settings.ts";
@@ -2636,6 +2636,99 @@ export function routeSpoolRequest(root: Factory, request: SpoolRequest, registry
   return { factory: root };
 }
 
+export const VERDICT_DIFF_STAT_MAX_BYTES = 2 * 1024;
+
+function sliceUtf8ToBytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  let out = "";
+  let bytes = 0;
+  for (const ch of text) {
+    const chBytes = Buffer.byteLength(ch, "utf8");
+    if (bytes + chBytes > maxBytes) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out;
+}
+
+/**
+ * Pure, fail-safe `git diff --stat` digest embedded directly in writable GREEN
+ * verdict mail so Lead can triage low-risk vs high-risk waves without opening
+ * `report-<task>-<n>.md`, running `git show "$SHA:<file>"`, or reading large
+ * `output.txt` logs.
+ */
+export function buildVerdictDiffStat(input: {
+  cwd: string;
+  base?: string;
+  sha: string;
+  maxBytes?: number;
+}): string {
+  const cwd = input.cwd.trim();
+  const sha = input.sha.trim();
+  const base = (input.base ?? "").trim();
+  const limit = input.maxBytes ?? VERDICT_DIFF_STAT_MAX_BYTES;
+  if (cwd === "" || sha === "" || limit <= 0) return "";
+  if (base !== "" && base === sha) return "";
+
+  const runGit = (args: string[]): string => {
+    try {
+      const res = spawnSync("git", ["-C", cwd, ...args], {
+        encoding: "utf8",
+        timeout: 2_000,
+        maxBuffer: 64 * 1024,
+      });
+      if (res.status !== 0 || typeof res.stdout !== "string") return "";
+      return res.stdout.trim();
+    } catch {
+      return "";
+    }
+  };
+
+  let output =
+    base !== ""
+      ? runGit(["diff", "--stat", "--stat-width=100", "--stat-name-width=72", `${base}..${sha}`])
+      : "";
+  if (output === "") {
+    output = runGit(["show", "--stat", "--format=", "--stat-width=100", "--stat-name-width=72", sha]);
+  }
+  if (output === "") return "";
+  if (Buffer.byteLength(output, "utf8") <= limit) return output;
+
+  const lines = output.split("\n");
+  if (lines.length === 1) return sliceUtf8ToBytes(lines[0]!, limit);
+
+  const summaryLine = lines[lines.length - 1]!;
+  if (Buffer.byteLength(summaryLine, "utf8") >= limit) {
+    return sliceUtf8ToBytes(summaryLine, limit);
+  }
+  const fileLines = lines.slice(0, -1);
+  const kept: string[] = [];
+  let usedBytes = Buffer.byteLength(summaryLine, "utf8");
+  for (let i = 0; i < fileLines.length; i += 1) {
+    const line = fileLines[i]!;
+    const remaining = fileLines.length - (i + 1);
+    const notice = remaining > 0 ? `... (${remaining} more file(s) omitted; capped at ${limit}B)` : "";
+    const candidateBytes =
+      usedBytes +
+      1 +
+      Buffer.byteLength(line, "utf8") +
+      (notice === "" ? 0 : 1 + Buffer.byteLength(notice, "utf8"));
+    if (candidateBytes > limit) break;
+    kept.push(line);
+    usedBytes += 1 + Buffer.byteLength(line, "utf8");
+  }
+  const omitted = fileLines.length - kept.length;
+  const notice = `... (${omitted} more file(s) omitted; capped at ${limit}B)`;
+  if (kept.length === 0) {
+    const withNotice = `${notice}\n${summaryLine}`;
+    return Buffer.byteLength(withNotice, "utf8") <= limit
+      ? withNotice
+      : sliceUtf8ToBytes(summaryLine, limit);
+  }
+  return [...kept, notice, summaryLine].join("\n");
+}
+
 export function formatClaimVerdictText(input: {
   factory: Factory;
   task: string;
@@ -2645,16 +2738,27 @@ export function formatClaimVerdictText(input: {
 }): string {
   const { factory, task, outcome, sha, workspace } = input;
   const contract = factory.contractFor(task);
-  return (
-    `Task ${task} attempt ${outcome.attempt} ended ${outcome.verdict.toUpperCase()}${outcome.gate.note === "" ? "" : ` — note: ${outcome.gate.note}`}` +
-    (outcome.handoff === undefined
-      ? ""
-      : `\n6-Field Handoff:\n${handoffLines(outcome.handoff, {
-          sha: outcome.gate.sha ?? (sha ?? ""),
-          branch: `factory/${task}`,
-          dir: factory.worktreeFor(task) ?? workspace ?? contract?.workspace ?? "",
-        }).join("\n")}`)
-  );
+  const parts = [
+    `Task ${task} attempt ${outcome.attempt} ended ${outcome.verdict.toUpperCase()}${outcome.gate.note === "" ? "" : ` — note: ${outcome.gate.note}`}`,
+  ];
+  if (outcome.handoff !== undefined) {
+    parts.push(
+      `6-Field Handoff:\n${handoffLines(outcome.handoff, {
+        sha: outcome.gate.sha ?? (sha ?? ""),
+        branch: `factory/${task}`,
+        dir: factory.worktreeFor(task) ?? workspace ?? contract?.workspace ?? "",
+      }).join("\n")}`,
+    );
+  }
+  if (outcome.verdict === "green" && !isReadOnlyPeerDisposition(contract?.disposition)) {
+    const targetSha = (outcome.gate.sha ?? sha ?? "").trim();
+    const cwd = factory.worktreeFor(task) ?? workspace ?? contract?.workspace ?? "";
+    const diffStat = buildVerdictDiffStat({ cwd, base: contract?.base, sha: targetSha });
+    if (diffStat !== "") {
+      parts.push(`Diff Stat:\n${diffStat}`);
+    }
+  }
+  return parts.join("\n");
 }
 
 function resolveClaimingAgentId(factory: Factory, rawAgent: string | undefined): string | undefined {
@@ -2859,6 +2963,13 @@ function formatLeadVerdictWakeupText(input: {
   const parts = [formatClaimVerdictText({ factory, task, outcome, sha, workspace })];
   if (autoSettled === true) {
     parts.push("Read-only handoff auto-settled (worktree & session retired — no `lead_merge` needed).");
+  } else if (
+    outcome.verdict === "green" &&
+    !isReadOnlyPeerDisposition(factory.contractFor(task)?.disposition)
+  ) {
+    parts.push(
+      "Lean review: 6-Field Handoff + Diff Stat are inline above — skip re-reading report-<task>-<n>.md or dumping whole files via git show / output.txt. Low-risk GREEN (unknowns: none, stat matches Scope+tests, no wire/API/DB/payment/manifest): call lead_merge directly (or <=3 KB targeted diff). High-risk: narrow git diff or dispatch a read-only reviewer Peer.",
+    );
   }
   if (fallbackReason !== undefined) {
     parts.push(`Peer wakeup fallback: peer-unavailable (${fallbackReason}) — Lead intervention required.`);
@@ -3761,6 +3872,11 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         recentScouts.length > 0
           ? `\nHint: recent scout/architect task(s) exist (${recentScouts.join(", ")}) — pass \`referenceTasks\` on \`lead_set_contract\` if this wave relies on their \`file:line\` findings.`
           : "";
+      const briefLength = (contractEvt.description ?? "").length;
+      const briefLengthHint =
+        effectiveSeat === "lead" && briefLength > BRIEF_SOFT_TARGET_CHARS
+          ? `\nNote: Contract.description is ${briefLength} chars (soft target <= ${BRIEF_SOFT_TARGET_CHARS.toLocaleString("en-US")}, hard cap ${BRIEF_MAX_CHARS.toLocaleString("en-US")}) — accepted; keep future Briefs concise and pass Scout findings via \`referenceTasks\`.`
+          : "";
       return {
         id: request.id,
         ok: true,
@@ -3770,7 +3886,7 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
           `${contractEvt.disposition !== undefined ? ` · ${contractEvt.disposition} disposition` : ""}` +
           `${contractEvt.referenceTasks !== undefined && contractEvt.referenceTasks.length > 0 ? ` · refs: ${contractEvt.referenceTasks.join(", ")}` : ""}` +
           `${contractEvt.timeoutSeconds !== undefined ? ` · timeout ${contractEvt.timeoutSeconds}s` : ""}` +
-          `${preserveLivePeers ? " · live Peer preserved (resetPeer not requested)" : ""} · by ${request.submitter}${scoutHint}`,
+          `${preserveLivePeers ? " · live Peer preserved (resetPeer not requested)" : ""} · by ${request.submitter}${scoutHint}${briefLengthHint}`,
       };
     }
     if (request.kind === "claim") {

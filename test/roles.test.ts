@@ -1613,13 +1613,15 @@ test("Lead wave laws cap 4-Part Briefs at 2,500 chars and make domain skills Pee
   }
 });
 
-test("Lead closure review reads bounded per-file diffs without REPL middle-truncation batches (v0.0.97, ADR 0047 Decision 4)", () => {
+test("Lead closure review uses inline 6-Field Handoff + Diff Stat with lean risk-gated diffs", () => {
   const closureLaw = LEAD_WAVE_LAWS.find((law) => law.startsWith("Closure & Integration"))!;
   assert.ok(closureLaw !== undefined, "the Closure & Integration law exists");
-  // Report and stat come first, then targeted per-file diffs in bounded chunks.
-  assert.match(closureLaw, /read `report-<task>-<n>\.md`.*`git show --stat "<sha>"`/);
+  assert.match(closureLaw, /mail 6-Field Handoff.*Diff Stat/);
+  assert.match(closureLaw, /skip `report-<task>-<n>\.md`\/`git show`\/`output\.txt`/);
+  assert.match(closureLaw, /Low-risk:/);
+  assert.match(closureLaw, /High-risk/);
   assert.match(closureLaw, /`git diff "<sha>\^" "<sha>" -- <file>`/);
-  assert.match(closureLaw, /<= 6,000-token chunks/);
+  assert.match(closureLaw, /<=3KB/);
 
   const project = { root: "/workspace/repo", slug: "repo" };
   const input = { seat: "lead" as const, home: "/trial", stateDir: "/trial/state", nodePath: process.execPath,
@@ -1627,7 +1629,8 @@ test("Lead closure review reads bounded per-file diffs without REPL middle-trunc
   for (const surface of [renderRoleContract("lead"), renderSeatContract("lead", project), ROLE_PROMPTS.lead,
     renderSeatBootstrapPrompt(input), renderSeatBootstrap(input),
     buildSeatKickoffPacket({ role: "lead", projectSlug: project.slug, projectRoot: project.root, ledgerEvents: [] })]) {
-    assert.match(surface, /<= 6,000-token chunks/);
+    assert.match(surface, /<=3KB/);
+    assert.match(surface, /Diff Stat/);
     assert.match(surface, /report-<task>-<n>\.md/);
   }
 });
@@ -1658,7 +1661,7 @@ test("Lead review accepts genuine contracted GREEN proof without inventing post-
     renderSeatBootstrapPrompt(input), renderSeatBootstrap(input),
     buildSeatKickoffPacket({ role: "lead", projectSlug: project.slug, projectRoot: project.root, ledgerEvents: [] })]) {
     assert.match(surface, /Gate GREEN \(exit 0\) and Watch < 0\.5/);
-    assert.match(surface, /git show --stat "<sha>".*git diff "<sha>\^" "<sha>"/);
+    assert.match(surface, /Diff Stat.*git diff "<sha>\^" "<sha>"/);
     assert.match(surface, /If claimed behavior disappeared, would test fail\?/);
     assert.match(surface, /Accept GREEN proof via `lead_accept_task`\/`lead_merge`/);
     assert.match(surface, /no DRYness re-contract or post-Gate probes/);
@@ -1933,7 +1936,8 @@ test("Lead contract carries the canonical LEAD.md laws — neutral Briefs, Spec-
     assert.match(surface, /`lead_reply_peer` \(`lead_repoke_agent`\)/);
     assert.match(surface, /default `resetPeer: false`/);
     assert.match(surface, /`true` on drift\/disposition change/);
-    assert.match(surface, /report-<task>-<n>\.md` \(6-Field Handoff/);
+    assert.match(surface, /6-Field Handoff.*Diff Stat/);
+    assert.match(surface, /report-<task>-<n>\.md/);
     assert.match(surface, /git diff "<sha>\^" "<sha>"/);
     assert.match(surface, /`lead_accept_task`/);
     assert.match(surface, /Unknown stays Unknown/);
@@ -1990,7 +1994,7 @@ test("role surfaces teach bounded serial waves, closure, and structured challeng
       /Contract current wave only/i, /<= 1 writable Peer \(`engineer`\|`designer`\)\/Project/i,
       /Bounded Outcome/, /Contract Boundary & Regression Invariants/,
       /Excluded \/ Deferred to Later Waves/, /Verification/,
-      /git show --stat/, /git diff/, /lead_merge/, /land final wave before reporting/,
+      /Diff Stat/, /git diff/, /lead_merge/, /land final wave before reporting/,
       /never accept Needs-human/, /Independent Reviewer — default NO/i, /Re-contract defects/,
       /REOPEN_REQUEST/, /layer` on `REOPEN_REQUEST/,
       /DEPENDENCY_REQUEST/, /BLOCKED/]) assert.match(surface, law);

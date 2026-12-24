@@ -492,8 +492,10 @@ export function findForbiddenGitDiffGateSegment(gateCommand: string): "--exit-co
   return undefined;
 }
 
-/** The LEAD_WAVE_LAWS Brief cap, mechanical since v0.5.0 (ADR 0054 §1). */
-export const BRIEF_MAX_CHARS = 2500;
+/** The LEAD_WAVE_LAWS Brief soft target (non-blocking warning above this). */
+export const BRIEF_SOFT_TARGET_CHARS = 2500;
+/** The LEAD_WAVE_LAWS Brief hard cap, mechanical since v0.5.0 (ADR 0054 §1). */
+export const BRIEF_MAX_CHARS = 5000;
 
 export interface FactoryOptions {
   historyFault?: (boundary: "prepared" | "renamed" | "activated" | "applied") => void;

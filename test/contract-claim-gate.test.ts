@@ -28,7 +28,7 @@ import { createFactory } from "../plugin/server/core/factory.ts";
 import { CorrelationRegistry } from "../src/correlations.ts";
 import { ensureProjectRegistered } from "../src/project.ts";
 import { createFactoryRegistry } from "../plugin/server/projects.ts";
-import { startSpool } from "../plugin/server/spool.ts";
+import { handleSpoolRequest, startSpool } from "../plugin/server/spool.ts";
 import { projectTask } from "../src/task-state.ts";
 import { foldTasks } from "../plugin/server/view.ts";
 import { FactoryError } from "../plugin/server/core/errors.ts";
@@ -133,20 +133,82 @@ test("ticket 01: the 4-Part Brief gate refuses an empty, over-cap, or section-mi
   assert.match(partial.message, /Verification/);
   assert.doesNotMatch(partial.message, /missing section\(s\): 1\. Bounded Outcome/);
 
-  // 3. The 2,500-char cap (LEAD_WAVE_LAWS) is mechanical, not prose.
-  const overCap = FOUR_PART_BRIEF + "\n" + "padding".repeat(600);
-  assert.ok(overCap.length > 2500);
+  // 3. Briefs in (2,500, 5,000] pass (soft target); > 5,000 chars are refused mechanically.
+  const midCap = FOUR_PART_BRIEF + "\n" + "p".repeat(2700);
+  assert.ok(midCap.length > 2500 && midCap.length <= 5000);
+  const midOk = factory.setContract({ task: "GATE-MID", workspace, gate: "true", seat: "lead", description: midCap });
+  assert.equal(midOk.description, midCap);
+
+  const overCap = FOUR_PART_BRIEF + "\n" + "padding".repeat(750);
+  assert.ok(overCap.length > 5000);
   const capped = invalidContract(() => factory.setContract({ task: "GATE-C", workspace, gate: "true", seat: "lead", description: overCap }));
-  assert.match(capped.message, /2,500/);
+  assert.match(capped.message, /5,000/);
 
   // 4. A complete 4-part description passes, and a structured-field synthesis
   //    that overflows the cap is refused by the same law.
   const ok = factory.setContract({ task: "GATE-D", workspace, gate: "true", seat: "lead", description: FOUR_PART_BRIEF });
   assert.equal(ok.description, FOUR_PART_BRIEF);
   const fatSynthesis = invalidContract(() =>
-    factory.setContract({ task: "GATE-E", workspace, gate: "true", seat: "lead", outcome: "x".repeat(2600), invariants: "i", exclusions: "e", verification: "v" }),
+    factory.setContract({ task: "GATE-E", workspace, gate: "true", seat: "lead", outcome: "x".repeat(5100), invariants: "i", exclusions: "e", verification: "v" }),
   );
-  assert.match(fatSynthesis.message, /2,500/);
+  assert.match(fatSynthesis.message, /5,000/);
+});
+
+test("spool contract reply emits non-blocking soft-target note for 2,501-5,000-char Lead Briefs and rejects > 5,000", async (t) => {
+  const dir = makeTempDir("brief-soft-target-");
+  disposeDir(t, dir);
+  const workspace = makeRepo(dir);
+  const factory = createFactory({ stateDir: join(dir, "state") });
+
+  const lean = await handleSpoolRequest(factory, {
+    id: "req-lean",
+    kind: "contract",
+    task: "BRIEF-LEAN",
+    workspace,
+    gate: "true",
+    submitter: "lead-1",
+    seat: "lead",
+    description: FOUR_PART_BRIEF,
+  });
+  assert.equal(lean.ok, true);
+  if (lean.ok) {
+    assert.doesNotMatch(lean.summary ?? "", /soft target/);
+  }
+
+  const midDesc = FOUR_PART_BRIEF + "\n" + "m".repeat(2700);
+  assert.ok(midDesc.length > 2500 && midDesc.length <= 5000);
+  const mid = await handleSpoolRequest(factory, {
+    id: "req-mid",
+    kind: "contract",
+    task: "BRIEF-MID",
+    workspace,
+    gate: "true",
+    submitter: "lead-1",
+    seat: "lead",
+    description: midDesc,
+  });
+  assert.equal(mid.ok, true);
+  if (mid.ok) {
+    assert.match(mid.summary ?? "", /soft target <= 2,500, hard cap 5,000/);
+  }
+
+  const overDesc = FOUR_PART_BRIEF + "\n" + "o".repeat(5000);
+  assert.ok(overDesc.length > 5000);
+  const over = await handleSpoolRequest(factory, {
+    id: "req-over",
+    kind: "contract",
+    task: "BRIEF-OVER",
+    workspace,
+    gate: "true",
+    submitter: "lead-1",
+    seat: "lead",
+    description: overDesc,
+  });
+  assert.equal(over.ok, false);
+  if (!over.ok) {
+    assert.equal(over.code, "invalid-contract");
+    assert.match(over.message ?? "", /5,000/);
+  }
 });
 
 test("ticket 01: gate is mandatory for engineer and optional for the read-only three (spec User Stories 5–6)", (t) => {
