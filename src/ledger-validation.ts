@@ -18,6 +18,7 @@ import {
   eventAllowsUnboundEpoch,
   LEDGER_REFERENCE_KINDS,
   EVENT_NAMES,
+  MAX_REFERENCE_TASKS,
   MAX_REOPEN_CONDITION_CHARS,
   MAX_REOPEN_CONDITIONS,
   NEEDS_HUMAN_REASONS,
@@ -163,7 +164,8 @@ function shapeIsValid(evt: LedgerEvent): boolean {
     return (
       taskIsString &&
       (asRecord.timeoutSeconds === undefined || isValidContractTimeoutSeconds(asRecord.timeoutSeconds)) &&
-      reopenConditionsAreValid(asRecord.reopenConditions)
+      reopenConditionsAreValid(asRecord.reopenConditions) &&
+      referenceTasksAreValid(asRecord.referenceTasks)
     );
   }
   if (evt.event === "gate_queued") {
@@ -338,6 +340,12 @@ function reopenConditionsAreValid(value: unknown): boolean {
   return value.every((item) => typeof item === "string" && item.trim() !== "" && item.length <= MAX_REOPEN_CONDITION_CHARS);
 }
 
+function referenceTasksAreValid(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!Array.isArray(value) || value.length > MAX_REFERENCE_TASKS) return false;
+  return value.every((item) => typeof item === "string" && item.trim() !== "");
+}
+
 function repokeMetadataIsValid(kind: unknown, message: unknown): boolean {
   if (kind !== undefined && (typeof kind !== "string" || !(REPOKE_KINDS as readonly string[]).includes(kind))) return false;
   if (message !== undefined && (typeof message !== "string" || message.length > REPOKE_MESSAGE_MAX_CHARS)) return false;
@@ -418,7 +426,8 @@ function v2PayloadIsValid(event: Record<string, unknown>): boolean {
       (event.freshEyes === undefined || event.freshEyes === true) && (event.watch === undefined || event.watch === true) &&
       (event.disposition === undefined || (PEER_DISPOSITIONS as readonly string[]).includes(event.disposition as string)) &&
       (event.timeoutSeconds === undefined || isValidContractTimeoutSeconds(event.timeoutSeconds)) &&
-      reopenConditionsAreValid(event.reopenConditions);
+      reopenConditionsAreValid(event.reopenConditions) &&
+      referenceTasksAreValid(event.referenceTasks);
     case "gate_queued": return string("sha") && (event.id === undefined || nonempty(event.id)) && optionalString("agent") && handoffIsValid(event.handoff) && mechanicalClaimIsValid(event);
     case "claim_reported": return string("sha") && optionalString("agent") && handoffIsValid(event.handoff) && mechanicalClaimIsValid(event);
     case "gate_started": return string("cmd");

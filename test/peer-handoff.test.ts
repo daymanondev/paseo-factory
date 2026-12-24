@@ -909,3 +909,92 @@ test("observeProject avoids O(T x N) eventsFor rescans on 500 settled tasks", as
   assert.ok(eventsForCalls <= 3, `expected <= 3 eventsFor calls across 500 settled tasks, got ${eventsForCalls}`);
   assert.ok(elapsedMs < 250, `expected observeProject over 500 settled tasks in < 250ms, took ${elapsedMs.toFixed(1)}ms`);
 });
+
+test("zero-progress engineer Peer stops early at 75% mark (150k) on timer tick without waiting for turn_ended", async t => {
+  const f = fixture(t);
+  const task = "T-early-zero";
+  f.factory.setContract({ task, workspace: f.root, gate: "true", description: "Explore without editing" });
+  const wt = prepareTaskWorktree({ stateDir: f.stateDir, workspace: f.root, task });
+  assert.ok(wt.ok);
+  f.factory.requestSpawn({ task, provider: "pi/model", arity: 1, worktree: wt.path });
+  const zeroPeer: SurfaceAgentSnapshot = {
+    ...f.peer,
+    id: "zero-early-peer",
+    cwd: wt.path,
+    status: "running",
+    labels: { seat: "agent", project: f.slug, task },
+    lastUsage: { contextWindowUsedTokens: 152_000 },
+  };
+  f.agents.push(zeroPeer);
+  const blocked: { slug: string; task: string; text: string }[] = [];
+  const runtime = createPeerHandoffRuntime({
+    factory: f.factory,
+    stateDir: f.stateDir,
+    home: join(f.dir, "home"),
+    daemon: () => f.daemon,
+    stopAgent: async (id: string) => {
+      f.stopped.push(id);
+      const a = f.agents.find(x => x.id === id);
+      if (a) a.status = "idle";
+      return { ok: true as const };
+    },
+    timeoutMs: 1000,
+    readTokens: agent => ({ usedTokens: agent.lastUsage?.contextWindowUsedTokens ?? null }),
+    queueBlocked: (slug, blockedTask, _epoch, text) => blocked.push({ slug, task: blockedTask, text }),
+    wake: async () => {},
+    log: () => {},
+  });
+  t.after(() => runtime.stop());
+
+  // Timer tick (no turn_ended input!) stops the zero-progress engineer at 152k (< 200k).
+  await runtime.observeProject(f.slug, f.root);
+  assert.deepEqual(f.stopped, ["zero-early-peer"]);
+  assert.equal(f.created.length, 0, "no Peer-2 spawned on zero-progress early stop");
+  assert.equal(blocked.length, 1);
+  assert.match(blocked[0]!.text, /zero-progress-early-stop/);
+  assert.match(blocked[0]!.text, /152,000/);
+  assert.match(blocked[0]!.text, /referenceTasks/);
+  const stateFile = JSON.parse(readFileSync(join(projectStateDir(f.stateDir, f.slug), `peer-handoff-${task}.json`), "utf8"));
+  assert.equal(stateFile.haltReason, "zero-progress-early-stop");
+  assert.equal(existsSync(join(projectStateDir(f.stateDir, f.slug), `peer-handoff-${task}.md`)), true);
+});
+
+test("writable engineer WITH edits and read-only scout at 155k are NOT stopped early", async t => {
+  const f = fixture(t);
+  // 1. Existing T-04 engineer HAS committed + uncommitted edits in f.cwd
+  f.peer.lastUsage = { contextWindowUsedTokens: 155_000 };
+  f.peer.status = "running";
+  // 2. Add a read-only scout at 155k with zero edits
+  const scoutTask = "S-mid";
+  f.factory.setContract({ task: scoutTask, workspace: f.root, gate: "", disposition: "scout", description: "Audit files" });
+  const scoutWt = prepareTaskWorktree({ stateDir: f.stateDir, workspace: f.root, task: scoutTask });
+  assert.ok(scoutWt.ok);
+  f.factory.requestSpawn({ task: scoutTask, provider: "pi/model", arity: 1, worktree: scoutWt.path });
+  f.agents.push({
+    ...f.peer,
+    id: "scout-mid-peer",
+    cwd: scoutWt.path,
+    status: "running",
+    labels: { seat: "agent", project: f.slug, task: scoutTask },
+    lastUsage: { contextWindowUsedTokens: 155_000 },
+  });
+
+  const blocked: string[] = [];
+  const runtime = createPeerHandoffRuntime({
+    factory: f.factory,
+    stateDir: f.stateDir,
+    home: join(f.dir, "home"),
+    daemon: () => f.daemon,
+    stopAgent: async (id: string) => { f.stopped.push(id); return { ok: true as const }; },
+    timeoutMs: 1000,
+    readTokens: agent => ({ usedTokens: agent.lastUsage?.contextWindowUsedTokens ?? null }),
+    queueBlocked: (_s, task) => blocked.push(task),
+    wake: async () => {},
+    log: () => {},
+  });
+  t.after(() => runtime.stop());
+
+  await runtime.observeProject(f.slug, f.root);
+  assert.equal(f.stopped.length, 0, "neither engineer-with-edits nor scout should stop early at 155k");
+  assert.equal(blocked.length, 0);
+});

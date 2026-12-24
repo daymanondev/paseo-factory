@@ -117,9 +117,12 @@ export function renderPeerDispositionGuidance(disposition?: PeerDisposition): st
 
 /**
  * Contract shape accepted by `activeContractSnapshot` — extends `ContractSet`
- * with optional `reopenConditions` (ADR 0069).
+ * with optional `reopenConditions` (ADR 0069) and `referenceTasks`.
  */
-export type ContractSnapshotInput = ContractSet & { reopenConditions?: readonly string[] };
+export type ContractSnapshotInput = ContractSet & {
+  reopenConditions?: readonly string[];
+  referenceTasks?: readonly string[];
+};
 
 /**
  * Formats optional `reopenConditions` into a prominent `Reopen if:` block for

@@ -115,6 +115,9 @@ var PEER_DISPOSITIONS = ["engineer", "designer", "architect", "reviewer", "scout
 var PEER_HANDOFF_OUTCOMES = ["complete", "partial", "blocked", "reopen"];
 var MAX_REOPEN_CONDITIONS = 8;
 var MAX_REOPEN_CONDITION_CHARS = 240;
+var MAX_REFERENCE_TASKS = 4;
+var MAX_REFERENCE_TASK_BYTES = 8 * 1024;
+var MAX_REFERENCE_TOTAL_BYTES = 20 * 1024;
 var PEER_ASK_KINDS = ["reopen_premise", "gate_mismatch", "dependency", "clarify", "blocked", "partial"];
 var PEER_ASK_LAYERS = ["foundation", "dependency", "lifecycle", "API", "ownership", "verification"];
 var PEER_ASK_SOURCES = ["agent_ask", "agent_claim", "legacy_blocker"];
@@ -242,7 +245,7 @@ function shapeIsValid(evt) {
   const taskIsString = typeof asRecord.task === "string";
   if (evt.event === "ledger_schema") return asRecord.schema_version === 2 && asRecord.version === 2 && nonempty(asRecord.ledger_id) && nonempty(asRecord.writer_id) && asRecord.provenance?.writer_id === asRecord.writer_id;
   if (evt.event === "contract_set") {
-    return taskIsString && (asRecord.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(asRecord.timeoutSeconds)) && reopenConditionsAreValid(asRecord.reopenConditions);
+    return taskIsString && (asRecord.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(asRecord.timeoutSeconds)) && reopenConditionsAreValid(asRecord.reopenConditions) && referenceTasksAreValid(asRecord.referenceTasks);
   }
   if (evt.event === "gate_queued") {
     const attempt2 = asRecord.attempt;
@@ -304,6 +307,11 @@ function reopenConditionsAreValid(value) {
   if (!Array.isArray(value) || value.length > MAX_REOPEN_CONDITIONS) return false;
   return value.every((item) => typeof item === "string" && item.trim() !== "" && item.length <= MAX_REOPEN_CONDITION_CHARS);
 }
+function referenceTasksAreValid(value) {
+  if (value === void 0) return true;
+  if (!Array.isArray(value) || value.length > MAX_REFERENCE_TASKS) return false;
+  return value.every((item) => typeof item === "string" && item.trim() !== "");
+}
 function repokeMetadataIsValid(kind, message) {
   if (kind !== void 0 && (typeof kind !== "string" || !REPOKE_KINDS.includes(kind))) return false;
   if (message !== void 0 && (typeof message !== "string" || message.length > REPOKE_MESSAGE_MAX_CHARS)) return false;
@@ -347,7 +355,7 @@ function v2PayloadIsValid(event) {
     case "ledger_schema":
       return true;
     case "contract_set":
-      return string("workspace") && string("gate") && string("artifact") && strings("scope") && strings("skills") && optionalString("base") && optionalString("description") && optionalString("by") && (event.freshEyes === void 0 || event.freshEyes === true) && (event.watch === void 0 || event.watch === true) && (event.disposition === void 0 || PEER_DISPOSITIONS.includes(event.disposition)) && (event.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(event.timeoutSeconds)) && reopenConditionsAreValid(event.reopenConditions);
+      return string("workspace") && string("gate") && string("artifact") && strings("scope") && strings("skills") && optionalString("base") && optionalString("description") && optionalString("by") && (event.freshEyes === void 0 || event.freshEyes === true) && (event.watch === void 0 || event.watch === true) && (event.disposition === void 0 || PEER_DISPOSITIONS.includes(event.disposition)) && (event.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(event.timeoutSeconds)) && reopenConditionsAreValid(event.reopenConditions) && referenceTasksAreValid(event.referenceTasks);
     case "gate_queued":
       return string("sha") && (event.id === void 0 || nonempty(event.id)) && optionalString("agent") && handoffIsValid(event.handoff) && mechanicalClaimIsValid(event);
     case "claim_reported":
@@ -1407,6 +1415,9 @@ var PEER_DISPOSITIONS = ["engineer", "designer", "architect", "reviewer", "scout
 var PEER_HANDOFF_OUTCOMES = ["complete", "partial", "blocked", "reopen"];
 var MAX_REOPEN_CONDITIONS = 8;
 var MAX_REOPEN_CONDITION_CHARS = 240;
+var MAX_REFERENCE_TASKS = 4;
+var MAX_REFERENCE_TASK_BYTES = 8 * 1024;
+var MAX_REFERENCE_TOTAL_BYTES = 20 * 1024;
 var PEER_ASK_KINDS = ["reopen_premise", "gate_mismatch", "dependency", "clarify", "blocked", "partial"];
 var PEER_ASK_LAYERS = ["foundation", "dependency", "lifecycle", "API", "ownership", "verification"];
 var PEER_ASK_SOURCES = ["agent_ask", "agent_claim", "legacy_blocker"];
@@ -1534,7 +1545,7 @@ function shapeIsValid(evt) {
   const taskIsString = typeof asRecord.task === "string";
   if (evt.event === "ledger_schema") return asRecord.schema_version === 2 && asRecord.version === 2 && nonempty(asRecord.ledger_id) && nonempty(asRecord.writer_id) && asRecord.provenance?.writer_id === asRecord.writer_id;
   if (evt.event === "contract_set") {
-    return taskIsString && (asRecord.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(asRecord.timeoutSeconds)) && reopenConditionsAreValid(asRecord.reopenConditions);
+    return taskIsString && (asRecord.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(asRecord.timeoutSeconds)) && reopenConditionsAreValid(asRecord.reopenConditions) && referenceTasksAreValid(asRecord.referenceTasks);
   }
   if (evt.event === "gate_queued") {
     const attempt2 = asRecord.attempt;
@@ -1596,6 +1607,11 @@ function reopenConditionsAreValid(value) {
   if (!Array.isArray(value) || value.length > MAX_REOPEN_CONDITIONS) return false;
   return value.every((item) => typeof item === "string" && item.trim() !== "" && item.length <= MAX_REOPEN_CONDITION_CHARS);
 }
+function referenceTasksAreValid(value) {
+  if (value === void 0) return true;
+  if (!Array.isArray(value) || value.length > MAX_REFERENCE_TASKS) return false;
+  return value.every((item) => typeof item === "string" && item.trim() !== "");
+}
 function repokeMetadataIsValid(kind, message) {
   if (kind !== void 0 && (typeof kind !== "string" || !REPOKE_KINDS.includes(kind))) return false;
   if (message !== void 0 && (typeof message !== "string" || message.length > REPOKE_MESSAGE_MAX_CHARS)) return false;
@@ -1639,7 +1655,7 @@ function v2PayloadIsValid(event) {
     case "ledger_schema":
       return true;
     case "contract_set":
-      return string("workspace") && string("gate") && string("artifact") && strings("scope") && strings("skills") && optionalString("base") && optionalString("description") && optionalString("by") && (event.freshEyes === void 0 || event.freshEyes === true) && (event.watch === void 0 || event.watch === true) && (event.disposition === void 0 || PEER_DISPOSITIONS.includes(event.disposition)) && (event.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(event.timeoutSeconds)) && reopenConditionsAreValid(event.reopenConditions);
+      return string("workspace") && string("gate") && string("artifact") && strings("scope") && strings("skills") && optionalString("base") && optionalString("description") && optionalString("by") && (event.freshEyes === void 0 || event.freshEyes === true) && (event.watch === void 0 || event.watch === true) && (event.disposition === void 0 || PEER_DISPOSITIONS.includes(event.disposition)) && (event.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(event.timeoutSeconds)) && reopenConditionsAreValid(event.reopenConditions) && referenceTasksAreValid(event.referenceTasks);
     case "gate_queued":
       return string("sha") && (event.id === void 0 || nonempty(event.id)) && optionalString("agent") && handoffIsValid(event.handoff) && mechanicalClaimIsValid(event);
     case "claim_reported":
@@ -2185,7 +2201,7 @@ var sharedTools = {
   },
   lead_set_contract: {
     name: "lead_set_contract",
-    description: "Register a Task's provisional Contract (`gate`, optional `description` or structured 4-Part Brief fields, `reopenConditions`, `artifact`, `skills`, `watch`, `disposition`, `timeoutSeconds`) before spawning its working Agent. Re-contracting an unaccepted Task updates the Brief/Gate in place and preserves the live Peer unless `resetPeer: true`. The Brief must carry all four canonical sections (1. Bounded Outcome, 2. Contract Boundary & Regression Invariants, 3. Excluded / Deferred, 4. Verification) \u2014 via `description` or the structured fields.",
+    description: "Register a Task's provisional Contract (`gate`, optional `description` or structured 4-Part Brief fields, `reopenConditions`, `referenceTasks`, `artifact`, `skills`, `watch`, `disposition`, `timeoutSeconds`) before spawning its working Agent. Re-contracting an unaccepted Task updates the Brief/Gate in place and preserves the live Peer unless `resetPeer: true`. The Brief must carry all four canonical sections (1. Bounded Outcome, 2. Contract Boundary & Regression Invariants, 3. Excluded / Deferred, 4. Verification) \u2014 via `description` or the structured fields.",
     inputSchema: {
       type: "object",
       properties: {
@@ -2209,6 +2225,11 @@ var sharedTools = {
           type: "array",
           items: { type: "string" },
           description: "Optional list of concrete premise/scope conditions under which the Peer should challenge or reopen this Contract via `agent_ask` (rendered prominently as `Reopen if:` in the Peer brief; max 8 items, <= 240 chars each)."
+        },
+        referenceTasks: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional list of up to 4 completed Task IDs (typically `scout` or `architect` waves) whose verified `file:line` findings are injected directly into the Peer's prompt so it does not re-scout the repo (max 4 items; <= 20 KB inline with automatic `.paseo-ref/` overflow)."
         },
         disposition: { type: "string", enum: ["engineer", "designer", "architect", "reviewer", "scout"], description: "The Peer's SLP disposition (ADR 0053, ADR 0096; defaults to engineer when omitted; use designer for pure visual/UX/Store-asset waves)." },
         timeoutSeconds: {
@@ -2798,6 +2819,10 @@ var FactoryError = class extends Error {
 var import_node_async_hooks2 = require("node:async_hooks");
 var import_node_fs = require("node:fs");
 
+// src/events.ts
+var MAX_REFERENCE_TASK_BYTES = 8 * 1024;
+var MAX_REFERENCE_TOTAL_BYTES = 20 * 1024;
+
 // src/constants.ts
 var DEFAULT_CONTRACT_TIMEOUT_SECONDS = 900;
 var DEFAULT_GATE_TIMEOUT_MS = DEFAULT_CONTRACT_TIMEOUT_SECONDS * 1e3;
@@ -3106,6 +3131,7 @@ __export(peer_prompt_exports, {
   formatActiveContractDelta: () => formatActiveContractDelta,
   formatDenialStallCitation: () => formatDenialStallCitation,
   formatLinkedProjectsBlock: () => formatLinkedProjectsBlock,
+  formatReferenceFindingsBlock: () => formatReferenceFindingsBlock,
   formatReopenIfBlock: () => formatReopenIfBlock,
   formatRequiredSkillsLine: () => formatRequiredSkillsLine,
   formatSkillDisciplineLine: () => formatSkillDisciplineLine,
@@ -3117,6 +3143,8 @@ __export(peer_prompt_exports, {
 module.exports = __toCommonJS(peer_prompt_exports);
 
 // src/events.ts
+var MAX_REFERENCE_TASK_BYTES = 8 * 1024;
+var MAX_REFERENCE_TOTAL_BYTES = 20 * 1024;
 var READ_ONLY_PEER_DISPOSITIONS = ["architect", "reviewer", "scout"];
 function isReadOnlyPeerDisposition(disposition) {
   return READ_ONLY_PEER_DISPOSITIONS.includes(disposition ?? "");
@@ -3264,6 +3292,21 @@ function formatSkillDisciplineLine(packs, disposition) {
 function buildDriverRepokeText(task, rule) {
   return `Your permit ask for task ${task} was denied (rule ${rule}). The turn ended without a Claim. Continue by a route that needs no denied permission and make your Claim \u2014 or call \`agent_ask\` with the blocking constraint instead of guessing.`;
 }
+var REFERENCE_FINDINGS_HEADING = "## Prior Technical Findings (Read-Only Context)";
+function formatReferenceFindingsBlock(findings) {
+  if (!Array.isArray(findings) || findings.length === 0) return "";
+  const lines = [
+    REFERENCE_FINDINGS_HEADING,
+    "Use these verified `file:line` coordinates directly (read targeted line ranges instead of re-scanning the repo or re-reading sibling repos). Verify before editing and call `agent_ask` if any coordinate contradicts the codebase."
+  ];
+  for (const finding of findings) {
+    lines.push("", finding.inlineBody);
+    if (finding.overflowPath !== void 0 && finding.overflowPath.trim() !== "") {
+      lines.push(`(Full sanitized findings saved in \`${finding.overflowPath}\` \u2014 read targeted ranges if needed.)`);
+    }
+  }
+  return lines.join("\n");
+}
 function formatLinkedProjectsBlock(linkedProjects) {
   if (!Array.isArray(linkedProjects) || linkedProjects.length === 0) return "";
   const lines = [
@@ -3319,6 +3362,12 @@ ${brief}`;
 
 ${linkedBlock}`;
   }
+  const refBlock = formatReferenceFindingsBlock(input.referenceFindings);
+  if (refBlock !== "") {
+    brief = `${brief}
+
+${refBlock}`;
+  }
   const reopenIf = formatReopenIfBlock(input.reopenConditions);
   if (reopenIf !== "") {
     brief = `${brief}
@@ -3354,6 +3403,10 @@ function buildBridgePeerPrompt(input) {
   const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
   if (linkedBlock !== "") {
     promptParts.push(linkedBlock);
+  }
+  const refBlock = formatReferenceFindingsBlock(input.referenceFindings);
+  if (refBlock !== "") {
+    promptParts.push(refBlock);
   }
   const reopenIfBlock = formatReopenIfBlock(input.reopenConditions);
   if (reopenIfBlock !== "") {
@@ -3430,6 +3483,10 @@ function enrichSpoolPeerPrompt(input) {
   if (linkedBlock !== "" && !/(?:^|\n\n)## Linked Projects \(Read-Only Contracts\)/.test(outsideDesc)) {
     missingMiddle.push(linkedBlock);
   }
+  const refBlock = formatReferenceFindingsBlock(input.referenceFindings);
+  if (refBlock !== "" && !/(?:^|\n\n)## Prior Technical Findings \(Read-Only Context\)/.test(outsideDesc)) {
+    missingMiddle.push(refBlock);
+  }
   const reopenBlock = formatReopenIfBlock(contract.reopenConditions);
   if (reopenBlock !== "" && !outsideDesc.includes(reopenBlock) && !/(?:^|\n\n)Reopen if:/.test(outsideDesc)) {
     missingMiddle.push(reopenBlock);
@@ -3484,6 +3541,7 @@ function buildPeerContinuationPrompt(input) {
   const readOnlyEvidence = readOnlyDispositionEvidence(contract.disposition);
   const reopenBlock = formatReopenIfBlock(contract.reopenConditions);
   const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
+  const refBlock = formatReferenceFindingsBlock(input.referenceFindings);
   return [
     `# Peer handoff \u2014 Task ${task}`,
     "You are the fresh successor Peer at 0% context. Continue from the existing Task worktree state; preserve completed work and uncommitted edits.",
@@ -3495,6 +3553,7 @@ function buildPeerContinuationPrompt(input) {
     `Required skills: ${contract.skills?.join(", ") ?? "role defaults"}`,
     `Gate: ${readOnlyEvidence !== void 0 && contract.gate.trim() === "" ? "(none)" : contract.gate}`,
     ...linkedBlock === "" ? [] : [linkedBlock],
+    ...refBlock === "" ? [] : [refBlock],
     ...reopenBlock === "" ? [] : [reopenBlock],
     "## Machine-Verified Worktree Digest",
     digest,
@@ -3518,6 +3577,7 @@ function buildPeerContinuationPrompt(input) {
   formatActiveContractDelta,
   formatDenialStallCitation,
   formatLinkedProjectsBlock,
+  formatReferenceFindingsBlock,
   formatReopenIfBlock,
   formatRequiredSkillsLine,
   formatSkillDisciplineLine,
@@ -3606,6 +3666,10 @@ var import_node_fs3 = require("node:fs");
 var import_node_fs = require("node:fs");
 var import_node_path = require("node:path");
 var import_node_crypto = require("node:crypto");
+
+// src/events.ts
+var MAX_REFERENCE_TASK_BYTES = 8 * 1024;
+var MAX_REFERENCE_TOTAL_BYTES = 20 * 1024;
 
 // src/constants.ts
 var DEFAULT_CONTRACT_TIMEOUT_SECONDS = 900;
@@ -4939,6 +5003,14 @@ async function handleToolCall(name, rawArgs) {
       reopenConditions = args.reopenConditions;
     }
 
+    let referenceTasks;
+    if (args.referenceTasks !== undefined) {
+      if (!Array.isArray(args.referenceTasks) || args.referenceTasks.some((t) => typeof t !== "string")) {
+        return toolResult("lead_set_contract: `referenceTasks` must be an array of Task ID strings.", true);
+      }
+      referenceTasks = args.referenceTasks;
+    }
+
     const reply = await roundTripSpool(ctx, {
       id: randomId(),
       kind: "contract",
@@ -4956,6 +5028,7 @@ async function handleToolCall(name, rawArgs) {
       ...(exclusions === undefined ? {} : { exclusions }),
       ...(verification === undefined ? {} : { verification }),
       ...(reopenConditions === undefined ? {} : { reopenConditions }),
+      ...(referenceTasks === undefined ? {} : { referenceTasks }),
       ...(disposition ? { disposition } : {}),
       ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
       ...(args.resetPeer === true ? { resetPeer: true } : {}),

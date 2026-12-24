@@ -95,6 +95,37 @@ export interface LinkedProjectManifestEntry {
   isPrimary?: boolean;
 }
 
+/** Sanitized, topology-blind technical findings extracted from a completed referenced Task. */
+export interface ResolvedReferenceFinding {
+  task: string;
+  disposition: PeerDisposition;
+  inlineBody: string;
+  fullBody: string;
+  truncated: boolean;
+  overflowPath?: string;
+}
+
+const REFERENCE_FINDINGS_HEADING = "## Prior Technical Findings (Read-Only Context)";
+
+/**
+ * Formats sanitized prior technical findings (`scout` / `architect` / completed
+ * tasks) for direct injection into Peer prompts. Strictly topology-blind.
+ */
+export function formatReferenceFindingsBlock(findings?: readonly ResolvedReferenceFinding[]): string {
+  if (!Array.isArray(findings) || findings.length === 0) return "";
+  const lines = [
+    REFERENCE_FINDINGS_HEADING,
+    "Use these verified `file:line` coordinates directly (read targeted line ranges instead of re-scanning the repo or re-reading sibling repos). Verify before editing and call `agent_ask` if any coordinate contradicts the codebase.",
+  ];
+  for (const finding of findings) {
+    lines.push("", finding.inlineBody);
+    if (finding.overflowPath !== undefined && finding.overflowPath.trim() !== "") {
+      lines.push(`(Full sanitized findings saved in \`${finding.overflowPath}\` — read targeted ranges if needed.)`);
+    }
+  }
+  return lines.join("\n");
+}
+
 /**
  * Formats an SLP-blind read-only Linked Projects Manifest for Peer prompts.
  * Omits all SLP topology terms (`Owner`, `Supervisor`, `Driver`, `Factory CLI`,
@@ -127,6 +158,7 @@ export interface DriverPeerPromptInput {
   disposition?: PeerDisposition | string;
   reopenConditions?: readonly string[];
   linkedProjects?: readonly LinkedProjectManifestEntry[];
+  referenceFindings?: readonly ResolvedReferenceFinding[];
 }
 
 function asReadOnlyDisposition(value: string | undefined): "architect" | "reviewer" | "scout" | undefined {
@@ -166,6 +198,10 @@ export function buildDriverPeerPrompt(input: DriverPeerPromptInput): string {
   if (linkedBlock !== "") {
     brief = `${brief}\n\n${linkedBlock}`;
   }
+  const refBlock = formatReferenceFindingsBlock(input.referenceFindings);
+  if (refBlock !== "") {
+    brief = `${brief}\n\n${refBlock}`;
+  }
   const reopenIf = formatReopenIfBlock(input.reopenConditions);
   if (reopenIf !== "") {
     brief = `${brief}\n\n${reopenIf}`;
@@ -182,6 +218,7 @@ export interface BridgePeerPromptInput {
   artifact?: string;
   reopenConditions?: readonly string[];
   linkedProjects?: readonly LinkedProjectManifestEntry[];
+  referenceFindings?: readonly ResolvedReferenceFinding[];
 }
 
 /** Canonical MCP bridge fallback Peer prompt builder (`plugin/bin/bridge.mjs`). */
@@ -218,6 +255,10 @@ export function buildBridgePeerPrompt(input: BridgePeerPromptInput): string {
   const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
   if (linkedBlock !== "") {
     promptParts.push(linkedBlock);
+  }
+  const refBlock = formatReferenceFindingsBlock(input.referenceFindings);
+  if (refBlock !== "") {
+    promptParts.push(refBlock);
   }
   const reopenIfBlock = formatReopenIfBlock(input.reopenConditions);
   if (reopenIfBlock !== "") {
@@ -273,9 +314,10 @@ export function stripPeerDescriptionForCheck(prompt: string, task: string, descr
 export interface EnrichSpoolPeerPromptInput {
   task: string;
   prompt: string;
-  contract?: Pick<ContractSnapshotInput, "description" | "skills" | "disposition" | "scope" | "reopenConditions">;
+  contract?: Pick<ContractSnapshotInput, "description" | "skills" | "disposition" | "scope" | "reopenConditions" | "referenceTasks">;
   skillPacks?: readonly string[];
   linkedProjects?: readonly LinkedProjectManifestEntry[];
+  referenceFindings?: readonly ResolvedReferenceFinding[];
 }
 
 /**
@@ -323,6 +365,10 @@ export function enrichSpoolPeerPrompt(input: EnrichSpoolPeerPromptInput): string
   const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
   if (linkedBlock !== "" && !/(?:^|\n\n)## Linked Projects \(Read-Only Contracts\)/.test(outsideDesc)) {
     missingMiddle.push(linkedBlock);
+  }
+  const refBlock = formatReferenceFindingsBlock(input.referenceFindings);
+  if (refBlock !== "" && !/(?:^|\n\n)## Prior Technical Findings \(Read-Only Context\)/.test(outsideDesc)) {
+    missingMiddle.push(refBlock);
   }
   const reopenBlock = formatReopenIfBlock(contract.reopenConditions);
   if (reopenBlock !== "" && !outsideDesc.includes(reopenBlock) && !/(?:^|\n\n)Reopen if:/.test(outsideDesc)) {
@@ -389,6 +435,7 @@ export interface PeerContinuationPromptInput {
   handoffPath: string;
   handoffBody: string;
   linkedProjects?: readonly LinkedProjectManifestEntry[];
+  referenceFindings?: readonly ResolvedReferenceFinding[];
 }
 
 /** Canonical Peer-2 automatic handoff continuation prompt builder (`plugin/server/peer-handoff.ts`). */
@@ -398,6 +445,7 @@ export function buildPeerContinuationPrompt(input: PeerContinuationPromptInput):
   const readOnlyEvidence = readOnlyDispositionEvidence(contract.disposition);
   const reopenBlock = formatReopenIfBlock(contract.reopenConditions);
   const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
+  const refBlock = formatReferenceFindingsBlock(input.referenceFindings);
   return [
     `# Peer handoff — Task ${task}`,
     "You are the fresh successor Peer at 0% context. Continue from the existing Task worktree state; preserve completed work and uncommitted edits.",
@@ -409,6 +457,7 @@ export function buildPeerContinuationPrompt(input: PeerContinuationPromptInput):
     `Required skills: ${contract.skills?.join(", ") ?? "role defaults"}`,
     `Gate: ${readOnlyEvidence !== undefined && contract.gate.trim() === "" ? "(none)" : contract.gate}`,
     ...(linkedBlock === "" ? [] : [linkedBlock]),
+    ...(refBlock === "" ? [] : [refBlock]),
     ...(reopenBlock === "" ? [] : [reopenBlock]),
     "## Machine-Verified Worktree Digest",
     digest,

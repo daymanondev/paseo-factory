@@ -36,7 +36,8 @@ const PREDICATE_IGNORED = new Set([
   "respawn_refused",
   "needs_human",
 ]);
-import type { Factory } from "./core/factory.ts";
+import { resolveContractReferences, type Factory } from "./core/factory.ts";
+import { materializeOverflowReferences } from "./core/worktree-policy.ts";
 import { atomicJson, readOptionalJson } from "./core/json-store.ts";
 import { DEFAULT_LANE, loadLanes, parseLane } from "./core/lanes.ts";
 import { formatDenialStallCitation, repokeCompletionFooter, formatActiveContractDelta } from "./core/disposition-prompt.ts";
@@ -1640,6 +1641,10 @@ export function createPeerWatchdog(deps: PeerWatchdogDeps) {
     }
     const digest = buildPeerWorktreeDigest(worktree, contract);
     const linkedProjects = buildLinkedSiblingManifest(deps.stateDir, input.slug);
+    let referenceFindings = resolveContractReferences(owner.ledger.events, contract.referenceTasks);
+    if (worktree && referenceFindings.some((finding) => finding.truncated)) {
+      referenceFindings = materializeOverflowReferences(contract.workspace, worktree, referenceFindings);
+    }
     let prompt = buildPeerContinuationPrompt({
       task: input.task,
       contract,
@@ -1647,6 +1652,7 @@ export function createPeerWatchdog(deps: PeerWatchdogDeps) {
       handoffPath: handoffFilePath,
       handoffBody,
       ...(linkedProjects.length > 0 ? { linkedProjects } : {}),
+      ...(referenceFindings.length > 0 ? { referenceFindings } : {}),
     });
     if (record.wasRunningAtArchive) {
       prompt = `${prompt}\n\n${buildInterruptedTurnResumeNote(worktree)}`;

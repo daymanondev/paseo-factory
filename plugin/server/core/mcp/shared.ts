@@ -87,7 +87,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
   lead_set_contract: {
     name: "lead_set_contract",
     description:
-      "Register a Task's provisional Contract (`gate`, optional `description` or structured 4-Part Brief fields, `reopenConditions`, `artifact`, `skills`, `watch`, `disposition`, `timeoutSeconds`) before spawning its working Agent. Re-contracting an unaccepted Task updates the Brief/Gate in place and preserves the live Peer unless `resetPeer: true`. The Brief must carry all four canonical sections (1. Bounded Outcome, 2. Contract Boundary & Regression Invariants, 3. Excluded / Deferred, 4. Verification) — via `description` or the structured fields.",
+      "Register a Task's provisional Contract (`gate`, optional `description` or structured 4-Part Brief fields, `reopenConditions`, `referenceTasks`, `artifact`, `skills`, `watch`, `disposition`, `timeoutSeconds`) before spawning its working Agent. Re-contracting an unaccepted Task updates the Brief/Gate in place and preserves the live Peer unless `resetPeer: true`. The Brief must carry all four canonical sections (1. Bounded Outcome, 2. Contract Boundary & Regression Invariants, 3. Excluded / Deferred, 4. Verification) — via `description` or the structured fields.",
     inputSchema: {
       type: "object",
       properties: {
@@ -112,6 +112,12 @@ export const sharedTools: Record<string, ToolDefinition> = {
           items: { type: "string" },
           description:
             "Optional list of concrete premise/scope conditions under which the Peer should challenge or reopen this Contract via `agent_ask` (rendered prominently as `Reopen if:` in the Peer brief; max 8 items, <= 240 chars each).",
+        },
+        referenceTasks: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Optional list of up to 4 completed Task IDs (typically `scout` or `architect` waves) whose verified `file:line` findings are injected directly into the Peer's prompt so it does not re-scout the repo (max 4 items; <= 20 KB inline with automatic `.paseo-ref/` overflow).",
         },
         disposition: { type: "string", enum: ["engineer", "designer", "architect", "reviewer", "scout"], description: "The Peer's SLP disposition (ADR 0053, ADR 0096; defaults to engineer when omitted; use designer for pure visual/UX/Store-asset waves)." },
         timeoutSeconds: {

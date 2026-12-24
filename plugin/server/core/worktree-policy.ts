@@ -106,7 +106,7 @@ function inheritNodeModules(root: string, worktree: string): boolean {
   } catch { return false; }
 }
 
-function excludeFromWorktree(root: string, worktree: string, files: readonly string[]): void {
+export function excludeFromWorktree(root: string, worktree: string, files: readonly string[]): void {
   if (files.length === 0) return;
   try {
     const result = gitIn(worktree, ["rev-parse", "--git-dir"]);
@@ -120,4 +120,27 @@ function excludeFromWorktree(root: string, worktree: string, files: readonly str
     gitIn(root, ["config", "extensions.worktreeConfig", "true"]);
     gitIn(worktree, ["config", "--worktree", "core.excludesFile", excludes]);
   } catch { /* failure remains visible as a dirty tree at the Claim station */ }
+}
+
+/**
+ * Materializes full sanitized reference findings to `<worktree>/.paseo-ref/<task>.md`
+ * ONLY when an inline excerpt was truncated past the byte budget. Excludes `.paseo-ref/`
+ * via worktree-local `core.excludesFile` so `git status` stays clean and the folder
+ * disappears automatically when the Task worktree is removed.
+ */
+export function materializeOverflowReferences<
+  T extends { task: string; fullBody: string; truncated: boolean; overflowPath?: string },
+>(root: string, worktree: string, findings: readonly T[]): T[] {
+  const needsOverflow = findings.some((finding) => finding.truncated);
+  if (!needsOverflow) return findings.map((finding) => ({ ...finding }));
+  const refDir = join(worktree, ".paseo-ref");
+  mkdirSync(refDir, { recursive: true });
+  excludeFromWorktree(root, worktree, [".paseo-ref/"]);
+  return findings.map((finding) => {
+    if (!finding.truncated) return { ...finding };
+    const safeName = finding.task.replace(/[^A-Za-z0-9._-]/g, "_");
+    const relPath = `.paseo-ref/${safeName}.md`;
+    writeFileSync(join(worktree, relPath), `${finding.fullBody}\n`, "utf8");
+    return { ...finding, overflowPath: relPath };
+  });
 }

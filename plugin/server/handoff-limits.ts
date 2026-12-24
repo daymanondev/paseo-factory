@@ -15,6 +15,8 @@
 export const SUPERVISOR_HANDOFF_MARK_TOKENS = 200_000;
 export const LEAD_ROTATE_TOKENS = 160_000;
 export const PEER_CONTEXT_MARK_TOKENS = 200_000;
+/** Stop writable zero-progress Peers early (150k on 200k mark) instead of burning 150k -> 200k with zero edits. */
+export const ZERO_PROGRESS_EARLY_STOP_RATIO = 0.75;
 
 /** One mark for both the runtime trigger and the Owner's context bar. */
 export function handoffMarkTokens(role: "supervisor" | "lead" | "peer", maxTokens?: number | null): number {
@@ -26,6 +28,11 @@ export function handoffMarkTokens(role: "supervisor" | "lead" | "peer", maxToken
         : PEER_CONTEXT_MARK_TOKENS;
   if (typeof maxTokens !== "number" || !Number.isFinite(maxTokens) || maxTokens <= 0) return cap;
   return Math.min(cap, Math.floor(maxTokens * (role === "lead" ? 0.65 : 0.8)));
+}
+
+/** Early-stop threshold for writable Peers with zero worktree progress (75% of the Peer mark). */
+export function peerZeroProgressStopTokens(maxTokens?: number | null): number {
+  return Math.floor(handoffMarkTokens("peer", maxTokens) * ZERO_PROGRESS_EARLY_STOP_RATIO);
 }
 
 /**

@@ -5,8 +5,9 @@
  * this and gets contract → ledger → gate → report. Written once, lives
  * forever (`research/03-hands-on/04-andrew-room.md` §12).
  */
-export { createFactory } from "./factory.ts";
+export { createFactory, resolveContractReferences, findRecentUnreferencedScouts } from "./factory.ts";
 export type { Factory, FactoryOptions, ContractInput, PeerAskInput, ClaimInput, AdmitClaimInput, AdmitClaimResult, ExecuteQueuedClaimInput, ClaimOutcome, AcceptInput, CloseInput, SpawnInput, SpawnDecision, RespawnInput, RespawnDecision, MeterInput } from "./factory.ts";
+export { materializeOverflowReferences } from "./worktree-policy.ts";
 export { resolveProject, resolveOrBootstrapProject, ensureGitRepository, projectStateDir, projectNotebookPath, readProjectNotebook, writeProjectNotebook, syncLegacyScratchNotebook, PROJECT_NOTEBOOK_FILENAME, PROJECT_NOTEBOOK_MAX_LINES, PROJECT_NOTEBOOK_MAX_BYTES, PROJECT_NOTEBOOK_MAX_GUARD_ROWS, readProjectRegistration, writeProjectRegistration, ensureProjectRegistered, listProjectRegistrations, discoverProjects } from "./project.ts";
 export type { ProjectResolution, BootstrapProjectOptions, BootstrapProjectResolution, DiscoveredProject, ProjectRegistration, LegacyNotebookSync } from "./project.ts";
 export { resolveClaimedCommit, checkCleanAt, diffBetween, changedFiles, scopeCoversFile, headCommitSync, changesOutsideScope, landTaskWorktree, commitSeatMemoryOnRoot, commitApprovedStoreAssetsOnRoot, commitDesignStudioFilesOnRoot, DEFAULT_DESIGN_STUDIO_COMMIT_MESSAGE, EPHEMERAL_STORE_RELEASE_DIRS, isDisallowedStoreAssetPath, reapWorktreeProcesses, taskWorktreePath, parseTaskWorktreePath, taskWorktreeBranch, prepareTaskWorktree, deleteTaskWorktreeBranch } from "./workspace.ts";
@@ -193,6 +194,9 @@ export type {
 export {
   EVENT_NAMES,
   MAX_ATTEMPTS,
+  MAX_REFERENCE_TASK_BYTES,
+  MAX_REFERENCE_TASKS,
+  MAX_REFERENCE_TOTAL_BYTES,
   MAX_REOPEN_CONDITION_CHARS,
   MAX_REOPEN_CONDITIONS,
   PEER_ASK_KINDS,
@@ -218,6 +222,7 @@ export {
   formatActiveContractDelta,
   formatDenialStallCitation,
   formatLinkedProjectsBlock,
+  formatReferenceFindingsBlock,
   formatRequiredSkillsLine,
   formatSkillDisciplineLine,
   stripPeerDescriptionForCheck,
@@ -228,6 +233,7 @@ export type {
   EnrichSpoolPeerPromptInput,
   LinkedProjectManifestEntry,
   PeerContinuationPromptInput,
+  ResolvedReferenceFinding,
 } from "./peer-prompt.ts";
 export type { KickoffProductTopology } from "./preflight.ts";
 export {

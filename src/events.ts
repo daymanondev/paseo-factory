@@ -123,6 +123,11 @@ export type PeerHandoffOutcome = (typeof PEER_HANDOFF_OUTCOMES)[number];
 export const MAX_REOPEN_CONDITIONS = 8;
 export const MAX_REOPEN_CONDITION_CHARS = 240;
 
+/** Bounded prior-task reference handoff caps attached to a Contract. */
+export const MAX_REFERENCE_TASKS = 4;
+export const MAX_REFERENCE_TASK_BYTES = 8 * 1024;
+export const MAX_REFERENCE_TOTAL_BYTES = 20 * 1024;
+
 /** Peer feedback / challenge kinds recorded by `peer_asked` (ADR 0069). */
 export const PEER_ASK_KINDS = ["reopen_premise", "gate_mismatch", "dependency", "clarify", "blocked", "partial"] as const;
 export type PeerAskKind = (typeof PEER_ASK_KINDS)[number];
@@ -269,6 +274,12 @@ export interface ContractSet extends EventIdentityMetadata {
    * via `agent_ask` instead of forcing an implementation (ADR 0069).
    */
   reopenConditions?: string[];
+  /**
+   * Optional list of up to 4 completed Task IDs (typically `scout` or
+   * `architect`) whose sanitized technical handoff findings are injected into
+   * the Peer's prompt so it does not re-scout the repo.
+   */
+  referenceTasks?: string[];
 }
 
 export interface GateQueued extends EventIdentityMetadata {

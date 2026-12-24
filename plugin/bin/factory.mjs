@@ -698,6 +698,7 @@ if (command === "contract") {
     exclusions: { type: "string" },
     verification: { type: "string" },
     "reopen-if": { type: "string", multiple: true },
+    "ref-task": { type: "string", multiple: true },
     disposition: { type: "string" },
     "reset-peer": { type: "boolean", default: false },
     "timeout-seconds": { type: "string" },
@@ -716,6 +717,14 @@ if (command === "contract") {
     reopenConditions = v["reopen-if"].map((item) => {
       const trimmed = typeof item === "string" ? item.trim() : "";
       if (trimmed === "") fail("contract: --reopen-if must be a non-empty text");
+      return trimmed;
+    });
+  }
+  let referenceTasks;
+  if (Array.isArray(v["ref-task"]) && v["ref-task"].length > 0) {
+    referenceTasks = v["ref-task"].map((item) => {
+      const trimmed = typeof item === "string" ? item.trim() : "";
+      if (trimmed === "") fail("contract: --ref-task must be a non-empty task id");
       return trimmed;
     });
   }
@@ -765,6 +774,7 @@ if (command === "contract") {
     ...(typeof v.exclusions === "string" && v.exclusions.trim() !== "" ? { exclusions: v.exclusions } : {}),
     ...(typeof v.verification === "string" && v.verification.trim() !== "" ? { verification: v.verification } : {}),
     ...(reopenConditions === undefined ? {} : { reopenConditions }),
+    ...(referenceTasks === undefined ? {} : { referenceTasks }),
     // ADR 0053 §1/§3: the Peer's disposition and the explicit reset — a
     // re-contract preserves the live Peer unless --reset-peer is passed.
     ...(v.disposition === undefined ? {} : { disposition: v.disposition }),

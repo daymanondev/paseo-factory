@@ -99,6 +99,7 @@ __export(peer_prompt_exports, {
   formatActiveContractDelta: () => formatActiveContractDelta,
   formatDenialStallCitation: () => formatDenialStallCitation,
   formatLinkedProjectsBlock: () => formatLinkedProjectsBlock,
+  formatReferenceFindingsBlock: () => formatReferenceFindingsBlock,
   formatReopenIfBlock: () => formatReopenIfBlock,
   formatRequiredSkillsLine: () => formatRequiredSkillsLine,
   formatSkillDisciplineLine: () => formatSkillDisciplineLine,
@@ -110,6 +111,8 @@ __export(peer_prompt_exports, {
 module.exports = __toCommonJS(peer_prompt_exports);
 
 // src/events.ts
+var MAX_REFERENCE_TASK_BYTES = 8 * 1024;
+var MAX_REFERENCE_TOTAL_BYTES = 20 * 1024;
 var READ_ONLY_PEER_DISPOSITIONS = ["architect", "reviewer", "scout"];
 function isReadOnlyPeerDisposition(disposition) {
   return READ_ONLY_PEER_DISPOSITIONS.includes(disposition ?? "");
@@ -257,6 +260,21 @@ function formatSkillDisciplineLine(packs, disposition) {
 function buildDriverRepokeText(task, rule) {
   return `Your permit ask for task ${task} was denied (rule ${rule}). The turn ended without a Claim. Continue by a route that needs no denied permission and make your Claim \u2014 or call \`agent_ask\` with the blocking constraint instead of guessing.`;
 }
+var REFERENCE_FINDINGS_HEADING = "## Prior Technical Findings (Read-Only Context)";
+function formatReferenceFindingsBlock(findings) {
+  if (!Array.isArray(findings) || findings.length === 0) return "";
+  const lines = [
+    REFERENCE_FINDINGS_HEADING,
+    "Use these verified `file:line` coordinates directly (read targeted line ranges instead of re-scanning the repo or re-reading sibling repos). Verify before editing and call `agent_ask` if any coordinate contradicts the codebase."
+  ];
+  for (const finding of findings) {
+    lines.push("", finding.inlineBody);
+    if (finding.overflowPath !== void 0 && finding.overflowPath.trim() !== "") {
+      lines.push(`(Full sanitized findings saved in \`${finding.overflowPath}\` \u2014 read targeted ranges if needed.)`);
+    }
+  }
+  return lines.join("\n");
+}
 function formatLinkedProjectsBlock(linkedProjects) {
   if (!Array.isArray(linkedProjects) || linkedProjects.length === 0) return "";
   const lines = [
@@ -312,6 +330,12 @@ ${brief}`;
 
 ${linkedBlock}`;
   }
+  const refBlock = formatReferenceFindingsBlock(input.referenceFindings);
+  if (refBlock !== "") {
+    brief = `${brief}
+
+${refBlock}`;
+  }
   const reopenIf = formatReopenIfBlock(input.reopenConditions);
   if (reopenIf !== "") {
     brief = `${brief}
@@ -347,6 +371,10 @@ function buildBridgePeerPrompt(input) {
   const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
   if (linkedBlock !== "") {
     promptParts.push(linkedBlock);
+  }
+  const refBlock = formatReferenceFindingsBlock(input.referenceFindings);
+  if (refBlock !== "") {
+    promptParts.push(refBlock);
   }
   const reopenIfBlock = formatReopenIfBlock(input.reopenConditions);
   if (reopenIfBlock !== "") {
@@ -423,6 +451,10 @@ function enrichSpoolPeerPrompt(input) {
   if (linkedBlock !== "" && !/(?:^|\n\n)## Linked Projects \(Read-Only Contracts\)/.test(outsideDesc)) {
     missingMiddle.push(linkedBlock);
   }
+  const refBlock = formatReferenceFindingsBlock(input.referenceFindings);
+  if (refBlock !== "" && !/(?:^|\n\n)## Prior Technical Findings \(Read-Only Context\)/.test(outsideDesc)) {
+    missingMiddle.push(refBlock);
+  }
   const reopenBlock = formatReopenIfBlock(contract.reopenConditions);
   if (reopenBlock !== "" && !outsideDesc.includes(reopenBlock) && !/(?:^|\n\n)Reopen if:/.test(outsideDesc)) {
     missingMiddle.push(reopenBlock);
@@ -477,6 +509,7 @@ function buildPeerContinuationPrompt(input) {
   const readOnlyEvidence = readOnlyDispositionEvidence(contract.disposition);
   const reopenBlock = formatReopenIfBlock(contract.reopenConditions);
   const linkedBlock = formatLinkedProjectsBlock(input.linkedProjects);
+  const refBlock = formatReferenceFindingsBlock(input.referenceFindings);
   return [
     `# Peer handoff \u2014 Task ${task}`,
     "You are the fresh successor Peer at 0% context. Continue from the existing Task worktree state; preserve completed work and uncommitted edits.",
@@ -488,6 +521,7 @@ function buildPeerContinuationPrompt(input) {
     `Required skills: ${contract.skills?.join(", ") ?? "role defaults"}`,
     `Gate: ${readOnlyEvidence !== void 0 && contract.gate.trim() === "" ? "(none)" : contract.gate}`,
     ...linkedBlock === "" ? [] : [linkedBlock],
+    ...refBlock === "" ? [] : [refBlock],
     ...reopenBlock === "" ? [] : [reopenBlock],
     "## Machine-Verified Worktree Digest",
     digest,
@@ -511,6 +545,7 @@ function buildPeerContinuationPrompt(input) {
   formatActiveContractDelta,
   formatDenialStallCitation,
   formatLinkedProjectsBlock,
+  formatReferenceFindingsBlock,
   formatReopenIfBlock,
   formatRequiredSkillsLine,
   formatSkillDisciplineLine,

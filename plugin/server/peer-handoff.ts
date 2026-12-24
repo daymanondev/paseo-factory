@@ -2,7 +2,8 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Factory } from "./core/factory.ts";
+import { resolveContractReferences, type Factory } from "./core/factory.ts";
+import { materializeOverflowReferences } from "./core/worktree-policy.ts";
 import { isReadOnlyPeerDisposition, type ContractSet, type LedgerEvent, type PeerDisposition } from "./core/events.ts";
 import { projectStateDir, readProjectRegistration } from "./core/project.ts";
 import { hasUnansweredPeerAsk, projectTask } from "./core/task-state.ts";
@@ -37,7 +38,7 @@ import {
   validHandoffText,
 } from "./handoff-text.ts";
 
-import { handoffMarkTokens, PEER_CONTEXT_MARK_TOKENS } from "./handoff-limits.ts";
+import { handoffMarkTokens, PEER_CONTEXT_MARK_TOKENS, peerZeroProgressStopTokens, ZERO_PROGRESS_EARLY_STOP_RATIO } from "./handoff-limits.ts";
 import { MAX_QUOTA_HANDOFFS_PER_EPISODE } from "./core/quota-routing.ts";
 import type { QuotaReader } from "./quota-reader.ts";
 
@@ -99,7 +100,9 @@ interface PeerHandoffState {
   localHandoffStamp?: string | null;
   worktree?: string;
   reason?: "owner" | "context-mark" | "quota-limit";
-  haltReason?: "read-only-ceiling" | "zero-progress-ceiling";
+  haltReason?: "read-only-ceiling" | "zero-progress-ceiling" | "zero-progress-early-stop";
+  haltTokens?: number;
+  haltMark?: number;
   ownerLane?: string;
   toAccountSlot?: string;
   fromLane?: string;
@@ -345,7 +348,10 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
     }
     if (state.phase === "retiring") {
       const outgoing = live.find(agent => agent.id === state.outgoingId);
-      const isCeilingHalt = state.haltReason === "zero-progress-ceiling" || state.haltReason === "read-only-ceiling";
+      const isCeilingHalt =
+        state.haltReason === "zero-progress-ceiling" ||
+        state.haltReason === "zero-progress-early-stop" ||
+        state.haltReason === "read-only-ceiling";
       const salvageCeilingHandover = async () => {
         if (!isCeilingHalt || state.handover !== undefined) return;
         try {
@@ -392,6 +398,8 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
       const ceilingText =
         state.haltReason === "read-only-ceiling"
           ? `BLOCKED (context-ceiling): Task ${task} (read-only disposition ${contract.disposition}) reached ${PEER_HANDOFF_TOKENS.toLocaleString("en-US")} context mark without a Claim; automatic Peer-2 handoff was skipped.\n\n${digest}\n\nHandoff: ${path}\nInspect the Task state and narrow, clarify, or close the Task.`
+          : state.haltReason === "zero-progress-early-stop"
+            ? `BLOCKED (zero-progress-early-stop): Task ${task} reached ${(state.haltTokens ?? Math.floor(PEER_HANDOFF_TOKENS * ZERO_PROGRESS_EARLY_STOP_RATIO)).toLocaleString("en-US")} / ${(state.haltMark ?? PEER_HANDOFF_TOKENS).toLocaleString("en-US")} tokens (${Math.round(ZERO_PROGRESS_EARLY_STOP_RATIO * 100)}% early-stop mark) with zero worktree progress (no commits ahead of base and no changed product files); stopped early before hitting the 200k ceiling.\n\n${digest}\n\nHandoff: ${path}\nNarrow the scope or attach \`referenceTasks\` (scout/architect findings) before re-contracting.`
           : state.haltReason === "zero-progress-ceiling"
             ? `BLOCKED (context-ceiling): Task ${task} reached ${PEER_HANDOFF_TOKENS.toLocaleString("en-US")} context mark with zero worktree progress (no commits ahead of base and no changed product files); automatic Peer-2 handoff was skipped.\n\n${digest}\n\nHandoff: ${path}\nInspect the Task worktree and split, clarify, or re-contract the remaining scope.`
             : `BLOCKED (context-ceiling): Task ${task} exhausted both its initial Peer and 1 automatic Peer handoff (2 x ${PEER_HANDOFF_TOKENS.toLocaleString("en-US")} tokens) in the current Contract epoch without reaching a green Claim.\n\n${digest}\n\nHandoff: ${path}\nInspect the partial Task worktree progress, land or preserve verified work, and re-contract / split the remaining scope into a narrower follow-up wave.`;
@@ -430,6 +438,10 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
       };
       // The unified disposition-aware continuation prompt (ADR 0054 §3, ADR 0069, ADR 0075 Q6/Q11).
       const linkedProjects = buildLinkedSiblingManifest(deps.stateDir, slug);
+      let referenceFindings = resolveContractReferences(eventsOf(slug), contract.referenceTasks);
+      if (state.worktree && referenceFindings.some((finding) => finding.truncated)) {
+        referenceFindings = materializeOverflowReferences(contract.workspace, state.worktree, referenceFindings);
+      }
       const prompt = buildPeerContinuationPrompt({
         task,
         contract,
@@ -437,6 +449,7 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
         handoffPath: path,
         handoffBody: readFileSync(path, "utf8"),
         ...(linkedProjects.length > 0 ? { linkedProjects } : {}),
+        ...(referenceFindings.length > 0 ? { referenceFindings } : {}),
       });
       if (!eligible(slug, contract)) return;
       // Never reallocate/reset the worktree: this is continuation, including dirty files.
@@ -529,11 +542,50 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
         const mark = handoffMarkTokens("peer", reading.maxTokens);
         if (reading.usedTokens === null) continue;
         if (reading.usedTokens < mark) {
-          // Mid-Context Andon Checkpoint (~50% mark): strictly at turn_ended (completed, never mid-tool).
-          const checkpointMark = Math.floor(mark * 0.5);
           const epochHasClaimOrAsk = projected.epoch.some(
             event => event.event === "claim_reported" || event.event === "peer_asked",
           );
+          // Timer-active zero-progress early stop (~75% of Peer mark = 150k on 200k mark):
+          // writable Peers with zero commits and zero modified product files stop early
+          // instead of burning 150k -> 200k before hitting zero-progress-ceiling.
+          const earlyStopMark = peerZeroProgressStopTokens(reading.maxTokens);
+          if (
+            !isReadOnlyPeerDisposition(contract.disposition) &&
+            state.peerHandoffCount === 0 &&
+            !epochHasClaimOrAsk &&
+            !(peer.requiresAttention === true && peer.attentionReason === "permission") &&
+            reading.usedTokens >= earlyStopMark
+          ) {
+            const earlyWorktree = factoryOf(slug, task).worktreeFor(task);
+            if (earlyWorktree) {
+              worktreeDigest(earlyWorktree, contract);
+              if (!hasRealWorktreeProgress(earlyWorktree, contract.base, contract.disposition)) {
+                state = {
+                  contractEpochSeq: contract.seq,
+                  peerHandoffCount: MAX_PEER_HANDOFFS,
+                  ...(state.andonCheckpointEpochSeq === undefined ? {} : { andonCheckpointEpochSeq: state.andonCheckpointEpochSeq }),
+                  ...(state.ownerLane === undefined ? {} : { ownerLane: state.ownerLane }),
+                  phase: "retiring",
+                  reason: "context-mark",
+                  haltReason: "zero-progress-early-stop",
+                  haltTokens: reading.usedTokens,
+                  haltMark: mark,
+                  outgoingId: peer.id,
+                  requestedAt: Date.now(),
+                  worktree: earlyWorktree,
+                  fromLane: snapshotLane(peer),
+                };
+                progress(slug, task, state, "handing-over");
+                save(slug, task, state);
+                notifiedAgentIds.add(peer.id);
+                snapshotStale = true;
+                await finish(slug, contract, state, live, input);
+                continue;
+              }
+            }
+          }
+          // Mid-Context Andon Checkpoint (~50% mark): strictly at turn_ended (completed, never mid-tool).
+          const checkpointMark = Math.floor(mark * 0.5);
           if (
             input !== undefined &&
             input.outcome.kind === "completed" &&

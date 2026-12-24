@@ -23,6 +23,10 @@ import { closeSync, existsSync, fchmodSync, fsyncSync, mkdirSync, openSync, read
 import { basename, dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 
+// src/events.ts
+var MAX_REFERENCE_TASK_BYTES = 8 * 1024;
+var MAX_REFERENCE_TOTAL_BYTES = 20 * 1024;
+
 // src/constants.ts
 var DEFAULT_CONTRACT_TIMEOUT_SECONDS = 900;
 var DEFAULT_GATE_TIMEOUT_MS = DEFAULT_CONTRACT_TIMEOUT_SECONDS * 1e3;

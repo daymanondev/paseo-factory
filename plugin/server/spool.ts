@@ -2,6 +2,8 @@ import { spoolRequestSemanticKey } from "./core/mcp/transport.ts";
 export { spoolRequestSemanticKey } from "./core/mcp/transport.ts";
 import { withProjectIngressLock } from "./core/project-ingress-lock.ts";
 import { resolveProjectSkillPacks } from "./core/skill-hub.ts";
+import { findRecentUnreferencedScouts, resolveContractReferences } from "./core/factory.ts";
+import { materializeOverflowReferences } from "./core/worktree-policy.ts";
 import { enrichSpoolPeerPrompt, ensurePeerDispositionGuidance } from "./core/peer-prompt.ts";
 import { validScreenshotPlan, type ScreenshotPlan, normalizeStoreReleasePlatforms, readProjectSettings } from "./core/project-settings.ts";
 import { readProjectQuotaFallback } from "./core/quota-routing.ts";
@@ -126,6 +128,8 @@ export interface ContractRequest {
   verification?: string;
   /** Optional conditions under which the Peer should challenge/reopen the Contract via `agent_ask`. */
   reopenConditions?: string[];
+  /** Optional completed Task IDs whose sanitized technical handoff findings are injected into the Peer prompt. */
+  referenceTasks?: string[];
   /**
    * The SKILL.md workflows the working Agent must open first (v0.0.14, ADR
    * 0010 §6) — skill names; the driver's brief renders them at the top.
@@ -1077,6 +1081,12 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
     ) {
       return undefined;
     }
+    if (
+      req.referenceTasks !== undefined &&
+      (!Array.isArray(req.referenceTasks) || req.referenceTasks.some((t) => typeof t !== "string"))
+    ) {
+      return undefined;
+    }
     // ADR 0053 §1/§3, the watch law's strictness: the disposition is exactly
     // one of the four SLP strings when present, and resetPeer is exactly true.
     if (req.disposition !== undefined && !(PEER_DISPOSITIONS as readonly string[]).includes(req.disposition as string)) return undefined;
@@ -1100,6 +1110,7 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
       ...(req.exclusions === undefined ? {} : { exclusions: req.exclusions as string }),
       ...(req.verification === undefined ? {} : { verification: req.verification as string }),
       ...(req.reopenConditions === undefined ? {} : { reopenConditions: req.reopenConditions as string[] }),
+      ...(req.referenceTasks === undefined ? {} : { referenceTasks: req.referenceTasks as string[] }),
       ...(req.disposition === undefined ? {} : { disposition: req.disposition as PeerDisposition }),
       ...(req.timeoutSeconds === undefined ? {} : { timeoutSeconds: req.timeoutSeconds }),
       ...(req.resetPeer === undefined ? {} : { resetPeer: true }),
@@ -3704,6 +3715,7 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         ...(request.exclusions === undefined ? {} : { exclusions: request.exclusions }),
         ...(request.verification === undefined ? {} : { verification: request.verification }),
         ...(request.reopenConditions === undefined ? {} : { reopenConditions: request.reopenConditions }),
+        ...(request.referenceTasks === undefined ? {} : { referenceTasks: request.referenceTasks }),
         ...(request.disposition === undefined ? {} : { disposition: request.disposition }),
         ...(request.timeoutSeconds === undefined ? {} : { timeoutSeconds: request.timeoutSeconds }),
         ...(hasLivePeer ? { hasLivePeer: true } : {}),
@@ -3739,6 +3751,16 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
           // ignore invalid task ids
         }
       }
+      const recentScouts =
+        effectiveSeat === "lead" &&
+        (contractEvt.disposition ?? "engineer") === "engineer" &&
+        (contractEvt.referenceTasks === undefined || contractEvt.referenceTasks.length === 0)
+          ? findRecentUnreferencedScouts(factory.ledger.events, request.task, request.workspace)
+          : [];
+      const scoutHint =
+        recentScouts.length > 0
+          ? `\nHint: recent scout/architect task(s) exist (${recentScouts.join(", ")}) — pass \`referenceTasks\` on \`lead_set_contract\` if this wave relies on their \`file:line\` findings.`
+          : "";
       return {
         id: request.id,
         ok: true,
@@ -3746,8 +3768,9 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
           `contract set for ${request.task}: ${(request.gate ?? "").trim() === "" ? "no shell gate (read-only disposition)" : `\`${request.gate}\``} in ${request.workspace}` +
           `${contractEvt.freshEyes === true ? " · fresh eyes ON" : ""}${request.watch === true ? " · watch ON" : ""}` +
           `${contractEvt.disposition !== undefined ? ` · ${contractEvt.disposition} disposition` : ""}` +
+          `${contractEvt.referenceTasks !== undefined && contractEvt.referenceTasks.length > 0 ? ` · refs: ${contractEvt.referenceTasks.join(", ")}` : ""}` +
           `${contractEvt.timeoutSeconds !== undefined ? ` · timeout ${contractEvt.timeoutSeconds}s` : ""}` +
-          `${preserveLivePeers ? " · live Peer preserved (resetPeer not requested)" : ""} · by ${request.submitter}`,
+          `${preserveLivePeers ? " · live Peer preserved (resetPeer not requested)" : ""} · by ${request.submitter}${scoutHint}`,
       };
     }
     if (request.kind === "claim") {
@@ -4503,11 +4526,16 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
               configuredPacks: project.ok ? readProjectSettings(factory.stateDir, project.slug).skillPacks : undefined,
             });
           }
+          let referenceFindings = resolveContractReferences(factory.ledger.events, contract.referenceTasks);
+          if (spawnWorktree.worktree !== undefined && referenceFindings.some((finding) => finding.truncated)) {
+            referenceFindings = materializeOverflowReferences(contract.workspace, spawnWorktree.worktree, referenceFindings);
+          }
           effectivePrompt = enrichSpoolPeerPrompt({
             task: request.task,
             prompt: request.prompt,
             contract,
             skillPacks,
+            ...(referenceFindings.length > 0 ? { referenceFindings } : {}),
           });
         }
         spawnedAgentId = await createTaskPeer({

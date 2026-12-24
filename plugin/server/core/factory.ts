@@ -9,6 +9,9 @@ import { basename, isAbsolute, join } from "node:path";
 import { Ledger, usageIsValid } from "./ledger.ts";
 import {
   MAX_ATTEMPTS,
+  MAX_REFERENCE_TASK_BYTES,
+  MAX_REFERENCE_TASKS,
+  MAX_REFERENCE_TOTAL_BYTES,
   MAX_REOPEN_CONDITION_CHARS,
   MAX_REOPEN_CONDITIONS,
   NEEDS_HUMAN_REASONS,
@@ -46,6 +49,7 @@ import { projectStateDir } from "./project.ts";
 import { FactoryError } from "./errors.ts";
 import type { AttemptAccepted, ClaimReported, ContractSet, GateFinished, GateQueued, GitBlocked, LedgerEvent, MeterWritten, MeterUsage, NeedsHuman, NeedsHumanEvidence, NeedsHumanReason, PeerAsked, PeerAskKind, PeerAskLayer, PeerAskSource, PeerDisposition, PeerHandoffFields, RepokeDispatched, RepokeRefused, RespawnDispatched, RespawnRefused, SpawnDispatched, SpawnRefused, TaskClosed, Verdict, WatchWritten } from "./events.ts";
 import type { GateResult } from "./gate.ts";
+import type { ResolvedReferenceFinding } from "./peer-prompt.ts";
 import { LedgerAdmission } from "./history-admission.ts";
 import { GATE_QUEUE_FILENAME, readPersistedGateQueue } from "./gate-queue-status.ts";
 
@@ -620,6 +624,12 @@ export interface ContractInput {
    * via `agent_ask` instead of forcing an implementation (ADR 0069).
    */
   reopenConditions?: string[];
+  /**
+   * Optional list of up to 4 completed Task IDs (typically `scout` or
+   * `architect`) whose sanitized technical handoff findings are injected into
+   * the Peer's prompt so it does not re-scout the repo.
+   */
+  referenceTasks?: string[];
   /**
    * Optional caller seat for attribution; never enables Fresh-eyes (ADR 0030).
    */
@@ -1593,7 +1603,7 @@ export function createFactory(options: FactoryOptions): Factory {
     stateDir,
     recoveredAttempts,
 
-    setContract({ task, workspace, gate, artifact, base: inputBase, scope, freshEyes, watch, description, skills, by, disposition, timeoutSeconds, reopenConditions, seat, outcome, invariants, exclusions, verification, hasLivePeer, resetPeer }) {
+    setContract({ task, workspace, gate, artifact, base: inputBase, scope, freshEyes, watch, description, skills, by, disposition, timeoutSeconds, reopenConditions, referenceTasks, seat, outcome, invariants, exclusions, verification, hasLivePeer, resetPeer }) {
       assertTaskId(task);
       // ADR 0054 §2: the shell Gate is the engineer disposition's law; the
       // read-only three (scout|architect|reviewer) may omit it — an empty gate
@@ -1731,6 +1741,40 @@ export function createFactory(options: FactoryOptions): Factory {
             throw new FactoryError(
               "invalid-contract",
               `reopenConditions entry exceeds the ${MAX_REOPEN_CONDITION_CHARS}-char cap (got ${trimmed.length} chars)`,
+            );
+          }
+          return trimmed;
+        });
+      }
+      let normalizedReferenceTasks: string[] | undefined;
+      if (referenceTasks !== undefined) {
+        if (!Array.isArray(referenceTasks)) {
+          throw new FactoryError("invalid-contract", "referenceTasks must be an array of Task IDs");
+        }
+        if (referenceTasks.length > MAX_REFERENCE_TASKS) {
+          throw new FactoryError(
+            "invalid-contract",
+            `referenceTasks exceeds the ${MAX_REFERENCE_TASKS}-item cap — got ${referenceTasks.length} items`,
+          );
+        }
+        const seenRefs = new Set<string>();
+        normalizedReferenceTasks = referenceTasks.map((item) => {
+          if (typeof item !== "string" || item.trim() === "") {
+            throw new FactoryError("invalid-contract", "referenceTasks entries must be non-empty Task IDs");
+          }
+          const trimmed = item.trim();
+          assertTaskId(trimmed);
+          if (trimmed === task) {
+            throw new FactoryError("invalid-contract", `referenceTasks cannot reference the task itself ("${task}")`);
+          }
+          if (seenRefs.has(trimmed)) {
+            throw new FactoryError("invalid-contract", `referenceTasks contains duplicate Task ID "${trimmed}"`);
+          }
+          seenRefs.add(trimmed);
+          if (findLatestGreenHandoff(ledger.events, trimmed) === undefined) {
+            throw new FactoryError(
+              "invalid-contract",
+              `referenceTasks entry "${trimmed}" has no green handoff in this Project's ledger`,
             );
           }
           return trimmed;
@@ -1898,6 +1942,9 @@ export function createFactory(options: FactoryOptions): Factory {
         ...(normalizedReopenConditions === undefined || normalizedReopenConditions.length === 0
           ? {}
           : { reopenConditions: normalizedReopenConditions }),
+        ...(normalizedReferenceTasks === undefined || normalizedReferenceTasks.length === 0
+          ? {}
+          : { referenceTasks: normalizedReferenceTasks }),
       });
     },
 
@@ -3232,4 +3279,181 @@ async function resolveHandbackSnapshotSha(
     if (requireValid) throw new FactoryError("invalid-claim", resolved.reason);
   }
   return headCommitSync(executionDir);
+}
+
+interface GreenHandoffRecord {
+  contract: ContractSet;
+  handoff: PeerHandoffFields;
+}
+
+/**
+ * Finds the latest green Attempt carrying a Peer-authored 6-Field Handoff for
+ * `task` in `events`. Checks both `claim_reported` and `gate_queued` for the
+ * green `gate_finished` attempt (covers both sync and daemon GateQueue paths).
+ */
+function findLatestGreenHandoff(events: readonly LedgerEvent[], task: string): GreenHandoffRecord | undefined {
+  let latestGreen: GateFinished | undefined;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const evt = events[i]!;
+    if (evt.event === "gate_finished" && evt.task === task && evt.verdict === "green") {
+      latestGreen = evt;
+      break;
+    }
+  }
+  if (latestGreen === undefined) return undefined;
+  let contract: ContractSet | undefined;
+  let handoff: PeerHandoffFields | undefined;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const evt = events[i]!;
+    if (evt.seq > latestGreen.seq) continue;
+    if (contract === undefined && evt.event === "contract_set" && evt.task === task) {
+      contract = evt;
+      break;
+    }
+    if (
+      handoff === undefined &&
+      (evt.event === "claim_reported" || evt.event === "gate_queued") &&
+      evt.task === task &&
+      evt.attempt === latestGreen.attempt &&
+      evt.handoff !== undefined
+    ) {
+      handoff = evt.handoff;
+    }
+  }
+  if (contract === undefined || handoff === undefined) return undefined;
+  return { contract, handoff };
+}
+
+function truncateUtf8Bytes(text: string, maxBytes: number): { text: string; truncated: boolean } {
+  if (maxBytes <= 0) return { text: "", truncated: text.length > 0 };
+  const buf = Buffer.from(text, "utf8");
+  if (buf.length <= maxBytes) return { text, truncated: false };
+  let end = maxBytes;
+  // Walk back past UTF-8 continuation bytes (0b10xxxxxx) to keep valid code points.
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) end--;
+  return { text: buf.subarray(0, end).toString("utf8").trimEnd(), truncated: true };
+}
+
+function buildPriorityInlineBody(input: {
+  header: string;
+  verification: string;
+  unknowns: string;
+  scope: string;
+  maxBytes: number;
+}): string {
+  const { header, verification, unknowns, scope, maxBytes } = input;
+  const marker = "\n… [truncated]";
+  const headerBytes = Buffer.byteLength(header, "utf8");
+  if (maxBytes <= headerBytes) {
+    return truncateUtf8Bytes(header, maxBytes).text;
+  }
+  let remaining = maxBytes - headerBytes;
+  const sections: Array<[string, string]> = [
+    ["- Verification:", verification],
+    ["- Unknown / risk:", unknowns],
+    ["- Scope:", scope],
+  ];
+  const parts = [header];
+  for (const [label, raw] of sections) {
+    const prefix = `\n${label}\n`;
+    const prefixBytes = Buffer.byteLength(prefix, "utf8");
+    const markerBytes = Buffer.byteLength(marker, "utf8");
+    if (remaining <= prefixBytes) break;
+    const avail = remaining - prefixBytes;
+    const rawBytes = Buffer.byteLength(raw, "utf8");
+    if (rawBytes <= avail) {
+      parts.push(`${prefix}${raw}`);
+      remaining -= prefixBytes + rawBytes;
+    } else if (avail > markerBytes) {
+      const cut = truncateUtf8Bytes(raw, avail - markerBytes);
+      parts.push(`${prefix}${cut.text}${marker}`);
+      remaining = 0;
+      break;
+    } else {
+      break;
+    }
+  }
+  return parts.join("");
+}
+
+/**
+ * Pure, topology-blind resolver for `Contract.referenceTasks`: extracts strictly
+ * Peer-authored technical fields (`verification`, `unknowns`, `scope`) from
+ * each referenced Task's latest green Attempt — never report headers/footers,
+ * agent UUIDs, or `<stateDir>/worktrees/...` paths. Applies deterministic byte
+ * caps (`8 KB/task`, `20 KB` total) prioritizing `verification` (`file:line`).
+ */
+export function resolveContractReferences(
+  events: readonly LedgerEvent[],
+  referenceTasks: readonly string[] | undefined,
+): ResolvedReferenceFinding[] {
+  if (!Array.isArray(referenceTasks) || referenceTasks.length === 0) return [];
+  let remainingTotal = MAX_REFERENCE_TOTAL_BYTES;
+  const results: ResolvedReferenceFinding[] = [];
+  for (const refTask of referenceTasks) {
+    const record = findLatestGreenHandoff(events, refTask);
+    if (record === undefined) continue;
+    const disposition = record.contract.disposition ?? "engineer";
+    const verification = record.handoff.verification.trim();
+    const unknowns = record.handoff.unknowns.trim();
+    const scope = record.handoff.scope.trim();
+    const header = `### Prior Findings: ${refTask} (${disposition})`;
+    const fullBody = [
+      header,
+      "- Verification:",
+      verification,
+      "- Unknown / risk:",
+      unknowns,
+      "- Scope:",
+      scope,
+    ].join("\n");
+    const fullBytes = Buffer.byteLength(fullBody, "utf8");
+    const perTaskBudget = Math.min(MAX_REFERENCE_TASK_BYTES, remainingTotal);
+    if (fullBytes <= perTaskBudget) {
+      results.push({ task: refTask, disposition, inlineBody: fullBody, fullBody, truncated: false });
+      remainingTotal -= fullBytes;
+    } else {
+      const inlineBody = buildPriorityInlineBody({
+        header,
+        verification,
+        unknowns,
+        scope,
+        maxBytes: Math.max(0, perTaskBudget),
+      });
+      results.push({ task: refTask, disposition, inlineBody, fullBody, truncated: true });
+      remainingTotal = Math.max(0, remainingTotal - Buffer.byteLength(inlineBody, "utf8"));
+    }
+  }
+  return results;
+}
+
+/**
+ * Finds up to 3 recent completed `scout`/`architect` tasks among the last 5
+ * distinct tasks contracted for `workspace` before `currentTask`, for a
+ * non-blocking Lead reminder hint when `referenceTasks` is omitted.
+ */
+export function findRecentUnreferencedScouts(
+  events: readonly LedgerEvent[],
+  currentTask: string,
+  workspace: string,
+): string[] {
+  const seen = new Set<string>();
+  const recentTasks: Array<{ task: string; disposition: PeerDisposition }> = [];
+  for (let i = events.length - 1; i >= 0; i--) {
+    const evt = events[i]!;
+    if (evt.event !== "contract_set" || evt.task === currentTask || evt.workspace !== workspace) continue;
+    if (seen.has(evt.task)) continue;
+    seen.add(evt.task);
+    recentTasks.push({ task: evt.task, disposition: evt.disposition ?? "engineer" });
+    if (recentTasks.length >= 5) break;
+  }
+  const matches: string[] = [];
+  for (const item of recentTasks) {
+    if (item.disposition !== "scout" && item.disposition !== "architect") continue;
+    if (findLatestGreenHandoff(events, item.task) !== undefined) {
+      matches.push(item.task);
+      if (matches.length >= 3) break;
+    }
+  }
+  return matches;
 }

@@ -637,6 +637,8 @@ import { homedir } from "node:os";
 import { basename as basename3, delimiter, dirname as dirname5, isAbsolute as isAbsolute3, join as join7, resolve as resolve5 } from "node:path";
 
 // src/events.ts
+var MAX_REFERENCE_TASK_BYTES = 8 * 1024;
+var MAX_REFERENCE_TOTAL_BYTES = 20 * 1024;
 var READ_ONLY_PEER_DISPOSITIONS = ["architect", "reviewer", "scout"];
 function isReadOnlyPeerDisposition(disposition) {
   return READ_ONLY_PEER_DISPOSITIONS.includes(disposition ?? "");
@@ -2271,10 +2273,10 @@ function skillFooter(role, disposition) {
   return `${FOOTER_MARK} ${skills}`;
 }
 var LEAD_WAVE_LAWS = [
-  "Scout-First Context Discipline: Read ONLY `notebook.md`, manifests, Design, `lead_read_ledger({})`, <= 3 boundary files (<= 150L). Else/before >= 3-pkg or ref-repo `engineer`: dispatch `scout`/`architect`, end turn, contract from 6-Field Handoff (split headless vs multi-tab UI; read-only auto-settles).",
+  "Scout-First Context Discipline: Read ONLY `notebook.md`, manifests, Design, `lead_read_ledger({})`, <= 3 boundary files (<=150L). Else/before >= 3-pkg or ref-repo `engineer`: dispatch `scout`/`architect`, end turn, contract w/ `referenceTasks` (split headless vs multi-tab UI; read-only auto-settles).",
   "One Bounded Outcome: < ~120K tokens/Task; never pass multi-subsystem/full-app work as one Task (`index.html`); single-task dispatch only for isolated fixes.",
   "Serial Waves: <= 1\u20132 setup waves, then vertical journey slices (UI + wiring + test; no horizontal chains over placeholder screens). Contract current wave only; <= 1 writable Peer (`engineer`|`designer`)/Project (`designer`=visual); read-only `scout`/`architect`/`reviewer` may run concurrently.",
-  "Rolling-Wave: T-01..T-0N is an outline; after Stable Checkpoint split oversized waves by distinct user journey/screen.",
+  "Rolling-Wave: after Stable Checkpoint split oversized waves by distinct user journey/screen.",
   "Modular Serial Tests: Per-slice test files + isolated fixtures (no monolithic test file); sequential (`--runInBand`,`--no-file-parallelism`,`--test-concurrency=1`), no bundlers/compilers in unit tests. Never pre-run Gate before `agent_claim`.",
   "Bounded Verification & Context-Ceiling: Wave vs Build Gates; `timeoutSeconds` 60\u20133,600s (default 900s). On BLOCKED (context-ceiling), inspect `peer-handoff-<task>.md`, split, retire via `lead_close_task` (<= 1 combined tail wave; no test-only chains). >= 2 ceiling BLOCKEDs on > 1,500-line file -> extract ~200\u2013400 line modules.",
   "4-Part Brief: Cap `Contract.description` <= 2,500 chars: (1) Bounded Outcome; (2) Contract Boundary & Regression Invariants; (3) Excluded / Deferred to Later Waves; (4) Verification + `reopenConditions`. Neutral provisional map \u2014 never pre-solve signatures. Set `disposition` (`scout`|`architect`|`engineer`|`designer`|`reviewer`) on `lead_set_contract` (`worker` lane); `thinking`/`thinkingReason` by uncertainty, not disposition. `architect`: alternatives/counterargument/reversal/`file:line`; `reviewer` (Outcome + Spec/Invariants + Diff/Commit): strongest `claim` + `file:line` weakness without manufacturing objections; `scout`: `file:line`/unknowns/confidence. Never `cat` SKILL.md.",
@@ -2346,7 +2348,7 @@ function renderRoleContract(role, options = {}) {
       ...leadEnabled ? [LEAD_STORE_RELEASE_LAW] : [],
       "",
       "## 3. Step-by-Step Workflow & Checkpoints",
-      `MCP (\`paseo_factory\`): \`paseo-factory_lead_set_contract({ task,gate,disposition,description,reopenConditions?,resetPeer? })\`, \`paseo-factory_lead_dispatch_agent({ tasks:["<id>"],thinking,thinkingReason })\`, \`paseo-factory_lead_read_ledger\`, \`paseo-factory_lead_reply_peer\`, \`lead_merge\`, \`lead_verify\`, \`lead_needs_human\`, \`lead_close_task({ task,reason })\`, \`lead_update_notebook({ content })\`, \`lead_release\`, ${leadEnabled ? "`paseo-factory_lead_store_release`, `paseo-factory_lead_record_store_note`, " : ""}\`paseo-factory_lead_report_to_supervisor\`.`,
+      `MCP (\`paseo_factory\`): \`paseo-factory_lead_set_contract({ task,gate,disposition,description,referenceTasks?,reopenConditions?,resetPeer? })\`, \`paseo-factory_lead_dispatch_agent({ tasks:["<id>"],thinking,thinkingReason })\`, \`paseo-factory_lead_read_ledger\`, \`paseo-factory_lead_reply_peer\`, \`lead_merge\`, \`lead_verify\`, \`lead_needs_human\`, \`lead_close_task({ task,reason })\`, \`lead_update_notebook({ content })\`, \`lead_release\`, ${leadEnabled ? "`paseo-factory_lead_store_release`, `paseo-factory_lead_record_store_note`, " : ""}\`paseo-factory_lead_report_to_supervisor\`.`,
       "If paseo_factory MCP is absent, use the factory CLI fallback via factory --help.",
       "Fire-and-End-Turn: Call `lead_report_to_supervisor`, end turn.",
       "",

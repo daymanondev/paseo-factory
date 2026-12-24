@@ -127,6 +127,9 @@ var PEER_DISPOSITIONS = ["engineer", "designer", "architect", "reviewer", "scout
 var PEER_HANDOFF_OUTCOMES = ["complete", "partial", "blocked", "reopen"];
 var MAX_REOPEN_CONDITIONS = 8;
 var MAX_REOPEN_CONDITION_CHARS = 240;
+var MAX_REFERENCE_TASKS = 4;
+var MAX_REFERENCE_TASK_BYTES = 8 * 1024;
+var MAX_REFERENCE_TOTAL_BYTES = 20 * 1024;
 var PEER_ASK_KINDS = ["reopen_premise", "gate_mismatch", "dependency", "clarify", "blocked", "partial"];
 var PEER_ASK_LAYERS = ["foundation", "dependency", "lifecycle", "API", "ownership", "verification"];
 var PEER_ASK_SOURCES = ["agent_ask", "agent_claim", "legacy_blocker"];
@@ -254,7 +257,7 @@ function shapeIsValid(evt) {
   const taskIsString = typeof asRecord.task === "string";
   if (evt.event === "ledger_schema") return asRecord.schema_version === 2 && asRecord.version === 2 && nonempty(asRecord.ledger_id) && nonempty(asRecord.writer_id) && asRecord.provenance?.writer_id === asRecord.writer_id;
   if (evt.event === "contract_set") {
-    return taskIsString && (asRecord.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(asRecord.timeoutSeconds)) && reopenConditionsAreValid(asRecord.reopenConditions);
+    return taskIsString && (asRecord.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(asRecord.timeoutSeconds)) && reopenConditionsAreValid(asRecord.reopenConditions) && referenceTasksAreValid(asRecord.referenceTasks);
   }
   if (evt.event === "gate_queued") {
     const attempt2 = asRecord.attempt;
@@ -316,6 +319,11 @@ function reopenConditionsAreValid(value) {
   if (!Array.isArray(value) || value.length > MAX_REOPEN_CONDITIONS) return false;
   return value.every((item) => typeof item === "string" && item.trim() !== "" && item.length <= MAX_REOPEN_CONDITION_CHARS);
 }
+function referenceTasksAreValid(value) {
+  if (value === void 0) return true;
+  if (!Array.isArray(value) || value.length > MAX_REFERENCE_TASKS) return false;
+  return value.every((item) => typeof item === "string" && item.trim() !== "");
+}
 function repokeMetadataIsValid(kind, message) {
   if (kind !== void 0 && (typeof kind !== "string" || !REPOKE_KINDS.includes(kind))) return false;
   if (message !== void 0 && (typeof message !== "string" || message.length > REPOKE_MESSAGE_MAX_CHARS)) return false;
@@ -359,7 +367,7 @@ function v2PayloadIsValid(event) {
     case "ledger_schema":
       return true;
     case "contract_set":
-      return string("workspace") && string("gate") && string("artifact") && strings("scope") && strings("skills") && optionalString("base") && optionalString("description") && optionalString("by") && (event.freshEyes === void 0 || event.freshEyes === true) && (event.watch === void 0 || event.watch === true) && (event.disposition === void 0 || PEER_DISPOSITIONS.includes(event.disposition)) && (event.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(event.timeoutSeconds)) && reopenConditionsAreValid(event.reopenConditions);
+      return string("workspace") && string("gate") && string("artifact") && strings("scope") && strings("skills") && optionalString("base") && optionalString("description") && optionalString("by") && (event.freshEyes === void 0 || event.freshEyes === true) && (event.watch === void 0 || event.watch === true) && (event.disposition === void 0 || PEER_DISPOSITIONS.includes(event.disposition)) && (event.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(event.timeoutSeconds)) && reopenConditionsAreValid(event.reopenConditions) && referenceTasksAreValid(event.referenceTasks);
     case "gate_queued":
       return string("sha") && (event.id === void 0 || nonempty(event.id)) && optionalString("agent") && handoffIsValid(event.handoff) && mechanicalClaimIsValid(event);
     case "claim_reported":
@@ -1398,7 +1406,7 @@ var sharedTools = {
   },
   lead_set_contract: {
     name: "lead_set_contract",
-    description: "Register a Task's provisional Contract (`gate`, optional `description` or structured 4-Part Brief fields, `reopenConditions`, `artifact`, `skills`, `watch`, `disposition`, `timeoutSeconds`) before spawning its working Agent. Re-contracting an unaccepted Task updates the Brief/Gate in place and preserves the live Peer unless `resetPeer: true`. The Brief must carry all four canonical sections (1. Bounded Outcome, 2. Contract Boundary & Regression Invariants, 3. Excluded / Deferred, 4. Verification) \u2014 via `description` or the structured fields.",
+    description: "Register a Task's provisional Contract (`gate`, optional `description` or structured 4-Part Brief fields, `reopenConditions`, `referenceTasks`, `artifact`, `skills`, `watch`, `disposition`, `timeoutSeconds`) before spawning its working Agent. Re-contracting an unaccepted Task updates the Brief/Gate in place and preserves the live Peer unless `resetPeer: true`. The Brief must carry all four canonical sections (1. Bounded Outcome, 2. Contract Boundary & Regression Invariants, 3. Excluded / Deferred, 4. Verification) \u2014 via `description` or the structured fields.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1422,6 +1430,11 @@ var sharedTools = {
           type: "array",
           items: { type: "string" },
           description: "Optional list of concrete premise/scope conditions under which the Peer should challenge or reopen this Contract via `agent_ask` (rendered prominently as `Reopen if:` in the Peer brief; max 8 items, <= 240 chars each)."
+        },
+        referenceTasks: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional list of up to 4 completed Task IDs (typically `scout` or `architect` waves) whose verified `file:line` findings are injected directly into the Peer's prompt so it does not re-scout the repo (max 4 items; <= 20 KB inline with automatic `.paseo-ref/` overflow)."
         },
         disposition: { type: "string", enum: ["engineer", "designer", "architect", "reviewer", "scout"], description: "The Peer's SLP disposition (ADR 0053, ADR 0096; defaults to engineer when omitted; use designer for pure visual/UX/Store-asset waves)." },
         timeoutSeconds: {
@@ -2216,6 +2229,8 @@ var import_node_fs2 = require("node:fs");
 
 // src/events.ts
 var PEER_DISPOSITIONS = ["engineer", "designer", "architect", "reviewer", "scout"];
+var MAX_REFERENCE_TASK_BYTES = 8 * 1024;
+var MAX_REFERENCE_TOTAL_BYTES = 20 * 1024;
 var READ_ONLY_PEER_DISPOSITIONS = ["architect", "reviewer", "scout"];
 function isReadOnlyPeerDisposition(disposition) {
   return READ_ONLY_PEER_DISPOSITIONS.includes(disposition ?? "");
@@ -4699,10 +4714,10 @@ function skillFooter(role, disposition) {
   return `${FOOTER_MARK} ${skills}`;
 }
 var LEAD_WAVE_LAWS = [
-  "Scout-First Context Discipline: Read ONLY `notebook.md`, manifests, Design, `lead_read_ledger({})`, <= 3 boundary files (<= 150L). Else/before >= 3-pkg or ref-repo `engineer`: dispatch `scout`/`architect`, end turn, contract from 6-Field Handoff (split headless vs multi-tab UI; read-only auto-settles).",
+  "Scout-First Context Discipline: Read ONLY `notebook.md`, manifests, Design, `lead_read_ledger({})`, <= 3 boundary files (<=150L). Else/before >= 3-pkg or ref-repo `engineer`: dispatch `scout`/`architect`, end turn, contract w/ `referenceTasks` (split headless vs multi-tab UI; read-only auto-settles).",
   "One Bounded Outcome: < ~120K tokens/Task; never pass multi-subsystem/full-app work as one Task (`index.html`); single-task dispatch only for isolated fixes.",
   "Serial Waves: <= 1\u20132 setup waves, then vertical journey slices (UI + wiring + test; no horizontal chains over placeholder screens). Contract current wave only; <= 1 writable Peer (`engineer`|`designer`)/Project (`designer`=visual); read-only `scout`/`architect`/`reviewer` may run concurrently.",
-  "Rolling-Wave: T-01..T-0N is an outline; after Stable Checkpoint split oversized waves by distinct user journey/screen.",
+  "Rolling-Wave: after Stable Checkpoint split oversized waves by distinct user journey/screen.",
   "Modular Serial Tests: Per-slice test files + isolated fixtures (no monolithic test file); sequential (`--runInBand`,`--no-file-parallelism`,`--test-concurrency=1`), no bundlers/compilers in unit tests. Never pre-run Gate before `agent_claim`.",
   "Bounded Verification & Context-Ceiling: Wave vs Build Gates; `timeoutSeconds` 60\u20133,600s (default 900s). On BLOCKED (context-ceiling), inspect `peer-handoff-<task>.md`, split, retire via `lead_close_task` (<= 1 combined tail wave; no test-only chains). >= 2 ceiling BLOCKEDs on > 1,500-line file -> extract ~200\u2013400 line modules.",
   "4-Part Brief: Cap `Contract.description` <= 2,500 chars: (1) Bounded Outcome; (2) Contract Boundary & Regression Invariants; (3) Excluded / Deferred to Later Waves; (4) Verification + `reopenConditions`. Neutral provisional map \u2014 never pre-solve signatures. Set `disposition` (`scout`|`architect`|`engineer`|`designer`|`reviewer`) on `lead_set_contract` (`worker` lane); `thinking`/`thinkingReason` by uncertainty, not disposition. `architect`: alternatives/counterargument/reversal/`file:line`; `reviewer` (Outcome + Spec/Invariants + Diff/Commit): strongest `claim` + `file:line` weakness without manufacturing objections; `scout`: `file:line`/unknowns/confidence. Never `cat` SKILL.md.",
@@ -4774,7 +4789,7 @@ function renderRoleContract(role, options = {}) {
       ...leadEnabled ? [LEAD_STORE_RELEASE_LAW] : [],
       "",
       "## 3. Step-by-Step Workflow & Checkpoints",
-      `MCP (\`paseo_factory\`): \`paseo-factory_lead_set_contract({ task,gate,disposition,description,reopenConditions?,resetPeer? })\`, \`paseo-factory_lead_dispatch_agent({ tasks:["<id>"],thinking,thinkingReason })\`, \`paseo-factory_lead_read_ledger\`, \`paseo-factory_lead_reply_peer\`, \`lead_merge\`, \`lead_verify\`, \`lead_needs_human\`, \`lead_close_task({ task,reason })\`, \`lead_update_notebook({ content })\`, \`lead_release\`, ${leadEnabled ? "`paseo-factory_lead_store_release`, `paseo-factory_lead_record_store_note`, " : ""}\`paseo-factory_lead_report_to_supervisor\`.`,
+      `MCP (\`paseo_factory\`): \`paseo-factory_lead_set_contract({ task,gate,disposition,description,referenceTasks?,reopenConditions?,resetPeer? })\`, \`paseo-factory_lead_dispatch_agent({ tasks:["<id>"],thinking,thinkingReason })\`, \`paseo-factory_lead_read_ledger\`, \`paseo-factory_lead_reply_peer\`, \`lead_merge\`, \`lead_verify\`, \`lead_needs_human\`, \`lead_close_task({ task,reason })\`, \`lead_update_notebook({ content })\`, \`lead_release\`, ${leadEnabled ? "`paseo-factory_lead_store_release`, `paseo-factory_lead_record_store_note`, " : ""}\`paseo-factory_lead_report_to_supervisor\`.`,
       "If paseo_factory MCP is absent, use the factory CLI fallback via factory --help.",
       "Fire-and-End-Turn: Call `lead_report_to_supervisor`, end turn.",
       "",

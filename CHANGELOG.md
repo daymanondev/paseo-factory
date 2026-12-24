@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.62.0] - 2026-12-24
+
+### Scout Reference Handoff & Zero-Progress Early Stop
+
+- Add `referenceTasks` support on `lead_set_contract` (`factory contract --ref-task`) accepting up to 4 completed Task IDs with a green handoff in the same Project. Extracts topology-blind `verification`/`unknowns`/`scope` findings directly into Peer briefs (prioritizing `verification` `file:line` coordinates) within deterministic `8 KB/task` and `20 KB` total inline caps, materializing full sanitized `.paseo-ref/<task>.md` overflow files excluded from `git status` only when truncated (automatically removed with the Task worktree).
+- Inject `## Prior Technical Findings (Read-Only Context)` idempotently across initial spawn (`enrichSpoolPeerPrompt`, `buildDriverPeerPrompt`, `buildBridgePeerPrompt`) and Peer-2 continuation (`buildPeerContinuationPrompt`), guard against spoofing inside `Contract.description`, and surface a non-blocking Lead reminder hint when recent completed `scout`/`architect` tasks are unreferenced.
+- Add timer-active `75%` (`150k` on `200k` mark) `zero-progress-early-stop` in `plugin/server/peer-handoff.ts` and `plugin/server/handoff-limits.ts` for writable Peers (`engineer`/`designer`) with zero commits ahead of base and zero modified product files, stopping early with a zero-LLM salvage handover (`peer-handoff-<task>.md`) instead of burning `150k → 200k` while preserving the `200k` mark for Peers with edits and for read-only dispositions.
+
 ## [0.61.6] - 2026-12-24
 
 ### Internal Pipeline Language

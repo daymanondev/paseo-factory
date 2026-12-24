@@ -139,8 +139,25 @@ function excludeFromWorktree(root, worktree, files) {
   } catch {
   }
 }
+function materializeOverflowReferences(root, worktree, findings) {
+  const needsOverflow = findings.some((finding) => finding.truncated);
+  if (!needsOverflow) return findings.map((finding) => ({ ...finding }));
+  const refDir = join(worktree, ".paseo-ref");
+  mkdirSync(refDir, { recursive: true });
+  excludeFromWorktree(root, worktree, [".paseo-ref/"]);
+  return findings.map((finding) => {
+    if (!finding.truncated) return { ...finding };
+    const safeName = finding.task.replace(/[^A-Za-z0-9._-]/g, "_");
+    const relPath = `.paseo-ref/${safeName}.md`;
+    writeFileSync(join(worktree, relPath), `${finding.fullBody}
+`, "utf8");
+    return { ...finding, overflowPath: relPath };
+  });
+}
 export {
+  excludeFromWorktree,
   hydrateTaskWorktree,
+  materializeOverflowReferences,
   resolveRealGitBinary,
   worktreeIncludeMatches
 };
