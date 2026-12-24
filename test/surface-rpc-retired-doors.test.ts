@@ -173,3 +173,15 @@ test("ADR 0073 wave 3a: setupProposalApprove, setupProposalDecline, and setupPro
     assert.ok(names.includes(expected), `${expected} must be registered`);
   }
 });
+
+test("removed factory.codex.auto_review.set door is not registered and absent from handlers", (t) => {
+  const names = registeredMethods(t);
+  assert.equal(names.includes("factory.codex.auto_review.set"), false);
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+  const home = join(dir, "paseo-home");
+  const stateDir = join(home, "plugin-state", "paseo-factory");
+  const factory = createFactory({ stateDir, eyeCliProbe: () => false });
+  const handlers = createSurfaceHandlers({ factory, stateDir, home, daemon: {} as never }) as unknown as Record<string, unknown>;
+  assert.equal("codexAutoReviewSet" in handlers, false);
+});

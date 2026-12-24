@@ -82,8 +82,6 @@ export interface ProjectSettings {
   schemaVersion: 1;
   /** Counts writes through this module; carries no meaning beyond ordering. */
   revision: number;
-  /** Prefer Paseo Auto-review for newly created Codex seats on this host. */
-  codexAutoReview?: boolean;
   skillPacks?: string[];
   helperMcps?: string[];
   repoMcpTrust?: Record<string, RepoMcpTrustEntry>;
@@ -223,7 +221,6 @@ export function projectSettingsAreValid(value: unknown): value is ProjectSetting
     v.schemaVersion === 1 &&
     Number.isSafeInteger(v.revision) &&
     v.revision >= 0 &&
-    (v.codexAutoReview === undefined || typeof v.codexAutoReview === "boolean") &&
     (v.skillPacks === undefined || isStringArray(v.skillPacks)) &&
     (v.helperMcps === undefined || (Array.isArray(v.helperMcps) && v.helperMcps.every(isValidMcpName))) &&
     (v.repoMcpTrust === undefined || repoMcpTrustIsValid(v.repoMcpTrust)) &&
@@ -254,13 +251,6 @@ export function writeProjectSettings(state: string, slug: string, settings: Proj
   return stateMutation(state, () => {
     atomicJson(projectSettingsPath(state, slug), settings);
     return settings;
-  });
-}
-
-export function setProjectCodexAutoReview(state: string, slug: string, enabled: boolean): ProjectSettings {
-  return stateMutation(state, () => {
-    const current = readProjectSettings(state, slug);
-    return writeProjectSettings(state, slug, { ...current, revision: current.revision + 1, codexAutoReview: enabled });
   });
 }
 

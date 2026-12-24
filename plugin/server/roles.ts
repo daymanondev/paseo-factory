@@ -1049,8 +1049,7 @@ export function resolveSlotCodexHomeEnv(
 export function prefersCodexAutoReview(created: AgentCreateRequest, stateDir: string): boolean {
   const role = parseRoleName(created.env?.PASEO_FACTORY_SEAT);
   const slug = created.env?.PASEO_FACTORY_PROJECT;
-  if (!role || !slug || resolveEffectiveProviderFamily(created.config.provider, role, stateDir, slug) !== "codex") return false;
-  return readProjectSettings(stateDir, slug).codexAutoReview !== false;
+  return Boolean(role && slug && resolveEffectiveProviderFamily(created.config.provider, role, stateDir, slug) === "codex");
 }
 
 export interface InjectRoleOnCreateOptions {

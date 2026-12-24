@@ -68,7 +68,7 @@ const ROLE_ORDER: readonly FactoryRole[] = ["supervisor", "lead", "agent"];
  * forbids subagent delegation and unlocks `~/.opencode/plan/*`; copilot's ACP
  * plan session-mode URL; omp `write`; the harnesses that need
  * none — claude, pi, antigravity — get no `modeId`). Codex permissions are
- * resolved on create from the Project and the host mode catalog. The exact ids
+ * resolved on create from the host mode catalog (preferring auto-review, falling back to auto). The exact ids
  * `applyProviderExecutionFence` pins per family (plugin/server/roles.ts),
  * restated for the daemon config layer.
  */

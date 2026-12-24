@@ -853,10 +853,11 @@ test("contribute gates live role contracts via server.registerWorktreeManager an
     writeFileSync(lanesFile, JSON.stringify({ supervisor: "codex/gpt-5.4" }));
     assert.equal(await createCodex(repoDir, "New Chat", supportsReview, "factory-supervisor"), "auto-review");
     rmSync(lanesFile);
+    // Legacy codexAutoReview flags on disk are tolerated and ignored.
     const settingsFile = join(stateDir, "projects", slug, "project-settings.json");
     writeFileSync(settingsFile, JSON.stringify({ schemaVersion: 1, revision: 1, codexAutoReview: false }));
-    assert.equal(await createCodex(managedTree, "T-SHELL", supportsReview), "auto");
-    assert.equal(await createCodex(repoDir, "Lead", supportsReview), "auto");
+    assert.equal(await createCodex(managedTree, "T-SHELL", supportsReview), "auto-review");
+    assert.equal(await createCodex(repoDir, "Lead", supportsReview), "auto-review");
     rmSync(settingsFile);
 
     const nonPiProviders = [

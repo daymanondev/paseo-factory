@@ -10,7 +10,7 @@ claims the task is finished at a specific commit, and the factory — never the
 agent — runs the gate and records every step in an append-only ledger it
 cannot edit. A green verdict is evidence, not acceptance.
 
-**Status: v0.61.3.** The verification core and installed plugin have automated
+**Status: v0.61.4.** The verification core and installed plugin have automated
 validation through `npm run check`; the CI workflow covers Node 22 and 24.
 The Paseo 0.13 plugin owns the Ledger as its single
 writer and serves CLI, MCP and surface RPC entrances. Acceptance uses trusted
@@ -25,13 +25,11 @@ The Settings screen's Default models & Lane profiles section exposes the five
 lanes: supervisor, lead, worker, watch and freshEyes. Headless Pi passes default to thinking off unless their lane specifies
 an explicit level. MCP Spool requests wait up to ten minutes for a reply.
 
-In Paseo Desktop, open **Project → Models → Codex permissions** to choose
-the permission mode for new Supervisor, Lead and Peer sessions. Factory
-prefers **Auto-review** for eligible Codex requests and keeps the workspace
-sandbox. Choose **Default Permissions** to route requests through Paseo.
-Factory also uses Default Permissions if the host cannot confirm Auto-review
-support. The preference stays local to this Project on this machine. Existing
-sessions keep their saved mode, which you can change in Paseo.
+Factory automatically prefers **Auto-review** for new Codex Supervisor, Lead
+and Peer sessions when the host reports support, keeping the workspace sandbox.
+If the host cannot confirm Auto-review support, Factory falls back to
+**Default Permissions**. Existing sessions keep their saved mode, which you can
+change in Paseo.
 
 Persistent history upgrades are explicit: inspect the
 [upgrade and recovery runbook](docs/runbooks/history-upgrade.md) before applying

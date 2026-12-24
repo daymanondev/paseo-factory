@@ -331,7 +331,6 @@ test("W11: the tab saves standing models in Project scope, Peer choices through 
     calls.push({ method, input });
     if (method === "factory.snapshot") return { ok: true, view };
     if (refuse) return { ok: false, code: "MODEL_UNAVAILABLE", error: "Model unavailable" };
-    if (method === "factory.codex.auto_review.set") Object.assign(view.panel, { codexAutoReview: input.enabled });
     if (method === "factory.skills.toggle_pack") view.skillHub.projectPacks[0]!.enabled = input.enabled;
     if (method === "factory.profiles.apply") view.panel.profile.active = { id: "balanced", name: "Balanced" };
     return { ok: true };
@@ -352,15 +351,7 @@ test("W11: the tab saves standing models in Project scope, Peer choices through 
       await act(() => root.render(createElement(FactoryShell, { theme: testTheme, dir: "/project", layout: { compact: false, platform: "web" } })));
       const click = async (id: string) => { const button = container.querySelector(`[data-testid="${id}"]`) as HTMLElement; assert.ok(button, id); await act(() => button.click()); };
       await click("factory-tab-models");
-      await click("factory-codex-auto-review-toggle");
-      assert.deepEqual(calls.filter(c => c.method !== "factory.snapshot").at(-1), {
-        method: "factory.codex.auto_review.set", input: { projectRoot: "/project", enabled: false },
-      });
-      assert.match(container.querySelector('[data-testid="factory-codex-auto-review-toggle"]')!.textContent!, /Use Auto-review/);
-      await click("factory-codex-auto-review-toggle");
-      assert.deepEqual(calls.filter(c => c.method !== "factory.snapshot").at(-1), {
-        method: "factory.codex.auto_review.set", input: { projectRoot: "/project", enabled: true },
-      });
+      assert.equal(container.querySelector('[data-testid="factory-codex-auto-review"]'), null, "removed Codex permissions toggle stays absent");
       for (const sample of cases) {
         await click(`factory-tab-${sample.seat === "worker" ? "models" : "team"}`);
         await click(`factory-seat-chip-${sample.seat}`);

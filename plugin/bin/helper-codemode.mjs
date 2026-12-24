@@ -1667,7 +1667,7 @@ function storeReleaseSettingsAreValid(value) {
 }
 function projectSettingsAreValid(value) {
   const v = value;
-  return v !== null && typeof v === "object" && !Array.isArray(v) && v.schemaVersion === 1 && Number.isSafeInteger(v.revision) && v.revision >= 0 && (v.codexAutoReview === void 0 || typeof v.codexAutoReview === "boolean") && (v.skillPacks === void 0 || isStringArray(v.skillPacks)) && (v.helperMcps === void 0 || Array.isArray(v.helperMcps) && v.helperMcps.every(isValidMcpName)) && (v.repoMcpTrust === void 0 || repoMcpTrustIsValid(v.repoMcpTrust)) && (v.openDesignCheckpointPaths === void 0 || isStringArray(v.openDesignCheckpointPaths)) && (v.release === void 0 || releaseSettingsAreValid(v.release)) && (v.storeRelease === void 0 || storeReleaseSettingsAreValid(v.storeRelease));
+  return v !== null && typeof v === "object" && !Array.isArray(v) && v.schemaVersion === 1 && Number.isSafeInteger(v.revision) && v.revision >= 0 && (v.skillPacks === void 0 || isStringArray(v.skillPacks)) && (v.helperMcps === void 0 || Array.isArray(v.helperMcps) && v.helperMcps.every(isValidMcpName)) && (v.repoMcpTrust === void 0 || repoMcpTrustIsValid(v.repoMcpTrust)) && (v.openDesignCheckpointPaths === void 0 || isStringArray(v.openDesignCheckpointPaths)) && (v.release === void 0 || releaseSettingsAreValid(v.release)) && (v.storeRelease === void 0 || storeReleaseSettingsAreValid(v.storeRelease));
 }
 function readProjectSettings(state, slug) {
   const path = projectSettingsPath(state, slug);

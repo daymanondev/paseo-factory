@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.61.4] - 2026-12-24
+
+### Codex permissions
+
+- Remove the redundant per-Project **Codex permissions** toggle from **Project → Models**, along with its `codexAutoReview` Project setting and `factory.codex.auto_review.set` RPC.
+- New Codex Supervisor, Lead, and Peer sessions continue to prefer Auto-review automatically when Paseo reports support (keeping the workspace sandbox) and fall back to Default Permissions (`auto`) when unavailable; legacy `codexAutoReview` keys in existing `project-settings.json` files are safely ignored.
+
 ## [0.61.3] - 2026-12-24
 
 ## [0.61.2] - 2026-12-23

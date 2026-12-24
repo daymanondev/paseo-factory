@@ -5813,25 +5813,6 @@ test("Seam 1.3a: projectDelete refuses seats with seat-cannot-delete and purges 
   assert.equal(factory.ledger.eventsFor("T-MISS-1").length, 0, "missing-root project ledger events purged");
 });
 
-test("Codex Auto-review is scoped to the Project and survives a snapshot refresh", async (t) => {
-  const a = makeProject(t, "review-a");
-  const b = makeProject(t, "review-b");
-  const { stateDir, handlers } = makeSurface(t, []);
-  writeProjectSettings(stateDir, a.slug, { schemaVersion: 1, revision: 2, skillPacks: [] });
-  const read = async (projectRoot: string) => {
-    const snap = await handlers.snapshot({ projectRoot });
-    assert.ok(snap.ok);
-    return snap.view.panel.codexAutoReview;
-  };
-  assert.equal(await read(a.root), true);
-  assert.ok((await handlers.codexAutoReviewSet({ projectRoot: a.root, enabled: false })).ok);
-  assert.equal(await read(a.root), false);
-  assert.equal(await read(b.root), true);
-  assert.deepEqual(readProjectSettings(stateDir, a.slug), { schemaVersion: 1, revision: 3, skillPacks: [], codexAutoReview: false });
-  assert.ok((await handlers.codexAutoReviewSet({ projectRoot: a.root, enabled: true })).ok);
-  assert.equal(await read(a.root), true);
-});
-
 /** Reads the daemon-global `<home>/config.json` the role providers reconcile into. */
 function readHomeConfig(home: string): { providers: Record<string, { extends?: string; models?: { id: string }[] }>; profiles: { id: string; model?: string }[] } {
   const parsed = JSON.parse(readFileSync(join(home, "config.json"), "utf8")) as {
