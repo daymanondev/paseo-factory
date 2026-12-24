@@ -435,9 +435,9 @@ test('Supervisor succession kickoff packet injects dynamic Store Release boundar
   }
 });
 
-test('ADR 0093: Supervisor handoff mark is min(200k, 80% window) separated from Lead (min(160k, 65%))', async t => {
+test('ADR 0093: Supervisor handoff mark is min(200k, 80% window) separated from Lead (min(120k, 65%))', async t => {
   assert.equal(SUPERVISOR_HANDOFF_MARK_TOKENS, 200_000);
-  assert.equal(LEAD_ROTATE_TOKENS, 160_000);
+  assert.equal(LEAD_ROTATE_TOKENS, 120_000);
   assert.equal(PEER_CONTEXT_MARK_TOKENS, 200_000);
 
   assert.equal(handoffMarkTokens('supervisor', null), 200_000);
@@ -447,9 +447,9 @@ test('ADR 0093: Supervisor handoff mark is min(200k, 80% window) separated from 
   assert.equal(handoffMarkTokens('supervisor', 258_000), 200_000);
   assert.equal(handoffMarkTokens('supervisor', 1_000_000), 200_000);
 
-  // Lead and Peer caps remain unchanged
-  assert.equal(handoffMarkTokens('lead', 200_000), 130_000);
-  assert.equal(handoffMarkTokens('lead', 258_000), 160_000);
+  // Lead cap is 120k; Peer cap remains unchanged
+  assert.equal(handoffMarkTokens('lead', 200_000), 120_000);
+  assert.equal(handoffMarkTokens('lead', 258_000), 120_000);
   assert.equal(handoffMarkTokens('peer', 200_000), 160_000);
   assert.equal(handoffMarkTokens('peer', 258_000), 200_000);
 
@@ -491,6 +491,6 @@ test('ADR 0093: Supervisor handoff mark is min(200k, 80% window) separated from 
     assert.ok(snap.ok);
     assert.equal(snap.view.panel?.seats?.supervisor.vacant, true);
     assert.equal(snap.view.panel?.seats?.supervisor.markTokens, 200_000);
-    assert.equal(snap.view.panel?.seats?.lead.markTokens, 160_000);
+    assert.equal(snap.view.panel?.seats?.lead.markTokens, 120_000);
   }
 });

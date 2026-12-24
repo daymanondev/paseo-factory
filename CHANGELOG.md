@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.62.2] - 2026-12-24
+
+### Lean Ledger Digest, 120k Lead Rotation Mark & Quiet-Point Early-Yield Hint
+
+- Clean and enrich `Ledger State Digest` (`plugin/server/lead-mailbox.ts`, `plugin/server/view.ts`): exclude mechanical plumbing events (`meter_written`, `gate_queued`, `gate_started`, `report_written`, `claim_reported`, `permit_allowed`, `ledger_schema`) from the tail while preserving event counts in the census header (with fallback when all events are excluded), prefix task-bearing lines with `[<taskId>]`, collapse multiline fields (`gate` `<= 80c`, free-text `note`/`reason`/`summary` `<= 100c`) into single lines `<= 160` chars, keep up to `15` lines (`LEDGER_DIGEST_LINES`), and cap total digest size at `2,048` bytes (`LEDGER_DIGEST_MAX_BYTES`).
+- Lower `LEAD_ROTATE_TOKENS` from `160,000` to `120,000` (`plugin/server/handoff-limits.ts`) while keeping `SUPERVISOR_HANDOFF_MARK_TOKENS` (`200k`), `PEER_CONTEXT_MARK_TOKENS` (`200k`), and the `handoffMarkTokens` formula unchanged, creating headroom against turn-end overshoot and reducing cold-cache wakeup burn.
+- Add Quiet-Point Early-Yield Hint (`checkLeadQuietYieldHint` wired into `contract`, `accept`, and `close` in `plugin/server/spool.ts` and `plugin/index.server.ts`): runs `observeRotation` best-effort and appends a concise end-turn yield note for `seat: "lead"` only when `rotation_pending` is durably persisted and no Peer is in flight — leaving the ADR 0031/0050/0057/0060 rotation state machine completely unchanged.
+
 ## [0.62.1] - 2026-12-24
 
 ### Lean Lead Review & Relaxed Brief Cap

@@ -3374,6 +3374,15 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
   const resolvedDaemon = resolveDaemonArg(daemon);
   try {
     const effectiveSeat = await resolveEffectiveSeat(factory, resolvedDaemon, request);
+    const leadQuietYieldSuffix = async (slug: string | undefined): Promise<string> => {
+      if (effectiveSeat !== "lead" || slug === undefined || deps.checkLeadQuietYieldHint === undefined) return "";
+      try {
+        const hint = await deps.checkLeadQuietYieldHint(slug);
+        return hint ? `\n${hint}` : "";
+      } catch {
+        return "";
+      }
+    };
     if (request.kind === "upgrade") {
       if (effectiveSeat !== undefined) return { id: request.id, ok: false, code: "seat-cannot-upgrade", message: "Persistent history upgrade/restore requires Owner authority" };
       return upgradeReply(request.id, await upgradeFactory(factory, { ...request, controlId: request.id }));
@@ -3877,6 +3886,7 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         effectiveSeat === "lead" && briefLength > BRIEF_SOFT_TARGET_CHARS
           ? `\nNote: Contract.description is ${briefLength} chars (soft target <= ${BRIEF_SOFT_TARGET_CHARS.toLocaleString("en-US")}, hard cap ${BRIEF_MAX_CHARS.toLocaleString("en-US")}) — accepted; keep future Briefs concise and pass Scout findings via \`referenceTasks\`.`
           : "";
+      const quietYieldHint = await leadQuietYieldSuffix(contractSlug);
       return {
         id: request.id,
         ok: true,
@@ -3886,7 +3896,7 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
           `${contractEvt.disposition !== undefined ? ` · ${contractEvt.disposition} disposition` : ""}` +
           `${contractEvt.referenceTasks !== undefined && contractEvt.referenceTasks.length > 0 ? ` · refs: ${contractEvt.referenceTasks.join(", ")}` : ""}` +
           `${contractEvt.timeoutSeconds !== undefined ? ` · timeout ${contractEvt.timeoutSeconds}s` : ""}` +
-          `${preserveLivePeers ? " · live Peer preserved (resetPeer not requested)" : ""} · by ${request.submitter}${scoutHint}${briefLengthHint}`,
+          `${preserveLivePeers ? " · live Peer preserved (resetPeer not requested)" : ""} · by ${request.submitter}${scoutHint}${briefLengthHint}${quietYieldHint}`,
       };
     }
     if (request.kind === "claim") {
@@ -4952,10 +4962,11 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
             ...(deps.clearPluginArchive !== undefined ? { clearPluginArchive: deps.clearPluginArchive } : {}),
           });
         }
+        const quietYieldHint = await leadQuietYieldSuffix(lockSlug);
         return {
           id: request.id,
           ok: true,
-          summary: `task ${request.task} closed by ${closedBy} (reason: ${request.reason}) — bound Peer retired, Task worktree and branch factory/${request.task} removed`,
+          summary: `task ${request.task} closed by ${closedBy} (reason: ${request.reason}) — bound Peer retired, Task worktree and branch factory/${request.task} removed${quietYieldHint}`,
           event: closed,
         };
       };
@@ -5365,12 +5376,15 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
       // grew past its Gate-boundary line — the one closing `meter_written`.
       await usageMeter?.({ task: request.task, attempt: request.attempt });
     }
+    const acceptProject = acceptContract === undefined ? undefined : resolveProject(acceptContract.workspace);
+    const acceptSlug = routedSlug ?? (acceptProject?.ok ? acceptProject.slug : undefined);
+    const quietYieldHint = await leadQuietYieldSuffix(acceptSlug);
     return {
       id: request.id,
       ok: true,
-      summary: alreadyAutoSettled
+      summary: (alreadyAutoSettled
         ? `task ${request.task} attempt ${request.attempt} already accepted (auto-settled read-only) — no action needed`
-        : acceptanceSummary({ task: request.task, attempt: request.attempt, by: acceptedBy, landing: accepted.landing, landingNote: accepted.landingNote }),
+        : acceptanceSummary({ task: request.task, attempt: request.attempt, by: acceptedBy, landing: accepted.landing, landingNote: accepted.landingNote })) + quietYieldHint,
     };
   } catch (err) {
     if (err instanceof FactoryError) {
@@ -5520,6 +5534,8 @@ export interface SpoolOptions {
   runDocsAlignment?: (input: DocsAlignmentRunInput) => Promise<DocsAlignmentRunResult>;
   /** Checks whether a docs alignment run is currently live in memory. */
   isDocsAlignmentRunActive?: (slug: string, runId: string) => boolean;
+  /** Quiet-Point Early-Yield hint appended to Lead `contract`/`accept`/`close` summaries when rotation is pending with no Peer in flight. */
+  checkLeadQuietYieldHint?: (slug: string) => Promise<string | null>;
 }
 
 export type SpoolDeps = Omit<SpoolOptions, "pollMs">;

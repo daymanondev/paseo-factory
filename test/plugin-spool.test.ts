@@ -848,15 +848,15 @@ test("startup recovery requeues an un-acked delivery for every registered Projec
   assert.deepEqual(events[2]?.mailIds, [queued.mailId]);
 });
 
-// ---- the 160k rotation state machine (v0.0.20, ADR 0013 §5 — ticket 07) --------------------
+// ---- the 120k rotation state machine (v0.0.20, ADR 0013 §5 — ticket 07) --------------------
 
-test("LEAD_ROTATE_TOKENS is the fixed 160,000 and the rotation fields ride the registry's merge-by-field law", (t) => {
+test("LEAD_ROTATE_TOKENS is the fixed 120,000 and the rotation fields ride the registry's merge-by-field law", (t) => {
   const dir = makeTempDir();
   disposeDir(t, dir);
   const stateDir = join(dir, "state");
 
   // The threshold is a constant, never a per-model formula (spec §Out of Scope).
-  assert.equal(LEAD_ROTATE_TOKENS, 160_000);
+  assert.equal(LEAD_ROTATE_TOKENS, 120_000);
 
   // A bare registration carries no rotation state — absent reads as "normal".
   writeProjectRegistration(stateDir, "demo-a1b2c3", { root: "/w/demo" });

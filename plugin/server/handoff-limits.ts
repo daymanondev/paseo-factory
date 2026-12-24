@@ -7,13 +7,13 @@
  */
 
 /**
- * The unknown-window caps (ADR 0057 §7; amended by ADR 0093): Lead 160k,
+ * The unknown-window caps (ADR 0057 §7; amended by ADR 0093): Lead 120k,
  * Supervisor and Peer 200k. A model whose window is known still hands off at
  * 65% (Lead) / 80% (Supervisor/Peer) of it when that is lower, so the
  * extraction turn always has room.
  */
 export const SUPERVISOR_HANDOFF_MARK_TOKENS = 200_000;
-export const LEAD_ROTATE_TOKENS = 160_000;
+export const LEAD_ROTATE_TOKENS = 120_000;
 export const PEER_CONTEXT_MARK_TOKENS = 200_000;
 /** Stop writable zero-progress Peers early (150k on 200k mark) instead of burning 150k -> 200k with zero edits. */
 export const ZERO_PROGRESS_EARLY_STOP_RATIO = 0.75;

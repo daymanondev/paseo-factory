@@ -7218,7 +7218,7 @@ test("panel: the Lead row shows context and maps legacy rotation state to contex
   };
 
   const normal = await read();
-  assert.deepEqual(normal.context, { state: "used", usedTokens: 94_400, markTokens: 130_000, label: "94k / 130k", fraction: 94_400 / 130_000 });
+  assert.deepEqual(normal.context, { state: "used", usedTokens: 94_400, markTokens: 120_000, label: "94k / 120k", fraction: 94_400 / 120_000 });
   assert.equal(normal.handoff, null);
 
   const mailbox = join(stateDir, "projects", project.slug, "mailbox.jsonl");

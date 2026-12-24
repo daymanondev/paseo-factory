@@ -1094,7 +1094,7 @@ export function sharedUsageExtractor(paths?: UsagePaths): UsageExtractor {
 /**
  * The multi-provider context-window sensor (ADR 0043 §3): the agent's
  * normalized `latestContextWindowTokens`, or null when no store answered —
- * the value both the `160,000` Lead handoff and the `200,000` Peer handoff
+ * the value both the `120,000` Lead handoff and the `200,000` Peer handoff
  * fall back to whenever the daemon's volatile `lastUsage` is absent.
  */
 export function readNativeContextWindowTokens(agent: UsageAgentSource, paths?: UsagePaths): number | null {

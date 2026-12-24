@@ -297,13 +297,20 @@ export function enrichTaskUsage(tasks: readonly TaskView[], file: ProjectUsageFi
 
 // ---- the ledger line rendering ------------------------------------------------------------
 
+/** Collapse newlines/whitespace and truncate long free-text digest fields. */
+function compactDigestText(value: string, maxChars: number): string {
+  const collapsed = value.replace(/\s+/g, " ").trim();
+  if (collapsed.length <= maxChars) return collapsed;
+  return `${collapsed.slice(0, Math.max(0, maxChars - 1))}…`;
+}
+
 /** One ledger line, rendered — the Lead handoff digest's one-line form. */
 export function renderLedgerLine(evt: AnyEvent): string {
   switch (evt.event) {
     case "ledger_schema":
       return `ledger schema v${evt.version}`;
     case "contract_set":
-      return `contract gate="${evt.gate}" artifact=${evt.artifact}${evt.scope === undefined ? "" : ` scope=[${evt.scope.join(",")}]`}${evt.skills === undefined ? "" : ` skills=[${evt.skills.join(",")}]`}`;
+      return `contract gate="${compactDigestText(evt.gate, 80)}" artifact=${evt.artifact}${evt.scope === undefined ? "" : ` scope=[${evt.scope.join(",")}]`}${evt.skills === undefined ? "" : ` skills=[${evt.skills.join(",")}]`}`;
     case "gate_queued":
       return `gate #${evt.attempt} queued`;
     case "claim_reported":
@@ -311,7 +318,7 @@ export function renderLedgerLine(evt: AnyEvent): string {
     case "gate_started":
       return `gate #${evt.attempt} started`;
     case "gate_finished":
-      return `gate #${evt.attempt} ${evt.verdict} — ${evt.note}`;
+      return `gate #${evt.attempt} ${evt.verdict} — ${compactDigestText(evt.note, 100)}`;
     case "fresh_eyes_written":
       return `fresh-eyes #${evt.attempt} ${evt.outcome}`;
     case "watch_written":
@@ -321,7 +328,7 @@ export function renderLedgerLine(evt: AnyEvent): string {
     case "attempt_accepted":
       return `ACCEPTED #${evt.attempt}${evt.accepted_by === undefined ? "" : ` by ${evt.accepted_by}`}`;
     case "task_closed":
-      return `CLOSED${evt.closed_by === undefined ? "" : ` by ${evt.closed_by}`} — ${evt.reason}`;
+      return `CLOSED${evt.closed_by === undefined ? "" : ` by ${evt.closed_by}`} — ${compactDigestText(evt.reason, 100)}`;
     case "permit_allowed":
       return `choke allowed ${evt.name}`;
     case "permit_denied":
@@ -343,9 +350,9 @@ export function renderLedgerLine(evt: AnyEvent): string {
     case "respawn_refused":
       return `respawn refused ${evt.rule}`;
     case "peer_asked":
-      return `peer asked (${evt.kind}${evt.layer === undefined ? "" : `/${evt.layer}`}) — ${evt.summary}`;
+      return `peer asked (${evt.kind}${evt.layer === undefined ? "" : `/${evt.layer}`}) — ${compactDigestText(evt.summary, 100)}`;
     case "needs_human":
-      return `needs human — ${evt.reason}`;
+      return `needs human — ${compactDigestText(evt.reason, 100)}`;
     case "retro_written":
       return `retro ${evt.outcome}${evt.proposalCount === undefined ? "" : ` (${evt.proposalCount} proposals)`}`;
     case "release_published":
@@ -357,7 +364,7 @@ export function renderLedgerLine(evt: AnyEvent): string {
     case "store_release_paused":
       return `store release paused [${evt.phase}: ${evt.holeKind}]`;
     case "store_release_completed":
-      return `store release ${evt.action} completed [${evt.platforms.join(",")}] — ${evt.summary}`;
+      return `store release ${evt.action} completed [${evt.platforms.join(",")}] — ${compactDigestText(evt.summary, 100)}`;
     case "store_release_failed":
       return `store release ${evt.action} failed [${evt.failureClass}: ${evt.code}]`;
   }

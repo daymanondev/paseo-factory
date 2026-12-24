@@ -60,7 +60,7 @@ import { migrateLegacyRootState } from "./server/core/ledger-migration.ts";
 import { consumeStudioEventsSweep, hasActiveStoreReleases, onStoreReleaseActivityChange } from "./server/store-release.ts";
 import { readJsonObject } from "./server/core/store-release-probe.ts";
 
-const SHELL_VERSION = "0.62.1";
+const SHELL_VERSION = "0.62.2";
 
 const log = (message: string) => console.log(`[${PLUGIN_ID}] ${message}`);
 
@@ -1250,6 +1250,7 @@ export default function contribute(server: PluginServerContext) {
         : { id: request.id, ok: false as const, code: reply.code, message: reply.error };
     },
     leadDispatch: (request) => leadMail.dispatchLead(request),
+    checkLeadQuietYieldHint: (slug) => leadMail.checkLeadQuietYieldHint(slug),
     supervisorDispatch: (request) => leadMail.dispatchSupervisor(request),
     supervisorReport: (request) => leadMail.reportSupervisor(request),
     projectReset: async (request) => {

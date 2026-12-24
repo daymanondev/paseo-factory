@@ -442,6 +442,12 @@ export interface LeadMailRuntime {
   /** Checks whether `agentId` is currently marked as a plugin-initiated archive. */
   isPluginArchived(agentId: string): boolean;
   /**
+   * Quiet-Point Early-Yield check for Lead tool replies (`contract`/`accept`/`close`):
+   * calls `observeRotation` (best-effort) and returns a single yield note only when
+   * `rotation_pending` is durably persisted and no Peer is currently in flight.
+   */
+  checkLeadQuietYieldHint(slug: string): Promise<string | null>;
+  /**
    * Lazy Lead revive check for `dispatchLead` and `surface.leadEnsure`:
    * evaluates `revivable-lead.json`, `lead-revive-guard.json`, `rotationState`,
    * and provider family before creating a fresh `0%`-context Lead.
@@ -4221,6 +4227,32 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     markPluginArchive,
     clearPluginArchive,
     isPluginArchived,
+    checkLeadQuietYieldHint: async (slug: string): Promise<string | null> => {
+      try {
+        if (readRotationState(slug) === "normal") {
+          try {
+            await observeRotation(slug);
+          } catch {
+            // best-effort rotation check never breaks a Spool request
+          }
+        }
+        if (readRotationState(slug) !== "rotation_pending") return null;
+        if (await projectPeerInFlight(slug)) return null;
+        let mark = handoffMarkTokens("lead");
+        try {
+          const lead = await liveLeadAgent(resolveDaemon(), slug);
+          if (lead !== undefined) {
+            const reading = readLeadContextTokens(lead, deps.usagePaths);
+            mark = handoffMarkTokens("lead", reading.maxTokens);
+          }
+        } catch {
+          // fall back to LEAD_ROTATE_TOKENS
+        }
+        return `Note: Lead context crossed the ${mark.toLocaleString("en-US")}-token handoff mark (rotation pending, no Peer in flight). End this turn now without spawning the next Peer — handoff will run immediately while cache is warm and your successor will dispatch the next wave.`;
+      } catch {
+        return null;
+      }
+    },
     reopenOrReviveLeadIfNeeded,
     reopenSeat,
     resetProjectMailbox,
@@ -4394,16 +4426,71 @@ function renderPeerRoster(input: {
 }
 
 /** How many ledger lines ride the digest — orientation, not a mirror (the ledger stays on disk). */
-const LEDGER_DIGEST_LINES = 20;
+export const LEDGER_DIGEST_LINES = 15;
+export const LEDGER_DIGEST_LINE_MAX_CHARS = 160;
+export const LEDGER_DIGEST_MAX_BYTES = 2048;
+export const LEDGER_DIGEST_EXCLUDED_EVENTS: ReadonlySet<string> = new Set([
+  "meter_written",
+  "gate_queued",
+  "gate_started",
+  "report_written",
+  "claim_reported",
+  "permit_allowed",
+  "ledger_schema",
+]);
 
-/** The Ledger State Digest: the Project's event census plus the most recent rendered lines. */
-function renderLedgerDigest(events: readonly LedgerEvent[]): string {
+function truncateUtf8Bytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || text === "") return "";
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  const suffix = "…";
+  const suffixBytes = Buffer.byteLength(suffix, "utf8");
+  const limit = Math.max(0, maxBytes - suffixBytes);
+  let out = "";
+  let used = 0;
+  for (const ch of text) {
+    const chBytes = Buffer.byteLength(ch, "utf8");
+    if (used + chBytes > limit) break;
+    out += ch;
+    used += chBytes;
+  }
+  return maxBytes >= suffixBytes ? `${out}${suffix}` : out;
+}
+
+/** The Ledger State Digest: the Project's event census plus the most recent meaningful lines. */
+export function renderLedgerDigest(events: readonly LedgerEvent[]): string {
   if (events.length === 0) return "(the project's ledger is empty)";
   const counts = new Map<string, number>();
   for (const evt of events) counts.set(evt.event, (counts.get(evt.event) ?? 0) + 1);
   const census = [...counts.entries()].sort().map(([name, count]) => `${name}×${count}`).join(", ");
-  const tail = events.slice(-LEDGER_DIGEST_LINES).map((evt) => `seq ${evt.seq} — ${renderLedgerLine(evt)}`);
-  return [`${events.length} ledger line(s) under <projectStateDir>/ledger.jsonl: ${census}`, ...tail].join("\n");
+  const header = `${events.length} ledger line(s) under <projectStateDir>/ledger.jsonl: ${census}`;
+  const headerBytes = Buffer.byteLength(header, "utf8");
+  if (headerBytes >= LEDGER_DIGEST_MAX_BYTES) {
+    return truncateUtf8Bytes(header, LEDGER_DIGEST_MAX_BYTES);
+  }
+  const meaningful = events.filter((evt) => !LEDGER_DIGEST_EXCLUDED_EVENTS.has(evt.event));
+  const source = meaningful.length > 0 ? meaningful : events;
+  const tail = source.slice(-LEDGER_DIGEST_LINES).map((evt) => {
+    const task = "task" in evt && typeof evt.task === "string" && evt.task.trim() !== "" ? evt.task.trim() : undefined;
+    const raw = `seq ${evt.seq}${task ? ` [${task}]` : ""} — ${renderLedgerLine(evt)}`.replace(/\s+/g, " ").trim();
+    return raw.length <= LEDGER_DIGEST_LINE_MAX_CHARS
+      ? raw
+      : `${raw.slice(0, Math.max(0, LEDGER_DIGEST_LINE_MAX_CHARS - 1))}…`;
+  });
+  const kept: string[] = [];
+  let usedBytes = headerBytes;
+  for (let i = tail.length - 1; i >= 0; i -= 1) {
+    const line = tail[i]!;
+    const lineBytes = Buffer.byteLength(line, "utf8");
+    if (usedBytes + 1 + lineBytes > LEDGER_DIGEST_MAX_BYTES) break;
+    kept.push(line);
+    usedBytes += 1 + lineBytes;
+  }
+  if (kept.length === 0 && tail.length > 0) {
+    const remaining = LEDGER_DIGEST_MAX_BYTES - headerBytes - 1;
+    if (remaining > 0) kept.push(truncateUtf8Bytes(tail[tail.length - 1]!, remaining));
+  }
+  kept.reverse();
+  return [header, ...kept].join("\n");
 }
 
 /**
