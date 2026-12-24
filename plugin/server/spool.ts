@@ -2233,15 +2233,61 @@ export async function normalizeLanesWithDaemon(
  * lanes and adapts `thinking` against the daemon's provider catalog (either
  * `:thinkingOptionId` or same-base sibling model ID).
  */
+export async function resolvePeerDispatchTarget(input: {
+  factory: Factory;
+  daemon: SurfaceDaemonApi | undefined;
+  requestedProvider: string;
+  projectSlug: string | undefined;
+  thinking?: PeerThinkingLevel;
+  quotaReader?: QuotaReader;
+  onLog?: (message: string) => void;
+}): Promise<{ lane: string; accountSlot?: string }> {
+  let lane = await resolvePeerSpawnProvider(input.factory, input.requestedProvider, input.projectSlug);
+  let accountSlot: string | undefined;
+  if (
+    input.quotaReader !== undefined &&
+    input.requestedProvider === "worker" &&
+    input.projectSlug !== undefined
+  ) {
+    try {
+      const routingConfig = readProjectQuotaFallback(input.factory.stateDir, input.projectSlug);
+      if (
+        routingConfig.mode !== "off" &&
+        routingConfig.policy.applyOnSpawnAndHandoff &&
+        routingConfig.roles.worker.chain.length > 0
+      ) {
+        const ev = await input.quotaReader.evaluateProjectRole(input.projectSlug, "worker", { commit: true });
+        if (ev.selected !== null) {
+          if (ev.selected.lane !== lane || ev.selected.account !== undefined) {
+            input.onLog?.(
+              `quota-routing: worker dispatch routed for ${input.projectSlug} → ${ev.selected.lane}${ev.selected.account ? ` [${ev.selected.account}]` : ""}`,
+            );
+          }
+          lane = ev.selected.lane;
+          accountSlot = ev.selected.account;
+        }
+      }
+    } catch (err) {
+      input.onLog?.(`quota-routing: worker routing fallback to configured lane — ${String(err)}`);
+    }
+  }
+  const resolvedLane = resolvePeerThinkingLane(lane, input.thinking, await providerCatalogForLane(input.daemon, lane));
+  return {
+    lane: resolvedLane,
+    ...(accountSlot !== undefined && accountSlot !== "" ? { accountSlot } : {}),
+  };
+}
+
 export async function resolvePeerDispatchLane(input: {
   factory: Factory;
   daemon: SurfaceDaemonApi | undefined;
   requestedProvider: string;
   projectSlug: string | undefined;
   thinking?: PeerThinkingLevel;
+  quotaReader?: QuotaReader;
+  onLog?: (message: string) => void;
 }): Promise<string> {
-  const lane = await resolvePeerSpawnProvider(input.factory, input.requestedProvider, input.projectSlug);
-  return resolvePeerThinkingLane(lane, input.thinking, await providerCatalogForLane(input.daemon, lane));
+  return (await resolvePeerDispatchTarget(input)).lane;
 }
 
 export function associateTaskPeer(factory: Factory, task: string, agentId: string): void {
@@ -4418,6 +4464,11 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
           if (routingConfig.mode !== "off" && routingConfig.policy.applyOnSpawnAndHandoff) {
             const ev = await quotaReader.evaluateProjectRole(spawnMeta.projectSlug, "worker", { commit: true });
             if (ev.selected !== null) {
+              if (ev.selected.lane !== basePeerLane || ev.selected.account !== undefined) {
+                deps.onLog?.(
+                  `quota-routing: worker spawn routed for ${spawnMeta.projectSlug}/${request.task} → ${ev.selected.lane}${ev.selected.account ? ` [${ev.selected.account}]` : ""}`,
+                );
+              }
               routedLane = ev.selected.lane;
               routedAccountSlot = ev.selected.account;
             }

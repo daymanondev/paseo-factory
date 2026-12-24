@@ -65,7 +65,8 @@ import { capHandoffText } from "./handoff-text.ts";
 import { projectEventsOf as sharedProjectEventsOf, taskFactoryOf as sharedTaskFactoryOf, tasksWithOpenGate } from "./peer-in-flight.ts";
 import type { FactoryRegistry } from "./projects.ts";
 import { inferRoleFromProviderId, resolveEffectiveProviderFamily } from "./roles.ts";
-import { associateTaskPeer, createTaskPeer, resolvePeerDispatchLane, resolveSpawnWorkspaceAndParent } from "./spool.ts";
+import { associateTaskPeer, createTaskPeer, resolvePeerDispatchTarget, resolveSpawnWorkspaceAndParent } from "./spool.ts";
+import type { QuotaReader } from "./quota-reader.ts";
 import { buildSubstituteHandover, extractCleanTimelineText, readHandoverGit, readPriorHandoverExcerpt, renderOpenTaskEvidence } from "./substitute-handover.ts";
 import type { SurfaceAgentSnapshot, SurfaceDaemonApi } from "./surface-rpc.ts";
 import { boundTaskPeers, peerIsRunning } from "./task-peers.ts";
@@ -113,6 +114,7 @@ export interface PeerWatchdogTurnInput {
   agentId: string;
   outcome: { kind: "completed" | "failed" | "canceled"; error?: { message: string; code?: string }; reason?: string };
   turnId?: string | null;
+  suppressPeerFailureMail?: boolean;
 }
 
 export interface PeerWatchdogDeps {
@@ -129,6 +131,7 @@ export interface PeerWatchdogDeps {
   setAgentModel?: (agentId: string, model: string, home?: string) => Promise<DaemonReply>;
   setAgentThinking?: (agentId: string, thinkingOptionId: string, home?: string) => Promise<DaemonReply>;
   usage?: UsageRuntime;
+  quotaReader?: QuotaReader;
   isExtracting?: (slug: string, task: string) => boolean;
   isGateActive?: (slug: string, task: string) => boolean;
   isPluginArchived?: (agentId: string) => boolean;
@@ -1030,6 +1033,10 @@ export function createPeerWatchdog(deps: PeerWatchdogDeps) {
         updatedAt: tsIso,
       });
       await flushPeerMeter(daemon, project.slug, task, input.agentId, latest.attempt, snapshot);
+      if (input.suppressPeerFailureMail === true) {
+        log(`peer-watchdog: ${project.slug}/${task} Peer ${input.agentId} failure mail suppressed (quota fallback handoff active)`);
+        return { handled: true, leadMailQueued: false };
+      }
       const errDetail = input.outcome.error?.message ? `: ${input.outcome.error.message}` : "";
       deps.queueLeadMail(project.slug, {
         requestId: `watchdog-peer-failed:${task}:${input.agentId}:${input.turnId ?? tsIso}`,
@@ -1614,13 +1621,16 @@ export function createPeerWatchdog(deps: PeerWatchdogDeps) {
     const dispatchThinking = projected.history.findLast(
       (event): event is Extract<LedgerEvent, { event: "spawn_dispatched" }> => event.event === "spawn_dispatched",
     )?.thinking;
-    const provider = await resolvePeerDispatchLane({
+    const target = await resolvePeerDispatchTarget({
       factory: owner,
       daemon,
       requestedProvider: "worker",
       projectSlug: input.slug,
       ...(dispatchThinking === undefined ? {} : { thinking: dispatchThinking }),
+      ...(deps.quotaReader === undefined ? {} : { quotaReader: deps.quotaReader }),
+      onLog: log,
     });
+    const provider = target.lane;
     const handoffFilePath = join(projectStateDir(deps.stateDir, input.slug), record.handoverPath ?? `peer-handoff-${safeTask}.md`);
     let handoffBody = "";
     try {
@@ -1660,6 +1670,7 @@ export function createPeerWatchdog(deps: PeerWatchdogDeps) {
         project: input.slug,
         task: input.task,
         epoch: String(contract.seq),
+        ...(target.accountSlot ? { factoryAccountSlot: target.accountSlot } : {}),
       },
     });
     if (replacedId === undefined) {

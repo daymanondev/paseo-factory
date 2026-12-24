@@ -14,7 +14,7 @@ import { refetchTurnTimeline } from "./turn-timeline.ts";
 import type { SurfaceAgentSnapshot, SurfaceDaemonApi } from "./surface-rpc.ts";
 import { stopAgentViaCli, type DaemonReply } from "./daemon-cli.ts";
 import { boundTaskPeers, peerIsRunning } from "./task-peers.ts";
-import { associateTaskPeer, createTaskPeer, resolvePeerDispatchLane, resolveSpawnWorkspaceAndParent } from "./spool.ts";
+import { associateTaskPeer, createTaskPeer, resolvePeerDispatchTarget, resolveSpawnWorkspaceAndParent } from "./spool.ts";
 import { buildPeerContinuationPrompt } from "./core/peer-prompt.ts";
 import { buildLinkedSiblingManifest } from "./core/product-contracts.ts";
 import { laneRef, readHandoffProgress, writeHandoffProgress } from "./handoff-progress.ts";
@@ -39,6 +39,7 @@ import {
 
 import { handoffMarkTokens, PEER_CONTEXT_MARK_TOKENS } from "./handoff-limits.ts";
 import { MAX_QUOTA_HANDOFFS_PER_EPISODE } from "./core/quota-routing.ts";
+import type { QuotaReader } from "./quota-reader.ts";
 
 export const PEER_HANDOFF_TOKENS = PEER_CONTEXT_MARK_TOKENS;
 const MAX_PEER_HANDOFFS = 1;
@@ -175,6 +176,7 @@ interface PeerHandoffDeps {
   markPluginArchive?: (agentId: string) => void;
   clearPluginArchive?: (agentId: string) => void;
   queueBlocked: (slug: string, task: string, epoch: number, text: string) => void;
+  quotaReader?: QuotaReader;
   wake: (slug: string) => Promise<void>;
   log: (text: string) => void;
 }
@@ -225,21 +227,29 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
       !hasUnansweredPeerAsk(events, contract.task)
     );
   };
-  const successorProviderFor = async (slug: string, task: string, ownerLane?: string): Promise<string> => {
+  const successorTargetFor = async (
+    slug: string,
+    task: string,
+    ownerLane?: string,
+  ): Promise<{ lane: string; accountSlot?: string }> => {
     const dispatchThinking =
       ownerLane !== undefined
         ? undefined
         : projectTask(eventsOf(slug), task).history.findLast(
             (event): event is Extract<LedgerEvent, { event: "spawn_dispatched" }> => event.event === "spawn_dispatched",
           )?.thinking;
-    return resolvePeerDispatchLane({
+    return resolvePeerDispatchTarget({
       factory: factoryOf(slug, task),
       daemon: deps.daemon(),
       requestedProvider: ownerLane ?? "worker",
       projectSlug: slug,
       ...(dispatchThinking === undefined ? {} : { thinking: dispatchThinking }),
+      ...(ownerLane === undefined && deps.quotaReader !== undefined ? { quotaReader: deps.quotaReader } : {}),
+      onLog: deps.log,
     });
   };
+  const successorProviderFor = async (slug: string, task: string, ownerLane?: string): Promise<string> =>
+    (await successorTargetFor(slug, task, ownerLane)).lane;
 
   const writeSubstituteSummary = async (
     slug: string,
@@ -403,8 +413,12 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
     // Adopt it, and count even an already archived automatic successor.
     successorId ??= boundTaskPeers({ stateDir: deps.stateDir, slug, task, events: eventsOf(slug), live: all }).find(agent => agent.id !== state.outgoingId)?.id;
     if (!successorId) {
-      const provider = await successorProviderFor(slug, task, state.ownerLane);
-      state.toLane = provider; save(slug, task, state); progress(slug, task, state, "creating-successor");
+      const target = await successorTargetFor(slug, task, state.ownerLane);
+      const provider = target.lane;
+      const effectiveAccountSlot = state.toAccountSlot ?? target.accountSlot;
+      state.toLane = provider;
+      if (effectiveAccountSlot !== undefined) state.toAccountSlot = effectiveAccountSlot;
+      save(slug, task, state); progress(slug, task, state, "creating-successor");
       const meta = await resolveSpawnWorkspaceAndParent(factoryOf(slug, task), daemon, task, state.worktree, deps.home);
       const labels = {
         seat: "agent",
@@ -412,7 +426,7 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
         task,
         epoch: String(contract.seq),
         peerHandoff: handoffKey,
-        ...(state.toAccountSlot ? { factoryAccountSlot: state.toAccountSlot } : {}),
+        ...(effectiveAccountSlot ? { factoryAccountSlot: effectiveAccountSlot } : {}),
       };
       // The unified disposition-aware continuation prompt (ADR 0054 §3, ADR 0069, ADR 0075 Q6/Q11).
       const linkedProjects = buildLinkedSiblingManifest(deps.stateDir, slug);

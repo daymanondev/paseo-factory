@@ -749,6 +749,10 @@ const QUOTA_ERROR_PATTERNS: readonly RegExp[] = [
   /\brate[ _-]?limit(?:ed|s|ing)?\b/i,
   /\bquota[ _-]?(?:exceeded|exhausted|limit|reached)\b/i,
   /\busage[ _-]?limit(?:s)?[ _-]?(?:exceeded|reached|exhausted|hit)\b/i,
+  /\busageLimitExceeded\b/i,
+  /\bout of credits\b/i,
+  /\bcredit[ _-]?(?:limit|exhausted|balance)\b/i,
+  /\bexceeded your current quota\b/i,
   /\bresource[ _-]?exhausted\b/i,
   /\bcapacity[ _-]?exhausted\b/i,
   /\blimit[ _-]?reached\b/i,
@@ -756,7 +760,7 @@ const QUOTA_ERROR_PATTERNS: readonly RegExp[] = [
   /\binsufficient[ _-]?quota\b/i,
 ];
 
-const QUOTA_CODE_PATTERN = /^(?:429|rate_limit|rate_limit_exceeded|quota_exceeded|resource_exhausted|insufficient_quota|usage_limit_reached)$/i;
+const QUOTA_CODE_PATTERN = /^(?:429|rate_limit|rate_limit_exceeded|rateLimitExceeded|quota_exceeded|quotaExceeded|resource_exhausted|resourceExhausted|insufficient_quota|insufficientQuota|usage_limit_reached|usage_limit_exceeded|usageLimitReached|usageLimitExceeded|credit_limit_exceeded|creditLimitExceeded|credit_balance_exhausted|out_of_credits|insufficient_credits|billing_hard_limit_reached)$/i;
 
 /** Returns true when a turn failure message or code signals a rate-limit / quota exhaustion. */
 export function isQuotaOrRateLimitError(message: string, code?: string): boolean {

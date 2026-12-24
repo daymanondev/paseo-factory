@@ -48,6 +48,8 @@ import { syncPeerHelpersBeforeCreate, injectRoleOnCreate, prefersCodexAutoReview
 import { factoryRegistryFor } from "./server/projects.ts";
 import { selfHealAllProductMembers } from "./server/seat-binding.ts";
 import { listProjectRegistrations } from "./server/core/project.ts";
+import { listProductRegistrations } from "./server/core/products.ts";
+import { CorrelationRegistry } from "./server/core/correlations.ts";
 import { FACTORY_SETUP_RECOVERED_APPLYING_ERROR, recoverInterruptedSetupProposal } from "./server/core/factory-setup.ts";
 import { migrateLegacyExecutionState } from "./server/core/project-settings.ts";
 // The one-time root-to-Project split & compact migration (v0.0.89, ADR 0045
@@ -58,7 +60,7 @@ import { migrateLegacyRootState } from "./server/core/ledger-migration.ts";
 import { consumeStudioEventsSweep, hasActiveStoreReleases, onStoreReleaseActivityChange } from "./server/store-release.ts";
 import { readJsonObject } from "./server/core/store-release-probe.ts";
 
-const SHELL_VERSION = "0.61.2";
+const SHELL_VERSION = "0.61.3";
 
 const log = (message: string) => console.log(`[${PLUGIN_ID}] ${message}`);
 
@@ -716,6 +718,7 @@ export default function contribute(server: PluginServerContext) {
     daemon: () => paseoApi as never,
     reviveBridge,
     usage,
+    quotaReader,
     ensureLead: (input) => surface.leadEnsure(input),
     // v0.6.1 (ADR 0057 §5): no `ensureSupervisor` door — the mailbox never creates a Supervisor.
     retireLead: (input) => surface.leadRotate(input),
@@ -1051,40 +1054,167 @@ export default function contribute(server: PluginServerContext) {
     quotaReader,
     handoff: (input) => leadMail.handoff(input),
     lookupAgent: async (agentId) => {
-      const api = paseoApi as { agents?: { ref?: (id: string) => { fetch?: () => Promise<unknown> } } } | undefined;
-      const fetched = await api?.agents?.ref?.(agentId)?.fetch?.();
+      const api = paseoApi as { agents?: { ref?: (id: string) => { refresh?: () => Promise<unknown> } } } | undefined;
+      const fetched = await api?.agents?.ref?.(agentId)?.refresh?.();
       if (!fetched || typeof fetched !== "object") return null;
-      const a = fetched as { provider?: unknown; labels?: unknown; metadata?: unknown };
+      const rawAgent = (fetched as { agent?: unknown }).agent;
+      if (!rawAgent || typeof rawAgent !== "object") return null;
+      const a = rawAgent as { provider?: unknown; model?: unknown; labels?: unknown; metadata?: unknown };
       return {
         provider: typeof a.provider === "string" ? a.provider : null,
+        model: typeof a.model === "string" ? a.model : null,
         labels: a.labels && typeof a.labels === "object" ? (a.labels as Record<string, string>) : undefined,
         metadata: a.metadata && typeof a.metadata === "object" ? (a.metadata as Record<string, unknown>) : undefined,
       };
     },
+    listProjectSlugs: () => listProjectRegistrations(stateDir).map((reg) => reg.slug),
+    listLiveAgents: async () => {
+      const api = paseoApi as {
+        agents?: {
+          list?: (options?: { filter?: { includeArchived?: boolean; includeBackground?: boolean } }) => Promise<{
+            entries?: readonly { agent?: Record<string, unknown> }[];
+          }>;
+        };
+      } | undefined;
+      const page = await api?.agents?.list?.({ filter: { includeArchived: false, includeBackground: true } });
+      if (!page?.entries) return [];
+      const out: Array<{
+        id: string;
+        status?: string;
+        provider?: string | null;
+        model?: string | null;
+        labels?: Record<string, string>;
+        metadata?: Record<string, unknown>;
+      }> = [];
+      for (const entry of page.entries) {
+        const a = entry.agent;
+        if (!a || typeof a.id !== "string" || a.archivedAt !== null) continue;
+        out.push({
+          id: a.id,
+          ...(typeof a.status === "string" ? { status: a.status } : {}),
+          provider: typeof a.provider === "string" ? a.provider : null,
+          model: typeof a.model === "string" ? a.model : null,
+          labels: a.labels && typeof a.labels === "object" ? (a.labels as Record<string, string>) : undefined,
+          metadata: a.metadata && typeof a.metadata === "object" ? (a.metadata as Record<string, unknown>) : undefined,
+        });
+      }
+      return out;
+    },
     onLog: log,
   });
 
-  const settleTurn = (input: LeadTurnEndedInput, context: PluginHookContext, projectRoot?: string): void => {
+  let quotaProactiveInFlight = false;
+  const quotaProactiveTimer = setInterval(() => {
+    if (stopped || !booted || !mailRecovered || !paseoApi || quotaProactiveInFlight || pendingUpgradeFor(stateDir) !== undefined) return;
+    quotaProactiveInFlight = true;
+    void quotaTurnMonitor
+      .sweepProactive()
+      .catch((error) => log(`quota-routing: proactive sweep deferred — ${String(error)}`))
+      .finally(() => {
+        quotaProactiveInFlight = false;
+      });
+  }, 60_000);
+  quotaProactiveTimer.unref?.();
+
+  const isStandingSeatAgent = (agentId: string): boolean => {
+    try {
+      for (const reg of listProjectRegistrations(stateDir)) {
+        if (reg.lead === agentId || reg.supervisor === agentId) return true;
+      }
+      for (const product of listProductRegistrations(stateDir)) {
+        if (product.supervisor === agentId) return true;
+      }
+      const corr = new CorrelationRegistry(stateDir).resolve(agentId);
+      return corr?.role === "lead" || corr?.role === "supervisor";
+    } catch {
+      return false;
+    }
+  };
+
+  type TurnEndedAgentInfo = {
+    id: string;
+    cwd?: string;
+    provider?: string;
+    model?: string;
+    metadata?: Record<string, unknown>;
+  };
+
+  const settleTurn = (input: LeadTurnEndedInput, context: PluginHookContext, agentInfo?: TurnEndedAgentInfo): void => {
     capturePaseo(context);
     activeTurnAgents.delete(input.agentId);
+    const projectRoot = agentInfo?.cwd;
     stateHub.emit("hook.agent.turn.after", projectRoot !== undefined && projectRoot.trim() !== "" ? { projectRoot } : undefined);
     // The debounced usage capture (v0.0.87, ADR 0043 §3): every Supervisor,
     // Lead, and Peer turn incrementally extracts its session usage and
     // schedules the atomic rollup flush — zero Ledger lines per turn.
     usage.recordTurnEnd(input.agentId).catch((error) => log(`usage: turn capture deferred — ${String(error)}`));
     docsAlignmentRunner.notifyTurnAfter({ agentId: input.agentId, outcome: input.outcome });
+    const quotaAgent = agentInfo
+      ? {
+          ...(typeof agentInfo.provider === "string" ? { provider: agentInfo.provider } : {}),
+          ...(typeof agentInfo.model === "string" ? { model: agentInfo.model } : {}),
+          ...(agentInfo.metadata ? { metadata: agentInfo.metadata } : {}),
+        }
+      : undefined;
+    if (input.outcome.kind === "failed") {
+      if (isStandingSeatAgent(input.agentId)) {
+        const suppressRetry = quotaTurnMonitor.willHandleReactiveFailure({
+          agentId: input.agentId,
+          outcome: input.outcome,
+          ...(quotaAgent ? { agent: quotaAgent } : {}),
+        });
+        void (async () => {
+          await leadMail
+            .onLeadTurnEnded({ ...input, ...(suppressRetry ? { suppressFailedBatchRetry: true } : {}) })
+            .catch((error) => log(`lead-mailbox: turn settle deferred — ${String(error)}`));
+          await quotaTurnMonitor
+            .handleTurnAfter({
+              agentId: input.agentId,
+              outcome: input.outcome,
+              ...(quotaAgent ? { agent: quotaAgent } : {}),
+            })
+            .catch((error) => log(`quota-routing: turn monitor deferred — ${String(error)}`));
+        })();
+      } else {
+        void (async () => {
+          const qRes = await quotaTurnMonitor
+            .handleTurnAfter({
+              agentId: input.agentId,
+              outcome: input.outcome,
+              ...(quotaAgent ? { agent: quotaAgent } : {}),
+            })
+            .catch((error) => {
+              log(`quota-routing: turn monitor deferred — ${String(error)}`);
+              return { handled: false as const };
+            });
+          await leadMail
+            .onLeadTurnEnded({
+              ...input,
+              ...(qRes.handled && qRes.role === "worker" ? { suppressPeerFailureMail: true } : {}),
+            })
+            .catch((error) => log(`lead-mailbox: turn settle deferred — ${String(error)}`));
+        })();
+      }
+      return;
+    }
     void leadMail.onLeadTurnEnded(input).catch((error) => log(`lead-mailbox: turn settle deferred — ${String(error)}`));
-    void quotaTurnMonitor.handleTurnAfter({ agentId: input.agentId, outcome: input.outcome }).catch((error) => log(`quota-routing: turn monitor deferred — ${String(error)}`));
+    void quotaTurnMonitor
+      .handleTurnAfter({
+        agentId: input.agentId,
+        outcome: input.outcome,
+        ...(quotaAgent ? { agent: quotaAgent } : {}),
+      })
+      .catch((error) => log(`quota-routing: turn monitor deferred — ${String(error)}`));
   };
   // The unified hook removed timeline in 0.16. Legacy on() hosts may still
   // supply it and may have no turn identity at all.
-  type TurnEndedEvent = Omit<LeadTurnEndedInput, "agentId"> & { agent: { id: string; cwd?: string } };
+  type TurnEndedEvent = Omit<LeadTurnEndedInput, "agentId"> & { agent: TurnEndedAgentInfo };
   const offTurnEnded = supportsAddHook
     ? server.addHook("agent.turn.after", async (event: TurnEndedEvent, context) => {
-      settleTurn({ agentId: event.agent.id, outcome: event.outcome, turnId: event.turnId ?? null, timeline: [] }, context, event.agent?.cwd);
+      settleTurn({ agentId: event.agent.id, outcome: event.outcome, turnId: event.turnId ?? null, timeline: [] }, context, event.agent);
     })
     : server.on("agent.turn_ended", (event: TurnEndedEvent, context) => {
-      settleTurn({ agentId: event.agent.id, outcome: event.outcome, turnId: event.turnId ?? null, timeline: event.timeline ?? [] }, context, event.agent?.cwd);
+      settleTurn({ agentId: event.agent.id, outcome: event.outcome, turnId: event.turnId ?? null, timeline: event.timeline ?? [] }, context, event.agent);
     });
   // The lost-Lead door (v0.6.1, ADR 0057 §4): every daemon archive event hands
   // the Lead-mailbox runtime the archived agent id. The runtime tells plugin
@@ -1412,6 +1542,7 @@ export default function contribute(server: PluginServerContext) {
     clearInterval(recoveryTimer);
     clearInterval(peerSweepTimer);
     clearInterval(helperMcpKeepaliveTimer);
+    clearInterval(quotaProactiveTimer);
     cancelAllFactoryOAuthFlows();
     offPermissionAsked();
     offTurnBefore?.();

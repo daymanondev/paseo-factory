@@ -47,9 +47,9 @@ import { QUOTA_FALLBACK_ROLES } from "./core/quota-routing.ts";
 
 const execFileAsync = promisify(execFile);
 
-export const CODEX_QUOTA_TTL_MS = 3 * 60_000;
-export const AGY_QUOTA_TTL_MS = 8 * 60_000;
-export const COPILOT_QUOTA_TTL_MS = 5 * 60_000;
+export const CODEX_QUOTA_TTL_MS = 60_000;
+export const AGY_QUOTA_TTL_MS = 3 * 60_000;
+export const COPILOT_QUOTA_TTL_MS = 2 * 60_000;
 
 const copilotUsageResponseSchema = z.object({
   copilot_plan: z.preprocess((v) => (v == null ? undefined : v), z.coerce.string().optional()),
@@ -706,9 +706,7 @@ export function createQuotaReader(options: CreateQuotaReaderOptions): QuotaReade
     const parsed = parseLane(step.lane);
     if (!parsed) return undefined;
     if (isCodexLaneProvider(parsed.provider)) {
-      const report = opts?.force
-        ? await readCodexSlotQuota(step.account, { force: true })
-        : (getCachedCodexSlotQuota(step.account) ?? (await readCodexSlotQuota(step.account)));
+      const report = await readCodexSlotQuota(step.account, { force: opts?.force });
       return {
         status: report.status,
         fiveHourRemainingPct: report.fiveHourRemainingPct,
@@ -725,9 +723,7 @@ export function createQuotaReader(options: CreateQuotaReaderOptions): QuotaReade
       return readAntigravityModelQuota(parsed.model, { force: opts?.force });
     }
     if (isCopilotLaneProvider(parsed.provider)) {
-      return opts?.force
-        ? readCopilotQuota({ force: true })
-        : (getCachedCopilotQuota() ?? (await readCopilotQuota()));
+      return readCopilotQuota({ force: opts?.force });
     }
     return { status: "unsupported" };
   };

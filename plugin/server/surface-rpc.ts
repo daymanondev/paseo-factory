@@ -2695,8 +2695,38 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         }
       }
     }
+    let effectiveLane = lane;
+    let effectiveParsed = parsed;
+    let effectiveAccountSlot = input.accountSlot;
+    if (agent === undefined && input.laneOverride === undefined) {
+      const routingConfig = readProjectQuotaFallback(deps.stateDir, project.slug);
+      if (
+        routingConfig.mode !== "off" &&
+        routingConfig.policy.applyOnSpawnAndHandoff &&
+        routingConfig.roles[seat].chain.length > 0
+      ) {
+        try {
+          const ev = await quotaReader.evaluateProjectRole(project.slug, seat, { commit: true });
+          if (ev.selected !== null) {
+            const routedLane = sanitizeLaneWithProviders(ev.selected.lane, providers);
+            if (routedLane !== effectiveLane || ev.selected.account !== undefined) {
+              log(
+                `quota-routing: ${seat} spawn routed for ${project.slug} → ${routedLane}${ev.selected.account ? ` [${ev.selected.account}]` : ""}`,
+              );
+            }
+            effectiveLane = routedLane;
+            effectiveParsed = parseLane(effectiveLane);
+            if (effectiveAccountSlot === undefined || effectiveAccountSlot === "") {
+              effectiveAccountSlot = ev.selected.account;
+            }
+          }
+        } catch (err) {
+          log(`quota-routing: ${seat} routing fallback to configured lane — ${String(err)}`);
+        }
+      }
+    }
     if (agent === undefined && seat === "lead") {
-      const revivedLead = await tryReviveLeadForEnsureUnlocked(daemon, project, lane);
+      const revivedLead = await tryReviveLeadForEnsureUnlocked(daemon, project, effectiveLane);
       if (revivedLead !== undefined) {
         const message = input.message?.trim();
         if (message !== undefined && message !== "") {
@@ -2794,12 +2824,12 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       // exactly the provider + model pair Paseo's native picker sends.
       const roleProviderId = FACTORY_SEAT_PROVIDER_IDS[seat === "supervisor" ? "supervisor" : "lead"];
       const config = options?.roleProvider === true
-        ? parsed !== undefined
-          ? { provider: `${roleProviderId}/${parsed.model}`, ...(parsed.thinking !== undefined ? { thinkingOptionId: parsed.thinking } : {}) }
+        ? effectiveParsed !== undefined
+          ? { provider: `${roleProviderId}/${effectiveParsed.model}`, ...(effectiveParsed.thinking !== undefined ? { thinkingOptionId: effectiveParsed.thinking } : {}) }
           : { provider: roleProviderId }
-        : parsed?.thinking !== undefined
-          ? { provider: `${parsed.provider}/${parsed.model}`, thinkingOptionId: parsed.thinking }
-          : { provider: lane };
+        : effectiveParsed?.thinking !== undefined
+          ? { provider: `${effectiveParsed.provider}/${effectiveParsed.model}`, thinkingOptionId: effectiveParsed.thinking }
+          : { provider: effectiveLane };
       // v0.6.1 (ADR 0057 §4): the Lead is created WITHOUT a Paseo parent —
       // archiving any Supervisor can never cascade to it. Co-location in the
       // Supervisor's workspace (the resolution above) is the only link kept.
@@ -2808,7 +2838,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         seat,
         project: project.slug,
         ...(supervisorProduct !== undefined ? { product: supervisorProduct.slug } : {}),
-        ...(input.accountSlot !== undefined && input.accountSlot !== "" ? { factoryAccountSlot: input.accountSlot } : {}),
+        ...(effectiveAccountSlot !== undefined && effectiveAccountSlot !== "" ? { factoryAccountSlot: effectiveAccountSlot } : {}),
       };
       const createInWorkspace = async (targetWorkspaceId: string): Promise<{ id: string }> =>
         daemon.workspaces!.ref(targetWorkspaceId).agents.create({

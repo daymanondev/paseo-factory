@@ -9,12 +9,13 @@ import {
   evaluateStepHealth,
   isQuotaOrRateLimitError,
   readProjectQuotaFallback,
+  readQuotaRuntimeState,
   recordQuotaCooldown,
   saveProjectQuotaFallback,
   selectQuotaFallbackStep,
 } from "../plugin/server/core/quota-routing.ts";
 import type { ProjectQuotaFallbackConfig, QuotaStepSnapshot } from "../plugin/server/core/quota-routing.ts";
-import { createQuotaReader } from "../plugin/server/quota-reader.ts";
+import { CODEX_QUOTA_TTL_MS, COPILOT_QUOTA_TTL_MS, createQuotaReader } from "../plugin/server/quota-reader.ts";
 import { createQuotaTurnMonitor } from "../plugin/server/quota-turn-hook.ts";
 import { CorrelationRegistry } from "../plugin/server/core/correlations.ts";
 import type { HandoffRequest } from "../plugin/shared/handoff.ts";
@@ -377,4 +378,471 @@ test("GitHub Copilot quota guard, unlimited plan, missing token, and rotation", 
     nowMs: NOW,
   });
   assert.equal(r2.selected?.id, "agy-gemini");
+});
+
+test("TTL re-fetch switches proactively before 0% for Codex and Copilot without force: true", async (t) => {
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  mkdirSync(join(userHome, ".codex"), { recursive: true });
+  writeFileSync(
+    join(userHome, ".codex", "auth.json"),
+    JSON.stringify({ tokens: { access_token: "tok_test" } }),
+  );
+  importCurrentCodexAccount(stateDir, { id: "main", label: "main", sourceCodexHome: join(userHome, ".codex") });
+
+  let clock = NOW;
+  let codexCalls = 0;
+  let copilotCalls = 0;
+  const reader = createQuotaReader({
+    stateDir,
+    userHome,
+    now: () => clock,
+    readCopilotToken: async () => "gho_test_token",
+    fetchImpl: (async (url: string | URL | Request) => {
+      const target = String(url);
+      if (target.includes("chatgpt.com")) {
+        codexCalls += 1;
+        const usedPct = codexCalls === 1 ? 50 : 88; // 50% remaining -> 12% remaining (< 15% guard)
+        return new Response(
+          JSON.stringify({
+            plan_type: "team",
+            rate_limit: {
+              primary_window: { used_percent: usedPct, limit_window_seconds: 18000, reset_at: Math.floor((clock + 3600_000) / 1000) },
+              secondary_window: { used_percent: 30, limit_window_seconds: 604800, reset_at: Math.floor((clock + 86400_000) / 1000) },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      copilotCalls += 1;
+      const pctRemaining = copilotCalls === 1 ? 60 : 10; // 60% remaining -> 10% remaining (< 15% guard)
+      return new Response(
+        JSON.stringify({
+          quota_reset_date_utc: "2027-01-01T00:00:00Z",
+          quota_snapshots: {
+            premium_interactions: { entitlement: 300, remaining: Math.round((300 * pctRemaining) / 100), percent_remaining: pctRemaining },
+          },
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch,
+  });
+
+  saveProjectQuotaFallback(stateDir, "ttl-proj", {
+    version: 1,
+    mode: "priority",
+    returnMinPct: 25,
+    policy: { applyOnSpawnAndHandoff: true, proactiveHandoff: true, reactiveFallbackOn429: true },
+    roles: {
+      worker: {
+        chain: [
+          { id: "codex-main", lane: "codex/gpt-6.2-sol:high", guard: { fiveHourMinPct: 15, weeklyMinPct: 10 } },
+          { id: "copilot-mid", lane: "copilot/claude-sonnet-4.5", guard: { bucketMinPct: 15 } },
+          { id: "agy-gemini", lane: "antigravity/gemini-helium:high", guard: { bucketMinPct: 20 } },
+        ],
+      },
+      lead: { chain: [] },
+      supervisor: { chain: [] },
+    },
+  });
+
+  const first = await reader.evaluateProjectRole("ttl-proj", "worker", { includeAntigravity: false, commit: true });
+  assert.equal(first.selected?.id, "codex-main");
+  assert.equal(codexCalls, 1);
+  assert.equal(copilotCalls, 1);
+
+  // Within TTL: reuses cached reading without re-fetching.
+  clock += CODEX_QUOTA_TTL_MS - 1_000;
+  const cached = await reader.evaluateProjectRole("ttl-proj", "worker", { includeAntigravity: false, commit: false });
+  assert.equal(cached.selected?.id, "codex-main");
+  assert.equal(codexCalls, 1);
+  assert.equal(copilotCalls, 1);
+
+  // Past Codex TTL: re-fetches and switches proactively from codex-main (12% < 15%) to copilot-mid (60%).
+  clock += 2_000;
+  const afterCodexTtl = await reader.evaluateProjectRole("ttl-proj", "worker", { includeAntigravity: false, commit: true });
+  assert.equal(afterCodexTtl.selected?.id, "copilot-mid");
+  assert.equal(codexCalls, 2);
+  assert.equal(copilotCalls, 1);
+
+  // Past Copilot TTL: re-fetches and switches proactively from copilot-mid (10% < 15%) to agy-gemini.
+  clock += COPILOT_QUOTA_TTL_MS + 1_000;
+  const afterCopilotTtl = await reader.evaluateProjectRole("ttl-proj", "worker", { includeAntigravity: false, commit: true });
+  assert.equal(afterCopilotTtl.selected?.id, "agy-gemini");
+  assert.equal(copilotCalls, 2);
+});
+
+test("sweepProactive switches running Peer before 0% and does not interrupt healthy #2 when #1 recovers", async (t) => {
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const userHome = join(dir, "home");
+  mkdirSync(join(userHome, ".codex"), { recursive: true });
+  writeFileSync(join(userHome, ".codex", "auth.json"), JSON.stringify({ tokens: { access_token: "tok_test" } }));
+
+  const slug = "sweep-proj";
+  saveProjectQuotaFallback(stateDir, slug, {
+    version: 1,
+    mode: "priority",
+    returnMinPct: 25,
+    policy: { applyOnSpawnAndHandoff: true, proactiveHandoff: true, reactiveFallbackOn429: true },
+    roles: {
+      worker: {
+        chain: [
+          { id: "codex-main", lane: "codex/gpt-6.2-sol:high", guard: { fiveHourMinPct: 15, weeklyMinPct: 10 } },
+          { id: "agy-claude", lane: "antigravity/claude-sonnet-5-5:high", guard: { bucketMinPct: 20 } },
+        ],
+      },
+      lead: { chain: [] },
+      supervisor: { chain: [] },
+    },
+  });
+
+  const corr = new CorrelationRegistry(stateDir);
+  corr.issue({ role: "agent", projectSlug: slug, projectRoot: dir, task: "T-10", agentId: "peer-1" });
+  corr.issue({ role: "agent", projectSlug: slug, projectRoot: dir, task: "T-11", agentId: "peer-2" });
+
+  let codexUsedPct = 88; // 12% remaining (< 15%)
+  const reader = createQuotaReader({
+    stateDir,
+    userHome,
+    now: () => NOW,
+    runAgyUsage: async () =>
+      JSON.stringify({
+        status: "SUCCESS",
+        command: {
+          name: "usage",
+          data: {
+            groups: [
+              {
+                name: "Claude Models",
+                buckets: [{ id: "claude-5h", name: "Claude", window: "5h", remaining_fraction: 0.7 }],
+              },
+            ],
+          },
+        },
+      }),
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({
+          rate_limit: {
+            primary_window: { used_percent: codexUsedPct, limit_window_seconds: 18000 },
+            secondary_window: { used_percent: 20, limit_window_seconds: 604800 },
+          },
+        }),
+        { status: 200 },
+      )) as typeof fetch,
+  });
+
+  const handoffs: HandoffRequest[] = [];
+  let liveAgents: Array<{ id: string; status: string; provider: string; model: string }> = [
+    { id: "peer-1", status: "running", provider: "codex", model: "gpt-6.2-sol" },
+  ];
+  const monitor = createQuotaTurnMonitor({
+    stateDir,
+    quotaReader: reader,
+    handoff: async (req) => {
+      handoffs.push(req);
+      return { ok: true, progress: null };
+    },
+    listProjectSlugs: () => [slug],
+    listLiveAgents: async () => liveAgents,
+  });
+
+  await monitor.sweepProactive();
+  assert.equal(handoffs.length, 1);
+  assert.equal(handoffs[0]?.action, "start");
+  assert.equal(handoffs[0]?.reason, "quota-limit");
+  assert.equal(handoffs[0]?.seat, "peer:T-10");
+  assert.equal(handoffs[0]?.toLane, "antigravity/claude-sonnet-5-5:high");
+
+  // Now #1 recovers to 80% remaining while peer-2 is running cleanly on #2 (70% remaining).
+  // Mid-turn sweep MUST NOT interrupt healthy #2!
+  codexUsedPct = 20;
+  reader.clearCache();
+  liveAgents = [{ id: "peer-2", status: "running", provider: "antigravity", model: "claude-sonnet-5-5" }];
+  await monitor.sweepProactive();
+  assert.equal(handoffs.length, 1);
+});
+
+test("proactive turn-after refreshes Antigravity bucket and switches to next healthy step", async (t) => {
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const slug = "agy-proactive";
+  saveProjectQuotaFallback(stateDir, slug, {
+    version: 1,
+    mode: "sticky",
+    returnMinPct: 25,
+    policy: { applyOnSpawnAndHandoff: true, proactiveHandoff: true, reactiveFallbackOn429: true },
+    roles: {
+      worker: {
+        chain: [
+          { id: "agy-claude", lane: "antigravity/claude-sonnet-5-5:high", guard: { bucketMinPct: 20 } },
+          { id: "agy-gemini", lane: "antigravity/gemini-helium:high", guard: { bucketMinPct: 20 } },
+        ],
+      },
+      lead: { chain: [] },
+      supervisor: { chain: [] },
+    },
+  });
+  new CorrelationRegistry(stateDir).issue({ role: "agent", projectSlug: slug, projectRoot: dir, task: "T-20", agentId: "peer-agy" });
+
+  let agyCalls = 0;
+  const reader = createQuotaReader({
+    stateDir,
+    now: () => NOW,
+    runAgyUsage: async () => {
+      agyCalls += 1;
+      return JSON.stringify({
+        status: "SUCCESS",
+        command: {
+          name: "usage",
+          data: {
+            groups: [
+              {
+                name: "Claude Models",
+                buckets: [{ id: "claude-5h", name: "Claude", window: "5h", remaining_fraction: 0.15 }],
+              },
+              {
+                name: "Gemini Models",
+                buckets: [{ id: "gemini-5h", name: "Gemini", window: "5h", remaining_fraction: 0.85 }],
+              },
+            ],
+          },
+        },
+      });
+    },
+  });
+
+  const handoffs: HandoffRequest[] = [];
+  const monitor = createQuotaTurnMonitor({
+    stateDir,
+    quotaReader: reader,
+    handoff: async (req) => {
+      handoffs.push(req);
+      return { ok: true, progress: null };
+    },
+  });
+
+  await monitor.handleTurnAfter({
+    agentId: "peer-agy",
+    outcome: { kind: "completed" },
+    agent: { provider: "antigravity", model: "claude-sonnet-5-5" },
+  });
+  assert.ok(agyCalls >= 1);
+  assert.equal(handoffs.length, 1);
+  assert.equal(handoffs[0]?.action, "start");
+  assert.equal(handoffs[0]?.toLane, "antigravity/gemini-helium:high");
+});
+
+test("strict Off = No-Op: zero lookupAgent, zero listLiveAgents, zero quota fetch, zero cooldown, zero handoff", async (t) => {
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const slug = "off-proj";
+  saveProjectQuotaFallback(stateDir, slug, defaultQuotaFallbackConfig());
+  new CorrelationRegistry(stateDir).issue({ role: "agent", projectSlug: slug, projectRoot: dir, task: "T-30", agentId: "peer-off" });
+
+  let fetchCalls = 0;
+  let lookupCalls = 0;
+  let listCalls = 0;
+  const handoffs: HandoffRequest[] = [];
+  const reader = createQuotaReader({
+    stateDir,
+    now: () => NOW,
+    fetchImpl: (async () => {
+      fetchCalls += 1;
+      throw new Error("should not fetch when mode is off");
+    }) as typeof fetch,
+  });
+
+  const monitor = createQuotaTurnMonitor({
+    stateDir,
+    quotaReader: reader,
+    handoff: async (req) => {
+      handoffs.push(req);
+      return { ok: true, progress: null };
+    },
+    lookupAgent: async () => {
+      lookupCalls += 1;
+      return { provider: "codex", model: "gpt-6.2-sol" };
+    },
+    listProjectSlugs: () => [slug],
+    listLiveAgents: async () => {
+      listCalls += 1;
+      return [{ id: "peer-off", status: "running", provider: "codex", model: "gpt-6.2-sol" }];
+    },
+  });
+
+  const reactiveRes = await monitor.handleTurnAfter({
+    agentId: "peer-off",
+    outcome: {
+      kind: "failed",
+      error: {
+        code: "usageLimitExceeded",
+        message: "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.",
+      },
+    },
+  });
+  assert.equal(reactiveRes.handled, false);
+  assert.equal(monitor.willHandleReactiveFailure({
+    agentId: "peer-off",
+    outcome: { kind: "failed", error: { code: "usageLimitExceeded", message: "Your workspace is out of credits." } },
+  }), false);
+
+  await monitor.sweepProactive();
+  assert.equal(lookupCalls, 0);
+  assert.equal(listCalls, 0);
+  assert.equal(fetchCalls, 0);
+  assert.equal(handoffs.length, 0);
+  const runtime = readQuotaRuntimeState(stateDir, slug);
+  assert.deepEqual(runtime.cooldowns, {});
+});
+
+test("pos-tax-android reactive regression: usageLimitExceeded + out of credits triggers replaceNow and records cooldown", async (t) => {
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const slug = "pos-tax-android";
+  saveProjectQuotaFallback(stateDir, slug, {
+    version: 1,
+    mode: "priority",
+    returnMinPct: 25,
+    policy: { applyOnSpawnAndHandoff: true, proactiveHandoff: true, reactiveFallbackOn429: true },
+    roles: {
+      worker: {
+        chain: [
+          { id: "codex-gpt-6.2-sol", lane: "codex/gpt-6.2-sol:high", guard: { fiveHourMinPct: 15, weeklyMinPct: 10 } },
+          { id: "antigravity-claude-sonnet-5-5", lane: "antigravity/claude-sonnet-5-5:high", guard: { bucketMinPct: 20 } },
+          { id: "antigravity-gemini-helium", lane: "antigravity/gemini-helium:high", guard: { bucketMinPct: 20 } },
+        ],
+      },
+      lead: { chain: [] },
+      supervisor: { chain: [] },
+    },
+  });
+  new CorrelationRegistry(stateDir).issue({ role: "agent", projectSlug: slug, projectRoot: dir, task: "T-78c", agentId: "peer-78c" });
+
+  assert.equal(
+    isQuotaOrRateLimitError(
+      "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.",
+      "usageLimitExceeded",
+    ),
+    true,
+  );
+
+  const reader = createQuotaReader({
+    stateDir,
+    now: () => NOW,
+    runAgyUsage: async () =>
+      JSON.stringify({
+        status: "SUCCESS",
+        command: {
+          name: "usage",
+          data: {
+            groups: [
+              { name: "Claude Models", buckets: [{ id: "c", name: "Claude", remaining_fraction: 0.8 }] },
+              { name: "Gemini Models", buckets: [{ id: "g", name: "Gemini", remaining_fraction: 0.9 }] },
+            ],
+          },
+        },
+      }),
+  });
+
+  const handoffs: HandoffRequest[] = [];
+  const monitor = createQuotaTurnMonitor({
+    stateDir,
+    quotaReader: reader,
+    handoff: async (req) => {
+      handoffs.push(req);
+      return { ok: true, progress: null };
+    },
+    lookupAgent: async () => ({ provider: "codex", model: "gpt-6.2-sol" }),
+  });
+
+  const res = await monitor.handleTurnAfter({
+    agentId: "peer-78c",
+    outcome: {
+      kind: "failed",
+      error: {
+        code: "usageLimitExceeded",
+        message: "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.",
+      },
+    },
+  });
+  assert.equal(res.handled, true);
+  assert.equal(res.role, "worker");
+  assert.equal(handoffs.length, 1);
+  assert.equal(handoffs[0]?.action, "replaceNow");
+  assert.equal(handoffs[0]?.reason, "quota-limit");
+  assert.equal(handoffs[0]?.toLane, "antigravity/claude-sonnet-5-5:high");
+  const runtime = readQuotaRuntimeState(stateDir, slug);
+  assert.ok(runtime.cooldowns["codex:default:all"], "expected codex:default:all cooldown");
+});
+
+test("separate provider/model Antigravity bucket cooldown isolates Claude from Gemini", async (t) => {
+  const dir = makeTempDir();
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+  const slug = "agy-bucket-iso";
+  saveProjectQuotaFallback(stateDir, slug, {
+    version: 1,
+    mode: "priority",
+    returnMinPct: 25,
+    policy: { applyOnSpawnAndHandoff: true, proactiveHandoff: true, reactiveFallbackOn429: true },
+    roles: {
+      worker: {
+        chain: [
+          { id: "agy-claude", lane: "antigravity/claude-sonnet-5-5:high", guard: { bucketMinPct: 20 } },
+          { id: "agy-gemini", lane: "antigravity/gemini-helium:high", guard: { bucketMinPct: 20 } },
+        ],
+      },
+      lead: { chain: [] },
+      supervisor: { chain: [] },
+    },
+  });
+  new CorrelationRegistry(stateDir).issue({ role: "agent", projectSlug: slug, projectRoot: dir, task: "T-40", agentId: "peer-claude" });
+
+  const reader = createQuotaReader({
+    stateDir,
+    now: () => NOW,
+    runAgyUsage: async () =>
+      JSON.stringify({
+        status: "SUCCESS",
+        command: {
+          name: "usage",
+          data: {
+            groups: [
+              { name: "Claude Models", buckets: [{ id: "c", name: "Claude", remaining_fraction: 0.5 }] },
+              { name: "Gemini Models", buckets: [{ id: "g", name: "Gemini", remaining_fraction: 0.9 }] },
+            ],
+          },
+        },
+      }),
+  });
+
+  const handoffs: HandoffRequest[] = [];
+  const monitor = createQuotaTurnMonitor({
+    stateDir,
+    quotaReader: reader,
+    handoff: async (req) => {
+      handoffs.push(req);
+      return { ok: true, progress: null };
+    },
+  });
+
+  const res = await monitor.handleTurnAfter({
+    agentId: "peer-claude",
+    outcome: { kind: "failed", error: { code: "RESOURCE_EXHAUSTED", message: "Quota exceeded" } },
+    agent: { provider: "antigravity", model: "claude-sonnet-5-5" },
+  });
+  assert.equal(res.handled, true);
+  assert.equal(handoffs[0]?.toLane, "antigravity/gemini-helium:high");
+  const runtime = readQuotaRuntimeState(stateDir, slug);
+  assert.ok(runtime.cooldowns["antigravity:default:claude"], "expected claude-only cooldown");
+  assert.equal(runtime.cooldowns["antigravity:default:all"], undefined);
+  assert.equal(runtime.cooldowns["antigravity:default:gemini"], undefined);
 });

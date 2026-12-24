@@ -178,6 +178,7 @@ import {
 } from "./daemon-cli.ts";
 import { createPeerHandoffRuntime } from "./peer-handoff.ts";
 import { createPeerWatchdog, readAllPeerWatchdogStates, type PeerWatchdogRuntime, type WatchdogTimings } from "./peer-watchdog.ts";
+import type { QuotaReader } from "./quota-reader.ts";
 import type { DaemonReply } from "./daemon-cli.ts";
 import type { UsagePaths } from "./core/usage-extractor.ts";
 import { readLeadContextTokens } from "./context-tokens.ts";
@@ -352,6 +353,8 @@ export interface LeadMailRuntimeDeps {
   setAgentThinking?: (agentId: string, thinkingOptionId: string, home?: string) => Promise<DaemonReply>;
   /** Optional Multi-Repo Product service for waitFor / Digest / Contract coordination. */
   productService?: ProductService;
+  /** Optional QuotaReader for proactive routing on Peer handoffs and watchdog replacements. */
+  quotaReader?: QuotaReader;
   /** Optional PeerWatchdog timing overrides (tests). */
   watchdogTimings?: Partial<WatchdogTimings>;
   /** Optional GateQueue running/queued predicate for PeerWatchdog Rule A exclusion. */
@@ -501,6 +504,10 @@ export interface LeadTurnEndedInput {
   outcome: { kind: "completed" | "failed" | "canceled"; error?: { message: string; code?: string }; reason?: string };
   timeline?: readonly { type: string; text?: string }[];
   turnId?: string | null;
+  /** Suppresses watchdog Lead failure mail when reactive quota fallback took over the Peer. */
+  suppressPeerFailureMail?: boolean;
+  /** Skips retrying a failed batch on an exhausted Lead/Supervisor seat before reactive replacement. */
+  suppressFailedBatchRetry?: boolean;
 }
 
 export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntime {
@@ -658,6 +665,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
       queueMail(slug, { requestId: `peer-context-ceiling:${task}:${epoch}:lead`, to: "lead", from: "peer", kind: "needs_human", task, text });
       peerBlockersQueued.add(slug);
     },
+    ...(deps.quotaReader === undefined ? {} : { quotaReader: deps.quotaReader }),
     wake: async slug => {
       const project = readProjectRegistration(deps.stateDir, slug);
       if (project) await observePeers(project);
@@ -676,6 +684,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     ...(deps.setAgentModel === undefined ? {} : { setAgentModel: deps.setAgentModel }),
     ...(deps.setAgentThinking === undefined ? {} : { setAgentThinking: deps.setAgentThinking }),
     ...(deps.usage === undefined ? {} : { usage: deps.usage }),
+    ...(deps.quotaReader === undefined ? {} : { quotaReader: deps.quotaReader }),
     isExtracting: (slug, task) => peerHandoff.isExtracting(slug, task),
     ...(deps.isGateActive === undefined ? {} : { isGateActive: deps.isGateActive }),
     isPluginArchived: (agentId) => isPluginArchived(agentId),
@@ -1870,7 +1879,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
                 reason: input.outcome.kind,
               });
               emitStateChange(product.primaryProject, "mail_requeued");
-              if (!claimFailedBatchRetry(product.slug, "supervisor", mailIds, input.outcome.kind)) {
+              if (input.suppressFailedBatchRetry === true || !claimFailedBatchRetry(product.slug, "supervisor", mailIds, input.outcome.kind)) {
                 return;
               }
               retryingFailedSupervisorBatch = true;
@@ -1948,7 +1957,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
                 mailIds,
                 reason: input.outcome.kind,
               });
-              if (!claimFailedBatchRetry(slug, "supervisor", mailIds, input.outcome.kind)) {
+              if (input.suppressFailedBatchRetry === true || !claimFailedBatchRetry(slug, "supervisor", mailIds, input.outcome.kind)) {
                 return;
               }
               retryingFailedSupervisorBatch = true;
@@ -1993,7 +2002,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
         clearRetriedFailedBatch(slug, "lead", mailIds);
       } else {
         requeueMail(slug, { deliveryId: state.inFlight.deliveryId, mailIds, reason: input.outcome.kind });
-        if (!claimFailedBatchRetry(slug, "lead", mailIds, input.outcome.kind)) {
+        if (input.suppressFailedBatchRetry === true || !claimFailedBatchRetry(slug, "lead", mailIds, input.outcome.kind)) {
           const failedHandoff = inFlightHandoffByAgentId.get(input.agentId);
           if (failedHandoff !== undefined) {
             inFlightHandoffByAgentId.delete(input.agentId);

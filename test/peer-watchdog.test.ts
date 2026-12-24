@@ -711,6 +711,43 @@ test("Rule A regression: 2m post-nudge escalation still fires when send(nudge) r
   assert.deepEqual(nh.evidence, { contract: contract.seq });
 });
 
+test("suppressPeerFailureMail skips Lead failure mail while still flushing Meter", async (t) => {
+  const nowRef = { current: Date.parse("2026-10-01T13:30:00.000Z") };
+  const harness = makeHarness(t, { nowRef });
+  harness.factory.setContract({ task: "F-QUOTA", workspace: harness.root, gate: "true", artifact: "README.md" });
+  const wt = prepareTaskWorktree({ stateDir: harness.stateDir, workspace: harness.root, task: "F-QUOTA" });
+  assert.ok(wt.ok);
+  harness.factory.requestSpawn({ task: "F-QUOTA", provider: "pi/zai/glm-5.3", arity: 1, worktree: wt.path });
+  const peerSession = join(harness.dir, "peer-fq.jsonl");
+  writeLines(peerSession, [piAssistant(400, 800, 50, 0.04)]);
+  harness.agents.push({
+    id: "peer-fq",
+    provider: "pi/zai/glm-5.3",
+    title: "Peer · F-QUOTA",
+    status: "error",
+    model: "glm-5.3",
+    labels: { seat: "agent", project: harness.slug, task: "F-QUOTA" },
+    archivedAt: null,
+    requiresAttention: false,
+    attentionReason: null,
+    createdAt: "2026-10-01T13:25:00.000Z",
+    updatedAt: "2026-10-01T13:30:00.000Z",
+    cwd: wt.path,
+    persistence: { nativeHandle: peerSession },
+    lastUsage: null,
+  });
+
+  await harness.leadMail.onLeadTurnEnded({
+    agentId: "peer-fq",
+    outcome: { kind: "failed", error: { message: "Your workspace is out of credits.", code: "usageLimitExceeded" } },
+    turnId: "t-fq",
+    timeline: [],
+    suppressPeerFailureMail: true,
+  });
+  assert.equal(readProjectUsage(harness.stateDir, harness.slug)?.sessions["peer-fq"]?.totalTokens, 1_250);
+  assert.equal(harness.sent.some((m) => m.id === "lead-1" && m.text.includes("turn failed on Task F-QUOTA")), false);
+});
+
 function appendLineForTest(path: string, line: unknown): void {
   writeFileSync(path, `${JSON.stringify(line)}\n`, { flag: "a" });
 }
