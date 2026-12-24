@@ -57,6 +57,7 @@ var MAX_REOPEN_CONDITION_CHARS = 240;
 var MAX_REFERENCE_TASKS = 4;
 var MAX_REFERENCE_TASK_BYTES = 8 * 1024;
 var MAX_REFERENCE_TOTAL_BYTES = 20 * 1024;
+var CONTRACT_GATE_TIERS = ["wave", "checkpoint"];
 var PEER_ASK_KINDS = ["reopen_premise", "gate_mismatch", "dependency", "clarify", "blocked", "partial"];
 var PEER_ASK_LAYERS = ["foundation", "dependency", "lifecycle", "API", "ownership", "verification"];
 var PEER_ASK_SOURCES = ["agent_ask", "agent_claim", "legacy_blocker"];
@@ -184,7 +185,7 @@ function shapeIsValid(evt) {
   const taskIsString = typeof asRecord.task === "string";
   if (evt.event === "ledger_schema") return asRecord.schema_version === 2 && asRecord.version === 2 && nonempty(asRecord.ledger_id) && nonempty(asRecord.writer_id) && asRecord.provenance?.writer_id === asRecord.writer_id;
   if (evt.event === "contract_set") {
-    return taskIsString && (asRecord.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(asRecord.timeoutSeconds)) && reopenConditionsAreValid(asRecord.reopenConditions) && referenceTasksAreValid(asRecord.referenceTasks);
+    return taskIsString && (asRecord.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(asRecord.timeoutSeconds)) && reopenConditionsAreValid(asRecord.reopenConditions) && referenceTasksAreValid(asRecord.referenceTasks) && gateTierIsValid(asRecord.gateTier);
   }
   if (evt.event === "gate_queued") {
     const attempt2 = asRecord.attempt;
@@ -251,6 +252,9 @@ function referenceTasksAreValid(value) {
   if (!Array.isArray(value) || value.length > MAX_REFERENCE_TASKS) return false;
   return value.every((item) => typeof item === "string" && item.trim() !== "");
 }
+function gateTierIsValid(value) {
+  return value === void 0 || typeof value === "string" && CONTRACT_GATE_TIERS.includes(value);
+}
 function repokeMetadataIsValid(kind, message) {
   if (kind !== void 0 && (typeof kind !== "string" || !REPOKE_KINDS.includes(kind))) return false;
   if (message !== void 0 && (typeof message !== "string" || message.length > REPOKE_MESSAGE_MAX_CHARS)) return false;
@@ -294,7 +298,7 @@ function v2PayloadIsValid(event) {
     case "ledger_schema":
       return true;
     case "contract_set":
-      return string("workspace") && string("gate") && string("artifact") && strings("scope") && strings("skills") && optionalString("base") && optionalString("description") && optionalString("by") && (event.freshEyes === void 0 || event.freshEyes === true) && (event.watch === void 0 || event.watch === true) && (event.disposition === void 0 || PEER_DISPOSITIONS.includes(event.disposition)) && (event.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(event.timeoutSeconds)) && reopenConditionsAreValid(event.reopenConditions) && referenceTasksAreValid(event.referenceTasks);
+      return string("workspace") && string("gate") && string("artifact") && strings("scope") && strings("skills") && optionalString("base") && optionalString("description") && optionalString("by") && (event.freshEyes === void 0 || event.freshEyes === true) && (event.watch === void 0 || event.watch === true) && (event.disposition === void 0 || PEER_DISPOSITIONS.includes(event.disposition)) && (event.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(event.timeoutSeconds)) && reopenConditionsAreValid(event.reopenConditions) && referenceTasksAreValid(event.referenceTasks) && gateTierIsValid(event.gateTier);
     case "gate_queued":
       return string("sha") && (event.id === void 0 || nonempty(event.id)) && optionalString("agent") && handoffIsValid(event.handoff) && mechanicalClaimIsValid(event);
     case "claim_reported":

@@ -310,7 +310,7 @@ export function renderLedgerLine(evt: AnyEvent): string {
     case "ledger_schema":
       return `ledger schema v${evt.version}`;
     case "contract_set":
-      return `contract gate="${compactDigestText(evt.gate, 80)}" artifact=${evt.artifact}${evt.scope === undefined ? "" : ` scope=[${evt.scope.join(",")}]`}${evt.skills === undefined ? "" : ` skills=[${evt.skills.join(",")}]`}`;
+      return `contract${evt.gateTier === undefined ? "" : ` [${evt.gateTier}]`} gate="${compactDigestText(evt.gate, 80)}" artifact=${evt.artifact}${evt.scope === undefined ? "" : ` scope=[${evt.scope.join(",")}]`}${evt.skills === undefined ? "" : ` skills=[${evt.skills.join(",")}]`}`;
     case "gate_queued":
       return `gate #${evt.attempt} queued`;
     case "claim_reported":

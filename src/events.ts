@@ -128,6 +128,10 @@ export const MAX_REFERENCE_TASKS = 4;
 export const MAX_REFERENCE_TASK_BYTES = 8 * 1024;
 export const MAX_REFERENCE_TOTAL_BYTES = 20 * 1024;
 
+/** Two-tier verification gate classification: fast slice (`wave`) vs full milestone/release (`checkpoint`). */
+export const CONTRACT_GATE_TIERS = ["wave", "checkpoint"] as const;
+export type ContractGateTier = (typeof CONTRACT_GATE_TIERS)[number];
+
 /** Peer feedback / challenge kinds recorded by `peer_asked` (ADR 0069). */
 export const PEER_ASK_KINDS = ["reopen_premise", "gate_mismatch", "dependency", "clarify", "blocked", "partial"] as const;
 export type PeerAskKind = (typeof PEER_ASK_KINDS)[number];
@@ -280,6 +284,13 @@ export interface ContractSet extends EventIdentityMetadata {
    * the Peer's prompt so it does not re-scout the repo.
    */
   referenceTasks?: string[];
+  /**
+   * Optional verification gate tier: `"wave"` (default on legacy/writable
+   * contracts — fast compile/typecheck + targeted slice tests) or
+   * `"checkpoint"` (full regression suite + build/E2E at milestones, shared-core
+   * changes, or pre-release).
+   */
+  gateTier?: ContractGateTier;
 }
 
 export interface GateQueued extends EventIdentityMetadata {

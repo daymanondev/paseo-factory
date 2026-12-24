@@ -2,7 +2,7 @@ import { spoolRequestSemanticKey } from "./core/mcp/transport.ts";
 export { spoolRequestSemanticKey } from "./core/mcp/transport.ts";
 import { withProjectIngressLock } from "./core/project-ingress-lock.ts";
 import { resolveProjectSkillPacks } from "./core/skill-hub.ts";
-import { BRIEF_MAX_CHARS, BRIEF_SOFT_TARGET_CHARS, findRecentUnreferencedScouts, resolveContractReferences } from "./core/factory.ts";
+import { BRIEF_MAX_CHARS, BRIEF_SOFT_TARGET_CHARS, CHECKPOINT_DEBT_HINT_THRESHOLD, countWritableWavesSinceCheckpoint, findRecentUnreferencedScouts, resolveContractReferences } from "./core/factory.ts";
 import { materializeOverflowReferences } from "./core/worktree-policy.ts";
 import { enrichSpoolPeerPrompt, ensurePeerDispositionGuidance } from "./core/peer-prompt.ts";
 import { validScreenshotPlan, type ScreenshotPlan, normalizeStoreReleasePlatforms, readProjectSettings } from "./core/project-settings.ts";
@@ -44,8 +44,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { FactoryError } from "./core/errors.ts";
 import { isValidContractTimeoutSeconds } from "./core/constants.ts";
 import { usageIsValid } from "./core/ledger.ts";
-import { isReadOnlyPeerDisposition, MAX_ATTEMPTS, needsHumanEvidenceIsValid, NEEDS_HUMAN_REASONS, PEER_ASK_KINDS, PEER_ASK_LAYERS, PEER_ASK_SOURCES, PEER_DISPOSITIONS, PEER_HANDOFF_OUTCOMES, STORE_RELEASE_ACTIONS } from "./core/events.ts";
-import type { StoreReleaseAction } from "./core/events.ts";
+import { CONTRACT_GATE_TIERS, isReadOnlyPeerDisposition, MAX_ATTEMPTS, needsHumanEvidenceIsValid, NEEDS_HUMAN_REASONS, PEER_ASK_KINDS, PEER_ASK_LAYERS, PEER_ASK_SOURCES, PEER_DISPOSITIONS, PEER_HANDOFF_OUTCOMES, STORE_RELEASE_ACTIONS } from "./core/events.ts";
+import type { ContractGateTier, StoreReleaseAction } from "./core/events.ts";
 import { formatActiveContractDelta, formatDenialStallCitation, formatReopenIfBlock, repokeCompletionFooter } from "./core/disposition-prompt.ts";
 import { projectTask, repokeContextFromLedger } from "./core/task-state.ts";
 import { handoffLines } from "./core/report.ts";
@@ -130,6 +130,8 @@ export interface ContractRequest {
   reopenConditions?: string[];
   /** Optional completed Task IDs whose sanitized technical handoff findings are injected into the Peer prompt. */
   referenceTasks?: string[];
+  /** Optional verification gate tier (`wave` fast slice vs `checkpoint` full regression/build). */
+  gateTier?: ContractGateTier;
   /**
    * The SKILL.md workflows the working Agent must open first (v0.0.14, ADR
    * 0010 §6) — skill names; the driver's brief renders them at the top.
@@ -1087,6 +1089,12 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
     ) {
       return undefined;
     }
+    if (
+      req.gateTier !== undefined &&
+      (typeof req.gateTier !== "string" || !(CONTRACT_GATE_TIERS as readonly string[]).includes(req.gateTier))
+    ) {
+      return undefined;
+    }
     // ADR 0053 §1/§3, the watch law's strictness: the disposition is exactly
     // one of the four SLP strings when present, and resetPeer is exactly true.
     if (req.disposition !== undefined && !(PEER_DISPOSITIONS as readonly string[]).includes(req.disposition as string)) return undefined;
@@ -1111,6 +1119,7 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
       ...(req.verification === undefined ? {} : { verification: req.verification as string }),
       ...(req.reopenConditions === undefined ? {} : { reopenConditions: req.reopenConditions as string[] }),
       ...(req.referenceTasks === undefined ? {} : { referenceTasks: req.referenceTasks as string[] }),
+      ...(req.gateTier === undefined ? {} : { gateTier: req.gateTier as ContractGateTier }),
       ...(req.disposition === undefined ? {} : { disposition: req.disposition as PeerDisposition }),
       ...(req.timeoutSeconds === undefined ? {} : { timeoutSeconds: req.timeoutSeconds }),
       ...(req.resetPeer === undefined ? {} : { resetPeer: true }),
@@ -3836,6 +3845,7 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         ...(request.verification === undefined ? {} : { verification: request.verification }),
         ...(request.reopenConditions === undefined ? {} : { reopenConditions: request.reopenConditions }),
         ...(request.referenceTasks === undefined ? {} : { referenceTasks: request.referenceTasks }),
+        ...(request.gateTier === undefined ? {} : { gateTier: request.gateTier }),
         ...(request.disposition === undefined ? {} : { disposition: request.disposition }),
         ...(request.timeoutSeconds === undefined ? {} : { timeoutSeconds: request.timeoutSeconds }),
         ...(hasLivePeer ? { hasLivePeer: true } : {}),
@@ -3886,6 +3896,17 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         effectiveSeat === "lead" && briefLength > BRIEF_SOFT_TARGET_CHARS
           ? `\nNote: Contract.description is ${briefLength} chars (soft target <= ${BRIEF_SOFT_TARGET_CHARS.toLocaleString("en-US")}, hard cap ${BRIEF_MAX_CHARS.toLocaleString("en-US")}) — accepted; keep future Briefs concise and pass Scout findings via \`referenceTasks\`.`
           : "";
+      const contractCheckpointDebt =
+        effectiveSeat === "lead" &&
+        !isReadOnlyPeerDisposition(contractEvt.disposition) &&
+        contractEvt.gateTier !== "checkpoint"
+          ? countWritableWavesSinceCheckpoint(factory.ledger.events, request.workspace)
+          : undefined;
+      const checkpointDebtHint =
+        contractCheckpointDebt !== undefined &&
+        contractCheckpointDebt.wavesSinceCheckpoint >= CHECKPOINT_DEBT_HINT_THRESHOLD
+          ? `\nHint: ${contractCheckpointDebt.wavesSinceCheckpoint} consecutive writable waves landed since the last \`checkpoint\` gate — schedule \`gateTier: "checkpoint"\` (full regression/build) at the next milestone or shared-boundary wave.`
+          : "";
       const quietYieldHint = await leadQuietYieldSuffix(contractSlug);
       return {
         id: request.id,
@@ -3894,9 +3915,10 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
           `contract set for ${request.task}: ${(request.gate ?? "").trim() === "" ? "no shell gate (read-only disposition)" : `\`${request.gate}\``} in ${request.workspace}` +
           `${contractEvt.freshEyes === true ? " · fresh eyes ON" : ""}${request.watch === true ? " · watch ON" : ""}` +
           `${contractEvt.disposition !== undefined ? ` · ${contractEvt.disposition} disposition` : ""}` +
+          `${contractEvt.gateTier !== undefined ? ` · ${contractEvt.gateTier} gate` : ""}` +
           `${contractEvt.referenceTasks !== undefined && contractEvt.referenceTasks.length > 0 ? ` · refs: ${contractEvt.referenceTasks.join(", ")}` : ""}` +
           `${contractEvt.timeoutSeconds !== undefined ? ` · timeout ${contractEvt.timeoutSeconds}s` : ""}` +
-          `${preserveLivePeers ? " · live Peer preserved (resetPeer not requested)" : ""} · by ${request.submitter}${scoutHint}${briefLengthHint}${quietYieldHint}`,
+          `${preserveLivePeers ? " · live Peer preserved (resetPeer not requested)" : ""} · by ${request.submitter}${scoutHint}${briefLengthHint}${checkpointDebtHint}${quietYieldHint}`,
       };
     }
     if (request.kind === "claim") {
@@ -5378,13 +5400,26 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
     }
     const acceptProject = acceptContract === undefined ? undefined : resolveProject(acceptContract.workspace);
     const acceptSlug = routedSlug ?? (acceptProject?.ok ? acceptProject.slug : undefined);
+    const acceptCheckpointDebt =
+      effectiveSeat === "lead" &&
+      !alreadyAutoSettled &&
+      accepted.landing !== "pending-conflict" &&
+      acceptContract !== undefined &&
+      !isReadOnlyPeerDisposition(acceptContract.disposition)
+        ? countWritableWavesSinceCheckpoint(factory.ledger.events, acceptContract.workspace)
+        : undefined;
+    const acceptCheckpointDebtHint =
+      acceptCheckpointDebt !== undefined &&
+      acceptCheckpointDebt.wavesSinceCheckpoint >= CHECKPOINT_DEBT_HINT_THRESHOLD
+        ? `\nHint: ${acceptCheckpointDebt.wavesSinceCheckpoint} consecutive writable waves landed since the last \`checkpoint\` gate — schedule \`gateTier: "checkpoint"\` (full regression/build) at the next milestone or shared-boundary wave.`
+        : "";
     const quietYieldHint = await leadQuietYieldSuffix(acceptSlug);
     return {
       id: request.id,
       ok: true,
       summary: (alreadyAutoSettled
         ? `task ${request.task} attempt ${request.attempt} already accepted (auto-settled read-only) — no action needed`
-        : acceptanceSummary({ task: request.task, attempt: request.attempt, by: acceptedBy, landing: accepted.landing, landingNote: accepted.landingNote })) + quietYieldHint,
+        : acceptanceSummary({ task: request.task, attempt: request.attempt, by: acceptedBy, landing: accepted.landing, landingNote: accepted.landingNote })) + acceptCheckpointDebtHint + quietYieldHint,
     };
   } catch (err) {
     if (err instanceof FactoryError) {

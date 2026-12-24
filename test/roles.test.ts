@@ -148,8 +148,8 @@ test("Lead contracts follow the Outcome & Regression-Gate Law without pre-solvin
   const contract = renderRoleContract("lead");
   assert.match(contract, /Outcome & Regression-Gate Law:/);
   assert.match(contract, /behavioral outcomes and regression invariants/);
-  assert.match(contract, /never pre-solve which files Peer touches/);
-  assert.match(contract, /verifies new behavior \(`index\.html`\/`src\/main\.ts` when applicable\) AND existing test\/typecheck\/build suites/);
+  assert.match(contract, /never pre-solve Peer file choices/);
+  assert.match(contract, /`gateTier`: `wave` \(compile\/typecheck\+slice tests\) vs `checkpoint` \(full regression\/build\/E2E\)/);
 });
 
 test("injectSessionEnv injects PASEO_FACTORY_SEAT=supervisor for normal-chat agentIds recorded in reg.dispatchers at <project-root> (v0.0.24, T-03)", (t) => {

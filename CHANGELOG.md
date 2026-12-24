@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.63.0] - 2026-12-25
+
+### 2-Tier Gate & 0→1 / Port Blueprint Phase
+
+- Add optional `gateTier` (`"wave" | "checkpoint"`) on `lead_set_contract` (`factory contract --gate-tier`), `contract_set`, and ledger v2 validation (`src/events.ts`, `src/ledger-validation.ts`, `src/factory.ts`, `src/mcp/shared.ts`, `plugin/bin/bridge.mjs`, `plugin/bin/factory.mjs`, `plugin/server/spool.ts`), rejecting invalid values and gate-less read-only tasks. Show `[wave]` / `[checkpoint]` tags in `renderLedgerLine` (`plugin/server/view.ts`) while keeping legacy events unchanged, and add `countWritableWavesSinceCheckpoint` (`CHECKPOINT_DEBT_HINT_THRESHOLD = 4`) to emit a non-blocking Checkpoint Debt hint on Lead `accept` and `contract` replies.
+- Align `Outcome & Regression-Gate Law` (`wave`: compile/typecheck + slice tests vs `checkpoint`: full regression/build/E2E) and `Scout-First Context Discipline` (`docs/BLUEPRINT.md`) in `src/roles-contract.ts` while staying within the 95% UTF-8 byte budget.
+- Add auto-detected 0→1 greenfield and cross-platform port Blueprint Phase (`detectBootstrapPhase` in `src/preflight.ts`, fail-closed on non-git directories; supports unborn 0-commit git repos). Lead kickoffs automatically include Phase 0a/0b guidance (`port` when `productTopology` has siblings and `<= 40` source files; `greenfield` when standalone and `<= 15` source files) until the first writable wave lands or `docs/BLUEPRINT.md` exists, after which the block collapses to a 1-line `docs/BLUEPRINT.md` pointer.
+
 ## [0.62.2] - 2026-12-24
 
 ### Lean Ledger Digest, 120k Lead Rotation Mark & Quiet-Point Early-Yield Hint

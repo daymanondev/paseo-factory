@@ -8,6 +8,7 @@ import { existsSync, readFileSync, renameSync, readdirSync, realpathSync, rmSync
 import { basename, isAbsolute, join } from "node:path";
 import { Ledger, usageIsValid } from "./ledger.ts";
 import {
+  CONTRACT_GATE_TIERS,
   MAX_ATTEMPTS,
   MAX_REFERENCE_TASK_BYTES,
   MAX_REFERENCE_TASKS,
@@ -47,7 +48,7 @@ import { changedFiles, checkCleanAt, deleteTaskWorktreeBranch, headCommitSync, l
 import { MEMORY_FILES } from "./choke.ts";
 import { projectStateDir } from "./project.ts";
 import { FactoryError } from "./errors.ts";
-import type { AttemptAccepted, ClaimReported, ContractSet, GateFinished, GateQueued, GitBlocked, LedgerEvent, MeterWritten, MeterUsage, NeedsHuman, NeedsHumanEvidence, NeedsHumanReason, PeerAsked, PeerAskKind, PeerAskLayer, PeerAskSource, PeerDisposition, PeerHandoffFields, RepokeDispatched, RepokeRefused, RespawnDispatched, RespawnRefused, SpawnDispatched, SpawnRefused, TaskClosed, Verdict, WatchWritten } from "./events.ts";
+import type { AttemptAccepted, ClaimReported, ContractGateTier, ContractSet, GateFinished, GateQueued, GitBlocked, LedgerEvent, MeterWritten, MeterUsage, NeedsHuman, NeedsHumanEvidence, NeedsHumanReason, PeerAsked, PeerAskKind, PeerAskLayer, PeerAskSource, PeerDisposition, PeerHandoffFields, RepokeDispatched, RepokeRefused, RespawnDispatched, RespawnRefused, SpawnDispatched, SpawnRefused, TaskClosed, Verdict, WatchWritten } from "./events.ts";
 import type { GateResult } from "./gate.ts";
 import type { ResolvedReferenceFinding } from "./peer-prompt.ts";
 import { LedgerAdmission } from "./history-admission.ts";
@@ -496,6 +497,8 @@ export function findForbiddenGitDiffGateSegment(gateCommand: string): "--exit-co
 export const BRIEF_SOFT_TARGET_CHARS = 2500;
 /** The LEAD_WAVE_LAWS Brief hard cap, mechanical since v0.5.0 (ADR 0054 §1). */
 export const BRIEF_MAX_CHARS = 5000;
+/** Consecutive accepted writable waves on `wave` gate before advising a `checkpoint` gate. */
+export const CHECKPOINT_DEBT_HINT_THRESHOLD = 4;
 
 export interface FactoryOptions {
   historyFault?: (boundary: "prepared" | "renamed" | "activated" | "applied") => void;
@@ -632,6 +635,11 @@ export interface ContractInput {
    * the Peer's prompt so it does not re-scout the repo.
    */
   referenceTasks?: string[];
+  /**
+   * Optional verification gate tier: `"wave"` (default — fast slice checks)
+   * or `"checkpoint"` (full regression/build/E2E at milestones or pre-release).
+   */
+  gateTier?: ContractGateTier;
   /**
    * Optional caller seat for attribution; never enables Fresh-eyes (ADR 0030).
    */
@@ -1605,7 +1613,7 @@ export function createFactory(options: FactoryOptions): Factory {
     stateDir,
     recoveredAttempts,
 
-    setContract({ task, workspace, gate, artifact, base: inputBase, scope, freshEyes, watch, description, skills, by, disposition, timeoutSeconds, reopenConditions, referenceTasks, seat, outcome, invariants, exclusions, verification, hasLivePeer, resetPeer }) {
+    setContract({ task, workspace, gate, artifact, base: inputBase, scope, freshEyes, watch, description, skills, by, disposition, timeoutSeconds, reopenConditions, referenceTasks, gateTier, seat, outcome, invariants, exclusions, verification, hasLivePeer, resetPeer }) {
       assertTaskId(task);
       // ADR 0054 §2: the shell Gate is the engineer disposition's law; the
       // read-only three (scout|architect|reviewer) may omit it — an empty gate
@@ -1647,6 +1655,12 @@ export function createFactory(options: FactoryOptions): Factory {
       }
       if (disposition !== undefined && !(PEER_DISPOSITIONS as readonly string[]).includes(disposition)) {
         throw new FactoryError("invalid-contract", "disposition must be exactly one of engineer|designer|architect|reviewer|scout — omit it for the engineer default");
+      }
+      if (gateTier !== undefined && (typeof gateTier !== "string" || !(CONTRACT_GATE_TIERS as readonly string[]).includes(gateTier))) {
+        throw new FactoryError("invalid-contract", 'gateTier must be "wave" or "checkpoint" — omit it for the "wave" default');
+      }
+      if (readOnly && gateCommand.trim() === "" && gateTier !== undefined) {
+        throw new FactoryError("invalid-contract", `read-only disposition (${resolvedDisposition}) without a shell gate cannot set gateTier`);
       }
       if (timeoutSeconds !== undefined && !isValidContractTimeoutSeconds(timeoutSeconds)) {
         const rendered = typeof timeoutSeconds === "number" && !Number.isFinite(timeoutSeconds)
@@ -1947,6 +1961,7 @@ export function createFactory(options: FactoryOptions): Factory {
         ...(normalizedReferenceTasks === undefined || normalizedReferenceTasks.length === 0
           ? {}
           : { referenceTasks: normalizedReferenceTasks }),
+        ...(gateTier === undefined ? {} : { gateTier }),
       });
     },
 
@@ -3458,4 +3473,51 @@ export function findRecentUnreferencedScouts(
     }
   }
   return matches;
+}
+
+export interface CheckpointDebtSummary {
+  wavesSinceCheckpoint: number;
+  lastCheckpointTask?: string;
+}
+
+/**
+ * Counts consecutive accepted writable waves (`engineer` / `designer`) since the
+ * most recent accepted `gateTier: "checkpoint"` wave. Read-only tasks and
+ * `pending-conflict` retries are skipped so only landed writable waves advance
+ * the debt counter.
+ */
+export function countWritableWavesSinceCheckpoint(
+  events: readonly LedgerEvent[],
+  workspace?: string,
+): CheckpointDebtSummary {
+  const latestContractByTask = new Map<string, ContractSet>();
+  const countedAcceptedTasks = new Set<string>();
+  let wavesSinceCheckpoint = 0;
+  let lastCheckpointTask: string | undefined;
+
+  for (const evt of events) {
+    if (evt.event === "contract_set") {
+      if (workspace === undefined || evt.workspace === workspace) {
+        latestContractByTask.set(evt.task, evt);
+      }
+      continue;
+    }
+    if (evt.event !== "attempt_accepted") continue;
+    if (evt.landing === "pending-conflict") continue;
+    if (countedAcceptedTasks.has(evt.task)) continue;
+    const contract = latestContractByTask.get(evt.task);
+    if (contract === undefined || isReadOnlyPeerDisposition(contract.disposition)) continue;
+    countedAcceptedTasks.add(evt.task);
+    if (contract.gateTier === "checkpoint") {
+      wavesSinceCheckpoint = 0;
+      lastCheckpointTask = evt.task;
+    } else {
+      wavesSinceCheckpoint += 1;
+    }
+  }
+
+  return {
+    wavesSinceCheckpoint,
+    ...(lastCheckpointTask === undefined ? {} : { lastCheckpointTask }),
+  };
 }

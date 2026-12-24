@@ -699,6 +699,7 @@ if (command === "contract") {
     verification: { type: "string" },
     "reopen-if": { type: "string", multiple: true },
     "ref-task": { type: "string", multiple: true },
+    "gate-tier": { type: "string" },
     disposition: { type: "string" },
     "reset-peer": { type: "boolean", default: false },
     "timeout-seconds": { type: "string" },
@@ -730,6 +731,9 @@ if (command === "contract") {
   }
   if (v.disposition !== undefined && !["engineer", "designer", "architect", "reviewer", "scout"].includes(v.disposition)) {
     fail("contract: --disposition must be one of engineer|designer|architect|reviewer|scout — omit it for the engineer default");
+  }
+  if (v["gate-tier"] !== undefined && v["gate-tier"] !== "wave" && v["gate-tier"] !== "checkpoint") {
+    fail('contract: --gate-tier must be "wave" or "checkpoint"');
   }
   let timeoutSeconds;
   if (v["timeout-seconds"] !== undefined) {
@@ -775,6 +779,7 @@ if (command === "contract") {
     ...(typeof v.verification === "string" && v.verification.trim() !== "" ? { verification: v.verification } : {}),
     ...(reopenConditions === undefined ? {} : { reopenConditions }),
     ...(referenceTasks === undefined ? {} : { referenceTasks }),
+    ...(v["gate-tier"] === undefined ? {} : { gateTier: v["gate-tier"] }),
     // ADR 0053 §1/§3: the Peer's disposition and the explicit reset — a
     // re-contract preserves the live Peer unless --reset-peer is passed.
     ...(v.disposition === undefined ? {} : { disposition: v.disposition }),

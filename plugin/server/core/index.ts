@@ -5,8 +5,8 @@
  * this and gets contract → ledger → gate → report. Written once, lives
  * forever (`research/03-hands-on/04-andrew-room.md` §12).
  */
-export { createFactory, resolveContractReferences, findRecentUnreferencedScouts } from "./factory.ts";
-export type { Factory, FactoryOptions, ContractInput, PeerAskInput, ClaimInput, AdmitClaimInput, AdmitClaimResult, ExecuteQueuedClaimInput, ClaimOutcome, AcceptInput, CloseInput, SpawnInput, SpawnDecision, RespawnInput, RespawnDecision, MeterInput } from "./factory.ts";
+export { createFactory, resolveContractReferences, findRecentUnreferencedScouts, CHECKPOINT_DEBT_HINT_THRESHOLD, countWritableWavesSinceCheckpoint } from "./factory.ts";
+export type { Factory, FactoryOptions, ContractInput, CheckpointDebtSummary, PeerAskInput, ClaimInput, AdmitClaimInput, AdmitClaimResult, ExecuteQueuedClaimInput, ClaimOutcome, AcceptInput, CloseInput, SpawnInput, SpawnDecision, RespawnInput, RespawnDecision, MeterInput } from "./factory.ts";
 export { materializeOverflowReferences } from "./worktree-policy.ts";
 export { resolveProject, resolveOrBootstrapProject, ensureGitRepository, projectStateDir, projectNotebookPath, readProjectNotebook, writeProjectNotebook, syncLegacyScratchNotebook, PROJECT_NOTEBOOK_FILENAME, PROJECT_NOTEBOOK_MAX_LINES, PROJECT_NOTEBOOK_MAX_BYTES, PROJECT_NOTEBOOK_MAX_GUARD_ROWS, readProjectRegistration, writeProjectRegistration, ensureProjectRegistered, listProjectRegistrations, discoverProjects } from "./project.ts";
 export type { ProjectResolution, BootstrapProjectOptions, BootstrapProjectResolution, DiscoveredProject, ProjectRegistration, LegacyNotebookSync } from "./project.ts";
@@ -192,6 +192,7 @@ export type {
   TaskClosed,
 } from "./events.ts";
 export {
+  CONTRACT_GATE_TIERS,
   EVENT_NAMES,
   MAX_ATTEMPTS,
   MAX_REFERENCE_TASK_BYTES,
@@ -235,7 +236,8 @@ export type {
   PeerContinuationPromptInput,
   ResolvedReferenceFinding,
 } from "./peer-prompt.ts";
-export type { KickoffProductTopology } from "./preflight.ts";
+export { detectBootstrapPhase } from "./preflight.ts";
+export type { BootstrapPhaseResult, KickoffProductTopology } from "./preflight.ts";
 export {
   PRODUCT_ROTATION_STATES,
   PRODUCT_SLUG_MAX_CHARS,
@@ -325,7 +327,7 @@ export type {
 
 export { legacyIdentityMappingIsValid, planLegacyIdentity, resolveLedgerReference, remapLedgerReferences, classifyEventIdentities, semanticEventContent, canonicalHistoryJson, historyHash } from "./history-identity.ts";
 export type { IdentityMappingEntry, LegacyIdentityMapping, IdentityPlan, ReferenceResolution } from "./history-identity.ts";
-export type { EventIdentityMetadata, LedgerSchema, LedgerReferenceField, PeerAskKind, PeerAskLayer, PeerAskSource, PeerDisposition, PeerHandoffFields, PeerHandoffOutcome, RepokeKind } from "./events.ts";
+export type { ContractGateTier, EventIdentityMetadata, LedgerSchema, LedgerReferenceField, PeerAskKind, PeerAskLayer, PeerAskSource, PeerDisposition, PeerHandoffFields, PeerHandoffOutcome, RepokeKind } from "./events.ts";
 
 export { planHistoryImport, validateHistoryCausality, reconcileHistory, HistoryImportError } from "./history-import.ts";
 export type { HistoryImportInput, HistoryImportSource, HistoryImportPlan, ImportSourcePlan, ImportConflict, VerifiedImportBinding, VerifiedImportFile, HistoryArtifact } from "./history-import.ts";

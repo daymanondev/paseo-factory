@@ -118,6 +118,7 @@ var MAX_REOPEN_CONDITION_CHARS = 240;
 var MAX_REFERENCE_TASKS = 4;
 var MAX_REFERENCE_TASK_BYTES = 8 * 1024;
 var MAX_REFERENCE_TOTAL_BYTES = 20 * 1024;
+var CONTRACT_GATE_TIERS = ["wave", "checkpoint"];
 var PEER_ASK_KINDS = ["reopen_premise", "gate_mismatch", "dependency", "clarify", "blocked", "partial"];
 var PEER_ASK_LAYERS = ["foundation", "dependency", "lifecycle", "API", "ownership", "verification"];
 var PEER_ASK_SOURCES = ["agent_ask", "agent_claim", "legacy_blocker"];
@@ -245,7 +246,7 @@ function shapeIsValid(evt) {
   const taskIsString = typeof asRecord.task === "string";
   if (evt.event === "ledger_schema") return asRecord.schema_version === 2 && asRecord.version === 2 && nonempty(asRecord.ledger_id) && nonempty(asRecord.writer_id) && asRecord.provenance?.writer_id === asRecord.writer_id;
   if (evt.event === "contract_set") {
-    return taskIsString && (asRecord.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(asRecord.timeoutSeconds)) && reopenConditionsAreValid(asRecord.reopenConditions) && referenceTasksAreValid(asRecord.referenceTasks);
+    return taskIsString && (asRecord.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(asRecord.timeoutSeconds)) && reopenConditionsAreValid(asRecord.reopenConditions) && referenceTasksAreValid(asRecord.referenceTasks) && gateTierIsValid(asRecord.gateTier);
   }
   if (evt.event === "gate_queued") {
     const attempt2 = asRecord.attempt;
@@ -312,6 +313,9 @@ function referenceTasksAreValid(value) {
   if (!Array.isArray(value) || value.length > MAX_REFERENCE_TASKS) return false;
   return value.every((item) => typeof item === "string" && item.trim() !== "");
 }
+function gateTierIsValid(value) {
+  return value === void 0 || typeof value === "string" && CONTRACT_GATE_TIERS.includes(value);
+}
 function repokeMetadataIsValid(kind, message) {
   if (kind !== void 0 && (typeof kind !== "string" || !REPOKE_KINDS.includes(kind))) return false;
   if (message !== void 0 && (typeof message !== "string" || message.length > REPOKE_MESSAGE_MAX_CHARS)) return false;
@@ -355,7 +359,7 @@ function v2PayloadIsValid(event) {
     case "ledger_schema":
       return true;
     case "contract_set":
-      return string("workspace") && string("gate") && string("artifact") && strings("scope") && strings("skills") && optionalString("base") && optionalString("description") && optionalString("by") && (event.freshEyes === void 0 || event.freshEyes === true) && (event.watch === void 0 || event.watch === true) && (event.disposition === void 0 || PEER_DISPOSITIONS.includes(event.disposition)) && (event.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(event.timeoutSeconds)) && reopenConditionsAreValid(event.reopenConditions) && referenceTasksAreValid(event.referenceTasks);
+      return string("workspace") && string("gate") && string("artifact") && strings("scope") && strings("skills") && optionalString("base") && optionalString("description") && optionalString("by") && (event.freshEyes === void 0 || event.freshEyes === true) && (event.watch === void 0 || event.watch === true) && (event.disposition === void 0 || PEER_DISPOSITIONS.includes(event.disposition)) && (event.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(event.timeoutSeconds)) && reopenConditionsAreValid(event.reopenConditions) && referenceTasksAreValid(event.referenceTasks) && gateTierIsValid(event.gateTier);
     case "gate_queued":
       return string("sha") && (event.id === void 0 || nonempty(event.id)) && optionalString("agent") && handoffIsValid(event.handoff) && mechanicalClaimIsValid(event);
     case "claim_reported":
@@ -1418,6 +1422,7 @@ var MAX_REOPEN_CONDITION_CHARS = 240;
 var MAX_REFERENCE_TASKS = 4;
 var MAX_REFERENCE_TASK_BYTES = 8 * 1024;
 var MAX_REFERENCE_TOTAL_BYTES = 20 * 1024;
+var CONTRACT_GATE_TIERS = ["wave", "checkpoint"];
 var PEER_ASK_KINDS = ["reopen_premise", "gate_mismatch", "dependency", "clarify", "blocked", "partial"];
 var PEER_ASK_LAYERS = ["foundation", "dependency", "lifecycle", "API", "ownership", "verification"];
 var PEER_ASK_SOURCES = ["agent_ask", "agent_claim", "legacy_blocker"];
@@ -1545,7 +1550,7 @@ function shapeIsValid(evt) {
   const taskIsString = typeof asRecord.task === "string";
   if (evt.event === "ledger_schema") return asRecord.schema_version === 2 && asRecord.version === 2 && nonempty(asRecord.ledger_id) && nonempty(asRecord.writer_id) && asRecord.provenance?.writer_id === asRecord.writer_id;
   if (evt.event === "contract_set") {
-    return taskIsString && (asRecord.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(asRecord.timeoutSeconds)) && reopenConditionsAreValid(asRecord.reopenConditions) && referenceTasksAreValid(asRecord.referenceTasks);
+    return taskIsString && (asRecord.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(asRecord.timeoutSeconds)) && reopenConditionsAreValid(asRecord.reopenConditions) && referenceTasksAreValid(asRecord.referenceTasks) && gateTierIsValid(asRecord.gateTier);
   }
   if (evt.event === "gate_queued") {
     const attempt2 = asRecord.attempt;
@@ -1612,6 +1617,9 @@ function referenceTasksAreValid(value) {
   if (!Array.isArray(value) || value.length > MAX_REFERENCE_TASKS) return false;
   return value.every((item) => typeof item === "string" && item.trim() !== "");
 }
+function gateTierIsValid(value) {
+  return value === void 0 || typeof value === "string" && CONTRACT_GATE_TIERS.includes(value);
+}
 function repokeMetadataIsValid(kind, message) {
   if (kind !== void 0 && (typeof kind !== "string" || !REPOKE_KINDS.includes(kind))) return false;
   if (message !== void 0 && (typeof message !== "string" || message.length > REPOKE_MESSAGE_MAX_CHARS)) return false;
@@ -1655,7 +1663,7 @@ function v2PayloadIsValid(event) {
     case "ledger_schema":
       return true;
     case "contract_set":
-      return string("workspace") && string("gate") && string("artifact") && strings("scope") && strings("skills") && optionalString("base") && optionalString("description") && optionalString("by") && (event.freshEyes === void 0 || event.freshEyes === true) && (event.watch === void 0 || event.watch === true) && (event.disposition === void 0 || PEER_DISPOSITIONS.includes(event.disposition)) && (event.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(event.timeoutSeconds)) && reopenConditionsAreValid(event.reopenConditions) && referenceTasksAreValid(event.referenceTasks);
+      return string("workspace") && string("gate") && string("artifact") && strings("scope") && strings("skills") && optionalString("base") && optionalString("description") && optionalString("by") && (event.freshEyes === void 0 || event.freshEyes === true) && (event.watch === void 0 || event.watch === true) && (event.disposition === void 0 || PEER_DISPOSITIONS.includes(event.disposition)) && (event.timeoutSeconds === void 0 || isValidContractTimeoutSeconds(event.timeoutSeconds)) && reopenConditionsAreValid(event.reopenConditions) && referenceTasksAreValid(event.referenceTasks) && gateTierIsValid(event.gateTier);
     case "gate_queued":
       return string("sha") && (event.id === void 0 || nonempty(event.id)) && optionalString("agent") && handoffIsValid(event.handoff) && mechanicalClaimIsValid(event);
     case "claim_reported":
@@ -2201,12 +2209,17 @@ var sharedTools = {
   },
   lead_set_contract: {
     name: "lead_set_contract",
-    description: "Register a Task's provisional Contract (`gate`, optional `description` or structured 4-Part Brief fields, `reopenConditions`, `referenceTasks`, `artifact`, `skills`, `watch`, `disposition`, `timeoutSeconds`) before spawning its working Agent. Re-contracting an unaccepted Task updates the Brief/Gate in place and preserves the live Peer unless `resetPeer: true`. The Brief must carry all four canonical sections (1. Bounded Outcome, 2. Contract Boundary & Regression Invariants, 3. Excluded / Deferred, 4. Verification) \u2014 via `description` or the structured fields.",
+    description: "Register a Task's provisional Contract (`gate`, optional `gateTier`, optional `description` or structured 4-Part Brief fields, `reopenConditions`, `referenceTasks`, `artifact`, `skills`, `watch`, `disposition`, `timeoutSeconds`) before spawning its working Agent. Re-contracting an unaccepted Task updates the Brief/Gate in place and preserves the live Peer unless `resetPeer: true`. The Brief must carry all four canonical sections (1. Bounded Outcome, 2. Contract Boundary & Regression Invariants, 3. Excluded / Deferred, 4. Verification) \u2014 via `description` or the structured fields.",
     inputSchema: {
       type: "object",
       properties: {
         task: { type: "string", description: "Unique Task ID (letters, digits, '.', '_', '-')." },
         gate: { type: "string", description: "Gate command to verify the Task's outcome and regression invariants. Mandatory for writable dispositions (engineer | designer); optional (defaults to empty) for scout | architect | reviewer (ADR 0054)." },
+        gateTier: {
+          type: "string",
+          enum: ["wave", "checkpoint"],
+          description: "Verification gate tier: `wave` (default \u2014 fast compile/typecheck + targeted slice/module tests, <=45s) or `checkpoint` (full regression suite + app build/E2E at milestones, shared-core/schema changes, every ~4\u20135 writable waves, and pre-release). Omit on gate-less read-only tasks."
+        },
         artifact: { type: "string", description: "Optional workspace-relative deliverable file path that must exist and be non-empty when specified. Refused on read-only dispositions." },
         scope: { type: "array", items: { type: "string" }, description: "Workspace-relative allowed paths. Normalized to empty on read-only dispositions." },
         base: { type: "string", description: "Optional base commit SHA." },
@@ -5011,6 +5024,14 @@ async function handleToolCall(name, rawArgs) {
       referenceTasks = args.referenceTasks;
     }
 
+    let gateTier;
+    if (args.gateTier !== undefined) {
+      if (args.gateTier !== "wave" && args.gateTier !== "checkpoint") {
+        return toolResult('lead_set_contract: `gateTier` must be "wave" or "checkpoint".', true);
+      }
+      gateTier = args.gateTier;
+    }
+
     const reply = await roundTripSpool(ctx, {
       id: randomId(),
       kind: "contract",
@@ -5029,6 +5050,7 @@ async function handleToolCall(name, rawArgs) {
       ...(verification === undefined ? {} : { verification }),
       ...(reopenConditions === undefined ? {} : { reopenConditions }),
       ...(referenceTasks === undefined ? {} : { referenceTasks }),
+      ...(gateTier === undefined ? {} : { gateTier }),
       ...(disposition ? { disposition } : {}),
       ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
       ...(args.resetPeer === true ? { resetPeer: true } : {}),

@@ -15,6 +15,7 @@ export {
   WATCH_ACK_MIN_CHARS,
 };
 import {
+  CONTRACT_GATE_TIERS,
   eventAllowsUnboundEpoch,
   LEDGER_REFERENCE_KINDS,
   EVENT_NAMES,
@@ -165,7 +166,8 @@ function shapeIsValid(evt: LedgerEvent): boolean {
       taskIsString &&
       (asRecord.timeoutSeconds === undefined || isValidContractTimeoutSeconds(asRecord.timeoutSeconds)) &&
       reopenConditionsAreValid(asRecord.reopenConditions) &&
-      referenceTasksAreValid(asRecord.referenceTasks)
+      referenceTasksAreValid(asRecord.referenceTasks) &&
+      gateTierIsValid(asRecord.gateTier)
     );
   }
   if (evt.event === "gate_queued") {
@@ -346,6 +348,10 @@ function referenceTasksAreValid(value: unknown): boolean {
   return value.every((item) => typeof item === "string" && item.trim() !== "");
 }
 
+function gateTierIsValid(value: unknown): boolean {
+  return value === undefined || (typeof value === "string" && (CONTRACT_GATE_TIERS as readonly string[]).includes(value));
+}
+
 function repokeMetadataIsValid(kind: unknown, message: unknown): boolean {
   if (kind !== undefined && (typeof kind !== "string" || !(REPOKE_KINDS as readonly string[]).includes(kind))) return false;
   if (message !== undefined && (typeof message !== "string" || message.length > REPOKE_MESSAGE_MAX_CHARS)) return false;
@@ -427,7 +433,8 @@ function v2PayloadIsValid(event: Record<string, unknown>): boolean {
       (event.disposition === undefined || (PEER_DISPOSITIONS as readonly string[]).includes(event.disposition as string)) &&
       (event.timeoutSeconds === undefined || isValidContractTimeoutSeconds(event.timeoutSeconds)) &&
       reopenConditionsAreValid(event.reopenConditions) &&
-      referenceTasksAreValid(event.referenceTasks);
+      referenceTasksAreValid(event.referenceTasks) &&
+      gateTierIsValid(event.gateTier);
     case "gate_queued": return string("sha") && (event.id === undefined || nonempty(event.id)) && optionalString("agent") && handoffIsValid(event.handoff) && mechanicalClaimIsValid(event);
     case "claim_reported": return string("sha") && optionalString("agent") && handoffIsValid(event.handoff) && mechanicalClaimIsValid(event);
     case "gate_started": return string("cmd");

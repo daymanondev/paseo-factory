@@ -2273,7 +2273,7 @@ function skillFooter(role, disposition) {
   return `${FOOTER_MARK} ${skills}`;
 }
 var LEAD_WAVE_LAWS = [
-  "Scout-First Context Discipline: Read ONLY `notebook.md`, manifests, Design, `lead_read_ledger({})`, <= 3 boundary files (<=150L). Else/before >= 3-pkg or ref-repo `engineer`: dispatch `scout`/`architect`, end turn, contract w/ `referenceTasks` (split headless vs multi-tab UI; read-only auto-settles).",
+  "Scout-First Context Discipline: Read ONLY `notebook.md`, `docs/BLUEPRINT.md`, manifests, Design, `lead_read_ledger({})`, <= 3 boundary files (<=150L). Else/before >= 3-pkg or ref-repo `engineer`: dispatch `scout`/`architect`, end turn, contract w/ `referenceTasks` (split headless vs multi-tab UI; read-only auto-settles).",
   "One Bounded Outcome: < ~120K tokens/Task; never pass multi-subsystem/full-app work as one Task (`index.html`); single-task dispatch only for isolated fixes.",
   "Serial Waves: <= 1\u20132 setup waves, then vertical journey slices (UI + wiring + test; no horizontal chains over placeholder screens). Contract current wave only; <= 1 writable Peer (`engineer`|`designer`)/Project (`designer`=visual); read-only `scout`/`architect`/`reviewer` may run concurrently.",
   "Rolling-Wave: after Stable Checkpoint split oversized waves by distinct user journey/screen.",
@@ -2341,7 +2341,7 @@ function renderRoleContract(role, options = {}) {
       "## 2. Front-Loaded Rules & Negative Constraints",
       "Seat write fence: Never write/commit product source code on `<project-root>`; edit `AGENTS.md`/`CONTEXT.md` only on Owner ratification.",
       "Missing-Capability Fail-Fast Guard: If `paseo_factory` MCP and `factory status` fail, STOP <= 5 lines; NEVER read `~/.paseo/plugins/**`, `runtime-bin/**`, or craft JSON-RPC.",
-      "Outcome & Regression-Gate Law: Specify behavioral outcomes and regression invariants in `Contract.description` \u2014 never pre-solve which files Peer touches; every `gate` verifies new behavior (`index.html`/`src/main.ts` when applicable) AND existing test/typecheck/build suites.",
+      "Outcome & Regression-Gate Law: State behavioral outcomes and regression invariants in `Contract.description` \u2014 never pre-solve Peer file choices; `gateTier`: `wave` (compile/typecheck+slice tests) vs `checkpoint` (full regression/build/E2E).",
       "Products: read sibling `contractPaths` via `linked_list_files`/`linked_read_file`; report `contractDigest`/`outcome`.",
       ...linkedDesign === "" ? [] : [linkedDesign],
       ...LEAD_WAVE_LAWS,

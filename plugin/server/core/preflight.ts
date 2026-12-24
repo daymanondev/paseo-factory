@@ -28,7 +28,8 @@ import type { ProjectSettings } from "./project-settings.ts";
 import { resolveStoreReleaseCapability } from "./store-release-capability.ts";
 import { derivePaseoHomeFromStateDir, detectMobilePlatforms } from "./store-release-probe.ts";
 import { readVaultStoreReadiness, storeMemoryDir } from "./vault-materialization.ts";
-import type { LedgerEvent } from "./events.ts";
+import { isReadOnlyPeerDisposition } from "./events.ts";
+import type { ContractSet, LedgerEvent } from "./events.ts";
 import type { LinkedProjectManifestEntry } from "./peer-prompt.ts";
 
 export type { LinkedProjectManifestEntry } from "./peer-prompt.ts";
@@ -165,6 +166,7 @@ function summarizeTopLevelEntries(projectRoot: string): { entries: string; memor
     "CONTEXT.md",
     "ARCHITECTURE.md",
     "GLOSSARY.md",
+    "docs/BLUEPRINT.md",
     ".paseo-factory/manifest.json",
     ".scratch",
   ].filter((m) => existsSync(join(projectRoot, m)));
@@ -315,6 +317,101 @@ export function summarizeActiveStoreRelease(events: readonly LedgerEvent[]): str
       ? `, guide=${latest.guidePath}`
       : "";
   return `- Active store release: runId=${latest.runId}, action=${latest.action}, platforms=[${platformsLabel}], status=paused, phase=${latest.phase ?? "unknown"}, holeKind=${latest.holeKind ?? "unknown"}${guideSuffix}`;
+}
+
+export interface BootstrapPhaseResult {
+  active: boolean;
+  mode: "none" | "greenfield" | "port";
+  hasBlueprintDoc: boolean;
+  sourceFileCount: number;
+}
+
+function isNonSourceTrackedPath(relPath: string): boolean {
+  const normalized = relPath.replaceAll("\\", "/").replace(/^\.\//, "");
+  if (
+    normalized.startsWith("design/") ||
+    normalized.startsWith("docs/") ||
+    normalized.startsWith(".paseo-factory/") ||
+    normalized.startsWith(".scratch/") ||
+    normalized.startsWith(".github/")
+  ) {
+    return true;
+  }
+  const base = normalized.includes("/") ? normalized.slice(normalized.lastIndexOf("/") + 1) : normalized;
+  return (
+    normalized === ".gitignore" ||
+    normalized === ".gitattributes" ||
+    normalized === ".editorconfig" ||
+    /^README/i.test(base) ||
+    /^LICENSE/i.test(base) ||
+    normalized === "AGENTS.md" ||
+    normalized === "CLAUDE.md" ||
+    normalized === "CONTEXT.md" ||
+    normalized === "ARCHITECTURE.md" ||
+    normalized === "GLOSSARY.md"
+  );
+}
+
+/**
+ * Auto-detects whether a Project is still in its 0->1 greenfield or
+ * cross-platform port bootstrap phase so Lead kickoff emits Blueprint
+ * guidance only before the first writable foundation wave lands (or until
+ * `docs/BLUEPRINT.md` exists).
+ */
+export function detectBootstrapPhase(input: {
+  projectRoot: string;
+  ledgerEvents: readonly LedgerEvent[];
+  hasLinkedSiblings: boolean;
+}): BootstrapPhaseResult {
+  const hasBlueprintDoc = input.projectRoot !== "" && existsSync(join(input.projectRoot, "docs", "BLUEPRINT.md"));
+  const insideGitRepo =
+    input.projectRoot !== "" &&
+    runGitFast(input.projectRoot, ["rev-parse", "--is-inside-work-tree"]) === "true";
+  if (!insideGitRepo) {
+    return { active: false, mode: "none", hasBlueprintDoc, sourceFileCount: 0 };
+  }
+  const contractsByTask = new Map<string, ContractSet>();
+  let writableAcceptedCount = 0;
+
+  for (const evt of input.ledgerEvents) {
+    if (evt.event === "contract_set") {
+      if (
+        input.projectRoot !== "" &&
+        evt.workspace !== input.projectRoot &&
+        !evt.workspace.startsWith(`${input.projectRoot}/`)
+      ) {
+        continue;
+      }
+      contractsByTask.set(evt.task, evt);
+    } else if (evt.event === "attempt_accepted") {
+      if (evt.landing === "pending-conflict") continue;
+      const contract = contractsByTask.get(evt.task);
+      if (contract === undefined || isReadOnlyPeerDisposition(contract.disposition)) continue;
+      writableAcceptedCount += 1;
+    }
+  }
+
+  let sourceFileCount = 0;
+  if (input.projectRoot !== "") {
+    const trackedRaw = runGitFast(input.projectRoot, ["ls-files"]);
+    if (trackedRaw !== "") {
+      sourceFileCount = trackedRaw
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line !== "" && !isNonSourceTrackedPath(line)).length;
+    }
+  }
+
+  if (writableAcceptedCount > 0 || hasBlueprintDoc) {
+    return { active: false, mode: "none", hasBlueprintDoc, sourceFileCount };
+  }
+  if (input.hasLinkedSiblings && sourceFileCount <= 40) {
+    return { active: true, mode: "port", hasBlueprintDoc: false, sourceFileCount };
+  }
+  if (sourceFileCount <= 15) {
+    return { active: true, mode: "greenfield", hasBlueprintDoc: false, sourceFileCount };
+  }
+  return { active: false, mode: "none", hasBlueprintDoc: false, sourceFileCount };
 }
 
 export function buildSeatKickoffPacket(input: SeatKickoffPacketInput): string {
@@ -512,10 +609,39 @@ export function buildSeatKickoffPacket(input: SeatKickoffPacketInput): string {
     `- Ledger tasks: ${tasksSummary}`,
   ];
 
+  const bootstrap = !isSupervisor
+    ? detectBootstrapPhase({
+        projectRoot: input.projectRoot,
+        ledgerEvents: input.ledgerEvents,
+        hasLinkedSiblings: hasLinkedContracts,
+      })
+    : undefined;
+  const bootstrapLines: string[] =
+    bootstrap !== undefined && bootstrap.active
+      ? [
+          `## Bootstrap / Blueprint Phase (${bootstrap.mode === "port" ? "0->1 Cross-Platform Port" : "0->1 Greenfield"})`,
+          ...(bootstrap.mode === "port"
+            ? [
+                "- Phase 0a (Bounded Port Discovery): split sibling-repo discovery into focused read-only `scout` waves via `linked_list_files` / `linked_read_file` (one subsystem per scout; never bundle multiple sibling repos or >1,500L reference files into one `engineer` task).",
+              ]
+            : [
+                "- Phase 0a (Blueprint First): dispatch a read-only `architect` (and/or focused `scout`) to establish the initial architecture before writing feature waves.",
+              ]),
+          "- Blueprint deliverables (pass via `referenceTasks` into Phase 0b): (1) modular package/feature boundaries (`domain`, `data/storage`, `sync/api`, `ui/features/<feature>` — no monolithic God-Workspace); (2) Day-1 file-size cap (`<= 450` LOC for UI/ViewModel/test files; script/slice edits for large i18n/strings files); (3) 2-tier Gate recipe (`wave`: compile/typecheck + targeted slice tests <=45s; `checkpoint`: full regression + app build/E2E) saved to `notebook.md`; (4) ordered vertical milestones.",
+          "- Phase 0b (1 Foundation Scaffold Wave — `engineer`, `gateTier: \"checkpoint\"`): land the minimal compiling skeleton (build config, clean module layout, design tokens/theme, 2-tier gate script, and `docs/BLUEPRINT.md` <=150 lines). No horizontal chains of placeholder screens.",
+          "- Phase 1+ (Vertical Slices): run feature slices on fast `gateTier: \"wave\"` gates (focus wave tests on domain/contract/state logic; avoid redundant heavy UI/Robolectric suites per micro-wave) and run `gateTier: \"checkpoint\"` at milestones, shared-core/schema changes, every 4–5 writable waves, and pre-release.",
+        ]
+      : [];
+
   const section4Lines = [
     "## 4. Verification, Notebook & Helper Context",
     ...notebookLines,
     ...manifestContextLines,
+    ...(bootstrap?.hasBlueprintDoc
+      ? [
+          "- Architecture blueprint: `docs/BLUEPRINT.md` (read directly to orient module boundaries and wave slicing before dispatching scouts)",
+        ]
+      : []),
     ...(notebookLines.length === 0
       ? [
           isSupervisor
@@ -572,6 +698,7 @@ export function buildSeatKickoffPacket(input: SeatKickoffPacketInput): string {
     ...section2Lines,
     ...section3Lines,
     ...productTopologyLines,
+    ...bootstrapLines,
     ...section4Lines,
     ...section5Lines,
     `--- [end seat kickoff packet] ---`,

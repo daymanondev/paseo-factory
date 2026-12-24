@@ -96,7 +96,7 @@ export interface SeatBootstrapInput {
 
 /** Operational laws shared by the Lead contract, bootstrap, and kickoff packet (ADR 0029; canonical SLP Lead laws per ADR 0053 §5, tightened ADR 0089). */
 export const LEAD_WAVE_LAWS: readonly string[] = [
-  'Scout-First Context Discipline: Read ONLY `notebook.md`, manifests, Design, `lead_read_ledger({})`, <= 3 boundary files (<=150L). Else/before >= 3-pkg or ref-repo `engineer`: dispatch `scout`/`architect`, end turn, contract w/ `referenceTasks` (split headless vs multi-tab UI; read-only auto-settles).',
+  'Scout-First Context Discipline: Read ONLY `notebook.md`, `docs/BLUEPRINT.md`, manifests, Design, `lead_read_ledger({})`, <= 3 boundary files (<=150L). Else/before >= 3-pkg or ref-repo `engineer`: dispatch `scout`/`architect`, end turn, contract w/ `referenceTasks` (split headless vs multi-tab UI; read-only auto-settles).',
   "One Bounded Outcome: < ~120K tokens/Task; never pass multi-subsystem/full-app work as one Task (`index.html`); single-task dispatch only for isolated fixes.",
   "Serial Waves: <= 1–2 setup waves, then vertical journey slices (UI + wiring + test; no horizontal chains over placeholder screens). Contract current wave only; <= 1 writable Peer (`engineer`|`designer`)/Project (`designer`=visual); read-only `scout`/`architect`/`reviewer` may run concurrently.",
   "Rolling-Wave: after Stable Checkpoint split oversized waves by distinct user journey/screen.",
@@ -176,7 +176,7 @@ function renderSeatCommandBlock(seat: SeatName, cmdPrefix: string, storeRelease?
   return [
     "Primary `paseo-factory` / `paseo_factory` MCP tools (prefer calling these directly):",
     "",
-    '  paseo-factory_lead_set_contract({ task: "<id>", gate: "<cmd>", disposition: "<engineer|designer|scout|architect|reviewer>", referenceTasks?: ["<scout-id>"], reopenConditions?: ["<condition>"], description: "<Bounded Outcome; Contract Boundary & Regression Invariants; Excluded / Deferred to Later Waves; Verification>" })  (or lead_set_contract)',
+    '  paseo-factory_lead_set_contract({ task: "<id>", gate: "<cmd>", gateTier?: "<wave|checkpoint>", disposition: "<engineer|designer|scout|architect|reviewer>", referenceTasks?: ["<scout-id>"], reopenConditions?: ["<condition>"], description: "<Bounded Outcome; Contract Boundary & Regression Invariants; Excluded / Deferred to Later Waves; Verification>" })  (or lead_set_contract)',
     '  paseo-factory_lead_dispatch_agent({ tasks: ["<id>"], thinking: "<low|medium|high|xhigh|max>", thinkingReason: "<one sentence — why this Task warrants that effort>" })  (or lead_dispatch_agent)',
     '  paseo-factory_lead_read_ledger({ workspace: "<project-root>" })  (or lead_read_ledger — lean active digest by default; pass full: true only when auditing settled history)',
     '  paseo-factory_lead_reply_peer({ task: "<id>", message: "<ruling delivered into the live Peer session>" })  (or lead_reply_peer; alias: lead_repoke_agent)',
@@ -196,7 +196,7 @@ function renderSeatCommandBlock(seat: SeatName, cmdPrefix: string, storeRelease?
     "",
     "Day-one Lead commands (the Owner CLI — never on a Worker agent's PATH):",
     "",
-    `  ${cmdPrefix} contract --task <id> --workspace <dir> --gate <cmd> [--artifact <path>] [--skills <s1,s2>] [--watch] [--description <text>] [--disposition <engineer|designer|scout|architect|reviewer>] [--reopen-if <text>] [--reset-peer]`,
+    `  ${cmdPrefix} contract --task <id> --workspace <dir> --gate <cmd> [--artifact <path>] [--skills <s1,s2>] [--watch] [--description <text>] [--disposition <engineer|designer|scout|architect|reviewer>] [--reopen-if <text>] [--reset-peer] [--gate-tier <wave|checkpoint>]`,
     `  ${cmdPrefix} repoke --task <id> [--agent <id>] [--message "<ruling text>"]`,
     `  ${cmdPrefix} run <task> [<task>...] [--thinking <low|medium|high|xhigh|max>] [--thinking-reason "<one sentence>"]`,
     `  ${cmdPrefix} close --task <id> --reason "<text>"`,
@@ -262,7 +262,7 @@ export function renderRoleContract(role: RoleName, options: RoleContractOptions 
       "## 2. Front-Loaded Rules & Negative Constraints",
       "Seat write fence: Never write/commit product source code on `<project-root>`; edit `AGENTS.md`/`CONTEXT.md` only on Owner ratification.",
       "Missing-Capability Fail-Fast Guard: If `paseo_factory` MCP and `factory status` fail, STOP <= 5 lines; NEVER read `~/.paseo/plugins/**`, `runtime-bin/**`, or craft JSON-RPC.",
-      "Outcome & Regression-Gate Law: Specify behavioral outcomes and regression invariants in `Contract.description` — never pre-solve which files Peer touches; every `gate` verifies new behavior (`index.html`/`src/main.ts` when applicable) AND existing test/typecheck/build suites.",
+      "Outcome & Regression-Gate Law: State behavioral outcomes and regression invariants in `Contract.description` — never pre-solve Peer file choices; `gateTier`: `wave` (compile/typecheck+slice tests) vs `checkpoint` (full regression/build/E2E).",
       "Products: read sibling `contractPaths` via `linked_list_files`/`linked_read_file`; report `contractDigest`/`outcome`.",
       ...(linkedDesign === "" ? [] : [linkedDesign]),
       ...LEAD_WAVE_LAWS,
