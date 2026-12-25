@@ -184,10 +184,11 @@ function formatReopenIfBlock(reopenConditions) {
   if (items.length === 1) return `Reopen if: ${items[0]}`;
   return ["Reopen if:", ...items.map((item) => `- ${item}`)].join("\n");
 }
-function activeContractSnapshot(contract) {
+function activeContractSnapshot(contract, referenceFindingsBlock) {
   const disposition = contract?.disposition ?? "engineer";
   const gate = contract?.gate ?? "";
   const scope = contract?.scope === void 0 ? isReadOnlyPeerDisposition(disposition) ? "(none \u2014 read-only)" : "(unrestricted)" : contract.scope.length === 0 ? "(none)" : contract.scope.join(", ");
+  const refBlock = referenceFindingsBlock?.trim() ?? "";
   const reopenIf = formatReopenIfBlock(contract?.reopenConditions);
   return [
     `Active Contract Snapshot${contract === void 0 ? "" : ` (contract seq ${contract.seq})`}:`,
@@ -195,14 +196,15 @@ function activeContractSnapshot(contract) {
     `Gate: ${gate.trim() === "" ? "(none)" : `\`${gate}\``}`,
     `Scope: ${scope}`,
     `Description: ${contract?.description === void 0 || contract.description.trim() === "" ? "(no description on this Contract)" : contract.description}`,
+    ...refBlock === "" ? [] : [refBlock],
     ...reopenIf === "" ? [] : [reopenIf]
   ].join("\n");
 }
-function formatActiveContractDelta(contract, unchanged) {
+function formatActiveContractDelta(contract, unchanged, referenceFindingsBlock) {
   if (unchanged && contract !== void 0) {
     return `Active Contract: seq ${contract.seq} (unchanged)`;
   }
-  return activeContractSnapshot(contract);
+  return activeContractSnapshot(contract, referenceFindingsBlock);
 }
 function formatDenialStallCitation(denial) {
   if (denial === void 0) return void 0;
@@ -660,13 +662,14 @@ export function renderBrief(task, pathValue, description, skills, branch = task,
  * `thinking` tier and its `thinkingReason` — present only when the operator
  * supplied them, so an ordinary run's request stays byte-identical to before.
  */
-export function driverSpawnRequest({ id, driverProjectSlug, task, provider, arity, worktree, thinking, thinkingReason }) {
+export function driverSpawnRequest({ id, driverProjectSlug, task, provider, explicitProvider, arity, worktree, thinking, thinkingReason }) {
   return {
     id,
     kind: "spawn",
     ...(driverProjectSlug === undefined ? {} : { projectSlug: driverProjectSlug }),
     task,
     provider,
+    ...(explicitProvider === true ? { explicitProvider: true } : {}),
     arity,
     ...(worktree === undefined ? {} : { worktree }),
     ...(thinking === undefined || thinking === "" ? {} : { thinking }),
@@ -1947,7 +1950,7 @@ async function submitMeter(spoolRoot, entry, provider, log) {
  * meter is a recorder and never re-judges a green run. Exit 0 iff every task
  * ended green and nothing was refused or failed along the way; else exit 2.
  */
-export async function runDriver({ home, stateDir, spoolRoot, tasks, provider, thinking, thinkingReason, project, waitSecs = 60, pollMs = POLL_MS, staggerMs = STAGGER_MS, log = (m) => console.log(m) }) {
+export async function runDriver({ home, stateDir, spoolRoot, tasks, provider, explicitProvider, thinking, thinkingReason, project, waitSecs = 60, pollMs = POLL_MS, staggerMs = STAGGER_MS, log = (m) => console.log(m) }) {
   // These change spawn routing when the driver itself runs under an agent —
   // the driver spawns as itself, never as somebody's child (scout §a caveat).
   delete process.env.PASEO_AGENT_ID;
@@ -2031,6 +2034,7 @@ export async function runDriver({ home, stateDir, spoolRoot, tasks, provider, th
       driverProjectSlug,
       task,
       provider,
+      ...(explicitProvider === true ? { explicitProvider: true } : {}),
       arity: tasks.length,
       ...(prep?.worktree === undefined ? {} : { worktree: prep.worktree }),
       thinking,

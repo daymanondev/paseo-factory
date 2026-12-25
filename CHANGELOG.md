@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.64.1] - 2026-12-25
+
+### Fixed
+
+- Distinguish explicit manual overrides (`explicitProvider` / `explicitOverride` / `ownerLaneExplicit: true`) from `quota-limit` fallback targets (`quotaFallbackTarget: true` / `ownerLaneExplicit: false`) and default worker aliases in `plugin/server/spool.ts`, `plugin/server/peer-handoff.ts`, `plugin/bin/factory.mjs`, and `plugin/bin/driver.mjs` (`.d.mts`): explicit overrides naming the `worker` model now win over `dispositionLanes`, quota fallback targets never bounce back onto a rate-limited `dispositionLanes` entry, and `scout` thinking caps (`default: low`, `cap: medium`) remain enforced on quota fallback lanes.
+- Preserve `referenceTasks`, `gateTier`, `reopenConditions`, and `timeoutSeconds` when `handleSpawn` auto-rebases a contract whose upstream task landed before spawn (`plugin/server/spool.ts`).
+- Isolate 429 cooldown keys for `dispositionLanes` overrides in `plugin/server/quota-turn-hook.ts` so `roles.worker.chain` Codex account slots never pollute override cooldown keys (and `factory-peer` wrappers resolve against `dispState.overrideLane`), and enable `dispositionLanes` 429 fallback to `lanes.worker` even when `Quota fallback` mode is `off` (while preserving strict `off` no-op when no disposition overrides exist).
+- Deliver `## Prior Technical Findings (Read-Only Context)` (with `.paseo-ref/` overflow materialization when truncated) on in-place `resetPeer: false` re-contracts via `activeContractSnapshot` / `formatActiveContractDelta` (`src/disposition-prompt.ts`, `plugin/server/spool.ts`), omitting findings on subsequent unchanged repokes, and skip already-referenced scouts in `findRecentUnreferencedScouts` (`src/factory.ts`).
+- Surface `dispositionLanes` and `disposition.fallbackToWorker=false` in read-only mobile `SettingsReadOnly` (`plugin/client/factory/settings.tsx`), badge profiles carrying `dispositionLanes` with `includes role overrides` in `ModelsTab`, and clarify the Save Profile modal hint (`plugin/client/factory/project-panel.tsx`).
+
 ## [0.64.0] - 2026-12-25
 
 ### Disposition-Scoped Worker Lanes & Scout Thinking Guardrail

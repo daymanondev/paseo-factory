@@ -144,7 +144,10 @@ export function formatReopenIfBlock(reopenConditions?: readonly string[]): strin
  * Peer — the CURRENT contract re-read at delivery time, never the epoch the
  * spool last cached.
  */
-export function activeContractSnapshot(contract: ContractSnapshotInput | undefined): string {
+export function activeContractSnapshot(
+  contract: ContractSnapshotInput | undefined,
+  referenceFindingsBlock?: string,
+): string {
   const disposition = contract?.disposition ?? "engineer";
   const gate = contract?.gate ?? "";
   // A read-only Contract's scope is normalized to [] (recorded omitted on the
@@ -158,6 +161,7 @@ export function activeContractSnapshot(contract: ContractSnapshotInput | undefin
       : contract.scope.length === 0
         ? "(none)"
         : contract.scope.join(", ");
+  const refBlock = referenceFindingsBlock?.trim() ?? "";
   const reopenIf = formatReopenIfBlock(contract?.reopenConditions);
   return [
     `Active Contract Snapshot${contract === undefined ? "" : ` (contract seq ${contract.seq})`}:`,
@@ -165,6 +169,7 @@ export function activeContractSnapshot(contract: ContractSnapshotInput | undefin
     `Gate: ${gate.trim() === "" ? "(none)" : `\`${gate}\``}`,
     `Scope: ${scope}`,
     `Description: ${contract?.description === undefined || contract.description.trim() === "" ? "(no description on this Contract)" : contract.description}`,
+    ...(refBlock === "" ? [] : [refBlock]),
     ...(reopenIf === "" ? [] : [reopenIf]),
   ].join("\n");
 }
@@ -173,13 +178,18 @@ export function activeContractSnapshot(contract: ContractSnapshotInput | undefin
  * Formats a Ledger-derived delta Contract header when `unchanged` is true
  * (meaning an earlier `spawn_dispatched` or `repoke_dispatched` in the
  * current epoch already delivered `contract.seq`), or falls back to the full
- * `activeContractSnapshot(contract)` when updated or not yet delivered.
+ * `activeContractSnapshot(contract, referenceFindingsBlock)` when updated or
+ * not yet delivered.
  */
-export function formatActiveContractDelta(contract: ContractSnapshotInput | undefined, unchanged: boolean): string {
+export function formatActiveContractDelta(
+  contract: ContractSnapshotInput | undefined,
+  unchanged: boolean,
+  referenceFindingsBlock?: string,
+): string {
   if (unchanged && contract !== undefined) {
     return `Active Contract: seq ${contract.seq} (unchanged)`;
   }
-  return activeContractSnapshot(contract);
+  return activeContractSnapshot(contract, referenceFindingsBlock);
 }
 
 /**

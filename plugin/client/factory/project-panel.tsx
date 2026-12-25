@@ -2820,6 +2820,7 @@ function ModelsTab({ theme, panel, projectSlug, mobile, actions, modelView, mach
               <View key={item.id} style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: SPACING[3], paddingVertical: SPACING[2], borderTopWidth: index === 0 ? 0 : 1, borderTopColor: theme.colors.border }}>
                 <Text style={text(theme, "label")} numberOfLines={1}>
                   {item.name}
+                  {item.dispositionLanes !== undefined && Object.keys(item.dispositionLanes).length > 0 ? <Text style={text(theme, "meta")}>{" · includes role overrides"}</Text> : null}
                   {item.hasQuotaFallback ? <Text style={text(theme, "meta")}>{" · includes fallback"}</Text> : null}
                 </Text>
                 {item.id === profile.active?.id ? <Text style={text(theme, "meta")}>Active</Text> : <Btn theme={theme} small variant="secondary" testID={`factory-profile-apply-${item.id}`} label="Apply" disabled={actions.busy} onPress={() => actions.applyProfile?.(item.id)} />}
@@ -2840,7 +2841,7 @@ function ModelsTab({ theme, panel, projectSlug, mobile, actions, modelView, mach
         <TextInput testID="factory-profile-name" value={name} onChangeText={setName} placeholder="e.g. Fast & Cheap" style={{ color: theme.colors.foreground }} />
         <Text style={text(theme, "label")}>Description (optional)</Text>
         <TextInput testID="factory-profile-description" value={description} onChangeText={setDescription} placeholder="What this setup is for" style={{ color: theme.colors.foreground }} />
-        <Text style={text(theme, "meta")}>Saves this Project’s effective models, including Watch. Running seats keep their models.</Text>
+        <Text style={text(theme, "meta")}>Saves this Project’s effective models, disposition overrides, and quota fallback. Running seats keep their models.</Text>
         <View style={{ flexDirection: "row", gap: SPACING[2] }}>
           <Btn theme={theme} label="Cancel" disabled={actions.busy} onPress={() => setNaming(false)} />
           <Btn theme={theme} testID="factory-profile-save-confirm" label="Save Profile" disabled={actions.busy || !name.trim()} onPress={() => { void save(); }} />

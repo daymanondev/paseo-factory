@@ -4,7 +4,7 @@ import { withProjectIngressLock } from "./core/project-ingress-lock.ts";
 import { resolveProjectSkillPacks } from "./core/skill-hub.ts";
 import { BRIEF_MAX_CHARS, BRIEF_SOFT_TARGET_CHARS, CHECKPOINT_DEBT_HINT_THRESHOLD, countWritableWavesSinceCheckpoint, findRecentUnreferencedScouts, resolveContractReferences } from "./core/factory.ts";
 import { materializeOverflowReferences } from "./core/worktree-policy.ts";
-import { enrichSpoolPeerPrompt, ensurePeerDispositionGuidance } from "./core/peer-prompt.ts";
+import { enrichSpoolPeerPrompt, ensurePeerDispositionGuidance, formatReferenceFindingsBlock } from "./core/peer-prompt.ts";
 import { validScreenshotPlan, type ScreenshotPlan, normalizeStoreReleasePlatforms, readProjectSettings } from "./core/project-settings.ts";
 import { cooldownKeyForStep, pruneExpiredCooldowns, readProjectQuotaFallback, readQuotaRuntimeState } from "./core/quota-routing.ts";
 import type { QuotaReader } from "./quota-reader.ts";
@@ -270,6 +270,8 @@ export interface SpawnRequest {
   kind: "spawn";
   task: string;
   provider: string;
+  /** True when the caller passed an explicit `--provider` override (wins over `dispositionLanes` even if matching `lanes.worker`). */
+  explicitProvider?: boolean;
   arity: number;
   /**
    * The managed Task worktree this run executes in (v0.0.14, ADR 0010 §4) —
@@ -1216,6 +1218,7 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
     }
     if (req.worktree !== undefined && (typeof req.worktree !== "string" || req.worktree.trim() === "")) return undefined;
     if (req.prompt !== undefined && typeof req.prompt !== "string") return undefined;
+    if (req.explicitProvider !== undefined && typeof req.explicitProvider !== "boolean") return undefined;
     // The per-dispatch effort law (v0.5.0, ADR 0054 §4): exactly one of the
     // five tiers when present, and its reason a string — the pair's semantic
     // coupling (reason required with a tier) is judged at requestSpawn.
@@ -1226,6 +1229,7 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
       kind: "spawn",
       task: req.task,
       provider: req.provider,
+      ...(req.explicitProvider === true ? { explicitProvider: true } : {}),
       arity: req.arity,
       ...(req.worktree === undefined ? {} : { worktree: req.worktree }),
       ...(req.prompt === undefined ? {} : { prompt: req.prompt }),
@@ -2290,6 +2294,8 @@ export async function resolvePeerDispatchTarget(input: {
   projectSlug: string | undefined;
   disposition?: PeerDisposition;
   thinking?: PeerThinkingLevel;
+  explicitOverride?: boolean;
+  quotaFallbackTarget?: boolean;
   quotaReader?: QuotaReader;
   onLog?: (message: string) => void;
 }): Promise<{
@@ -2301,7 +2307,9 @@ export async function resolvePeerDispatchTarget(input: {
   const loaded = input.projectSlug !== undefined ? loadLanes(input.factory.stateDir, input.projectSlug) : loadLanes(input.factory.stateDir);
   const ridesWorker = isWorkerLaneAlias(input.requestedProvider, loaded.ok ? loaded.lanes.worker : undefined);
 
-  if (!ridesWorker) {
+  // Case A: Explicit manual override (CLI `--provider` or Owner manual handoff).
+  // Bypasses `dispositionLanes` and `quotaReader` even if matching `lanes.worker`.
+  if (input.explicitOverride === true || (!ridesWorker && !input.quotaFallbackTarget)) {
     const resolvedLane = resolvePeerThinkingLane(
       input.requestedProvider,
       input.thinking,
@@ -2313,64 +2321,72 @@ export async function resolvePeerDispatchTarget(input: {
     };
   }
 
-  let lane = await resolvePeerSpawnProvider(input.factory, input.requestedProvider, input.projectSlug);
+  let lane: string;
   let accountSlot: string | undefined;
   let usedDispositionLane = false;
 
-  const dispLane = loaded.ok && input.disposition !== undefined ? loaded.dispositionLanes[input.disposition] : undefined;
-  if (dispLane !== undefined) {
-    let inCooldown = false;
-    if (input.projectSlug !== undefined) {
-      try {
-        const runtime = readQuotaRuntimeState(input.factory.stateDir, input.projectSlug);
-        const activeCooldowns = pruneExpiredCooldowns(runtime.cooldowns, Date.now());
-        const key = cooldownKeyForStep({ id: "disposition", lane: dispLane });
-        inCooldown = activeCooldowns[key] !== undefined;
-      } catch {
-        inCooldown = false;
-      }
-    }
-    if (!inCooldown) {
-      lane = dispLane;
-      usedDispositionLane = true;
-    } else if (loaded.ok && loaded.dispositionFallbackToWorker === false) {
-      input.onLog?.(
-        `disposition-lanes: ${input.disposition} lane ${dispLane} is in cooldown for ${input.projectSlug ?? "global"}, but strict isolation (dispositionFallbackToWorker=false) keeps it pinned`,
-      );
-      lane = dispLane;
-      usedDispositionLane = true;
-    } else {
-      input.onLog?.(
-        `disposition-lanes: ${input.disposition} lane ${dispLane} is in cooldown for ${input.projectSlug ?? "global"}; temporarily falling back to worker`,
-      );
-    }
-  }
-
-  if (
-    !usedDispositionLane &&
-    input.quotaReader !== undefined &&
-    input.projectSlug !== undefined
-  ) {
-    try {
-      const routingConfig = readProjectQuotaFallback(input.factory.stateDir, input.projectSlug);
-      if (
-        routingConfig.mode !== "off" &&
-        routingConfig.policy.applyOnSpawnAndHandoff &&
-        routingConfig.roles.worker.chain.length > 0
-      ) {
-        const ev = await input.quotaReader.evaluateProjectRole(input.projectSlug, "worker", { commit: true });
-        if (ev.selected !== null) {
-          if (ev.selected.lane !== lane || ev.selected.account !== undefined) {
-            input.onLog?.(
-              `quota-routing: worker dispatch routed for ${input.projectSlug} → ${ev.selected.lane}${ev.selected.account ? ` [${ev.selected.account}]` : ""}`,
-            );
-          }
-          lane = ev.selected.lane;
-          accountSlot = ev.selected.account;
+  if (input.quotaFallbackTarget === true) {
+    // Case B: Quota fallback target (`reason: "quota-limit"`). Use target directly
+    // (never bounce back to `dispLane`), then enforce scout thinking guardrails below.
+    lane = input.requestedProvider;
+  } else {
+    // Case C: Normal default worker dispatch (`dispositionLanes` -> `quotaReader` -> `lanes.worker`).
+    lane = await resolvePeerSpawnProvider(input.factory, input.requestedProvider, input.projectSlug);
+    const dispLane = loaded.ok && input.disposition !== undefined ? loaded.dispositionLanes[input.disposition] : undefined;
+    if (dispLane !== undefined) {
+      let inCooldown = false;
+      if (input.projectSlug !== undefined) {
+        try {
+          const runtime = readQuotaRuntimeState(input.factory.stateDir, input.projectSlug);
+          const activeCooldowns = pruneExpiredCooldowns(runtime.cooldowns, Date.now());
+          const key = cooldownKeyForStep({ id: "disposition", lane: dispLane });
+          inCooldown = activeCooldowns[key] !== undefined;
+        } catch {
+          inCooldown = false;
         }
       }
-    } catch (err) {
-      input.onLog?.(`quota-routing: worker routing fallback to configured lane — ${String(err)}`);
+      if (!inCooldown) {
+        lane = dispLane;
+        usedDispositionLane = true;
+      } else if (loaded.ok && loaded.dispositionFallbackToWorker === false) {
+        input.onLog?.(
+          `disposition-lanes: ${input.disposition} lane ${dispLane} is in cooldown for ${input.projectSlug ?? "global"}, but strict isolation (dispositionFallbackToWorker=false) keeps it pinned`,
+        );
+        lane = dispLane;
+        usedDispositionLane = true;
+      } else {
+        input.onLog?.(
+          `disposition-lanes: ${input.disposition} lane ${dispLane} is in cooldown for ${input.projectSlug ?? "global"}; temporarily falling back to worker`,
+        );
+      }
+    }
+
+    if (
+      !usedDispositionLane &&
+      input.quotaReader !== undefined &&
+      input.projectSlug !== undefined
+    ) {
+      try {
+        const routingConfig = readProjectQuotaFallback(input.factory.stateDir, input.projectSlug);
+        if (
+          routingConfig.mode !== "off" &&
+          routingConfig.policy.applyOnSpawnAndHandoff &&
+          routingConfig.roles.worker.chain.length > 0
+        ) {
+          const ev = await input.quotaReader.evaluateProjectRole(input.projectSlug, "worker", { commit: true });
+          if (ev.selected !== null) {
+            if (ev.selected.lane !== lane || ev.selected.account !== undefined) {
+              input.onLog?.(
+                `quota-routing: worker dispatch routed for ${input.projectSlug} → ${ev.selected.lane}${ev.selected.account ? ` [${ev.selected.account}]` : ""}`,
+              );
+            }
+            lane = ev.selected.lane;
+            accountSlot = ev.selected.account;
+          }
+        }
+      } catch (err) {
+        input.onLog?.(`quota-routing: worker routing fallback to configured lane — ${String(err)}`);
+      }
     }
   }
 
@@ -2396,6 +2412,8 @@ export async function resolvePeerDispatchLane(input: {
   projectSlug: string | undefined;
   disposition?: PeerDisposition;
   thinking?: PeerThinkingLevel;
+  explicitOverride?: boolean;
+  quotaFallbackTarget?: boolean;
   quotaReader?: QuotaReader;
   onLog?: (message: string) => void;
 }): Promise<string> {
@@ -4663,6 +4681,10 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
               ...(preSpawnContract.watch === true ? { watch: true } : {}),
               ...(preSpawnContract.description !== undefined ? { description: preSpawnContract.description } : {}),
               ...(preSpawnContract.disposition !== undefined ? { disposition: preSpawnContract.disposition } : {}),
+              ...(preSpawnContract.reopenConditions !== undefined ? { reopenConditions: [...preSpawnContract.reopenConditions] } : {}),
+              ...(preSpawnContract.referenceTasks !== undefined ? { referenceTasks: [...preSpawnContract.referenceTasks] } : {}),
+              ...(preSpawnContract.gateTier !== undefined ? { gateTier: preSpawnContract.gateTier } : {}),
+              ...(preSpawnContract.timeoutSeconds !== undefined ? { timeoutSeconds: preSpawnContract.timeoutSeconds } : {}),
             });
             if (request.worktree !== undefined && existsSync(request.worktree)) {
               const ancOut = spawnSync(
@@ -4703,7 +4725,9 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
       }
       const spawnDisposition = preSpawnContract?.disposition;
       const guardedThinking =
-        request.thinking !== undefined ? resolveEffectivePeerThinking(spawnDisposition, request.thinking) : undefined;
+        request.explicitProvider !== true && request.thinking !== undefined
+          ? resolveEffectivePeerThinking(spawnDisposition, request.thinking)
+          : undefined;
       const effectiveSpawnThinking = guardedThinking?.thinking ?? request.thinking;
       const effectiveThinkingReason =
         request.thinkingReason === undefined || request.thinkingReason === ""
@@ -4732,6 +4756,7 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         daemon: resolvedDaemon,
         requestedProvider: sanitizedProvider,
         projectSlug: spawnMeta.projectSlug,
+        ...(request.explicitProvider === true ? { explicitOverride: true } : {}),
         ...(spawnDisposition === undefined ? {} : { disposition: spawnDisposition }),
         ...(effectiveSpawnThinking === undefined ? {} : { thinking: effectiveSpawnThinking }),
         ...(quotaReader === undefined ? {} : { quotaReader }),
@@ -4897,7 +4922,16 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
             beforeSeq: decision.event.seq,
           });
           const contract = repokeCtx.contract ?? factory.contractFor(request.task);
-          const contractSection = formatActiveContractDelta(contract, repokeCtx.contractUnchanged);
+          let referenceFindingsBlock = "";
+          if (!repokeCtx.contractUnchanged && contract?.referenceTasks !== undefined && contract.referenceTasks.length > 0) {
+            let referenceFindings = resolveContractReferences(factory.ledger.events, contract.referenceTasks);
+            const repokeWorktree = factory.worktreeFor(request.task);
+            if (repokeWorktree !== undefined && existsSync(repokeWorktree) && referenceFindings.some((f) => f.truncated)) {
+              referenceFindings = materializeOverflowReferences(contract.workspace, repokeWorktree, referenceFindings);
+            }
+            referenceFindingsBlock = formatReferenceFindingsBlock(referenceFindings);
+          }
+          const contractSection = formatActiveContractDelta(contract, repokeCtx.contractUnchanged, referenceFindingsBlock);
           if (ruling === undefined) {
             // The Denial-stall continuation: the fixed prefix, delta Contract
             // header/snapshot, exact epoch permit_denied citation, and the

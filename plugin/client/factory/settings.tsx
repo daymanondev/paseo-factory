@@ -115,9 +115,20 @@ const pluginLine = (p: CompanionPluginView): string =>
 export function SettingsReadOnly({ theme, view, section }: { theme: PluginTheme; view: FactoryView; section: SettingsSectionId }) {
   let rows: ReactNode;
   switch (section) {
-    case "models":
-      rows = Object.entries(view.lanes).map(([lane, value]) => <Row key={lane} theme={theme} label={lane} value={value} />);
+    case "models": {
+      const dispLanes = view.machineDispositionLanes ?? view.dispositionLanes ?? {};
+      const dispFallback = view.machineDispositionFallbackToWorker ?? view.dispositionFallbackToWorker;
+      rows = [
+        ...Object.entries(view.lanes).map(([lane, value]) => <Row key={lane} theme={theme} label={lane} value={value} />),
+        ...Object.entries(dispLanes)
+          .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== "")
+          .map(([disp, value]) => <Row key={`disp-${disp}`} theme={theme} label={`disposition.${disp}`} value={value} />),
+        ...(dispFallback === false
+          ? [<Row key="disp-fallback" theme={theme} label="disposition.fallbackToWorker" value="false" />]
+          : []),
+      ];
       break;
+    }
     case "accounts": {
       const accounts = view.codexAccounts ?? [];
       rows =

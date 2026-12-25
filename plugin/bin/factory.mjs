@@ -2163,6 +2163,7 @@ if (command === "run") {
     spoolRoot,
     tasks,
     provider: resolved.provider,
+    ...(provider !== undefined ? { explicitProvider: true } : {}),
     ...(thinkingFlag === undefined ? {} : { thinking: thinkingFlag }),
     ...(thinkingReasonFlag === undefined ? {} : { thinkingReason: thinkingReasonFlag }),
     ...(projectFlag === undefined ? {} : { project: projectFlag }),

@@ -233,6 +233,11 @@ function resolveTaskDisposition(
   return undefined;
 }
 
+function projectHasDispositionOverrides(stateDir: string, slug: string): boolean {
+  const loaded = loadLanes(stateDir, slug);
+  return loaded.ok && Object.keys(loaded.dispositionLanes).length > 0;
+}
+
 function getDispositionOverrideState(
   stateDir: string,
   slug: string,
@@ -307,15 +312,15 @@ export function createQuotaTurnMonitor(deps: {
     const hint = resolveSeatHint(input.agentId, input.agent);
     if (!hint.slug || !hint.role) return false;
     const config = readProjectQuotaFallback(deps.stateDir, hint.slug);
-    if (config.mode === "off" || !config.policy.reactiveFallbackOn429) return false;
+    if (config.mode !== "off" && !config.policy.reactiveFallbackOn429) return false;
+    if (config.mode === "off" && !projectHasDispositionOverrides(deps.stateDir, hint.slug)) return false;
     if (hint.role === "worker" && hint.task) {
       const dispState = getDispositionOverrideState(deps.stateDir, hint.slug, hint.task, input.agent);
       if (dispState.hasOverride) {
-        if (!dispState.fallbackToWorker) return false;
-        return true;
+        return dispState.fallbackToWorker;
       }
     }
-    return config.roles[hint.role].chain.length >= 2;
+    return config.mode !== "off" && config.roles[hint.role].chain.length >= 2;
   };
 
   const maybeProactiveHandoff = async (
@@ -404,19 +409,25 @@ export function createQuotaTurnMonitor(deps: {
       const initialHint = resolveSeatHint(input.agentId, input.agent);
       // Strict Off = No-Op: if we already know the project and it is Off, exit
       // BEFORE calling lookupAgent, reading quota, or writing any state.
-      let knownConfig: ProjectQuotaFallbackConfig | undefined;
-      if (initialHint.slug) {
-        knownConfig = readProjectQuotaFallback(deps.stateDir, initialHint.slug);
-        if (knownConfig.mode === "off") return { handled: false };
-      }
-
       const isFailure = input.outcome.kind === "failed";
       const errMessage = input.outcome.error?.message ?? "";
       const errCode = input.outcome.error?.code;
 
+      let knownConfig: ProjectQuotaFallbackConfig | undefined;
+      if (initialHint.slug) {
+        knownConfig = readProjectQuotaFallback(deps.stateDir, initialHint.slug);
+        if (knownConfig.mode === "off") {
+          const allowDispositionFallback =
+            isFailure &&
+            isQuotaOrRateLimitError(errMessage, errCode) &&
+            projectHasDispositionOverrides(deps.stateDir, initialHint.slug);
+          if (!allowDispositionFallback) return { handled: false };
+        }
+      }
+
       if (isFailure) {
         if (!isQuotaOrRateLimitError(errMessage, errCode)) return { handled: false };
-        if (knownConfig && !knownConfig.policy.reactiveFallbackOn429) return { handled: false };
+        if (knownConfig && knownConfig.mode !== "off" && !knownConfig.policy.reactiveFallbackOn429) return { handled: false };
       } else {
         if (knownConfig && !knownConfig.policy.proactiveHandoff) return { handled: false };
       }
@@ -441,18 +452,28 @@ export function createQuotaTurnMonitor(deps: {
       if (!handoffSeat) return { handled: false };
 
       const config = knownConfig && initialHint.slug === seat.slug ? knownConfig : readProjectQuotaFallback(deps.stateDir, seat.slug);
-      if (config.mode === "off") return { handled: false };
+      if (
+        config.mode === "off" &&
+        (!isFailure || seat.role !== "worker" || !seat.task || !projectHasDispositionOverrides(deps.stateDir, seat.slug))
+      ) {
+        return { handled: false };
+      }
 
       if (isFailure) {
-        if (!config.policy.reactiveFallbackOn429) return { handled: false };
+        if (config.mode !== "off" && !config.policy.reactiveFallbackOn429) return { handled: false };
         const dispState =
           seat.role === "worker" && seat.task
             ? getDispositionOverrideState(deps.stateDir, seat.slug, seat.task, mergedAgent)
             : { hasOverride: false, fallbackToWorker: true };
+        if (config.mode === "off" && !dispState.hasOverride) return { handled: false };
         const chain = config.roles[seat.role].chain;
         const runtime = readQuotaRuntimeState(deps.stateDir, seat.slug);
         const currentStep = resolveSeatCurrentStep(seat, chain, runtime);
-        const target = extractProviderAndModel(seat, currentStep);
+        const fallbackStepForTarget: QuotaFallbackStep | undefined =
+          dispState.hasOverride && dispState.overrideLane !== undefined
+            ? { id: "disposition", lane: dispState.overrideLane }
+            : currentStep;
+        const target = extractProviderAndModel(seat, fallbackStepForTarget);
         if (target.provider) {
           const bucket = isAntigravityLaneProvider(target.provider) ? inferAntigravityBucketKey(target.model) : "all";
           const cooldownKey = cooldownKeyForProvider(target.provider, target.accountSlot, bucket);
@@ -473,7 +494,7 @@ export function createQuotaTurnMonitor(deps: {
           const loaded = loadLanes(deps.stateDir, seat.slug);
           let nextLane: string | undefined;
           let nextAccount: string | undefined;
-          if (chain.length > 0) {
+          if (config.mode !== "off" && chain.length > 0) {
             const ev = await deps.quotaReader.evaluateProjectRole(seat.slug, seat.role, {
               includeAntigravity: chainContainsAntigravity(chain),
               commit: true,
@@ -482,7 +503,8 @@ export function createQuotaTurnMonitor(deps: {
               nextLane = ev.selected.lane;
               nextAccount = ev.selected.account;
             }
-          } else if (loaded.ok) {
+          }
+          if (!nextLane && loaded.ok) {
             nextLane = loaded.lanes.worker;
           }
           if (!nextLane) {

@@ -20,6 +20,8 @@ import {
 } from "../src/index.ts";
 import { prepareTaskWorktree } from "../src/workspace.ts";
 import { hasRealWorktreeProgress } from "../plugin/server/peer-handoff.ts";
+import { createFactory as createCoreFactory } from "../plugin/server/core/factory.ts";
+import { handleSpoolRequest } from "../plugin/server/spool.ts";
 
 function initTempGitRepo(t: test.TestContext): { root: string; stateDir: string; head: string } {
   const dir = mkdtempSync(join(tmpdir(), "paseo-ref-tasks-"));
@@ -323,4 +325,99 @@ test("findRecentUnreferencedScouts and legacy ledger replay without referenceTas
     artifact: "",
   };
   assert.equal(isValidLedgerEvent(legacyEvt), true);
+
+  // Already-referenced scout is omitted from findRecentUnreferencedScouts
+  factory.setContract({
+    task: "T-eng-with-ref",
+    workspace: root,
+    gate: "true",
+    referenceTasks: ["S-recent-2"],
+    description: "Uses S-recent-2",
+  });
+  const afterRef = findRecentUnreferencedScouts(factory.ledger.events, "T-eng-next", root);
+  assert.deepEqual(afterRef, ["S-recent-1"]);
+});
+
+test("in-place re-contract with referenceTasks delivers findings and .paseo-ref/ overflow on repoke, and omits on unchanged repoke", async (t) => {
+  const { root, stateDir } = initTempGitRepo(t);
+  const factory = createCoreFactory({ stateDir });
+
+  // Oversized scout report so overflow materialization is exercised too
+  const longVerif = `api/orders.ts:77 — POST /v2/orders\n${"Z".repeat(MAX_REFERENCE_TASK_BYTES + 1000)}`;
+  factory.setContract({
+    task: "S-recontract",
+    workspace: root,
+    gate: "",
+    disposition: "scout",
+    description: "Scout S-recontract",
+  });
+  await factory.claim({
+    task: "S-recontract",
+    sha: "",
+    handoff: { outcome: "complete", scope: "Orders API", verification: longVerif, unknowns: "None" },
+  });
+
+  factory.setContract({ task: "T-live", workspace: root, gate: "true", description: "Initial brief" });
+  const wt = prepareTaskWorktree({ stateDir, workspace: root, task: "T-live" });
+  assert.equal(wt.ok, true);
+  assert.ok(wt.path);
+  factory.requestSpawn({ task: "T-live", provider: "codex/gpt-6.2-sol", arity: 1, worktree: wt.path });
+
+  // In-place re-contract adding referenceTasks (resetPeer: false)
+  factory.setContract({
+    task: "T-live",
+    workspace: root,
+    gate: "true",
+    referenceTasks: ["S-recontract"],
+    description: "Updated brief with scout ref",
+    hasLivePeer: true,
+  });
+
+  const sent: string[] = [];
+  const fakeDaemon = {
+    agents: {
+      ref: () => ({
+        send: async (msg: string) => {
+          sent.push(msg);
+        },
+      }),
+    },
+  } as any;
+
+  const repoke1 = await handleSpoolRequest(
+    factory,
+    {
+      id: "rp-ref-1",
+      kind: "repoke",
+      task: "T-live",
+      agent: "peer-live-1",
+      message: "Use the attached scout findings.",
+      seat: "lead",
+    },
+    { daemon: fakeDaemon },
+  );
+  assert.equal(repoke1.ok, true);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!, /## Prior Technical Findings \(Read-Only Context\)/);
+  assert.match(sent[0]!, /api\/orders\.ts:77/);
+  assert.match(sent[0]!, /\.paseo-ref\/S-recontract\.md/);
+  assert.equal(existsSync(join(wt.path, ".paseo-ref", "S-recontract.md")), true);
+
+  // Subsequent unchanged repoke omits the findings block
+  const repoke2 = await handleSpoolRequest(
+    factory,
+    {
+      id: "rp-ref-2",
+      kind: "repoke",
+      task: "T-live",
+      agent: "peer-live-1",
+      message: "Follow-up ruling.",
+      seat: "lead",
+    },
+    { daemon: fakeDaemon },
+  );
+  assert.equal(repoke2.ok, true);
+  assert.equal(sent.length, 2);
+  assert.match(sent[1]!, /unchanged/);
+  assert.doesNotMatch(sent[1]!, /## Prior Technical Findings/);
 });

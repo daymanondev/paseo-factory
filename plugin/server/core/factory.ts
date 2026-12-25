@@ -3454,6 +3454,11 @@ export function findRecentUnreferencedScouts(
   currentTask: string,
   workspace: string,
 ): string[] {
+  const alreadyReferenced = new Set<string>();
+  for (const evt of events) {
+    if (evt.event !== "contract_set" || evt.workspace !== workspace) continue;
+    for (const ref of evt.referenceTasks ?? []) alreadyReferenced.add(ref);
+  }
   const seen = new Set<string>();
   const recentTasks: Array<{ task: string; disposition: PeerDisposition }> = [];
   for (let i = events.length - 1; i >= 0; i--) {
@@ -3467,6 +3472,7 @@ export function findRecentUnreferencedScouts(
   const matches: string[] = [];
   for (const item of recentTasks) {
     if (item.disposition !== "scout" && item.disposition !== "architect") continue;
+    if (alreadyReferenced.has(item.task)) continue;
     if (findLatestGreenHandoff(events, item.task) !== undefined) {
       matches.push(item.task);
       if (matches.length >= 3) break;

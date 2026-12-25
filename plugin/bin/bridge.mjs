@@ -3229,10 +3229,11 @@ function formatReopenIfBlock(reopenConditions) {
   if (items.length === 1) return `Reopen if: ${items[0]}`;
   return ["Reopen if:", ...items.map((item) => `- ${item}`)].join("\n");
 }
-function activeContractSnapshot(contract) {
+function activeContractSnapshot(contract, referenceFindingsBlock) {
   const disposition = contract?.disposition ?? "engineer";
   const gate = contract?.gate ?? "";
   const scope = contract?.scope === void 0 ? isReadOnlyPeerDisposition(disposition) ? "(none \u2014 read-only)" : "(unrestricted)" : contract.scope.length === 0 ? "(none)" : contract.scope.join(", ");
+  const refBlock = referenceFindingsBlock?.trim() ?? "";
   const reopenIf = formatReopenIfBlock(contract?.reopenConditions);
   return [
     `Active Contract Snapshot${contract === void 0 ? "" : ` (contract seq ${contract.seq})`}:`,
@@ -3240,14 +3241,15 @@ function activeContractSnapshot(contract) {
     `Gate: ${gate.trim() === "" ? "(none)" : `\`${gate}\``}`,
     `Scope: ${scope}`,
     `Description: ${contract?.description === void 0 || contract.description.trim() === "" ? "(no description on this Contract)" : contract.description}`,
+    ...refBlock === "" ? [] : [refBlock],
     ...reopenIf === "" ? [] : [reopenIf]
   ].join("\n");
 }
-function formatActiveContractDelta(contract, unchanged) {
+function formatActiveContractDelta(contract, unchanged, referenceFindingsBlock) {
   if (unchanged && contract !== void 0) {
     return `Active Contract: seq ${contract.seq} (unchanged)`;
   }
-  return activeContractSnapshot(contract);
+  return activeContractSnapshot(contract, referenceFindingsBlock);
 }
 function formatDenialStallCitation(denial) {
   if (denial === void 0) return void 0;

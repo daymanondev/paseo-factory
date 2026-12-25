@@ -31,6 +31,7 @@ export declare function driverSpawnRequest(input: {
   driverProjectSlug?: string;
   task: string;
   provider: string;
+  explicitProvider?: boolean;
   arity: number;
   worktree?: string;
   thinking?: string;

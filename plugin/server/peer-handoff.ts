@@ -103,6 +103,7 @@ interface PeerHandoffState {
   haltTokens?: number;
   haltMark?: number;
   ownerLane?: string;
+  ownerLaneExplicit?: boolean;
   toAccountSlot?: string;
   fromLane?: string;
   toLane?: string;
@@ -233,28 +234,54 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
     slug: string,
     task: string,
     ownerLane?: string,
+    ownerLaneExplicit?: boolean,
   ): Promise<{ lane: string; accountSlot?: string }> => {
     const taskFactory = factoryOf(slug, task);
     const disposition = taskFactory.contractFor(task)?.disposition;
-    const dispatchThinking =
-      ownerLane !== undefined
-        ? undefined
-        : projectTask(eventsOf(slug), task).history.findLast(
-            (event): event is Extract<LedgerEvent, { event: "spawn_dispatched" }> => event.event === "spawn_dispatched",
-          )?.thinking;
+    const spawnThinking = projectTask(eventsOf(slug), task).history.findLast(
+      (event): event is Extract<LedgerEvent, { event: "spawn_dispatched" }> => event.event === "spawn_dispatched",
+    )?.thinking;
+    if (ownerLane !== undefined && ownerLaneExplicit !== false) {
+      return resolvePeerDispatchTarget({
+        factory: taskFactory,
+        daemon: deps.daemon(),
+        requestedProvider: ownerLane,
+        projectSlug: slug,
+        explicitOverride: true,
+        ...(disposition === undefined ? {} : { disposition }),
+        onLog: deps.log,
+      });
+    }
+    if (ownerLane !== undefined && ownerLaneExplicit === false) {
+      return resolvePeerDispatchTarget({
+        factory: taskFactory,
+        daemon: deps.daemon(),
+        requestedProvider: ownerLane,
+        projectSlug: slug,
+        quotaFallbackTarget: true,
+        ...(disposition === undefined ? {} : { disposition }),
+        ...(spawnThinking === undefined ? {} : { thinking: spawnThinking }),
+        onLog: deps.log,
+      });
+    }
     return resolvePeerDispatchTarget({
       factory: taskFactory,
       daemon: deps.daemon(),
-      requestedProvider: ownerLane ?? "worker",
+      requestedProvider: "worker",
       projectSlug: slug,
       ...(disposition === undefined ? {} : { disposition }),
-      ...(dispatchThinking === undefined ? {} : { thinking: dispatchThinking }),
-      ...(ownerLane === undefined && deps.quotaReader !== undefined ? { quotaReader: deps.quotaReader } : {}),
+      ...(spawnThinking === undefined ? {} : { thinking: spawnThinking }),
+      ...(deps.quotaReader !== undefined ? { quotaReader: deps.quotaReader } : {}),
       onLog: deps.log,
     });
   };
-  const successorProviderFor = async (slug: string, task: string, ownerLane?: string): Promise<string> =>
-    (await successorTargetFor(slug, task, ownerLane)).lane;
+  const successorProviderFor = async (
+    slug: string,
+    task: string,
+    ownerLane?: string,
+    ownerLaneExplicit?: boolean,
+  ): Promise<string> =>
+    (await successorTargetFor(slug, task, ownerLane, ownerLaneExplicit)).lane;
 
   const writeSubstituteSummary = async (
     slug: string,
@@ -423,7 +450,7 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
     // Adopt it, and count even an already archived automatic successor.
     successorId ??= boundTaskPeers({ stateDir: deps.stateDir, slug, task, events: eventsOf(slug), live: all }).find(agent => agent.id !== state.outgoingId)?.id;
     if (!successorId) {
-      const target = await successorTargetFor(slug, task, state.ownerLane);
+      const target = await successorTargetFor(slug, task, state.ownerLane, state.ownerLaneExplicit);
       const provider = target.lane;
       const effectiveAccountSlot = state.toAccountSlot ?? target.accountSlot;
       state.toLane = provider;
@@ -565,6 +592,7 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
                   peerHandoffCount: MAX_PEER_HANDOFFS,
                   ...(state.andonCheckpointEpochSeq === undefined ? {} : { andonCheckpointEpochSeq: state.andonCheckpointEpochSeq }),
                   ...(state.ownerLane === undefined ? {} : { ownerLane: state.ownerLane }),
+                  ...(state.ownerLaneExplicit === undefined ? {} : { ownerLaneExplicit: state.ownerLaneExplicit }),
                   phase: "retiring",
                   reason: "context-mark",
                   haltReason: "zero-progress-early-stop",
@@ -626,6 +654,7 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
             peerHandoffCount: MAX_PEER_HANDOFFS,
             ...(state.andonCheckpointEpochSeq === undefined ? {} : { andonCheckpointEpochSeq: state.andonCheckpointEpochSeq }),
             ...(state.ownerLane === undefined ? {} : { ownerLane: state.ownerLane }),
+            ...(state.ownerLaneExplicit === undefined ? {} : { ownerLaneExplicit: state.ownerLaneExplicit }),
             phase: "retiring",
             reason: "context-mark",
             haltReason: isReadOnlyPeerDisposition(contract.disposition) ? "read-only-ceiling" : "zero-progress-ceiling",
@@ -648,13 +677,14 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
           peerHandoffCount: state.peerHandoffCount,
           ...(state.andonCheckpointEpochSeq === undefined ? {} : { andonCheckpointEpochSeq: state.andonCheckpointEpochSeq }),
           ownerLane: state.ownerLane,
+          ...(state.ownerLaneExplicit === undefined ? {} : { ownerLaneExplicit: state.ownerLaneExplicit }),
           phase: "extracting",
           reason: "context-mark",
           outgoingId: peer.id,
           requestedAt: Date.now(),
           worktree,
           fromLane: snapshotLane(peer),
-          toLane: await successorProviderFor(slug, task, state.ownerLane),
+          toLane: await successorProviderFor(slug, task, state.ownerLane, state.ownerLaneExplicit),
           localHandoffStamp: fileStamp(join(worktree, ".paseo-peer-handoff.md")),
           ...(priorHandover !== undefined ? { priorHandover } : {}),
         };
@@ -699,6 +729,7 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
       peerHandoffCount: state.peerHandoffCount,
       ...(state.andonCheckpointEpochSeq === undefined ? {} : { andonCheckpointEpochSeq: state.andonCheckpointEpochSeq }),
       ...(state.ownerLane === undefined ? {} : { ownerLane: state.ownerLane }),
+      ...(state.ownerLaneExplicit === undefined ? {} : { ownerLaneExplicit: state.ownerLaneExplicit }),
       phase: "idle",
     });
     writeHandoffProgress(deps.stateDir, slug, null, seat);
@@ -734,7 +765,10 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
         const worktree = factoryOf(input.slug, task).worktreeFor(task);
         if (!worktree) return { ok: false, code: "peer-worktree-unavailable", error: "Task has no worktree" };
         try { worktreeDigest(worktree, contract); } catch (error) { return { ok: false, code: "peer-worktree-unavailable", error: String(error) }; }
+        const hasManualLane = input.lane !== undefined;
+        const hasQuotaTarget = !hasManualLane && input.reason === "quota-limit" && input.toLane !== undefined;
         const ownerLane = input.lane ?? (input.reason === "quota-limit" ? input.toLane : undefined) ?? state.ownerLane;
+        const ownerLaneExplicit = hasManualLane ? true : hasQuotaTarget ? false : state.ownerLaneExplicit;
         const handoffReason = input.reason === "quota-limit" ? "quota-limit" : "owner";
         if (handoffReason === "quota-limit" && (state.quotaHandoffCount ?? 0) >= MAX_QUOTA_HANDOFFS_PER_EPISODE) {
           return { ok: false, code: "quota-handoff-limit", error: "Quota handoff limit reached for this task epoch" };
@@ -746,6 +780,7 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
           ...(state.quotaHandoffCount !== undefined ? { quotaHandoffCount: state.quotaHandoffCount } : {}),
           ...(state.andonCheckpointEpochSeq === undefined ? {} : { andonCheckpointEpochSeq: state.andonCheckpointEpochSeq }),
           ownerLane,
+          ...(ownerLaneExplicit === undefined ? {} : { ownerLaneExplicit }),
           ...(input.toAccountSlot ? { toAccountSlot: input.toAccountSlot } : {}),
           reason: handoffReason,
           phase: "extracting",
@@ -753,7 +788,7 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
           requestedAt: Date.now(),
           worktree,
           fromLane: snapshotLane(peer),
-          toLane: await successorProviderFor(input.slug, task, ownerLane),
+          toLane: await successorProviderFor(input.slug, task, ownerLane, ownerLaneExplicit),
           localHandoffStamp: fileStamp(join(worktree, ".paseo-peer-handoff.md")),
           forceSubstitute: input.action === "replaceNow",
           ...(priorHandover !== undefined ? { priorHandover } : {}),
