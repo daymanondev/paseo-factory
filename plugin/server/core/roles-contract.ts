@@ -420,7 +420,7 @@ export function buildRoleKickoffPrompt(
   // renderRoleContract("lead") already embeds linkedDesignSpecification, so the
   // outer prepend runs only for the other roles — the Open Design Linked
   // Specification must appear exactly once per kickoff (v0.0.97, ADR 0047 §1).
-  const linkedDesignPrefix = role === "lead" ? [] : [linkedDesignSpecification(options.project?.root)];
+  const linkedDesignPrefix = role === "lead" ? [] : [linkedDesignSpecification(options.project?.root, undefined, role)];
   let effectiveHelperMcps: ProjectHelperMcpRosterEntry[] = [];
   if (role === "lead" || role === "agent") {
     if (options.helperMcps !== undefined) {

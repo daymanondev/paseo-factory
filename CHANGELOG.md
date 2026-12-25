@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.63.1] - 2026-12-25
+
+### Lean Peer Turn-1 Payload & Codex Memory Isolation
+
+- Isolate Codex Factory `agent` (Peer) and `lead` interactive sessions from global personal memories via `CODEX_NO_MEMORY_WRAP` (`--disable memories`) and `MOBILE_CODEX_LEAD_WRAP` in `plugin/server/roles.ts`, keeping `MOBILE_CODEX_WRAP` unchanged for mobile `supervisor`, omitting wraps on `history` opens, and preserving custom wraps on non-mobile seats.
+- Deduplicate `## Linked Projects (Read-Only Contracts)` across Peer spawns by keeping `plugin/server/roles.ts` (`injectRoleOnCreate` / `renderLiveRoleContract`) as the single source of truth and removing the redundant Turn-1 user-prompt copies from `plugin/bin/bridge.mjs` (`lead_dispatch_agent`), `plugin/server/peer-handoff.ts`, and `plugin/server/peer-watchdog.ts`.
+- Pass `role` into `linkedDesignSpecification` from `buildRoleKickoffPrompt` (`src/roles-contract.ts`) and render a concise, topology-blind Peer line for `role === "agent"` (`src/linked-design.ts`), removing Lead-only design-catalog clauses from Peer prompts.
+
 ## [0.63.0] - 2026-12-25
 
 ### 2-Tier Gate & 0→1 / Port Blueprint Phase

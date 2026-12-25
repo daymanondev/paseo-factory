@@ -1635,6 +1635,23 @@ export const MOBILE_CODEX_WRAP = [
   ].join(" "), "factory-mobile-codex",
 ] as const;
 
+export const CODEX_NO_MEMORY_WRAP = [
+  "/bin/sh", "-c",
+  'exec "$@" --disable memories',
+  "factory-codex-no-memory",
+] as const;
+
+export const MOBILE_CODEX_LEAD_WRAP = [
+  "/bin/sh", "-c",
+  ['exec "$@"',
+    "--disable memories",
+    "--disable computer_use --disable browser_use --disable browser_use_external",
+    "--disable browser_use_full_cdp_access --disable in_app_browser",
+    ...["browser", "computer-use", "unified-computer-use"].map(id => `-c 'plugins."${id}@openai-bundled".enabled=false'`),
+    ...["cua_repl", "node_repl"].map(id => `-c 'mcp_servers.${id}={enabled=false,command="false"}'`),
+  ].join(" "), "factory-mobile-codex",
+] as const;
+
 /**
  * The `agent.session_open` injection (channel 3): every launch of a seat or
  * working-agent shell re-carries its `PASEO_FACTORY_*` identity, associates
@@ -1772,10 +1789,15 @@ export function injectSessionEnv<
     const restrictCodex = effectiveFamily === "codex" && resolved.role !== "agent" &&
       request.purpose === "interactive" &&
       resolveEffectiveSupervisorStoreReleaseCapability(stateDir, resolved.promptProject.slug, workspaceForMcp).isMobile;
-    if (restrictCodex && request.wrap && JSON.stringify(request.wrap) !== JSON.stringify(MOBILE_CODEX_WRAP)) {
+    const requiredMobileWrap = resolved.role === "lead" ? MOBILE_CODEX_LEAD_WRAP : MOBILE_CODEX_WRAP;
+    if (restrictCodex && request.wrap && JSON.stringify(request.wrap) !== JSON.stringify(requiredMobileWrap)) {
       throw new Error("Mobile seat already has a different launch wrapper. Cannot enforce store UI restrictions.");
     }
-    const launch = restrictCodex ? { wrap: MOBILE_CODEX_WRAP } : {};
+    const launch = restrictCodex
+      ? { wrap: requiredMobileWrap }
+      : effectiveFamily === "codex" && (resolved.role === "agent" || resolved.role === "lead") && request.purpose === "interactive" && request.wrap === undefined
+        ? { wrap: CODEX_NO_MEMORY_WRAP }
+        : {};
     const nextMcpServers = resolveSessionMcpServers({
       requestMcpServers: request.mcpServers,
       role: resolved.role,

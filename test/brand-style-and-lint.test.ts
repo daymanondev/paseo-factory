@@ -107,4 +107,6 @@ test("linkedDesignSpecification activates on Factory-native design/ and keeps vi
   assert.match(leadSpec, /Visual-Evidence & Screenshot Boundary/);
   const agentSpec = linkedDesignSpecification(root, undefined, "agent");
   assert.doesNotMatch(agentSpec, /Visual-Evidence & Screenshot Boundary/);
+  assert.doesNotMatch(agentSpec, /\bLead\b|Peer contracts/);
+  assert.match(agentSpec, /Inspect `design\/` in this worktree when your task touches UI/);
 });

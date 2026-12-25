@@ -17,7 +17,6 @@ import { stopAgentViaCli, type DaemonReply } from "./daemon-cli.ts";
 import { boundTaskPeers, peerIsRunning } from "./task-peers.ts";
 import { associateTaskPeer, createTaskPeer, resolvePeerDispatchTarget, resolveSpawnWorkspaceAndParent } from "./spool.ts";
 import { buildPeerContinuationPrompt } from "./core/peer-prompt.ts";
-import { buildLinkedSiblingManifest } from "./core/product-contracts.ts";
 import { laneRef, readHandoffProgress, writeHandoffProgress } from "./handoff-progress.ts";
 import type { HandoffRequest, HandoffReply, HandoffProgress } from "../shared/handoff.ts";
 import {
@@ -437,7 +436,6 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
         ...(effectiveAccountSlot ? { factoryAccountSlot: effectiveAccountSlot } : {}),
       };
       // The unified disposition-aware continuation prompt (ADR 0054 §3, ADR 0069, ADR 0075 Q6/Q11).
-      const linkedProjects = buildLinkedSiblingManifest(deps.stateDir, slug);
       let referenceFindings = resolveContractReferences(eventsOf(slug), contract.referenceTasks);
       if (state.worktree && referenceFindings.some((finding) => finding.truncated)) {
         referenceFindings = materializeOverflowReferences(contract.workspace, state.worktree, referenceFindings);
@@ -448,7 +446,6 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
         digest,
         handoffPath: path,
         handoffBody: readFileSync(path, "utf8"),
-        ...(linkedProjects.length > 0 ? { linkedProjects } : {}),
         ...(referenceFindings.length > 0 ? { referenceFindings } : {}),
       });
       if (!eligible(slug, contract)) return;

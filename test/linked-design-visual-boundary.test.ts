@@ -27,6 +27,12 @@ test('visual evidence boundary reaches only linked Lead surfaces', t => {
     assert.match(text, /Design source \(a Lead NEVER reads/);
   }
   for (const text of [...unlinked, ...surfaces('supervisor'), buildRoleKickoffPrompt('agent', { project }), renderRoleContract('agent', { project }), linkedDesignSpecification(root)]) assert.doesNotMatch(text, /Visual-Evidence & Screenshot Boundary|NEVER loads/);
+  for (const text of [buildRoleKickoffPrompt('agent', { project }), renderRoleContract('agent', { project }), linkedDesignSpecification(root, undefined, 'agent')]) {
+    assert.doesNotMatch(text, /\bLead\b|Peer contracts/);
+  }
+  for (const text of [buildRoleKickoffPrompt('agent', { project }), linkedDesignSpecification(root, undefined, 'agent')]) {
+    assert.match(text, /Inspect `design\/` in this worktree when your task touches UI/);
+  }
   rmSync(join(root, 'design'), { recursive: true });
   assert.deepEqual(surfaces('lead'), unlinked);
 });

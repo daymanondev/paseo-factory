@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyProviderExecutionFence, injectSessionEnv, MOBILE_CODEX_WRAP } from "../plugin/server/roles.ts";
+import { applyProviderExecutionFence, CODEX_NO_MEMORY_WRAP, injectSessionEnv, MOBILE_CODEX_LEAD_WRAP, MOBILE_CODEX_WRAP } from "../plugin/server/roles.ts";
 
 for (const role of ["supervisor", "lead", "agent"] as const) {
   for (const provider of ["opencode", "copilot"] as const) {
@@ -207,12 +207,83 @@ test("mobile Codex release seats remove desktop controls on interactive create a
         mcpServers: { cua_repl: {}, playwright: {}, paseo_factory: {} }, wrap: undefined as readonly string[] | undefined };
       for (const reason of ["create", "resume"]) {
         const result = injectSessionEnv({ ...request, purpose: "interactive", reason }, join(root,"state"), root);
-        assert.deepEqual(result?.wrap, MOBILE_CODEX_WRAP);
+        const expectedWrap = role === "lead" ? MOBILE_CODEX_LEAD_WRAP : MOBILE_CODEX_WRAP;
+        assert.deepEqual(result?.wrap, expectedWrap);
         assert.deepEqual(Object.keys(result?.mcpServers ?? {}), ["paseo_factory"]);
         assert.match(result!.wrap![2]!, /--disable computer_use/);
         assert.match(result!.wrap![2]!, /--disable browser_use/);
+        if (role === "lead") {
+          assert.match(result!.wrap![2]!, /--disable memories/);
+        } else {
+          assert.doesNotMatch(result!.wrap![2]!, /--disable memories/);
+        }
       }
       assert.equal(injectSessionEnv({ ...request, purpose: "history" }, join(root,"state"), root)?.wrap, undefined);
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("non-mobile Codex agent and lead disable memories on interactive create/resume while preserving custom wrap and supervisor defaults", () => {
+  const root = mkdtempSync(join(tmpdir(), "codex-no-mem-"));
+  try {
+    const app = join(root, "app");
+    const stateDir = join(root, "state");
+    mkdirSync(join(app, ".git"), { recursive: true });
+    const customWrap = ["/bin/sh", "-c", 'exec "$@" --custom-flag', "custom"] as const;
+
+    const leadRequest = {
+      agentId: "lead-1",
+      provider: "codex",
+      cwd: app,
+      env: { PASEO_FACTORY_SEAT: "lead" },
+      wrap: undefined as readonly string[] | undefined,
+    };
+    for (const reason of ["create", "resume"]) {
+      const result = injectSessionEnv({ ...leadRequest, purpose: "interactive", reason }, stateDir, root);
+      assert.deepEqual(result?.wrap, CODEX_NO_MEMORY_WRAP);
+      assert.match(result!.wrap![2]!, /--disable memories/);
+    }
+    assert.equal(injectSessionEnv({ ...leadRequest, purpose: "history" }, stateDir, root)?.wrap, undefined);
+    assert.deepEqual(
+      injectSessionEnv({ ...leadRequest, purpose: "interactive", reason: "create", wrap: customWrap }, stateDir, root)?.wrap,
+      customWrap,
+    );
+
+    const peerWorktree = join(stateDir, "projects", "app-000000", "worktrees", "T-1");
+    mkdirSync(peerWorktree, { recursive: true });
+    const agentRequest = {
+      agentId: "agent-1",
+      provider: "codex",
+      cwd: peerWorktree,
+      env: { PASEO_FACTORY_SEAT: "agent", PASEO_FACTORY_TASK: "T-1" },
+      wrap: undefined as readonly string[] | undefined,
+    };
+    for (const reason of ["create", "resume"]) {
+      const result = injectSessionEnv({ ...agentRequest, purpose: "interactive", reason }, stateDir, root);
+      assert.deepEqual(result?.wrap, CODEX_NO_MEMORY_WRAP);
+      assert.match(result!.wrap![2]!, /--disable memories/);
+    }
+    assert.equal(injectSessionEnv({ ...agentRequest, purpose: "history" }, stateDir, root)?.wrap, undefined);
+    assert.deepEqual(
+      injectSessionEnv({ ...agentRequest, purpose: "interactive", reason: "create", wrap: customWrap }, stateDir, root)?.wrap,
+      customWrap,
+    );
+
+    const supResult = injectSessionEnv(
+      {
+        agentId: "sup-1",
+        provider: "codex",
+        cwd: app,
+        env: { PASEO_FACTORY_SEAT: "supervisor" },
+        purpose: "interactive",
+        reason: "create",
+        wrap: undefined,
+      },
+      stateDir,
+      root,
+    );
+    assert.equal(supResult?.wrap, undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

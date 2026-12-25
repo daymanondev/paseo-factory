@@ -42,7 +42,6 @@ import { atomicJson, readOptionalJson } from "./core/json-store.ts";
 import { DEFAULT_LANE, loadLanes, parseLane } from "./core/lanes.ts";
 import { formatDenialStallCitation, repokeCompletionFooter, formatActiveContractDelta } from "./core/disposition-prompt.ts";
 import { buildPeerContinuationPrompt } from "./core/peer-prompt.ts";
-import { buildLinkedSiblingManifest } from "./core/product-contracts.ts";
 import { listProductRegistrations } from "./core/products.ts";
 import { listProjectRegistrations, projectStateDir, readProjectRegistration } from "./core/project.ts";
 import {
@@ -1640,7 +1639,6 @@ export function createPeerWatchdog(deps: PeerWatchdogDeps) {
       handoffBody = "(no prior handover available)";
     }
     const digest = buildPeerWorktreeDigest(worktree, contract);
-    const linkedProjects = buildLinkedSiblingManifest(deps.stateDir, input.slug);
     let referenceFindings = resolveContractReferences(owner.ledger.events, contract.referenceTasks);
     if (worktree && referenceFindings.some((finding) => finding.truncated)) {
       referenceFindings = materializeOverflowReferences(contract.workspace, worktree, referenceFindings);
@@ -1651,7 +1649,6 @@ export function createPeerWatchdog(deps: PeerWatchdogDeps) {
       digest,
       handoffPath: handoffFilePath,
       handoffBody,
-      ...(linkedProjects.length > 0 ? { linkedProjects } : {}),
       ...(referenceFindings.length > 0 ? { referenceFindings } : {}),
     });
     if (record.wasRunningAtArchive) {

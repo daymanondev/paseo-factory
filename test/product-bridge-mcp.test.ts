@@ -555,8 +555,7 @@ test("bridge routes Product dispatches, waitFor digests, linked_*, inspect/setup
   });
   assert.equal((leadSpawnRes[1].result as { isError?: boolean }).isError, undefined);
   const peerPromptSent = createdPrompts.find((c) => (c.prompt ?? "").includes("MOB-1"))?.prompt ?? "";
-  assert.match(peerPromptSent, /## Linked Projects \(Read-Only Contracts\)/);
-  assert.match(peerPromptSent, new RegExp(regA.slug));
+  assert.doesNotMatch(peerPromptSent, /## Linked Projects \(Read-Only Contracts\)/);
   assert.doesNotMatch(peerPromptSent, /productSlug|Acme Product|waitFor|dispatchId/);
 
   const driverBrief = (renderBrief as (...args: unknown[]) => string)(

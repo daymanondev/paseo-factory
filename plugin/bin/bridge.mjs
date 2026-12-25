@@ -4257,41 +4257,6 @@ function readProjectRootFromStateDir(stateDir, slug) {
   }
   return undefined;
 }
-function readLinkedSiblingManifest(stateDir, callerProjectSlug) {
-  if (!stateDir || !callerProjectSlug) return [];
-  const product = productPolicy.findProductByProject(stateDir, callerProjectSlug);
-  if (!product || !Array.isArray(product.members) || product.members.length < 2) return [];
-  const gitBin = bridgePrimitives.resolveRealGitBinary(stateDir);
-  const manifest = [];
-  for (const member of product.members) {
-    if (member.slug === callerProjectSlug) continue;
-    const root = readProjectRootFromStateDir(stateDir, member.slug);
-    let headSha = null;
-    if (root && existsSync(root)) {
-      try {
-        const out = execFileSync(gitBin, ["rev-parse", "--verify", "HEAD"], {
-          cwd: root,
-          encoding: "utf8",
-          timeout: 3000,
-          stdio: ["ignore", "pipe", "pipe"],
-        }).trim();
-        if (out !== "") headSha = out;
-      } catch {
-        headSha = null;
-      }
-    }
-    manifest.push({
-      slug: member.slug,
-      ...(member.role ? { role: member.role } : {}),
-      dependsOn: Array.isArray(member.dependsOn) ? [...member.dependsOn] : [],
-      contractPaths: Array.isArray(member.contractPaths) ? [...member.contractPaths] : [],
-      root: root ?? "",
-      headSha,
-      isPrimary: member.slug === product.primaryProject,
-    });
-  }
-  return manifest;
-}
 function resolveSessionStoreReleaseCapability(ctx, args) {
   const callerProduct =
     ctx.stateDir && ctx.projectSlug
@@ -5407,7 +5372,6 @@ async function handleToolCall(name, rawArgs) {
         }
         worktree = prep.worktree;
       }
-      const linkedProjects = ctx.projectSlug ? readLinkedSiblingManifest(ctx.stateDir, ctx.projectSlug) : [];
       const taskPrompt =
         typeof args.prompt === "string" && args.prompt.trim() !== ""
           ? args.prompt.trim()
@@ -5419,7 +5383,6 @@ async function handleToolCall(name, rawArgs) {
               scope: contract?.scope,
               artifact: contract?.artifact,
               reopenConditions: contract?.reopenConditions,
-              ...(linkedProjects.length > 0 ? { linkedProjects } : {}),
             });
       const reply = await roundTripSpool(ctx, {
         id: randomId(),
