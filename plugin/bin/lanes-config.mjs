@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { projectStateDir } from "./project.mjs";
 
 export const LANE_NAMES = ["supervisor", "lead", "worker", "watch", "freshEyes"];
+export const DISPOSITION_LANE_KEYS = ["engineer", "designer", "architect", "reviewer", "scout"];
 export const DEFAULT_LANE = "pi/zcode/glm-5.3";
 export const EYE_JSON_LANE = "eye.json";
 
@@ -85,7 +86,7 @@ function lanesEntries(path) {
   try {
     raw = readFileSync(path, "utf8");
   } catch {
-    return { ok: true, entries: {} };
+    return { ok: true, entries: {}, dispositionLanes: {} };
   }
   let parsed;
   try {
@@ -105,51 +106,131 @@ function lanesEntries(path) {
     if (error !== undefined) return { ok: false, reason: `${path}: ${error}` };
     entries[name] = migrateLegacyZcodeLane(value.trim());
   }
-  return { ok: true, entries };
+  const dispositionLanes = {};
+  if (parsed.dispositionLanes !== undefined) {
+    if (typeof parsed.dispositionLanes !== "object" || parsed.dispositionLanes === null || Array.isArray(parsed.dispositionLanes)) {
+      return { ok: false, reason: `${path}: dispositionLanes must be a JSON object` };
+    }
+    for (const key of DISPOSITION_LANE_KEYS) {
+      const value = parsed.dispositionLanes[key];
+      if (value === undefined) continue;
+      if (value === null) {
+        dispositionLanes[key] = null;
+        continue;
+      }
+      if (typeof value !== "string") {
+        return { ok: false, reason: `${path}: dispositionLanes.${key} must be a string or null` };
+      }
+      const trimmed = value.trim();
+      const error = laneError("worker", trimmed);
+      if (error !== undefined) return { ok: false, reason: `${path}: dispositionLanes.${key}: ${error}` };
+      dispositionLanes[key] = migrateLegacyZcodeLane(trimmed);
+    }
+  }
+  let dispositionFallbackToWorker;
+  if (parsed.dispositionFallbackToWorker !== undefined) {
+    if (typeof parsed.dispositionFallbackToWorker !== "boolean") {
+      return { ok: false, reason: `${path}: dispositionFallbackToWorker must be a boolean` };
+    }
+    dispositionFallbackToWorker = parsed.dispositionFallbackToWorker;
+  }
+  return {
+    ok: true,
+    entries,
+    dispositionLanes,
+    ...(dispositionFallbackToWorker !== undefined ? { dispositionFallbackToWorker } : {}),
+  };
+}
+
+function mergeDispositionLanesLayer(base, overlay) {
+  const merged = { ...base };
+  for (const key of DISPOSITION_LANE_KEYS) {
+    const value = overlay[key];
+    if (value === undefined) continue;
+    if (value === null) delete merged[key];
+    else merged[key] = value;
+  }
+  return merged;
 }
 
 /**
- * Mirrors loadLanes: machine file over the six defaults, then the Project's
+ * Mirrors loadLanes: machine file over the five defaults, then the Project's
  * override file layered on top when a slug is given; absent → defaults,
  * partial → filled, broken → a named refusal naming the file.
+ * Also layers optional `dispositionLanes` and `dispositionFallbackToWorker`.
  */
 export function loadLanes(stateDir, projectSlug) {
   const machine = lanesEntries(lanesPath(stateDir));
   if (!machine.ok) return machine;
   let lanes = { ...defaultLanes(), ...machine.entries };
-  if (projectSlug === undefined) return { ok: true, lanes };
+  let dispositionLanes = mergeDispositionLanesLayer({}, machine.dispositionLanes);
+  let dispositionFallbackToWorker = machine.dispositionFallbackToWorker ?? true;
+  if (projectSlug === undefined) return { ok: true, lanes, dispositionLanes, dispositionFallbackToWorker };
   const project = lanesEntries(projectLanesPath(stateDir, projectSlug));
   if (!project.ok) return project;
   lanes = { ...lanes, ...project.entries };
-  return { ok: true, lanes };
+  dispositionLanes = mergeDispositionLanesLayer(dispositionLanes, project.dispositionLanes);
+  if (project.dispositionFallbackToWorker !== undefined) {
+    dispositionFallbackToWorker = project.dispositionFallbackToWorker;
+  }
+  return { ok: true, lanes, dispositionLanes, dispositionFallbackToWorker };
 }
 
 /**
- * Mirrors explicitLanes in src/lanes.ts: the lanes one file itself names —
- * the seed persistence keeps, so a save never materializes the defaults.
+ * Mirrors explicitLanesFile in src/lanes.ts: the entries one file itself names —
+ * the seed persistence keeps, so a save never materializes defaults and never
+ * erases `dispositionLanes` or `dispositionFallbackToWorker`.
  */
-function explicitLanes(path) {
+function explicitLanesFile(path) {
   let parsed;
   try {
     parsed = JSON.parse(readFileSync(path, "utf8"));
   } catch {
-    return {};
+    return { lanes: {}, dispositionLanes: {} };
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
-  const explicit = {};
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { lanes: {}, dispositionLanes: {} };
+  }
+  const lanes = {};
   for (const name of LANE_NAMES) {
     const value = parsed[name];
-    if (typeof value === "string") explicit[name] = migrateLegacyZcodeLane(value.trim());
+    if (typeof value === "string") lanes[name] = migrateLegacyZcodeLane(value.trim());
   }
-  return explicit;
+  const dispositionLanes = {};
+  if (typeof parsed.dispositionLanes === "object" && parsed.dispositionLanes !== null && !Array.isArray(parsed.dispositionLanes)) {
+    for (const key of DISPOSITION_LANE_KEYS) {
+      const value = parsed.dispositionLanes[key];
+      if (value === null) dispositionLanes[key] = null;
+      else if (typeof value === "string") dispositionLanes[key] = migrateLegacyZcodeLane(value.trim());
+    }
+  }
+  const dispositionFallbackToWorker =
+    typeof parsed.dispositionFallbackToWorker === "boolean" ? parsed.dispositionFallbackToWorker : undefined;
+  return {
+    lanes,
+    dispositionLanes,
+    ...(dispositionFallbackToWorker !== undefined ? { dispositionFallbackToWorker } : {}),
+  };
+}
+
+function writeLanesFileObject(target, state) {
+  const out = { ...state.lanes };
+  if (Object.keys(state.dispositionLanes).length > 0) {
+    out.dispositionLanes = state.dispositionLanes;
+  }
+  if (state.dispositionFallbackToWorker !== undefined) {
+    out.dispositionFallbackToWorker = state.dispositionFallbackToWorker;
+  }
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, `${JSON.stringify(out, null, 2)}\n`);
 }
 
 /**
  * Mirrors saveLanes: merge one lane over the effective table, validate,
  * persist only the named lanes into the TARGET file — the machine file, or
  * with a slug the Project's override file (a project save never materializes
- * machine lanes into it). loadLanes fills defaults at read time — the
- * eye.json retention invariant holds per layer.
+ * machine lanes into it). Preserves `dispositionLanes` and
+ * `dispositionFallbackToWorker` in the target file.
  */
 export function saveLanes(stateDir, update, projectSlug) {
   const current = loadLanes(stateDir, projectSlug);
@@ -164,16 +245,76 @@ export function saveLanes(stateDir, update, projectSlug) {
     trimmed[name] = migrateLegacyZcodeLane(value.trim());
   }
   const target = projectSlug === undefined ? lanesPath(stateDir) : projectLanesPath(stateDir, projectSlug);
-  const persisted = explicitLanes(target);
+  const persisted = explicitLanesFile(target);
   for (const name of LANE_NAMES) {
     const value = trimmed[name];
     if (value === undefined) continue;
     next[name] = value;
-    persisted[name] = value;
+    persisted.lanes[name] = value;
   }
-  mkdirSync(dirname(target), { recursive: true });
-  writeFileSync(target, `${JSON.stringify(persisted, null, 2)}\n`);
-  return { ok: true, lanes: next };
+  writeLanesFileObject(target, persisted);
+  return {
+    ok: true,
+    lanes: next,
+    dispositionLanes: current.dispositionLanes,
+    dispositionFallbackToWorker: current.dispositionFallbackToWorker,
+  };
+}
+
+/** Mirrors saveDispositionLanes in src/lanes.ts. */
+export function saveDispositionLanes(stateDir, update, projectSlug) {
+  const current = loadLanes(stateDir, projectSlug);
+  if (!current.ok) return current;
+  const machine = projectSlug !== undefined ? lanesEntries(lanesPath(stateDir)) : undefined;
+  if (machine !== undefined && !machine.ok) return machine;
+  const machineDisp = machine !== undefined ? mergeDispositionLanesLayer({}, machine.dispositionLanes) : {};
+  const machineFallback = machine?.dispositionFallbackToWorker ?? true;
+
+  const validated = {};
+  if (update?.lanes !== undefined) {
+    for (const key of DISPOSITION_LANE_KEYS) {
+      const value = update.lanes[key];
+      if (value === undefined) continue;
+      if (value === null) {
+        validated[key] = null;
+        continue;
+      }
+      if (typeof value !== "string") return { ok: false, reason: `dispositionLanes.${key} must be a string or null` };
+      const trimmed = value.trim();
+      const error = laneError("worker", trimmed);
+      if (error !== undefined) return { ok: false, reason: `dispositionLanes.${key}: ${error}` };
+      validated[key] = migrateLegacyZcodeLane(trimmed);
+    }
+  }
+
+  const target = projectSlug === undefined ? lanesPath(stateDir) : projectLanesPath(stateDir, projectSlug);
+  const persisted = explicitLanesFile(target);
+  const nextDisp = { ...persisted.dispositionLanes };
+  for (const key of DISPOSITION_LANE_KEYS) {
+    const value = validated[key];
+    if (value === undefined) continue;
+    if (value === null) {
+      if (projectSlug !== undefined && machineDisp[key] !== undefined) nextDisp[key] = null;
+      else delete nextDisp[key];
+    } else {
+      nextDisp[key] = value;
+    }
+  }
+  persisted.dispositionLanes = nextDisp;
+
+  if (typeof update?.fallbackToWorker === "boolean") {
+    if (projectSlug === undefined) {
+      if (update.fallbackToWorker === true) delete persisted.dispositionFallbackToWorker;
+      else persisted.dispositionFallbackToWorker = false;
+    } else if (update.fallbackToWorker === machineFallback) {
+      delete persisted.dispositionFallbackToWorker;
+    } else {
+      persisted.dispositionFallbackToWorker = update.fallbackToWorker;
+    }
+  }
+
+  writeLanesFileObject(target, persisted);
+  return loadLanes(stateDir, projectSlug);
 }
 
 /**
@@ -255,7 +396,23 @@ function readProfilesFile(stateDir) {
           migratedLanes[name] = migrateLegacyZcodeLane(migratedLanes[name].trim());
         }
       }
-      profiles[id] = { ...entry, lanes: migratedLanes };
+      let dispositionLanes;
+      if (entry.dispositionLanes && typeof entry.dispositionLanes === "object" && !Array.isArray(entry.dispositionLanes)) {
+        const migratedDisp = {};
+        for (const key of DISPOSITION_LANE_KEYS) {
+          const val = entry.dispositionLanes[key];
+          if (typeof val === "string" && val.trim() !== "") {
+            migratedDisp[key] = migrateLegacyZcodeLane(val.trim());
+          }
+        }
+        if (Object.keys(migratedDisp).length > 0) dispositionLanes = migratedDisp;
+      }
+      const { dispositionLanes: _dropDisp, ...restEntry } = entry;
+      profiles[id] = {
+        ...restEntry,
+        lanes: migratedLanes,
+        ...(dispositionLanes !== undefined ? { dispositionLanes } : {}),
+      };
     } else {
       profiles[id] = entry;
     }
@@ -360,9 +517,34 @@ export function saveLaneProfile(stateDir, input) {
   }
   const checked = profileLanesError(input?.lanes);
   if (!checked.ok) return checked;
+  let dispositionLanes;
+  if (input?.dispositionLanes !== undefined) {
+    const validatedDisp = {};
+    for (const key of DISPOSITION_LANE_KEYS) {
+      const raw = input.dispositionLanes[key];
+      if (raw === undefined) continue;
+      if (typeof raw !== "string") return { ok: false, reason: `dispositionLanes.${key} must be a string` };
+      const migrated = migrateLegacyZcodeLane(raw.trim());
+      const error = laneError("worker", migrated);
+      if (error !== undefined) return { ok: false, reason: `dispositionLanes.${key}: ${error}` };
+      validatedDisp[key] = migrated;
+    }
+    if (Object.keys(validatedDisp).length > 0) dispositionLanes = validatedDisp;
+  }
+  const dispositionFallbackToWorker =
+    typeof input?.dispositionFallbackToWorker === "boolean" && input.dispositionFallbackToWorker === false
+      ? false
+      : undefined;
   const description = typeof input?.description === "string" && input.description.trim() !== "" ? input.description.trim() : undefined;
   const updatedAt = typeof input?.updatedAt === "string" ? input.updatedAt : new Date().toISOString();
-  const record = { name, ...(description === undefined ? {} : { description }), lanes: checked.lanes, updatedAt };
+  const record = {
+    name,
+    ...(description === undefined ? {} : { description }),
+    lanes: checked.lanes,
+    ...(dispositionLanes !== undefined ? { dispositionLanes } : {}),
+    ...(dispositionFallbackToWorker !== undefined ? { dispositionFallbackToWorker } : {}),
+    updatedAt,
+  };
   const profiles = { ...read.file.profiles, [id]: record };
   const deleted = { ...(read.file.deleted ?? {}) };
   delete deleted[id];
@@ -371,11 +553,10 @@ export function saveLaneProfile(stateDir, input) {
 }
 
 /**
- * Mirrors applyLaneProfile — Copy-on-Apply (ADR 0026 §2): all six lanes are
- * validated again, then written into the target file (the Project's override
- * under a slug, the machine table without) in one atomic save, and the
- * scope's activeProfileByScope pointer records the applied profile id. No
- * live pointer is ever left — the Project's lanes.json stays self-contained.
+ * Mirrors applyLaneProfile — Copy-on-Apply (ADR 0026 §2): all five lanes plus
+ * optional `dispositionLanes` / `dispositionFallbackToWorker` sync into the
+ * target file in atomic saves, and the scope's activeProfileByScope pointer
+ * records the applied profile id.
  */
 export function applyLaneProfile(stateDir, id, projectSlug) {
   const got = getLaneProfile(stateDir, id);
@@ -384,13 +565,37 @@ export function applyLaneProfile(stateDir, id, projectSlug) {
   const checked = profileLanesError(got.profile.lanes);
   if (!checked.ok) return { ok: false, reason: `${laneProfilesPath(stateDir)}: profile ${id}: ${checked.reason}` };
   const slug = scopeKey(projectSlug) === "global" ? undefined : projectSlug.trim();
+  const beforeScope = loadLanes(stateDir, slug);
+  if (!beforeScope.ok) return beforeScope;
   const saved = saveLanes(stateDir, checked.lanes, slug);
   if (!saved.ok) return saved;
+  const profileDisp = got.profile.dispositionLanes ?? {};
+  const dispUpdate = {};
+  for (const key of DISPOSITION_LANE_KEYS) {
+    if (profileDisp[key] !== undefined) dispUpdate[key] = profileDisp[key];
+    else if (beforeScope.dispositionLanes[key] !== undefined) dispUpdate[key] = null;
+  }
+  const hasDispChange =
+    Object.keys(dispUpdate).length > 0 ||
+    (got.profile.dispositionFallbackToWorker ?? true) !== beforeScope.dispositionFallbackToWorker;
+  let finalSaved = saved;
+  if (hasDispChange) {
+    const dispSaved = saveDispositionLanes(
+      stateDir,
+      {
+        ...(Object.keys(dispUpdate).length > 0 ? { lanes: dispUpdate } : {}),
+        fallbackToWorker: got.profile.dispositionFallbackToWorker ?? true,
+      },
+      slug,
+    );
+    if (!dispSaved.ok) return dispSaved;
+    finalSaved = dispSaved;
+  }
   const read = readProfilesFile(stateDir);
   if (!read.ok) return read;
   const activeProfileByScope = { ...(read.file.activeProfileByScope ?? {}), [scopeKey(projectSlug)]: id };
   writeProfilesFile(stateDir, { profiles: read.file.profiles, deleted: read.file.deleted, activeProfileByScope });
-  return { ok: true, profile: got.profile, lanes: saved.lanes, path: slug === undefined ? lanesPath(stateDir) : projectLanesPath(stateDir, slug) };
+  return { ok: true, profile: got.profile, lanes: finalSaved.lanes, path: slug === undefined ? lanesPath(stateDir) : projectLanesPath(stateDir, slug) };
 }
 
 /**

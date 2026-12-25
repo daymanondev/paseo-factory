@@ -6,6 +6,7 @@
  */
 
 export declare const LANE_NAMES: string[];
+export declare const DISPOSITION_LANE_KEYS: string[];
 export declare const DEFAULT_LANE: string;
 export declare const EYE_JSON_LANE: string;
 
@@ -15,6 +16,8 @@ export declare interface LaneProfile {
   name: string;
   description?: string;
   lanes: Record<string, string>;
+  dispositionLanes?: Record<string, string>;
+  dispositionFallbackToWorker?: boolean;
   updatedAt: string;
 }
 
@@ -26,12 +29,17 @@ export declare function laneError(name: string, value: string): string | undefin
 export declare function loadLanes(
   stateDir: string,
   projectSlug?: string,
-): { ok: true; lanes: Record<string, string> } | { ok: false; reason: string };
+): { ok: true; lanes: Record<string, string>; dispositionLanes: Record<string, string>; dispositionFallbackToWorker: boolean } | { ok: false; reason: string };
 export declare function saveLanes(
   stateDir: string,
   update: Record<string, string>,
   projectSlug?: string,
-): { ok: true; lanes: Record<string, string> } | { ok: false; reason: string };
+): { ok: true; lanes: Record<string, string>; dispositionLanes: Record<string, string>; dispositionFallbackToWorker: boolean } | { ok: false; reason: string };
+export declare function saveDispositionLanes(
+  stateDir: string,
+  update: { lanes?: Record<string, string | null>; fallbackToWorker?: boolean },
+  projectSlug?: string,
+): { ok: true; lanes: Record<string, string>; dispositionLanes: Record<string, string>; dispositionFallbackToWorker: boolean } | { ok: false; reason: string };
 export declare function resolveRunProvider(
   stateDir: string,
   providerFlag: string | undefined,
@@ -60,7 +68,15 @@ export declare function findLaneProfile(
 ): { ok: true; profile: LaneProfile | undefined } | { ok: false; reason: string };
 export declare function saveLaneProfile(
   stateDir: string,
-  input: { id?: string; name: string; description?: string; lanes: Record<string, string>; updatedAt?: string },
+  input: {
+    id?: string;
+    name: string;
+    description?: string;
+    lanes: Record<string, string>;
+    dispositionLanes?: Record<string, string>;
+    dispositionFallbackToWorker?: boolean;
+    updatedAt?: string;
+  },
 ): { ok: true; profile: LaneProfile; created: boolean } | { ok: false; reason: string };
 export declare function applyLaneProfile(
   stateDir: string,

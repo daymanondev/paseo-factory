@@ -1626,6 +1626,7 @@ export function createPeerWatchdog(deps: PeerWatchdogDeps) {
       daemon,
       requestedProvider: "worker",
       projectSlug: input.slug,
+      ...(contract.disposition === undefined ? {} : { disposition: contract.disposition }),
       ...(dispatchThinking === undefined ? {} : { thinking: dispatchThinking }),
       ...(deps.quotaReader === undefined ? {} : { quotaReader: deps.quotaReader }),
       onLog: log,

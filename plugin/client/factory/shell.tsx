@@ -9,7 +9,7 @@ import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
-import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, accountsImportCodex, accountsLoginCodex, accountsTestCodex, accountsRemoveCodex, quotaFallbackSet, quotaFallbackRefresh, lanesSet, lanesReset, lanesSetBatch, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, peerResume, peerHandBack, seatReopen, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, openDesignPreview, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, helperMcpsSetProject, helperMcpsResetProject, helperMcpsApproveRepo, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, storeReleaseStudioOpen, storeReleaseAssetsPrep, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, docsAlignmentRun, snapshot, overview, productSetMemberContract, productSetPrimary, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultInspectProjects, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
+import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, accountsImportCodex, accountsLoginCodex, accountsTestCodex, accountsRemoveCodex, quotaFallbackSet, quotaFallbackRefresh, lanesSet, lanesReset, lanesSetBatch, lanesSetDisposition, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, peerResume, peerHandBack, seatReopen, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, openDesignPreview, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, helperMcpsSetProject, helperMcpsResetProject, helperMcpsApproveRepo, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, storeReleaseStudioOpen, storeReleaseAssetsPrep, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, docsAlignmentRun, snapshot, overview, productSetMemberContract, productSetPrimary, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultInspectProjects, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
 import { GH_LOGIN_CMD } from "./github-release-card.tsx";
 import type { GitHubPublishSubmitInput, ReleaseCardFeedback } from "./github-release-card.tsx";
 import { isSafeStudioUrl } from "./store-release-card.tsx";
@@ -112,6 +112,7 @@ export function FactoryShell({
   // dispatch through act() — the SeatsPane stays a pure render of the view
   // plus action callbacks (the panes' law).
   const lanesSetBatchCall = useRpc(lanesSetBatch);
+  const lanesSetDispositionCall = useRpc(lanesSetDisposition);
   const lanesResetCall = useRpc(lanesReset);
   const profilesSaveCall = useRpc(profilesSave);
   const profilesApplyCall = useRpc(profilesApply);
@@ -756,6 +757,14 @@ export function FactoryShell({
       quotaFallbackRefreshCall({ ...(projectRoot ? { projectRoot } : {}), includeAntigravity }),
     );
   };
+  const setDispositionLane = async (disposition: "engineer" | "designer" | "architect" | "reviewer" | "scout", value: string | null): Promise<boolean> => {
+    if (projectRoot === undefined || mobile) return false;
+    return await act(`Set ${disposition} lane`, () => lanesSetDispositionCall({ projectRoot, disposition, value }));
+  };
+  const setDispositionFallback = async (fallbackToWorker: boolean): Promise<boolean> => {
+    if (projectRoot === undefined || mobile) return false;
+    return await act("Update 429 fallback", () => lanesSetDispositionCall({ projectRoot, fallbackToWorker }));
+  };
   const resetProjectLanes = (): void => {
     if (projectRoot === undefined || mobile) return;
     void act("Reset Project models", () => lanesResetCall({ projectRoot }));
@@ -1324,6 +1333,10 @@ export function FactoryShell({
                     },
                     // The machine table has no override to reset — the control is a Project-panel act.
                     resetLanes: () => {},
+                    setDispositionLane: (disposition, value) =>
+                      act(`Set ${disposition} default lane`, () => lanesSetDispositionCall({ disposition, value })),
+                    setDispositionFallback: (fallbackToWorker) =>
+                      act("Update default 429 fallback", () => lanesSetDispositionCall({ fallbackToWorker })),
                   }}
                 />
               ),
@@ -1497,7 +1510,7 @@ export function FactoryShell({
             now={now}
             daemonError={view.daemonError}
             codexAccounts={view.codexAccounts ?? []}
-            actions={{ openAgent, installPrerequisites, handoffStart: startHandoff, handoffReplaceNow: replaceHandoff, handoffCancel: cancelHandoff, handoffRetry: retryHandoff, viewHandover, startSupervisor, reopenSeat, syncOpenDesign, openDesignStudio, adoptSupervisor, saveSeatModel, setMachineDefault, applyProfile: applyProjectProfile, toggleSkillPack: toggleProjectSkillPack, resetSkillPacks: resetProjectSkillPacks, ...(!mobile ? { setQuotaFallback, refreshQuotaFallback, setProjectHelperMcp, resetProjectHelperMcps, approveRepoHelperMcp, onSetProductMemberContract: setProductMemberContract, onSetProductPrimary: setProductPrimary } : {}), saveProfile: saveProjectProfile, resetProjectLanes, cancelGateQueueItem, resumePeer, handBackPeerToLead, approveSetupProposal, declineSetupProposal, dismissSetupProposal, manageSkillPacks: () => { if (!mobile) openSettings?.(); }, busy: busy || activePluginAct !== null }}
+            actions={{ openAgent, installPrerequisites, handoffStart: startHandoff, handoffReplaceNow: replaceHandoff, handoffCancel: cancelHandoff, handoffRetry: retryHandoff, viewHandover, startSupervisor, reopenSeat, syncOpenDesign, openDesignStudio, adoptSupervisor, saveSeatModel, setMachineDefault, applyProfile: applyProjectProfile, toggleSkillPack: toggleProjectSkillPack, resetSkillPacks: resetProjectSkillPacks, ...(!mobile ? { setQuotaFallback, refreshQuotaFallback, setDispositionLane, setDispositionFallback, setProjectHelperMcp, resetProjectHelperMcps, approveRepoHelperMcp, onSetProductMemberContract: setProductMemberContract, onSetProductPrimary: setProductPrimary } : {}), saveProfile: saveProjectProfile, resetProjectLanes, cancelGateQueueItem, resumePeer, handBackPeerToLead, approveSetupProposal, declineSetupProposal, dismissSetupProposal, manageSkillPacks: () => { if (!mobile) openSettings?.(); }, busy: busy || activePluginAct !== null }}
             openDesignActions={
               !mobile && view.project !== null && view.project.missingRoot !== true ? (
                 <OpenDesignControl

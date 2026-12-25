@@ -11,7 +11,7 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import type { TextStyle } from "react-native";
-import type { CodexAccountView, DocsAlignmentStatusView, DocsAlignmentView, GitHubPublishPreflightView, OsSandboxStatus, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelView, ProductPanelContext, ProductSummaryView, ProjectActivityView, ProjectHelperMcpView, ProjectQuotaFallbackConfigView, Lanes, ReleaseSettingsView, StoreReleaseView } from "../../shared/view.ts";
+import type { CodexAccountView, DocsAlignmentStatusView, DocsAlignmentView, GitHubPublishPreflightView, OsSandboxStatus, PanelGateQueueEntry, PanelNeedsYouItem, PanelOpenDesign, PanelPeerRow, PanelSeatRow, PanelSupervisorCandidateRow, PanelTone, PanelView, PeerDispositionView, ProductPanelContext, ProductSummaryView, ProjectActivityView, ProjectHelperMcpView, ProjectQuotaFallbackConfigView, Lanes, ReleaseSettingsView, StoreReleaseView } from "../../shared/view.ts";
 import { GitHubReleaseCard } from "./github-release-card.tsx";
 import type { GitHubReleaseActions, ReleaseCardFeedback } from "./github-release-card.tsx";
 import { StoreReleaseCard } from "./store-release-card.tsx";
@@ -29,6 +29,7 @@ import { FactoryTabErrorBoundary } from "./tab-error-boundary.tsx";
 import type { MenuSkillPack } from "./project-menu.tsx";
 import { LANE_CARDS, LaneModalBody, splitLaneParts } from "./lane-editor.tsx";
 import type { LaneMoreAction, LanePickerView } from "./lane-editor.tsx";
+import { DispositionLanesSection } from "./disposition-lanes.tsx";
 import { QuotaFallbackSection } from "./quota-fallback.tsx";
 import type { ScopedLaneRef } from "../../shared/view.ts";
 
@@ -91,6 +92,8 @@ export interface ProjectPanelActions {
   saveProfile?(input: { id?: string; name: string; description?: string }): Promise<boolean> | void;
   setQuotaFallback?(config: ProjectQuotaFallbackConfigView): Promise<boolean> | boolean | void;
   refreshQuotaFallback?(includeAntigravity: boolean): Promise<boolean> | boolean | void;
+  setDispositionLane?(disposition: PeerDispositionView, value: string | null): Promise<boolean> | boolean | void;
+  setDispositionFallback?(fallbackToWorker: boolean): Promise<boolean> | boolean | void;
   resetProjectLanes?(): void;
   resetSkillPacks?(): void;
   manageSkillPacks?(): void;
@@ -2780,6 +2783,17 @@ function ModelsTab({ theme, panel, projectSlug, mobile, actions, modelView, mach
           )}
         </View>
         <Text style={text(theme, "meta")}>Default worker applies to new Peers. Running Peers keep their model.</Text>
+        <DispositionLanesSection
+          theme={theme}
+          dispositionLanes={panel.dispositionLanes ?? {}}
+          fallbackToWorker={panel.dispositionFallbackToWorker ?? true}
+          defaultWorkerLane={modelView?.lanes.worker ?? (defaultWorker?.lane.model ? `${defaultWorker.lane.provider}/${defaultWorker.lane.model}` : "")}
+          modelView={modelView}
+          readOnly={mobile}
+          busy={actions.busy}
+          onSetLane={actions.setDispositionLane}
+          onSetFallback={actions.setDispositionFallback}
+        />
         <QuotaFallbackSection
           theme={theme}
           projectSlug={projectSlug}

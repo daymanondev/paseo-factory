@@ -36,6 +36,20 @@ export const LanesUpdateSchema = z.object({
 });
 export type LanesUpdate = z.infer<typeof LanesUpdateSchema>;
 
+/** The five SLP Peer dispositions allowed in `dispositionLanes` (Item #5A). */
+export const PeerDispositionSchema = z.enum(["engineer", "designer", "architect", "reviewer", "scout"]);
+export type PeerDispositionView = z.infer<typeof PeerDispositionSchema>;
+
+/** Optional per-disposition worker lane overrides (`lanes.json → dispositionLanes`). */
+export const DispositionLanesSchema = z.object({
+  engineer: z.string().optional(),
+  designer: z.string().optional(),
+  architect: z.string().optional(),
+  reviewer: z.string().optional(),
+  scout: z.string().optional(),
+});
+export type DispositionLanesView = z.infer<typeof DispositionLanesSchema>;
+
 /**
  * One Owner-authored `Lane profile` as the Lane Profiles bar reads it
  * (v0.0.38, ADR 0026 §2) — a named 5-lane preset persisted in
@@ -150,6 +164,8 @@ export const LaneProfileViewSchema = z.object({
   name: z.string(),
   description: z.string().nullable(),
   lanes: LanesSchema,
+  dispositionLanes: DispositionLanesSchema.optional(),
+  dispositionFallbackToWorker: z.boolean().optional(),
   quotaFallback: ProjectQuotaFallbackConfigSchema.optional(),
   hasQuotaFallback: z.boolean().optional(),
   updatedAt: z.string(),
@@ -1056,6 +1072,8 @@ export const PanelViewSchema = z.object({
   docsAlignment: DocsAlignmentViewSchema.nullable().optional(),
   /** Per-Project Quota Fallback routing config & live step health. */
   quotaFallback: ProjectQuotaFallbackViewSchema.optional(),
+  dispositionLanes: DispositionLanesSchema.optional(),
+  dispositionFallbackToWorker: z.boolean().optional(),
 });
 export type PanelView = z.infer<typeof PanelViewSchema>;
 
@@ -1261,7 +1279,16 @@ export const FactoryViewSchema = z.object({
    * ignores the extra JSON key, so the version stays (the vault field's own
    * precedent). Equals `lanes` on the unscoped machine view.
    */
+  /** The machine-only Lane table (v0.0.38, ADR 0026 §3) ... */
   machineLanes: LanesSchema,
+  /** Effective optional per-disposition worker lane overrides (Item #5A). */
+  dispositionLanes: DispositionLanesSchema.optional(),
+  /** Machine-only optional per-disposition worker lane overrides (Item #5A). */
+  machineDispositionLanes: DispositionLanesSchema.optional(),
+  /** Whether a cooldown/429 on an overridden disposition lane borrows Default worker (default true). */
+  dispositionFallbackToWorker: z.boolean().optional(),
+  /** Machine-only 429 fallback toggle for disposition overrides (default true). */
+  machineDispositionFallbackToWorker: z.boolean().optional(),
   kpis: KpisSchema,
   agents: z.array(AgentViewSchema),
   providers: z.array(ProviderViewSchema),

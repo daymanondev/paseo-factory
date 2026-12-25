@@ -94,6 +94,8 @@ export interface PanelInput {
   handovers?: readonly string[];
   peerWatchdogs?: Readonly<Record<string, { pausedByOwner: boolean; pausedAt: string | null; handedBackAt: string | null }>>;
   seatLanes?: Record<"supervisor" | "lead" | "worker", ScopedLaneRef>;
+  dispositionLanes?: Partial<Record<"engineer" | "designer" | "architect" | "reviewer" | "scout", string>>;
+  dispositionFallbackToWorker?: boolean;
   profile?: PanelProfile;
   gateQueue?: readonly PanelGateQueueEntry[];
   setupProposal?: SetupProposalRecord | null;
@@ -1170,5 +1172,7 @@ export function foldPanel(input: PanelInput): PanelView {
     ...(activity !== null ? { activity } : {}),
     ...(input.product !== undefined ? { product: input.product } : {}),
     ...(input.docsAlignment !== undefined ? { docsAlignment: input.docsAlignment } : {}),
+    ...(input.dispositionLanes !== undefined ? { dispositionLanes: input.dispositionLanes } : {}),
+    ...(input.dispositionFallbackToWorker !== undefined ? { dispositionFallbackToWorker: input.dispositionFallbackToWorker } : {}),
   };
 }

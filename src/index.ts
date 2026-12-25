@@ -52,6 +52,7 @@ export type { LoopHealth } from "./loop-health.ts";
 export { FactoryError } from "./errors.ts";
 export {
   DEFAULT_LANE,
+  DISPOSITION_LANE_KEYS,
   EYE_JSON_LANE,
   LANE_NAMES,
   TOOLLESS_OPENCODE_CONFIG,
@@ -62,15 +63,29 @@ export {
   lanesPath,
   loadLanes,
   migrateLegacyZcodeLane,
+  normalizeDispositionLanesWithProviders,
   normalizeLaneWithProviders,
   parseLane,
   productLanesPath,
   projectLanesPath,
+  resolveEffectivePeerThinking,
   runLaneCli,
+  saveDispositionLanes,
   saveLanes,
   validatedProfileLanes,
 } from "./lanes.ts";
-export type { LaneCliInvocation, LaneCliRunner, LaneName, Lanes, LanesResult, ParsedLane } from "./lanes.ts";
+export type {
+  DispositionLaneKey,
+  DispositionLanes,
+  DispositionLanesUpdate,
+  EffectivePeerThinkingResult,
+  LaneCliInvocation,
+  LaneCliRunner,
+  LaneName,
+  Lanes,
+  LanesResult,
+  ParsedLane,
+} from "./lanes.ts";
 export { provisionPiAgentHome, renderRoleAppendSystem } from "./pi-home.ts";
 export type { PiAgentRole, ProvisionPiHomeOptions } from "./pi-home.ts";
 export {

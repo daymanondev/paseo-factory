@@ -1794,13 +1794,13 @@ test("Lead closure reuses the shared cumulative Gate runner parameterized by the
   }
 });
 
-test("Lead wave laws reference the ADR 0054 surfaces — single worker lane with per-dispatch thinking by uncertainty, disposition-specific handoff evidence, and lead_close_task retirement (ADR 0054 Decisions 2/4/5, tickets 03/04/05)", () => {
+test("Lead wave laws reference the ADR 0054 + Item #5 surfaces — disposition-optional worker lane with scout thinking guardrail, disposition-specific handoff evidence, and lead_close_task retirement (ADR 0054 Decisions 2/4/5, Item #5A/5B)", () => {
   const briefLaw = LEAD_WAVE_LAWS.find((law) => law.startsWith("4-Part Brief"))!;
   assert.ok(briefLaw !== undefined, "the 4-Part Brief law exists");
 
-  assert.match(briefLaw, /`worker` lane/);
+  assert.match(briefLaw, /`worker`\/override lane/);
   assert.match(briefLaw, /`thinking`\/`thinkingReason`/);
-  assert.match(briefLaw, /by uncertainty, not disposition/);
+  assert.match(briefLaw, /`scout` `low` \(cap `medium`\)/);
 
   assert.match(briefLaw, /alternatives\/counterargument\/reversal\/`file:line`/);
   assert.match(briefLaw, /`reviewer`.*strongest `claim` \+ `file:line` weakness without manufacturing objections/);
@@ -1816,7 +1816,7 @@ test("Lead wave laws reference the ADR 0054 surfaces — single worker lane with
   for (const surface of [renderRoleContract("lead"), renderSeatContract("lead", project), ROLE_PROMPTS.lead,
     renderSeatBootstrapPrompt(input), renderSeatBootstrap(input),
     buildSeatKickoffPacket({ role: "lead", projectSlug: project.slug, projectRoot: project.root, ledgerEvents: [] })]) {
-    assert.match(surface, /not disposition/);
+    assert.match(surface, /`scout` `low` \(cap `medium`\)/);
     assert.match(surface, /lead_close_task/);
   }
 });

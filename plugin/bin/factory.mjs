@@ -42,6 +42,7 @@ import { readLedgerEvents } from "./ledger-read.mjs";
 import { taskStatusLines } from "./task-status.mjs";
 import { awaitReply, randomId, resolveHome, resolveHomeSource, spoolRootFor, stampedSeatFromEnv, stateDirFor, submit } from "./spool-client.mjs";
 import {
+  DISPOSITION_LANE_KEYS,
   LANE_NAMES,
   applyLaneProfile,
   deleteLaneProfile,
@@ -51,6 +52,7 @@ import {
   laneProfilesPath,
   resolveRunProvider,
   resetProjectLanes,
+  saveDispositionLanes,
   saveLaneProfile,
   saveLanes,
 } from "./lanes-config.mjs";
@@ -1009,11 +1011,34 @@ if (command === "lanes") {
     const lanes = loadLanes(stateDir, projectSlug);
     if (!lanes.ok) fail(`lanes: ${lanes.reason}`);
     const wanted = parsed.positionals[1];
-    if (wanted !== undefined && !LANE_NAMES.includes(wanted)) {
-      fail(`lanes: unknown lane "${wanted}" — the lanes are ${LANE_NAMES.join(", ")}`);
+    if (wanted !== undefined) {
+      if (wanted === "disposition.fallbackToWorker") {
+        console.log(`disposition.fallbackToWorker=${lanes.dispositionFallbackToWorker}`);
+        process.exit(0);
+      }
+      if (wanted.startsWith("disposition.")) {
+        const key = wanted.slice("disposition.".length);
+        if (!DISPOSITION_LANE_KEYS.includes(key)) {
+          fail(`lanes: unknown disposition lane "${key}" — the dispositions are ${DISPOSITION_LANE_KEYS.join(", ")}`);
+        }
+        console.log(`${wanted}=${lanes.dispositionLanes[key] ?? "inherit"}`);
+        process.exit(0);
+      }
+      if (!LANE_NAMES.includes(wanted)) {
+        fail(`lanes: unknown lane "${wanted}" — the lanes are ${LANE_NAMES.join(", ")}, disposition.<${DISPOSITION_LANE_KEYS.join("|")}>, disposition.fallbackToWorker`);
+      }
+      console.log(`${wanted}=${lanes.lanes[wanted]}`);
+      process.exit(0);
     }
-    for (const name of wanted === undefined ? LANE_NAMES : [wanted]) {
+    for (const name of LANE_NAMES) {
       console.log(`${name}=${lanes.lanes[name]}`);
+    }
+    for (const key of DISPOSITION_LANE_KEYS) {
+      const value = lanes.dispositionLanes[key];
+      if (value !== undefined) console.log(`disposition.${key}=${value}`);
+    }
+    if (lanes.dispositionFallbackToWorker === false) {
+      console.log("disposition.fallbackToWorker=false");
     }
     process.exit(0);
   }
@@ -1023,7 +1048,29 @@ if (command === "lanes") {
     const lane = parsed.positionals[1];
     const value = parsed.positionals[2];
     if (parsed.positionals.length !== 3) fail("lanes set: exactly two arguments — factory lanes set <lane> <value> [--project <dir>]");
-    if (!LANE_NAMES.includes(lane)) fail(`lanes set: unknown lane "${lane}" — the lanes are ${LANE_NAMES.join(", ")}`);
+    if (lane === "disposition.fallbackToWorker") {
+      if (value !== "true" && value !== "false") {
+        fail(`lanes set: disposition.fallbackToWorker must be "true" or "false"`);
+      }
+      const saved = saveDispositionLanes(stateDir, { fallbackToWorker: value === "true" }, projectSlug);
+      if (!saved.ok) fail(`lanes set: ${saved.reason}`);
+      console.log(`factory: disposition.fallbackToWorker=${saved.dispositionFallbackToWorker} (lanes.json updated)`);
+      process.exit(0);
+    }
+    if (lane.startsWith("disposition.")) {
+      const key = lane.slice("disposition.".length);
+      if (!DISPOSITION_LANE_KEYS.includes(key)) {
+        fail(`lanes set: unknown disposition lane "${key}" — the dispositions are ${DISPOSITION_LANE_KEYS.join(", ")}`);
+      }
+      const nextValue = value === "inherit" || value === "clear" ? null : value;
+      const saved = saveDispositionLanes(stateDir, { lanes: { [key]: nextValue } }, projectSlug);
+      if (!saved.ok) fail(`lanes set: ${saved.reason}`);
+      console.log(`factory: ${lane}=${saved.dispositionLanes[key] ?? "inherit"} (lanes.json updated)`);
+      process.exit(0);
+    }
+    if (!LANE_NAMES.includes(lane)) {
+      fail(`lanes set: unknown lane "${lane}" — the lanes are ${LANE_NAMES.join(", ")}, disposition.<${DISPOSITION_LANE_KEYS.join("|")}>, disposition.fallbackToWorker`);
+    }
     const saved = saveLanes(stateDir, { [lane]: value }, projectSlug);
     if (!saved.ok) fail(`lanes set: ${saved.reason}`);
     console.log(`factory: ${lane}=${saved.lanes[lane]} (lanes.json updated)`);
@@ -1102,6 +1149,8 @@ if (command === "profile") {
     name: profile.name,
     description: typeof profile.description === "string" ? profile.description : null,
     lanes: profile.lanes,
+    ...(profile.dispositionLanes !== undefined ? { dispositionLanes: profile.dispositionLanes } : {}),
+    ...(profile.dispositionFallbackToWorker !== undefined ? { dispositionFallbackToWorker: profile.dispositionFallbackToWorker } : {}),
     updatedAt: profile.updatedAt,
   });
 
@@ -1147,6 +1196,13 @@ if (command === "profile") {
     if (values.json) await writeJsonAndExit({ profile: profileJson(found.profile) });
     console.log(`factory: ${found.profile.id} — ${found.profile.name}${typeof found.profile.description === "string" ? ` (${found.profile.description})` : ""}`);
     for (const name of LANE_NAMES) console.log(`${name}=${found.profile.lanes[name]}`);
+    for (const key of DISPOSITION_LANE_KEYS) {
+      const value = found.profile.dispositionLanes?.[key];
+      if (value !== undefined) console.log(`disposition.${key}=${value}`);
+    }
+    if (found.profile.dispositionFallbackToWorker === false) {
+      console.log("disposition.fallbackToWorker=false");
+    }
     process.exit(0);
   }
 
@@ -1169,7 +1225,7 @@ if (command === "profile") {
     const updating = existing.profile;
     const id = updating !== undefined ? updating.id : target;
     const name = typeof values.name === "string" && values.name.trim() !== "" ? values.name.trim() : updating !== undefined ? updating.name : id;
-    // The saved table is the scope's current effective 6 lanes.
+    // The saved table is the scope's current effective 5 lanes + disposition overrides.
     const lanes = loadLanes(stateDir, projectSlug);
     if (!lanes.ok) fail(`profile save: ${lanes.reason}`);
     const saved = saveLaneProfile(stateDir, {
@@ -1177,6 +1233,8 @@ if (command === "profile") {
       name,
       ...(typeof values.description === "string" && values.description.trim() !== "" ? { description: values.description.trim() } : updating !== undefined && typeof updating.description === "string" ? { description: updating.description } : {}),
       lanes: lanes.lanes,
+      ...(Object.keys(lanes.dispositionLanes).length > 0 ? { dispositionLanes: lanes.dispositionLanes } : {}),
+      ...(lanes.dispositionFallbackToWorker === false ? { dispositionFallbackToWorker: false } : {}),
     });
     if (!saved.ok) fail(`profile save: ${saved.reason}`);
     if (values.json) await writeJsonAndExit({ profile: profileJson(saved.profile), created: saved.created });

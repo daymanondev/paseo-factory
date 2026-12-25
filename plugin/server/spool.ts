@@ -6,7 +6,7 @@ import { BRIEF_MAX_CHARS, BRIEF_SOFT_TARGET_CHARS, CHECKPOINT_DEBT_HINT_THRESHOL
 import { materializeOverflowReferences } from "./core/worktree-policy.ts";
 import { enrichSpoolPeerPrompt, ensurePeerDispositionGuidance } from "./core/peer-prompt.ts";
 import { validScreenshotPlan, type ScreenshotPlan, normalizeStoreReleasePlatforms, readProjectSettings } from "./core/project-settings.ts";
-import { readProjectQuotaFallback } from "./core/quota-routing.ts";
+import { cooldownKeyForStep, pruneExpiredCooldowns, readProjectQuotaFallback, readQuotaRuntimeState } from "./core/quota-routing.ts";
 import type { QuotaReader } from "./quota-reader.ts";
 import { derivePaseoHomeFromStateDir } from "./core/store-release-probe.ts";
 import { safeId } from "./core/safe-id.ts";
@@ -58,7 +58,7 @@ import type { GateFinished, LedgerEvent, MeterUsage, NeedsHumanEvidence, NeedsHu
 const SPOOL_PEER_ASK_KINDS = ["reopen_premise", "gate_mismatch", "dependency", "clarify", "blocked"] as const;
 const SPOOL_PEER_ASK_SOURCES = ["agent_ask", "legacy_blocker"] as const;
 import { CorrelationRegistry, readCorrelations } from "./core/correlations.ts";
-import { loadLanes, normalizeLanesWithProviders, parseLane, PEER_THINKING_LEVELS, providerCatalogAlias, resolvePeerThinkingLane } from "./core/lanes.ts";
+import { loadLanes, normalizeLanesWithProviders, parseLane, PEER_THINKING_LEVELS, providerCatalogAlias, resolveEffectivePeerThinking, resolvePeerThinkingLane } from "./core/lanes.ts";
 import type { Lanes, LaneThinkingCatalogEntry, PeerThinkingLevel } from "./core/lanes.ts";
 import { listProjectRegistrations, readProjectRegistration, resolveProject, writeProjectRegistration } from "./core/project.ts";
 import { findProductByProject, readProductRegistration, resolveProductMember } from "./core/products.ts";
@@ -2246,27 +2246,109 @@ export async function normalizeLanesWithDaemon(
   return normalizeLanesWithProviders(lanes, entries);
 }
 
+function isWorkerLaneAlias(
+  requestedProvider: string,
+  configuredWorkerLane: string | undefined,
+): boolean {
+  if (
+    requestedProvider === "" ||
+    requestedProvider === "worker" ||
+    requestedProvider.split("/")[0] === FACTORY_SEAT_PROVIDER_IDS.agent
+  ) {
+    return true;
+  }
+  const parsedRequested = parseLane(requestedProvider);
+  const parsedWorker = configuredWorkerLane !== undefined ? parseLane(configuredWorkerLane) : undefined;
+  return (
+    parsedRequested !== undefined &&
+    parsedWorker !== undefined &&
+    (parsedRequested.provider === parsedWorker.provider || parsedRequested.provider === FACTORY_SEAT_PROVIDER_IDS.agent) &&
+    (parsedRequested.model === parsedWorker.model || parsedWorker.model.endsWith(`/${parsedRequested.model}`))
+  );
+}
+
 /**
- * Resolves the effective Peer launch lane for both initial dispatches and
- * automatic Peer handoffs (ADR 0054 §4, ADR 0062, ADR 0067): resolves the Project's
- * `worker` lane via `resolvePeerSpawnProvider`, then normalizes legacy effort-suffixed
- * lanes and adapts `thinking` against the daemon's provider catalog (either
- * `:thinkingOptionId` or same-base sibling model ID).
+ * Resolves the effective Peer launch lane for initial dispatches, automatic
+ * Peer handoffs, and crash/revive replacements (ADR 0054 §4, ADR 0062,
+ * ADR 0067, Item #5A + #5B):
+ *
+ * 1. Explicit provider overrides (CLI `--provider` or Owner manual handoff
+ *    naming a different lane) win verbatim; thinking resolves only if given.
+ * 2. Optional `dispositionLanes[disposition]` wins over `roles.worker` quota
+ *    chain when configured (unless in 429 cooldown and
+ *    `dispositionFallbackToWorker !== false`, in which case it temporarily
+ *    borrows `roles.worker` / `lanes.worker`).
+ * 3. Otherwise runs `quotaFallback.roles.worker` when enabled, else `lanes.worker`.
+ * 4. Applies `resolveEffectivePeerThinking` (`scout` defaults to `low` and
+ *    caps `high|xhigh|max` to `medium`), then resolves catalog-adaptive
+ *    thinking on the chosen model.
  */
 export async function resolvePeerDispatchTarget(input: {
   factory: Factory;
   daemon: SurfaceDaemonApi | undefined;
   requestedProvider: string;
   projectSlug: string | undefined;
+  disposition?: PeerDisposition;
   thinking?: PeerThinkingLevel;
   quotaReader?: QuotaReader;
   onLog?: (message: string) => void;
-}): Promise<{ lane: string; accountSlot?: string }> {
+}): Promise<{
+  lane: string;
+  accountSlot?: string;
+  effectiveThinking?: PeerThinkingLevel;
+  usedDispositionLane?: boolean;
+}> {
+  const loaded = input.projectSlug !== undefined ? loadLanes(input.factory.stateDir, input.projectSlug) : loadLanes(input.factory.stateDir);
+  const ridesWorker = isWorkerLaneAlias(input.requestedProvider, loaded.ok ? loaded.lanes.worker : undefined);
+
+  if (!ridesWorker) {
+    const resolvedLane = resolvePeerThinkingLane(
+      input.requestedProvider,
+      input.thinking,
+      await providerCatalogForLane(input.daemon, input.requestedProvider),
+    );
+    return {
+      lane: resolvedLane,
+      ...(input.thinking !== undefined ? { effectiveThinking: input.thinking } : {}),
+    };
+  }
+
   let lane = await resolvePeerSpawnProvider(input.factory, input.requestedProvider, input.projectSlug);
   let accountSlot: string | undefined;
+  let usedDispositionLane = false;
+
+  const dispLane = loaded.ok && input.disposition !== undefined ? loaded.dispositionLanes[input.disposition] : undefined;
+  if (dispLane !== undefined) {
+    let inCooldown = false;
+    if (input.projectSlug !== undefined) {
+      try {
+        const runtime = readQuotaRuntimeState(input.factory.stateDir, input.projectSlug);
+        const activeCooldowns = pruneExpiredCooldowns(runtime.cooldowns, Date.now());
+        const key = cooldownKeyForStep({ id: "disposition", lane: dispLane });
+        inCooldown = activeCooldowns[key] !== undefined;
+      } catch {
+        inCooldown = false;
+      }
+    }
+    if (!inCooldown) {
+      lane = dispLane;
+      usedDispositionLane = true;
+    } else if (loaded.ok && loaded.dispositionFallbackToWorker === false) {
+      input.onLog?.(
+        `disposition-lanes: ${input.disposition} lane ${dispLane} is in cooldown for ${input.projectSlug ?? "global"}, but strict isolation (dispositionFallbackToWorker=false) keeps it pinned`,
+      );
+      lane = dispLane;
+      usedDispositionLane = true;
+    } else {
+      input.onLog?.(
+        `disposition-lanes: ${input.disposition} lane ${dispLane} is in cooldown for ${input.projectSlug ?? "global"}; temporarily falling back to worker`,
+      );
+    }
+  }
+
   if (
+    !usedDispositionLane &&
     input.quotaReader !== undefined &&
-    input.requestedProvider === "worker" &&
     input.projectSlug !== undefined
   ) {
     try {
@@ -2291,10 +2373,19 @@ export async function resolvePeerDispatchTarget(input: {
       input.onLog?.(`quota-routing: worker routing fallback to configured lane — ${String(err)}`);
     }
   }
-  const resolvedLane = resolvePeerThinkingLane(lane, input.thinking, await providerCatalogForLane(input.daemon, lane));
+
+  const eff = resolveEffectivePeerThinking(input.disposition, input.thinking);
+  if (eff.adjustedFrom !== undefined) {
+    input.onLog?.(
+      `peer-thinking: capped ${input.disposition ?? "peer"} thinking from "${eff.adjustedFrom}" to "${eff.thinking}" (${eff.reason})`,
+    );
+  }
+  const resolvedLane = resolvePeerThinkingLane(lane, eff.thinking, await providerCatalogForLane(input.daemon, lane));
   return {
     lane: resolvedLane,
     ...(accountSlot !== undefined && accountSlot !== "" ? { accountSlot } : {}),
+    ...(eff.thinking !== undefined ? { effectiveThinking: eff.thinking } : {}),
+    ...(usedDispositionLane ? { usedDispositionLane: true } : {}),
   };
 }
 
@@ -2303,6 +2394,7 @@ export async function resolvePeerDispatchLane(input: {
   daemon: SurfaceDaemonApi | undefined;
   requestedProvider: string;
   projectSlug: string | undefined;
+  disposition?: PeerDisposition;
   thinking?: PeerThinkingLevel;
   quotaReader?: QuotaReader;
   onLog?: (message: string) => void;
@@ -2363,6 +2455,7 @@ export async function createTaskPeer(input: {
     ...extraLabels,
     seat: "agent",
     task: request.task,
+    ...(contract?.disposition !== undefined ? { factoryDisposition: contract.disposition } : {}),
     ...(proj?.ok ? { project: proj.slug } : {}),
   };
   const createOrRecover = async (create: () => Promise<{ id: string }>): Promise<{ id: string }> => {
@@ -4608,54 +4701,48 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         });
         return { id: request.id, ok: false, code: spawnWorktree.refusal.code, message: spawnWorktree.refusal.reason, event };
       }
+      const spawnDisposition = preSpawnContract?.disposition;
+      const guardedThinking =
+        request.thinking !== undefined ? resolveEffectivePeerThinking(spawnDisposition, request.thinking) : undefined;
+      const effectiveSpawnThinking = guardedThinking?.thinking ?? request.thinking;
+      const effectiveThinkingReason =
+        request.thinkingReason === undefined || request.thinkingReason === ""
+          ? undefined
+          : guardedThinking?.adjustedFrom !== undefined
+            ? `${request.thinkingReason} (capped from ${guardedThinking.adjustedFrom} for ${spawnDisposition})`
+            : request.thinkingReason;
       const decision = factory.requestSpawn({
         task: request.task,
         provider: sanitizedProvider,
         arity: request.arity,
         ...(spawnWorktree.worktree === undefined ? {} : { worktree: spawnWorktree.worktree }),
-        ...(request.thinking === undefined ? {} : { thinking: request.thinking }),
-        ...(request.thinkingReason === undefined || request.thinkingReason === "" ? {} : { thinkingReason: request.thinkingReason }),
+        ...(effectiveSpawnThinking === undefined ? {} : { thinking: effectiveSpawnThinking }),
+        ...(effectiveThinkingReason === undefined ? {} : { thinkingReason: effectiveThinkingReason }),
       });
       if (decision.outcome === "refused") {
         return { id: request.id, ok: false, code: decision.code, message: decision.event.reason, event: decision.event };
       }
       const spawnMeta = await resolveSpawnWorkspaceAndParent(factory, resolvedDaemon, request.task, spawnWorktree.worktree, home);
-      // The per-dispatch effort resolution (v0.5.0, ADR 0054 §4): a requested
-      // tier resolves onto the Project's worker lane against the daemon's
-      // provider catalog — fixed-effort models keep their exact configured id,
-      // partial catalogs map to the nearest supported option, and the mapping
-      // NEVER strips thinking (the sanitizeLane law does not apply here). The
-      // plugin-side create (below) launches under it; a promptless (driver)
-      // spawn receives it as `resolvedProvider` so its own create does too.
+      // Unified Peer dispatch resolution (Item #5A + #5B, ADR 0054 §4, ADR 0062, ADR 0067):
+      // honors explicit overrides > dispositionLanes[disposition] > quotaFallback.roles.worker > lanes.worker,
+      // then applies the scout thinking guardrail (default low, cap medium) + catalog-adaptive resolution.
       const basePeerLane = await resolvePeerSpawnProvider(factory, sanitizedProvider, spawnMeta.projectSlug);
-      let routedLane = basePeerLane;
-      let routedAccountSlot: string | undefined;
-      if (quotaReader !== undefined && spawnMeta.projectSlug !== undefined) {
-        try {
-          const routingConfig = readProjectQuotaFallback(factory.stateDir, spawnMeta.projectSlug);
-          if (routingConfig.mode !== "off" && routingConfig.policy.applyOnSpawnAndHandoff) {
-            const ev = await quotaReader.evaluateProjectRole(spawnMeta.projectSlug, "worker", { commit: true });
-            if (ev.selected !== null) {
-              if (ev.selected.lane !== basePeerLane || ev.selected.account !== undefined) {
-                deps.onLog?.(
-                  `quota-routing: worker spawn routed for ${spawnMeta.projectSlug}/${request.task} → ${ev.selected.lane}${ev.selected.account ? ` [${ev.selected.account}]` : ""}`,
-                );
-              }
-              routedLane = ev.selected.lane;
-              routedAccountSlot = ev.selected.account;
-            }
-          }
-        } catch (err) {
-          deps.onLog?.(`quota-routing: worker routing fallback to configured lane — ${String(err)}`);
-        }
-      }
-      const resolvedLane = resolvePeerThinkingLane(
-        routedLane,
-        request.thinking,
-        await providerCatalogForLane(resolvedDaemon, routedLane),
-      );
+      const dispatchTarget = await resolvePeerDispatchTarget({
+        factory,
+        daemon: resolvedDaemon,
+        requestedProvider: sanitizedProvider,
+        projectSlug: spawnMeta.projectSlug,
+        ...(spawnDisposition === undefined ? {} : { disposition: spawnDisposition }),
+        ...(effectiveSpawnThinking === undefined ? {} : { thinking: effectiveSpawnThinking }),
+        ...(quotaReader === undefined ? {} : { quotaReader }),
+        onLog: deps.onLog,
+      });
+      const resolvedLane = dispatchTarget.lane;
+      const routedAccountSlot = dispatchTarget.accountSlot;
       const resolvedSpawnProvider =
-        request.thinking !== undefined || resolvedLane !== basePeerLane ? resolvedLane : undefined;
+        effectiveSpawnThinking !== undefined || dispatchTarget.effectiveThinking !== undefined || resolvedLane !== basePeerLane
+          ? resolvedLane
+          : undefined;
       let spawnedAgentId: string | undefined;
       if (request.prompt !== undefined && request.prompt !== "" && resolvedDaemon !== undefined) {
         // The Peer spawns under the `factory-peer` role provider when it can

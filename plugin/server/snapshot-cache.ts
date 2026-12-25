@@ -45,7 +45,7 @@ import {
   type ClassifiedRepoMcp,
   type HelperMcpServerEntry,
 } from "./core/helper-mcp-sync.ts";
-import { loadLanes, normalizeLanesWithProviders } from "./core/lanes.ts";
+import { loadLanes, normalizeDispositionLanesWithProviders, normalizeLanesWithProviders } from "./core/lanes.ts";
 import { foldLeadMailboxEvents, readMailboxEvents, type LeadMailboxEvent } from "./core/mailbox.ts";
 import { probeOsNetworkSandbox, toPublicOsSandboxStatus, type OsNetworkSandboxProbeResult } from "./core/os-sandbox.ts";
 import {
@@ -166,6 +166,7 @@ export interface SnapshotCacheDeps {
     scopeSlug: string | undefined,
     lanes: Lanes,
     providers?: readonly ProviderEntry[],
+    dispositionState?: { dispositionLanes: import("./core/lanes.ts").DispositionLanes; dispositionFallbackToWorker: boolean },
   ) => {
     profiles: import("../shared/view.ts").LaneProfileView[];
     activeProfileId: string | null;
@@ -1037,7 +1038,12 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
       .map((tool) => tool.title);
     const effectiveLanes = normalizeLanesWithProviders(lanes.lanes, providers);
     const effectiveMachineLanes = normalizeLanesWithProviders(machineLanes.lanes, providers);
-    const profileInfo = deps.laneProfilesGather(enrichedProject?.slug, effectiveLanes, providers);
+    const effectiveDispositionLanes = normalizeDispositionLanesWithProviders(lanes.dispositionLanes, providers);
+    const effectiveMachineDispositionLanes = normalizeDispositionLanesWithProviders(machineLanes.dispositionLanes, providers);
+    const profileInfo = deps.laneProfilesGather(enrichedProject?.slug, effectiveLanes, providers, {
+      dispositionLanes: effectiveDispositionLanes,
+      dispositionFallbackToWorker: lanes.dispositionFallbackToWorker,
+    });
     const panelRegistrations = new Map(listProjectRegistrations(deps.stateDir).map((reg) => [reg.slug, reg]));
     const queueSnap = deps.currentGateQueueSnapshot();
     const panelGateQueue =
@@ -1122,6 +1128,8 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
         usage: deps.usage === undefined ? undefined : usageFile ?? null,
         ...deps.handoffPanelFacts(enrichedProject?.slug, foldTasks(events), effectiveLanes),
         seatLanes: deps.seatLanesOf(enrichedProject?.slug, effectiveLanes),
+        dispositionLanes: effectiveDispositionLanes,
+        dispositionFallbackToWorker: lanes.dispositionFallbackToWorker,
         profile: {
           active: profileInfo.profiles.find((p) => p.id === profileInfo.activeProfileId) ?? null,
           list: profileInfo.profiles,
@@ -1161,6 +1169,10 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
       view: {
         ...view,
         machineLanes: effectiveMachineLanes,
+        dispositionLanes: effectiveDispositionLanes,
+        machineDispositionLanes: effectiveMachineDispositionLanes,
+        dispositionFallbackToWorker: lanes.dispositionFallbackToWorker,
+        machineDispositionFallbackToWorker: machineLanes.dispositionFallbackToWorker,
         skillHub: skillHubResult,
         companionTools,
         helperMcps: helperMcpRoster(catalogServers),

@@ -14,9 +14,10 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, Modal, TextInput } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
-import type { FactoryView, LaneName, LaneProfileView } from "../../shared/view.ts";
+import type { FactoryView, LaneName, LaneProfileView, PeerDispositionView } from "../../shared/view.ts";
 import { Btn, Card, Chip, Pill } from "../kit/pill.tsx";
 import { CONTROL_H, RADIUS, SPACING, text } from "../kit/theme.ts";
+import { DispositionLanesSection } from "./disposition-lanes.tsx";
 import { LANE_CARDS, LaneModalBody, PROJECT_OVERRIDE_CARDS, findModelMeta, splitLaneParts } from "./lane-editor.tsx";
 import type { LaneCard } from "./lane-editor.tsx";
 
@@ -38,6 +39,10 @@ export interface SeatsActions {
   deleteProfile(profileId: string): void;
   /** Remove the Project's lane override so it inherits the machine table again. */
   resetLanes(): void;
+  /** Optional per-disposition worker lane override (null clears to inherit Default worker). */
+  setDispositionLane?(disposition: PeerDispositionView, value: string | null): Promise<boolean> | boolean | void;
+  /** Toggle whether 429 on an overridden disposition borrows Default worker (default true). */
+  setDispositionFallback?(fallbackToWorker: boolean): Promise<boolean> | boolean | void;
   busy: boolean;
 }
 
@@ -386,6 +391,19 @@ export function SeatsPane({
             );
           })}
         </View>
+
+        <Card theme={theme} gap={SPACING[2]}>
+          <DispositionLanesSection
+            theme={theme}
+            dispositionLanes={view.dispositionLanes ?? {}}
+            fallbackToWorker={view.dispositionFallbackToWorker ?? true}
+            defaultWorkerLane={view.lanes.worker}
+            modelView={view}
+            busy={actions.busy}
+            onSetLane={actions.setDispositionLane}
+            onSetFallback={actions.setDispositionFallback}
+          />
+        </Card>
       </View>
 
       <Modal
@@ -463,6 +481,16 @@ export function SeatsPane({
                   {lane}={view.lanes[lane]}
                 </Text>
               ))}
+              {Object.entries(view.dispositionLanes ?? {}).map(([disp, value]) =>
+                value ? (
+                  <Text key={`disp-${disp}`} style={text(theme, "code")}>
+                    {`disposition.${disp}=${value}`}
+                  </Text>
+                ) : null,
+              )}
+              {view.dispositionFallbackToWorker === false ? (
+                <Text style={text(theme, "code")}>disposition.fallbackToWorker=false</Text>
+              ) : null}
             </View>
             <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: SPACING[2] }}>
               <Btn theme={theme} label="Cancel" tone="foregroundMuted" onPress={() => setNaming(false)} />

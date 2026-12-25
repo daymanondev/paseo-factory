@@ -13,8 +13,8 @@ import { repoRoot } from "./helpers.ts";
  * `## [<version>] - <date>` entry for it. The v0.0.12 close proved the drift
  * is real (the lock rode a different PR than the manifest); this pins it.
  */
-test("release invariants: package.json, package-lock.json, SHELL_VERSION, and the CHANGELOG heading all carry 0.63.1 (v0.63.1)", () => {
-  const version = "0.63.1";
+test("release invariants: package.json, package-lock.json, SHELL_VERSION, and the CHANGELOG heading all carry 0.64.0 (v0.64.0)", () => {
+  const version = "0.64.0";
 
   const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as { version: string };
   assert.equal(pkg.version, version);

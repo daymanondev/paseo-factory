@@ -21,3 +21,33 @@
 export const PEER_THINKING_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 
 export type PeerThinkingLevel = (typeof PEER_THINKING_LEVELS)[number];
+
+export interface EffectivePeerThinkingResult {
+  thinking: PeerThinkingLevel | undefined;
+  adjustedFrom?: PeerThinkingLevel;
+  reason?: "scout-default-low" | "scout-cap-medium";
+}
+
+/**
+ * Applies the disposition-scoped reasoning effort guardrail (Item #5B):
+ * - For `scout`: defaults omitted `thinking` to `"low"` (never inherits
+ *   `worker`'s high suffix), and caps `"high" | "xhigh" | "max"` down to
+ *   `"medium"`. `"low"` and `"medium"` pass through unchanged.
+ * - For all other dispositions (`engineer`, `designer`, `architect`,
+ *   `reviewer`, or unset): preserves the Lead's requested tier verbatim.
+ */
+export function resolveEffectivePeerThinking(
+  disposition: string | undefined,
+  requestedThinking: PeerThinkingLevel | undefined,
+): EffectivePeerThinkingResult {
+  if (disposition === "scout") {
+    if (requestedThinking === undefined) {
+      return { thinking: "low", reason: "scout-default-low" };
+    }
+    if (requestedThinking === "high" || requestedThinking === "xhigh" || requestedThinking === "max") {
+      return { thinking: "medium", adjustedFrom: requestedThinking, reason: "scout-cap-medium" };
+    }
+    return { thinking: requestedThinking };
+  }
+  return { thinking: requestedThinking };
+}

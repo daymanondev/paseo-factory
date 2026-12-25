@@ -99,8 +99,8 @@ import { atomicJson } from "./core/json-store.ts";
 import { taskWorktreePath } from "./core/workspace.ts";
 import { peerWatchdogPath, readAllPeerWatchdogStates, readPeerWatchdogState, type PeerWatchdogRuntime } from "./peer-watchdog.ts";
 import { buildSeatKickoffPacket } from "./core/preflight.ts";
-import { LANE_NAMES, findCatalogModel, findCatalogProviderEntry, laneError, loadLanes, migrateLegacyZcodeLane, normalizeLaneWithProviders, normalizeLanesWithProviders, parseLane, saveLanes, projectLanesPath, listLaneProfiles, getLaneProfile, readLaneProfilesFile, saveLaneProfile, deleteLaneProfile, applyLaneProfile, saveLanesBatch, resetProjectLanes, validatedProfileLanes } from "./core/lanes.ts";
-import type { LaneProfile } from "./core/lanes.ts";
+import { DISPOSITION_LANE_KEYS, LANE_NAMES, findCatalogModel, findCatalogProviderEntry, laneError, loadLanes, migrateLegacyZcodeLane, normalizeDispositionLanesWithProviders, normalizeLaneWithProviders, normalizeLanesWithProviders, parseLane, saveDispositionLanes, saveLanes, projectLanesPath, listLaneProfiles, getLaneProfile, readLaneProfilesFile, saveLaneProfile, deleteLaneProfile, applyLaneProfile, saveLanesBatch, resetProjectLanes, validatedProfileLanes } from "./core/lanes.ts";
+import type { DispositionLaneKey, DispositionLanes, LaneProfile } from "./core/lanes.ts";
 import { listProjectRegistrations, projectNotebookPath, projectStateDir, readProjectRegistration, resolveOrBootstrapProject, resolveProject } from "./core/project.ts";
 import type { ProjectRegistration, ProjectResolution } from "./core/project.ts";
 import { findProductByProject, listProductRegistrations, productHandoffPath, productLanesPath, productMailboxPath, readProductRegistration, resolveProductRegistration, writeProductRegistration } from "./core/products.ts";
@@ -177,6 +177,7 @@ import {
   lanesSet,
   lanesReset,
   lanesSetBatch,
+  lanesSetDisposition,
   leadDispatch,
   leadEnsure,
   seatReopen,
@@ -3482,6 +3483,10 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     name: profile.name,
     description: profile.description ?? null,
     lanes: normalizeLanesWithProviders(profile.lanes, providers),
+    ...(profile.dispositionLanes !== undefined && Object.keys(profile.dispositionLanes).length > 0
+      ? { dispositionLanes: normalizeDispositionLanesWithProviders(profile.dispositionLanes, providers) }
+      : {}),
+    ...(profile.dispositionFallbackToWorker !== undefined ? { dispositionFallbackToWorker: profile.dispositionFallbackToWorker } : {}),
     ...(profile.quotaFallback !== undefined ? { quotaFallback: profile.quotaFallback } : {}),
     hasQuotaFallback: hasConfiguredQuotaFallback(profile.quotaFallback),
     updatedAt: profile.updatedAt,
@@ -3498,6 +3503,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     scopeSlug: string | undefined,
     lanes: Lanes,
     providers: readonly ProviderEntry[] = [],
+    dispositionState?: { dispositionLanes: DispositionLanes; dispositionFallbackToWorker: boolean },
   ): { profiles: LaneProfileView[]; activeProfileId: string | null; activeProfileModified: boolean; hasProjectLaneOverride: boolean } => {
     let library: LaneProfile[] = [];
     let recordedId: string | null = null;
@@ -3509,13 +3515,21 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       // an unreadable profiles.json is not a snapshot failure — the bar renders empty
     }
     const normalizedLanes = normalizeLanesWithProviders(lanes, providers);
+    const currentDisp = normalizeDispositionLanesWithProviders(dispositionState?.dispositionLanes ?? {}, providers);
+    const currentFallback = dispositionState?.dispositionFallbackToWorker ?? true;
     const profiles = library.map((profile) => laneProfileViewOf(profile, providers));
-    const lanesMatch = (candidate: Lanes): boolean => {
-      const normalizedCandidate = normalizeLanesWithProviders(candidate, providers);
-      return LANE_NAMES.every((name) => normalizedCandidate[name] === normalizedLanes[name]);
+    const lanesMatch = (candidate: LaneProfile | LaneProfileView): boolean => {
+      const normalizedCandidate = normalizeLanesWithProviders(candidate.lanes, providers);
+      if (!LANE_NAMES.every((name) => normalizedCandidate[name] === normalizedLanes[name])) return false;
+      if (dispositionState !== undefined) {
+        const candDisp = normalizeDispositionLanesWithProviders(candidate.dispositionLanes ?? {}, providers);
+        if (!DISPOSITION_LANE_KEYS.every((k) => (candDisp[k] ?? "") === (currentDisp[k] ?? ""))) return false;
+        if ((candidate.dispositionFallbackToWorker ?? true) !== currentFallback) return false;
+      }
+      return true;
     };
     // The recorded entry stands only while the profile it names still lives;
-    // otherwise a profile whose 6 lanes match the effective table is the
+    // otherwise a profile whose lanes match the effective table is the
     // active one — neither names one, the bar says none.
     let recordedProfile: LaneProfile | undefined;
     if (recordedId !== null) {
@@ -3528,13 +3542,20 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     const active =
       recordedProfile !== undefined
         ? laneProfileViewOf(recordedProfile, providers)
-        : (profiles.find((profile) => lanesMatch(profile.lanes)) ?? null);
+        : (profiles.find((profile) => lanesMatch(profile)) ?? null);
     let hasProjectLaneOverride = false;
     if (scopeSlug !== undefined) {
       try {
         const parsed: unknown = JSON.parse(readFileSync(projectLanesPath(deps.stateDir, scopeSlug), "utf8"));
         if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-          hasProjectLaneOverride = LANE_NAMES.some((name) => typeof (parsed as Record<string, unknown>)[name] === "string");
+          const rec = parsed as Record<string, unknown>;
+          hasProjectLaneOverride =
+            LANE_NAMES.some((name) => typeof rec[name] === "string") ||
+            (typeof rec.dispositionLanes === "object" &&
+              rec.dispositionLanes !== null &&
+              !Array.isArray(rec.dispositionLanes) &&
+              Object.keys(rec.dispositionLanes as Record<string, unknown>).length > 0) ||
+            typeof rec.dispositionFallbackToWorker === "boolean";
         }
       } catch {
         // an absent override file is the common case — false
@@ -3545,7 +3566,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       activeProfileId: active?.id ?? null,
       // Only a RECORDED active profile can be "modified from" — a match-found
       // profile agrees with the table by construction.
-      activeProfileModified: recordedProfile !== undefined && !lanesMatch(recordedProfile.lanes),
+      activeProfileModified: recordedProfile !== undefined && !lanesMatch(recordedProfile),
       hasProjectLaneOverride,
     };
   };
@@ -4387,7 +4408,14 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       ).supervisorQueuedCount;
       const effective = loadLanes(deps.stateDir, registration.slug);
       const effectiveLanes = effective.ok ? normalizeLanesWithProviders(effective.lanes, providers) : undefined;
-      const profiles = effectiveLanes !== undefined ? laneProfilesGather(registration.slug, effectiveLanes, providers) : { profiles: [], activeProfileId: null, activeProfileModified: false, hasProjectLaneOverride: false };
+      const effectiveDispLanes = effective.ok ? normalizeDispositionLanesWithProviders(effective.dispositionLanes, providers) : undefined;
+      const profiles =
+        effectiveLanes !== undefined && effective.ok
+          ? laneProfilesGather(registration.slug, effectiveLanes, providers, {
+              dispositionLanes: effectiveDispLanes ?? {},
+              dispositionFallbackToWorker: effective.dispositionFallbackToWorker,
+            })
+          : { profiles: [], activeProfileId: null, activeProfileModified: false, hasProjectLaneOverride: false };
       const projectQueueItems = orderedQueueEntries.filter((entry) => {
         const raw = rawQueueById.get(entry.id);
         return raw !== undefined && gateItemBelongsToProject(deps.stateDir, registration.slug, registration.root, raw);
@@ -4419,6 +4447,8 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       const panel = foldPanel({
         ...(effectiveLanes !== undefined ? handoffPanelFacts(registration.slug, tasks, effectiveLanes) : {}),
         ...(effectiveLanes !== undefined ? { seatLanes: seatLanesOf(registration.slug, effectiveLanes) } : {}),
+        ...(effectiveDispLanes !== undefined ? { dispositionLanes: effectiveDispLanes } : {}),
+        ...(effective.ok ? { dispositionFallbackToWorker: effective.dispositionFallbackToWorker } : {}),
         profile: { active: profiles.profiles.find(p => p.id === profiles.activeProfileId) ?? null, list: profiles.profiles, modified: profiles.activeProfileModified },
         project: { slug: registration.slug, root: registration.root, ...(registration.name !== undefined ? { name: registration.name } : {}) },
         ...(productPanelContext !== null ? { product: productPanelContext } : {}),
@@ -5416,6 +5446,53 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     },
 
     /**
+     * Per-disposition worker lane override & 429 fallback toggle (Item #5A).
+     * Never disrupts live seats — applies to subsequent Peer spawns/handoffs.
+     */
+    async lanesSetDisposition(
+      input: { disposition?: DispositionLaneKey; value?: string | null; fallbackToWorker?: boolean; projectRoot?: string },
+      context?: SurfaceCallContext,
+    ) {
+      let projectSlug: string | undefined;
+      if (input.projectRoot !== undefined) {
+        const project = projectOrRefusal(input.projectRoot);
+        if (!project.ok) return project;
+        projectSlug = project.slug;
+      }
+      const providers = await bestEffortProviders(context);
+      let laneUpdate: Partial<Record<DispositionLaneKey, string | null>> | undefined;
+      if (input.disposition !== undefined) {
+        if (input.value === undefined) {
+          return failure("invalid-lane", "value is required when disposition is specified (provider/model or null to inherit)");
+        }
+        laneUpdate = {
+          [input.disposition]:
+            input.value === null ? null : sanitizeLaneWithProviders(input.value.trim(), providers),
+        };
+      }
+      const saved = saveDispositionLanes(
+        deps.stateDir,
+        {
+          ...(laneUpdate !== undefined ? { lanes: laneUpdate } : {}),
+          ...(input.fallbackToWorker !== undefined ? { fallbackToWorker: input.fallbackToWorker } : {}),
+        },
+        projectSlug,
+      );
+      if (!saved.ok) return failure("invalid-lane", saved.reason);
+      log(
+        `lanes: disposition update${projectSlug === undefined ? "" : ` (project ${projectSlug})`} → ` +
+          `${input.disposition ? `${input.disposition}=${saved.dispositionLanes[input.disposition] ?? "inherit"}` : ""}` +
+          `${input.fallbackToWorker !== undefined ? ` fallbackToWorker=${saved.dispositionFallbackToWorker}` : ""}`,
+      );
+      return {
+        ok: true as const,
+        lanes: normalizeLanesWithProviders(saved.lanes, providers),
+        dispositionLanes: normalizeDispositionLanesWithProviders(saved.dispositionLanes, providers),
+        dispositionFallbackToWorker: saved.dispositionFallbackToWorker,
+      };
+    },
+
+    /**
      * The per-Project override reset (v0.0.38, ADR 0026 §2): removes the
      * Project's `lanes.json` so it inherits the machine table again, clearing
      * its recorded active profile — live seats follow the transition law
@@ -5462,13 +5539,14 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         projectSlug = project.slug;
       }
       let lanes = input.lanes;
+      const current = loadLanes(deps.stateDir, projectSlug);
+      if (!current.ok) return failure("lanes-unreadable", current.reason);
       if (lanes === undefined || projectSlug !== undefined) {
-        const current = loadLanes(deps.stateDir, projectSlug);
-        if (!current.ok) return failure("lanes-unreadable", current.reason);
         lanes = current.lanes;
       }
       const providers = await bestEffortProviders(context);
       const normalizedLanes = normalizeLanesWithProviders(lanes, providers);
+      const normalizedDisp = normalizeDispositionLanesWithProviders(current.dispositionLanes, providers);
       try {
         const profile = saveLaneProfile(deps.stateDir, {
           ...(input.id === undefined ? {} : { id: input.id }),
@@ -5476,6 +5554,8 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           ...(input.description === undefined ? {} : { description: input.description }),
           ...(projectSlug === undefined ? {} : { projectSlug }),
           lanes: normalizedLanes,
+          ...(Object.keys(normalizedDisp).length > 0 ? { dispositionLanes: normalizedDisp } : {}),
+          ...(current.dispositionFallbackToWorker === false ? { dispositionFallbackToWorker: false } : {}),
         });
         const summary = `Saved Lane profile "${profile.name}" (${profile.id}).`;
         log(`profiles: ${summary}`);
@@ -8985,6 +9065,7 @@ export function registerSurfaceRpc(
   server.handle(quotaFallbackRefresh, input => handlers.quotaFallbackRefresh(input));
   server.handle(lanesSet, (input, context) => handlers.lanesSet(input, pass(context)));
   server.handle(lanesSetBatch, (input, context) => handlers.lanesSetBatch(input, pass(context)));
+  server.handle(lanesSetDisposition, (input, context) => handlers.lanesSetDisposition(input, pass(context)));
   server.handle(lanesReset, (input, context) => handlers.lanesReset(input, pass(context)));
   server.handle(profilesSave, (input, context) => handlers.profilesSave(input, pass(context)));
   server.handle(profilesApply, (input, context) => handlers.profilesApply(input, pass(context)));

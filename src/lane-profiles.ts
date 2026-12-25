@@ -21,16 +21,25 @@ import { join } from "node:path";
 import { FactoryError } from "./errors.ts";
 import { atomicJson } from "./json-store.ts";
 import {
+  DISPOSITION_LANE_KEYS,
   LANE_NAMES,
   laneError,
   lanesPath,
   loadLanes,
   migrateLegacyZcodeLane,
+  normalizeDispositionLanesWithProviders,
   normalizeLanesWithProviders,
   projectLanesPath,
+  saveDispositionLanes,
   saveLanes,
 } from "./lanes.ts";
-import type { LaneName, Lanes, LaneThinkingCatalogEntry } from "./lanes.ts";
+import type {
+  DispositionLanes,
+  DispositionLanesUpdate,
+  LaneName,
+  Lanes,
+  LaneThinkingCatalogEntry,
+} from "./lanes.ts";
 
 import {
   hasConfiguredQuotaFallback,
@@ -40,12 +49,14 @@ import {
 } from "./quota-routing.ts";
 import type { ProjectQuotaFallbackConfig } from "./quota-routing.ts";
 
-/** One saved profile — the six lanes whole, optional quota fallback preset, an Owner-given name, and the last edit's ISO timestamp. */
+/** One saved profile — the five lanes whole, optional disposition overrides + 429 fallback toggle, optional quota fallback preset, an Owner-given name, and the last edit's ISO timestamp. */
 export interface LaneProfile {
   id: string;
   name: string;
   description?: string;
   lanes: Lanes;
+  dispositionLanes?: DispositionLanes;
+  dispositionFallbackToWorker?: boolean;
   quotaFallback?: ProjectQuotaFallbackConfig;
   updatedAt: string;
 }
@@ -117,7 +128,23 @@ export function readLaneProfilesFile(stateDir: string): LaneProfilesFile {
           migratedLanes[name] = migrateLegacyZcodeLane(migratedLanes[name].trim());
         }
       }
-      profiles[id] = { ...entry, lanes: migratedLanes };
+      let dispositionLanes: DispositionLanes | undefined;
+      if (entry.dispositionLanes && typeof entry.dispositionLanes === "object" && !Array.isArray(entry.dispositionLanes)) {
+        const migratedDisp: DispositionLanes = {};
+        for (const key of DISPOSITION_LANE_KEYS) {
+          const val = entry.dispositionLanes[key];
+          if (typeof val === "string" && val.trim() !== "") {
+            migratedDisp[key] = migrateLegacyZcodeLane(val.trim());
+          }
+        }
+        if (Object.keys(migratedDisp).length > 0) dispositionLanes = migratedDisp;
+      }
+      const { dispositionLanes: _dropDisp, ...restEntry } = entry;
+      profiles[id] = {
+        ...restEntry,
+        lanes: migratedLanes,
+        ...(dispositionLanes !== undefined ? { dispositionLanes } : {}),
+      };
     } else {
       profiles[id] = entry;
     }
@@ -199,6 +226,8 @@ export function saveLaneProfile(
     name: string;
     description?: string;
     lanes: Lanes;
+    dispositionLanes?: DispositionLanes;
+    dispositionFallbackToWorker?: boolean;
     quotaFallback?: ProjectQuotaFallbackConfig;
     updatedAt?: string;
     projectSlug?: string;
@@ -215,6 +244,26 @@ export function saveLaneProfile(
     );
   }
   const lanes = validatedProfileLanes(input.lanes);
+  let dispositionLanes: DispositionLanes | undefined;
+  if (input.dispositionLanes !== undefined) {
+    const validatedDisp: DispositionLanes = {};
+    for (const key of DISPOSITION_LANE_KEYS) {
+      const raw = input.dispositionLanes[key];
+      if (raw === undefined) continue;
+      if (typeof raw !== "string") {
+        throw new FactoryError("invalid-lane", `dispositionLanes.${key} must be a string`);
+      }
+      const migrated = migrateLegacyZcodeLane(raw.trim());
+      const error = laneError("worker", migrated);
+      if (error !== undefined) throw new FactoryError("invalid-lane", `dispositionLanes.${key}: ${error}`);
+      validatedDisp[key] = migrated;
+    }
+    if (Object.keys(validatedDisp).length > 0) dispositionLanes = validatedDisp;
+  }
+  const dispositionFallbackToWorker =
+    typeof input.dispositionFallbackToWorker === "boolean" && input.dispositionFallbackToWorker === false
+      ? false
+      : undefined;
   const description = input.description?.trim() === "" ? undefined : input.description?.trim();
   const updatedAt = input.updatedAt ?? new Date().toISOString();
   let quotaFallback: ProjectQuotaFallbackConfig | undefined;
@@ -231,6 +280,8 @@ export function saveLaneProfile(
     name: input.name.trim(),
     ...(description === undefined ? {} : { description }),
     lanes,
+    ...(dispositionLanes !== undefined ? { dispositionLanes } : {}),
+    ...(dispositionFallbackToWorker !== undefined ? { dispositionFallbackToWorker } : {}),
     ...(quotaFallback !== undefined ? { quotaFallback } : {}),
     updatedAt,
   };
@@ -295,15 +346,44 @@ export function applyLaneProfile(
   const slug = projectSlug !== undefined && projectSlug.trim() !== "" ? projectSlug.trim() : undefined;
   // The profile's lanes validated above, so a refusal here is a broken lanes
   // file at the target layer — named, never a guessed default.
+  const beforeScope = loadLanes(stateDir, slug);
+  if (!beforeScope.ok) throw new FactoryError("lanes-unreadable", beforeScope.reason);
   const saved = saveLanes(stateDir, lanes, slug);
   if (!saved.ok) throw new FactoryError("lanes-unreadable", saved.reason);
+  const profileDisp =
+    profile.dispositionLanes !== undefined
+      ? (options?.providers !== undefined && options.providers.length > 0
+          ? normalizeDispositionLanesWithProviders(profile.dispositionLanes, options.providers)
+          : profile.dispositionLanes)
+      : {};
+  const dispUpdate: DispositionLanesUpdate = {};
+  for (const key of DISPOSITION_LANE_KEYS) {
+    if (profileDisp[key] !== undefined) dispUpdate[key] = profileDisp[key]!;
+    else if (beforeScope.dispositionLanes[key] !== undefined) dispUpdate[key] = null;
+  }
+  const hasDispChange =
+    Object.keys(dispUpdate).length > 0 ||
+    (profile.dispositionFallbackToWorker ?? true) !== beforeScope.dispositionFallbackToWorker;
+  let finalSaved = saved;
+  if (hasDispChange) {
+    const dispSaved = saveDispositionLanes(
+      stateDir,
+      {
+        ...(Object.keys(dispUpdate).length > 0 ? { lanes: dispUpdate } : {}),
+        fallbackToWorker: profile.dispositionFallbackToWorker ?? true,
+      },
+      slug,
+    );
+    if (!dispSaved.ok) throw new FactoryError("lanes-unreadable", dispSaved.reason);
+    finalSaved = dispSaved;
+  }
   if (slug !== undefined && profile.quotaFallback !== undefined) {
     saveProjectQuotaFallback(stateDir, slug, profile.quotaFallback);
   }
   const file = readLaneProfilesFile(stateDir);
   file.activeProfileByScope = { ...(file.activeProfileByScope ?? {}), [profileScope(slug)]: id };
   writeLaneProfilesFile(stateDir, file);
-  return { profile, lanes: saved.lanes, path: slug === undefined ? lanesPath(stateDir) : projectLanesPath(stateDir, slug) };
+  return { profile, lanes: finalSaved.lanes, path: slug === undefined ? lanesPath(stateDir) : projectLanesPath(stateDir, slug) };
 }
 
 /**

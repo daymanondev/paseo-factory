@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.64.0] - 2026-12-25
+
+### Disposition-Scoped Worker Lanes & Scout Thinking Guardrail
+
+- Add optional `dispositionLanes` (`engineer | designer | architect | reviewer | scout`) and `dispositionFallbackToWorker` (default `true`: temporarily borrow `worker` on 429 cooldown; `false`: strict isolation) across machine and per-Project `lanes.json` (`src/lanes.ts`, `plugin/bin/lanes-config.mjs`), preserving the existing 5 `LANE_NAMES` for full backward compatibility and syncing Copy-on-Apply inside `LaneProfile` (`src/lane-profiles.ts`).
+- Add `factory lanes get/set disposition.<key> <lane|inherit|clear>` and `factory lanes get/set disposition.fallbackToWorker <true|false>` CLI support (`plugin/bin/factory.mjs`), plus `factory profile save/show` display of disposition overrides and fallback policy.
+- Add `resolveEffectivePeerThinking` (`src/peer-thinking.ts`): keep Lead's per-dispatch reasoning effort control on top of the selected lane while enforcing a `scout`-only guardrail that defaults omitted `thinking` to `low` and caps `high | xhigh | max` down to `medium` (annotated in `thinkingReason`). Update `LEAD_WAVE_LAWS` `4-Part Brief` guidance in `src/roles-contract.ts` within the 95% UTF-8 byte budget.
+- Unify `handleSpawn`, auto-handoff, and watchdog lane resolution onto `resolvePeerDispatchTarget` (`plugin/server/spool.ts`, `plugin/server/peer-handoff.ts`, `plugin/server/peer-watchdog.ts`) with precedence `explicit override > dispositionLanes > roles.worker chain > lanes.worker`, preserving ADR 0067 legacy normalization for explicit overrides and stamping `factoryDisposition` on Peer agent labels.
+- Update `plugin/server/quota-turn-hook.ts` to skip `priorityReturn` / `proactiveHandoff` for disposition-pinned Peers so they are never pulled back onto `roles.worker`, while recording 429 cooldowns and respecting `dispositionFallbackToWorker` (`true` borrow vs `false` strict isolation).
+- Add `factory.lanes.set.disposition` RPC (`plugin/shared/rpc.ts`, `plugin/server/surface-rpc.ts`), `PanelView` / `FactoryView` projections (`plugin/shared/view.ts`, `plugin/server/panel.ts`, `plugin/server/snapshot-cache.ts`), and `DispositionLanesSection` React Native UI (`plugin/client/factory/disposition-lanes.tsx`) mounted in both the Project Panel **Models** tab (`project-panel.tsx`) and machine **SeatsPane** (`seats.tsx`).
+
 ## [0.63.1] - 2026-12-25
 
 ### Lean Peer Turn-1 Payload & Codex Memory Isolation

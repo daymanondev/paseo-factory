@@ -63,6 +63,22 @@ export const LANE_NAMES = ["supervisor", "lead", "worker", "watch", "freshEyes"]
 
 export type LaneName = (typeof LANE_NAMES)[number];
 
+/**
+ * The five SLP Peer dispositions allowed in `lanes.json`'s optional
+ * `dispositionLanes` override map (Item #5A). Literal tuple to keep
+ * `src/lanes.ts` free of circular imports with `src/events.ts`; parity with
+ * `PEER_DISPOSITIONS` is enforced by `test/lanes.test.ts`.
+ */
+export const DISPOSITION_LANE_KEYS = ["engineer", "designer", "architect", "reviewer", "scout"] as const;
+
+export type DispositionLaneKey = (typeof DISPOSITION_LANE_KEYS)[number];
+
+/** Optional per-disposition worker lane overrides (`dispositionLanes` in lanes.json). */
+export type DispositionLanes = Partial<Record<DispositionLaneKey, string>>;
+
+/** Update payload for `saveDispositionLanes`: string sets/overrides, `null` clears inheritance. */
+export type DispositionLanesUpdate = Partial<Record<DispositionLaneKey, string | null>>;
+
 /** One lane table — every role present, every value a validated lane string. */
 export type Lanes = Record<LaneName, string>;
 
@@ -90,7 +106,9 @@ export function defaultLanes(): Lanes {
   return { supervisor: DEFAULT_LANE, lead: DEFAULT_LANE, worker: DEFAULT_LANE, watch: DEFAULT_LANE, freshEyes: DEFAULT_LANE };
 }
 
-export type LanesResult = { ok: true; lanes: Lanes } | { ok: false; reason: string };
+export type LanesResult =
+  | { ok: true; lanes: Lanes; dispositionLanes: DispositionLanes; dispositionFallbackToWorker: boolean }
+  | { ok: false; reason: string };
 
 export interface ParsedLane {
   provider: string;
@@ -170,8 +188,8 @@ export function migrateLegacyZcodeLane(value: string): string {
  * whose evaluation reaches `roles-contract.ts` before its top-level consts
  * initialize. See `./peer-thinking.ts` for the full rationale.
  */
-export { PEER_THINKING_LEVELS } from "./peer-thinking.ts";
-export type { PeerThinkingLevel } from "./peer-thinking.ts";
+export { PEER_THINKING_LEVELS, resolveEffectivePeerThinking } from "./peer-thinking.ts";
+export type { EffectivePeerThinkingResult, PeerThinkingLevel } from "./peer-thinking.ts";
 
 /**
  * The provider-catalog slice the effort resolution reads: one provider's
@@ -295,6 +313,20 @@ export function normalizeLanesWithProviders(
   };
 }
 
+/** Projects a `DispositionLanes` map through `normalizeLaneWithProviders` without mutating disk files. */
+export function normalizeDispositionLanesWithProviders(
+  dispositionLanes: DispositionLanes,
+  providers?: readonly LaneThinkingCatalogEntry[],
+): DispositionLanes {
+  if (providers === undefined || providers.length === 0) return dispositionLanes;
+  const out: DispositionLanes = {};
+  for (const key of DISPOSITION_LANE_KEYS) {
+    const value = dispositionLanes[key];
+    if (value !== undefined) out[key] = normalizeLaneWithProviders(value, providers);
+  }
+  return out;
+}
+
 function pickSupportedThinkingOption(
   options: readonly { id: string }[],
   requestedThinking: PeerThinkingLevel,
@@ -399,18 +431,26 @@ export function resolvePeerThinkingLane(
   return `${lane.provider}/${lane.model}:${pickSupportedThinkingOption(options, requestedThinking, lane.thinking)}`;
 }
 
+type RawDispositionLanes = Partial<Record<DispositionLaneKey, string | null>>;
+
+interface ParsedLanesFileEntries {
+  entries: Partial<Record<LaneName, string>>;
+  dispositionLanes: RawDispositionLanes;
+  dispositionFallbackToWorker?: boolean;
+}
+
 /**
  * One lanes file's validated entries: absent file → no entries (never an
  * error); unparseable JSON, a non-object, a non-string lane, or an invalid
  * lane value is a named error — never a guessed default (the eye.json
  * discipline). Unknown keys are ignored (forward compatibility).
  */
-function lanesEntries(path: string): { ok: true; entries: Partial<Record<LaneName, string>> } | { ok: false; reason: string } {
+function lanesEntries(path: string): ({ ok: true } & ParsedLanesFileEntries) | { ok: false; reason: string } {
   let raw: string;
   try {
     raw = readFileSync(path, "utf8");
   } catch {
-    return { ok: true, entries: {} };
+    return { ok: true, entries: {}, dispositionLanes: {} };
   }
   let parsed: unknown;
   try {
@@ -421,7 +461,7 @@ function lanesEntries(path: string): { ok: true; entries: Partial<Record<LaneNam
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     return { ok: false, reason: `${path} must be a JSON object of the six lanes` };
   }
-  const record = parsed as Partial<Record<LaneName, unknown>>;
+  const record = parsed as Record<string, unknown>;
   const entries: Partial<Record<LaneName, string>> = {};
   for (const name of LANE_NAMES) {
     const value = record[name];
@@ -433,28 +473,83 @@ function lanesEntries(path: string): { ok: true; entries: Partial<Record<LaneNam
     if (error !== undefined) return { ok: false, reason: `${path}: ${error}` };
     entries[name] = migrateLegacyZcodeLane(value.trim());
   }
-  return { ok: true, entries };
+  const dispositionLanes: RawDispositionLanes = {};
+  if (record.dispositionLanes !== undefined) {
+    if (typeof record.dispositionLanes !== "object" || record.dispositionLanes === null || Array.isArray(record.dispositionLanes)) {
+      return { ok: false, reason: `${path}: dispositionLanes must be a JSON object` };
+    }
+    const rawDisp = record.dispositionLanes as Record<string, unknown>;
+    for (const key of DISPOSITION_LANE_KEYS) {
+      const value = rawDisp[key];
+      if (value === undefined) continue;
+      if (value === null) {
+        dispositionLanes[key] = null;
+        continue;
+      }
+      if (typeof value !== "string") {
+        return { ok: false, reason: `${path}: dispositionLanes.${key} must be a string or null` };
+      }
+      const trimmed = value.trim();
+      const error = laneError("worker", trimmed);
+      if (error !== undefined) return { ok: false, reason: `${path}: dispositionLanes.${key}: ${error}` };
+      dispositionLanes[key] = migrateLegacyZcodeLane(trimmed);
+    }
+  }
+  let dispositionFallbackToWorker: boolean | undefined;
+  if (record.dispositionFallbackToWorker !== undefined) {
+    if (typeof record.dispositionFallbackToWorker !== "boolean") {
+      return { ok: false, reason: `${path}: dispositionFallbackToWorker must be a boolean` };
+    }
+    dispositionFallbackToWorker = record.dispositionFallbackToWorker;
+  }
+  return {
+    ok: true,
+    entries,
+    dispositionLanes,
+    ...(dispositionFallbackToWorker !== undefined ? { dispositionFallbackToWorker } : {}),
+  };
+}
+
+function mergeDispositionLanesLayer(base: DispositionLanes, overlay: RawDispositionLanes): DispositionLanes {
+  const merged: DispositionLanes = { ...base };
+  for (const key of DISPOSITION_LANE_KEYS) {
+    const value = overlay[key];
+    if (value === undefined) continue;
+    if (value === null) delete merged[key];
+    else merged[key] = value;
+  }
+  return merged;
 }
 
 /**
  * Loads the lane table (v0.0.14, ADR 0010 §5): the machine file
- * `<stateDir>/lanes.json` over the six defaults, then — when `projectSlug`
+ * `<stateDir>/lanes.json` over the five defaults, then — when `projectSlug`
  * names a Project — that Project's override file layered on top. An absent
  * file at either layer contributes nothing; a broken file at either layer is
  * a named error naming the file. Without a slug this is exactly the
  * v0.0.13 machine table.
+ *
+ * Also layers optional `dispositionLanes` (where a project `null` explicitly
+ * clears an inherited machine key) and `dispositionFallbackToWorker` (default
+ * `true`).
  */
 export function loadLanes(stateDir: string, projectSlug?: string): LanesResult {
   const machine = lanesEntries(lanesPath(stateDir));
   if (!machine.ok) return machine;
   let lanes: Lanes = { ...defaultLanes(), ...machine.entries };
-  if (projectSlug === undefined) return { ok: true, lanes };
+  let dispositionLanes = mergeDispositionLanesLayer({}, machine.dispositionLanes);
+  let dispositionFallbackToWorker = machine.dispositionFallbackToWorker ?? true;
+  if (projectSlug === undefined) return { ok: true, lanes, dispositionLanes, dispositionFallbackToWorker };
   const project = lanesEntries(projectLanesPath(stateDir, projectSlug));
   if (!project.ok) return project;
+  dispositionLanes = mergeDispositionLanesLayer(dispositionLanes, project.dispositionLanes);
+  if (project.dispositionFallbackToWorker !== undefined) {
+    dispositionFallbackToWorker = project.dispositionFallbackToWorker;
+  }
   const product = findProductByProject(stateDir, projectSlug);
   if (product === undefined) {
     lanes = { ...lanes, ...project.entries };
-    return { ok: true, lanes };
+    return { ok: true, lanes, dispositionLanes, dispositionFallbackToWorker };
   }
   const { supervisor: _ignoredProjectSupervisor, ...memberLanes } = project.entries;
   const productEntries = lanesEntries(productLanesPath(stateDir, product.slug));
@@ -464,38 +559,81 @@ export function loadLanes(stateDir: string, projectSlug?: string): LanesResult {
     ...memberLanes,
     ...(productEntries.entries.supervisor !== undefined ? { supervisor: productEntries.entries.supervisor } : {}),
   };
-  return { ok: true, lanes };
+  return { ok: true, lanes, dispositionLanes, dispositionFallbackToWorker };
 }
 
 /**
- * The lanes one file itself names — the seed persistence keeps. `loadLanes`
+ * The entries one file itself names — the seed persistence keeps. `loadLanes`
  * fills defaults; this drops them again, so a save writes only what was ever
  * explicitly set in THAT file (the eye.json retention invariant, per layer:
  * a lane a file never named — `freshEyes` included — must stay unnamed in it
- * after an unrelated write, and a project save never materializes machine
- * lanes into the project file).
+ * after an unrelated write, a project save never materializes machine lanes
+ * into the project file, and editing a standard lane never erases
+ * `dispositionLanes` or `dispositionFallbackToWorker`).
  */
-function explicitLanes(path: string): Partial<Record<LaneName, string>> {
+function explicitLanesFile(path: string): {
+  lanes: Partial<Record<LaneName, string>>;
+  dispositionLanes: RawDispositionLanes;
+  dispositionFallbackToWorker?: boolean;
+} {
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, "utf8"));
   } catch {
-    return {}; // absent or unreadable — loadLanes already named the broken case
+    return { lanes: {}, dispositionLanes: {} }; // absent or unreadable — loadLanes already named the broken case
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
-  const record = parsed as Partial<Record<LaneName, unknown>>;
-  const explicit: Partial<Record<LaneName, string>> = {};
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { lanes: {}, dispositionLanes: {} };
+  }
+  const record = parsed as Record<string, unknown>;
+  const lanes: Partial<Record<LaneName, string>> = {};
   for (const name of LANE_NAMES) {
     const value = record[name];
-    if (typeof value === "string") explicit[name] = migrateLegacyZcodeLane(value.trim());
+    if (typeof value === "string") lanes[name] = migrateLegacyZcodeLane(value.trim());
   }
-  return explicit;
+  const dispositionLanes: RawDispositionLanes = {};
+  if (typeof record.dispositionLanes === "object" && record.dispositionLanes !== null && !Array.isArray(record.dispositionLanes)) {
+    const rawDisp = record.dispositionLanes as Record<string, unknown>;
+    for (const key of DISPOSITION_LANE_KEYS) {
+      const value = rawDisp[key];
+      if (value === null) dispositionLanes[key] = null;
+      else if (typeof value === "string") dispositionLanes[key] = migrateLegacyZcodeLane(value.trim());
+    }
+  }
+  const dispositionFallbackToWorker =
+    typeof record.dispositionFallbackToWorker === "boolean" ? record.dispositionFallbackToWorker : undefined;
+  return {
+    lanes,
+    dispositionLanes,
+    ...(dispositionFallbackToWorker !== undefined ? { dispositionFallbackToWorker } : {}),
+  };
+}
+
+function writeLanesFileObject(
+  target: string,
+  state: {
+    lanes: Partial<Record<LaneName, string>>;
+    dispositionLanes: RawDispositionLanes;
+    dispositionFallbackToWorker?: boolean;
+  },
+): void {
+  const out: Record<string, unknown> = { ...state.lanes };
+  if (Object.keys(state.dispositionLanes).length > 0) {
+    out.dispositionLanes = state.dispositionLanes;
+  }
+  if (state.dispositionFallbackToWorker !== undefined) {
+    out.dispositionFallbackToWorker = state.dispositionFallbackToWorker;
+  }
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, `${JSON.stringify(out, null, 2)}\n`);
 }
 
 /**
  * Merges a partial lane table over the effective table and writes only the
  * lanes the TARGET file itself names plus the update — a single-lane set
  * never materializes the defaults (the eye.json retention invariant above).
+ * Preserves any `dispositionLanes` / `dispositionFallbackToWorker` present in
+ * the target file.
  * The target is the machine file, or — with `projectSlug` — the Project's
  * override file (v0.0.14): a project save reads the machine-merged effective
  * table but persists into the project file alone. A refused value writes
@@ -517,37 +655,110 @@ export function saveLanes(stateDir: string, update: Partial<Record<LaneName, str
   if (projectSlug !== undefined && product !== undefined) {
     if (trimmed.supervisor !== undefined) {
       const prodTarget = productLanesPath(stateDir, product.slug);
-      const prodPersisted = explicitLanes(prodTarget);
-      prodPersisted.supervisor = trimmed.supervisor;
+      const prodPersisted = explicitLanesFile(prodTarget);
+      prodPersisted.lanes.supervisor = trimmed.supervisor;
       next.supervisor = trimmed.supervisor;
-      mkdirSync(dirname(prodTarget), { recursive: true });
-      writeFileSync(prodTarget, `${JSON.stringify(prodPersisted, null, 2)}\n`);
+      writeLanesFileObject(prodTarget, prodPersisted);
     }
     const memberNames = LANE_NAMES.filter((name) => name !== "supervisor" && trimmed[name] !== undefined);
     if (memberNames.length > 0) {
       const projTarget = projectLanesPath(stateDir, projectSlug);
-      const projPersisted = explicitLanes(projTarget);
+      const projPersisted = explicitLanesFile(projTarget);
       for (const name of memberNames) {
         const value = trimmed[name]!;
         next[name] = value;
-        projPersisted[name] = value;
+        projPersisted.lanes[name] = value;
       }
-      mkdirSync(dirname(projTarget), { recursive: true });
-      writeFileSync(projTarget, `${JSON.stringify(projPersisted, null, 2)}\n`);
+      writeLanesFileObject(projTarget, projPersisted);
     }
-    return { ok: true, lanes: next };
+    return {
+      ok: true,
+      lanes: next,
+      dispositionLanes: current.dispositionLanes,
+      dispositionFallbackToWorker: current.dispositionFallbackToWorker,
+    };
   }
   const target = projectSlug === undefined ? lanesPath(stateDir) : projectLanesPath(stateDir, projectSlug);
-  const persisted = explicitLanes(target);
+  const persisted = explicitLanesFile(target);
   for (const name of LANE_NAMES) {
     const value = trimmed[name];
     if (value === undefined) continue;
     next[name] = value;
-    persisted[name] = value;
+    persisted.lanes[name] = value;
   }
-  mkdirSync(dirname(target), { recursive: true });
-  writeFileSync(target, `${JSON.stringify(persisted, null, 2)}\n`);
-  return { ok: true, lanes: next };
+  writeLanesFileObject(target, persisted);
+  return {
+    ok: true,
+    lanes: next,
+    dispositionLanes: current.dispositionLanes,
+    dispositionFallbackToWorker: current.dispositionFallbackToWorker,
+  };
+}
+
+/**
+ * Updates optional per-disposition worker lane overrides (`dispositionLanes`)
+ * and/or the 429 fallback toggle (`dispositionFallbackToWorker`) in the
+ * machine `lanes.json` (when `projectSlug` is omitted) or the Project's
+ * override file. Setting an entry to `null` clears inheritance: on a Project
+ * file, it writes `null` when the machine file defines that key, or deletes
+ * the key when the machine file does not.
+ */
+export function saveDispositionLanes(
+  stateDir: string,
+  update: { lanes?: DispositionLanesUpdate; fallbackToWorker?: boolean },
+  projectSlug?: string,
+): LanesResult {
+  const current = loadLanes(stateDir, projectSlug);
+  if (!current.ok) return current;
+  const machine = projectSlug !== undefined ? lanesEntries(lanesPath(stateDir)) : undefined;
+  if (machine !== undefined && !machine.ok) return machine;
+  const machineDisp = machine !== undefined ? mergeDispositionLanesLayer({}, machine.dispositionLanes) : {};
+  const machineFallback = machine?.dispositionFallbackToWorker ?? true;
+
+  const validated: DispositionLanesUpdate = {};
+  if (update.lanes !== undefined) {
+    for (const key of DISPOSITION_LANE_KEYS) {
+      const value = update.lanes[key];
+      if (value === undefined) continue;
+      if (value === null) {
+        validated[key] = null;
+        continue;
+      }
+      const trimmed = value.trim();
+      const error = laneError("worker", trimmed);
+      if (error !== undefined) return { ok: false, reason: `dispositionLanes.${key}: ${error}` };
+      validated[key] = migrateLegacyZcodeLane(trimmed);
+    }
+  }
+
+  const target = projectSlug === undefined ? lanesPath(stateDir) : projectLanesPath(stateDir, projectSlug);
+  const persisted = explicitLanesFile(target);
+  const nextDisp = { ...persisted.dispositionLanes };
+  for (const key of DISPOSITION_LANE_KEYS) {
+    const value = validated[key];
+    if (value === undefined) continue;
+    if (value === null) {
+      if (projectSlug !== undefined && machineDisp[key] !== undefined) nextDisp[key] = null;
+      else delete nextDisp[key];
+    } else {
+      nextDisp[key] = value;
+    }
+  }
+  persisted.dispositionLanes = nextDisp;
+
+  if (update.fallbackToWorker !== undefined) {
+    if (projectSlug === undefined) {
+      if (update.fallbackToWorker === true) delete persisted.dispositionFallbackToWorker;
+      else persisted.dispositionFallbackToWorker = false;
+    } else if (update.fallbackToWorker === machineFallback) {
+      delete persisted.dispositionFallbackToWorker;
+    } else {
+      persisted.dispositionFallbackToWorker = update.fallbackToWorker;
+    }
+  }
+
+  writeLanesFileObject(target, persisted);
+  return loadLanes(stateDir, projectSlug);
 }
 
 // ---- the headless tool-less runner ------------------------------------------------------

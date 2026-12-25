@@ -686,7 +686,7 @@ export function effectiveLanesForReconcile(stateDir: string, preferredProjectSlu
     }
     lanes[name] = best;
   }
-  return { ok: true, lanes };
+  return { ok: true, lanes, dispositionLanes: {}, dispositionFallbackToWorker: true };
 }
 
 /**

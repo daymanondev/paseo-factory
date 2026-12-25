@@ -234,6 +234,8 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
     task: string,
     ownerLane?: string,
   ): Promise<{ lane: string; accountSlot?: string }> => {
+    const taskFactory = factoryOf(slug, task);
+    const disposition = taskFactory.contractFor(task)?.disposition;
     const dispatchThinking =
       ownerLane !== undefined
         ? undefined
@@ -241,10 +243,11 @@ export function createPeerHandoffRuntime(deps: PeerHandoffDeps) {
             (event): event is Extract<LedgerEvent, { event: "spawn_dispatched" }> => event.event === "spawn_dispatched",
           )?.thinking;
     return resolvePeerDispatchTarget({
-      factory: factoryOf(slug, task),
+      factory: taskFactory,
       daemon: deps.daemon(),
       requestedProvider: ownerLane ?? "worker",
       projectSlug: slug,
+      ...(disposition === undefined ? {} : { disposition }),
       ...(dispatchThinking === undefined ? {} : { thinking: dispatchThinking }),
       ...(ownerLane === undefined && deps.quotaReader !== undefined ? { quotaReader: deps.quotaReader } : {}),
       onLog: deps.log,

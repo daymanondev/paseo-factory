@@ -12,7 +12,7 @@ import { BrandStyleArchetypeSchema, OpenDesignProjectLinkSchema } from "./view.t
  */
 import * as paseoPlugin from "@getpaseo/plugin";
 import { z } from "zod";
-import { CodexAccountViewSchema, DocsAlignmentViewSchema, FactoryOverviewViewSchema, GateQueueViewSchema, GitHubPublishPreflightViewSchema, HelperMcpViewSchema, ImportMaterializationSchema, ImportStatusSchema, FactoryViewSchema, LaneNameSchema, LaneProfileViewSchema, LanesSchema, LanesUpdateSchema, ProductSummaryViewSchema, ProjectDirectoryEntrySchema, ProjectHelperMcpViewSchema, ProjectQuotaFallbackConfigSchema, ProjectQuotaFallbackViewSchema, ProjectViewSchema, ReleaseModeSchema, ReleaseSettingsViewSchema, SeatDirectoryEntrySchema, StoreAssetsStatusSchema, StoreReleaseModeSchema, StoreReleaseViewSchema, VaultProjectInspectSchema, VaultStatusViewSchema } from "./view.ts";
+import { CodexAccountViewSchema, DispositionLanesSchema, DocsAlignmentViewSchema, FactoryOverviewViewSchema, GateQueueViewSchema, GitHubPublishPreflightViewSchema, HelperMcpViewSchema, ImportMaterializationSchema, ImportStatusSchema, FactoryViewSchema, LaneNameSchema, LaneProfileViewSchema, LanesSchema, LanesUpdateSchema, PeerDispositionSchema, ProductSummaryViewSchema, ProjectDirectoryEntrySchema, ProjectHelperMcpViewSchema, ProjectQuotaFallbackConfigSchema, ProjectQuotaFallbackViewSchema, ProjectViewSchema, ReleaseModeSchema, ReleaseSettingsViewSchema, SeatDirectoryEntrySchema, StoreAssetsStatusSchema, StoreReleaseModeSchema, StoreReleaseViewSchema, VaultProjectInspectSchema, VaultStatusViewSchema } from "./view.ts";
 
 const { defineRpc } = paseoPlugin;
 
@@ -82,6 +82,27 @@ export const lanesSetBatch = defineRpc({
       lanes: LanesSchema,
       /** What the live seat transition did per seat: applied in-place / retired / skipped (no live seat) / failed (reason). */
       modelSync: z.string(),
+    }),
+    Failure,
+  ]),
+});
+
+export const lanesSetDisposition = defineRpc({
+  name: "factory.lanes.set.disposition",
+  input: z.object({
+    disposition: PeerDispositionSchema.optional(),
+    /** Provider/model[:thinking] string to set override, or null to inherit/clear. */
+    value: z.string().min(1).nullable().optional(),
+    /** Whether a 429/cooldown on an overridden disposition lane temporarily borrows Default worker (default true). */
+    fallbackToWorker: z.boolean().optional(),
+    projectRoot: z.string().optional(),
+  }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      lanes: LanesSchema,
+      dispositionLanes: DispositionLanesSchema,
+      dispositionFallbackToWorker: z.boolean(),
     }),
     Failure,
   ]),

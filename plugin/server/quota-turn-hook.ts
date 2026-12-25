@@ -17,8 +17,12 @@
  *   with `reason: "quota-limit"` (bypassing extraction because the exhausted
  *   account cannot run a summary turn).
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { CorrelationRegistry } from "./core/correlations.ts";
-import { parseLane } from "./core/lanes.ts";
+import { loadLanes, parseLane } from "./core/lanes.ts";
+import type { DispositionLaneKey } from "./core/lanes.ts";
+import { projectStateDir } from "./core/project.ts";
 import {
   cooldownKeyForProvider,
   inferAntigravityBucketKey,
@@ -191,6 +195,62 @@ function isStepAntigravity(step: QuotaFallbackStep | undefined): boolean {
   return parsed !== undefined && isAntigravityLaneProvider(parsed.provider);
 }
 
+function resolveTaskDisposition(
+  stateDir: string,
+  slug: string,
+  task: string | undefined,
+  agentInfo: QuotaAgentInfo | null | undefined,
+): DispositionLaneKey | undefined {
+  const labeled = agentInfo?.labels?.factoryDisposition;
+  if (
+    labeled === "engineer" ||
+    labeled === "designer" ||
+    labeled === "architect" ||
+    labeled === "reviewer" ||
+    labeled === "scout"
+  ) {
+    return labeled;
+  }
+  if (!task) return undefined;
+  try {
+    const ledgerPath = join(projectStateDir(stateDir, slug), "ledger.jsonl");
+    const lines = readFileSync(ledgerPath, "utf8").split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i];
+      if (!line || !line.includes('"contract_set"') || !line.includes(task)) continue;
+      const evt = JSON.parse(line) as { event?: string; task?: string; disposition?: string };
+      if (evt.event === "contract_set" && evt.task === task) {
+        const d = evt.disposition ?? "engineer";
+        if (d === "engineer" || d === "designer" || d === "architect" || d === "reviewer" || d === "scout") {
+          return d;
+        }
+        return "engineer";
+      }
+    }
+  } catch {
+    // missing or unreadable ledger — treat as no explicit disposition
+  }
+  return undefined;
+}
+
+function getDispositionOverrideState(
+  stateDir: string,
+  slug: string,
+  task: string | undefined,
+  agentInfo: QuotaAgentInfo | null | undefined,
+): { hasOverride: boolean; fallbackToWorker: boolean; disposition?: DispositionLaneKey; overrideLane?: string } {
+  const loaded = loadLanes(stateDir, slug);
+  if (!loaded.ok) return { hasOverride: false, fallbackToWorker: true };
+  const disposition = resolveTaskDisposition(stateDir, slug, task, agentInfo);
+  const overrideLane = disposition !== undefined ? loaded.dispositionLanes[disposition] : undefined;
+  return {
+    hasOverride: overrideLane !== undefined,
+    fallbackToWorker: loaded.dispositionFallbackToWorker,
+    ...(disposition !== undefined ? { disposition } : {}),
+    ...(overrideLane !== undefined ? { overrideLane } : {}),
+  };
+}
+
 function seatKeyOf(seat: QuotaSeatIdentity): string | null {
   if (seat.role === "worker") return seat.task ? `peer:${seat.task}` : null;
   return seat.role;
@@ -248,6 +308,13 @@ export function createQuotaTurnMonitor(deps: {
     if (!hint.slug || !hint.role) return false;
     const config = readProjectQuotaFallback(deps.stateDir, hint.slug);
     if (config.mode === "off" || !config.policy.reactiveFallbackOn429) return false;
+    if (hint.role === "worker" && hint.task) {
+      const dispState = getDispositionOverrideState(deps.stateDir, hint.slug, hint.task, input.agent);
+      if (dispState.hasOverride) {
+        if (!dispState.fallbackToWorker) return false;
+        return true;
+      }
+    }
     return config.roles[hint.role].chain.length >= 2;
   };
 
@@ -256,9 +323,17 @@ export function createQuotaTurnMonitor(deps: {
     seat: QuotaSeatIdentity,
     handoffSeat: string,
     config: ProjectQuotaFallbackConfig,
-    opts: { allowPriorityReturn: boolean; source: "turn-after" | "sweep" },
+    opts: { allowPriorityReturn: boolean; source: "turn-after" | "sweep"; agentInfo?: QuotaAgentInfo | null },
   ): Promise<boolean> => {
     if (config.mode === "off" || !config.policy.proactiveHandoff) return false;
+    if (seat.role === "worker" && seat.task) {
+      const dispState = getDispositionOverrideState(deps.stateDir, seat.slug, seat.task, opts.agentInfo);
+      if (dispState.hasOverride) {
+        // Disposition-pinned Peers (e.g. scout on a separate quota lane) must never be
+        // hijacked back to roles.worker.chain by priorityReturn or proactiveHandoff.
+        return false;
+      }
+    }
     const chain = config.roles[seat.role].chain;
     if (chain.length < 2) return false;
 
@@ -370,6 +445,10 @@ export function createQuotaTurnMonitor(deps: {
 
       if (isFailure) {
         if (!config.policy.reactiveFallbackOn429) return { handled: false };
+        const dispState =
+          seat.role === "worker" && seat.task
+            ? getDispositionOverrideState(deps.stateDir, seat.slug, seat.task, mergedAgent)
+            : { hasOverride: false, fallbackToWorker: true };
         const chain = config.roles[seat.role].chain;
         const runtime = readQuotaRuntimeState(deps.stateDir, seat.slug);
         const currentStep = resolveSeatCurrentStep(seat, chain, runtime);
@@ -383,6 +462,56 @@ export function createQuotaTurnMonitor(deps: {
           log(`quota-routing: recorded cooldown ${cooldownKey} for ${seat.slug}/${handoffSeat} (${errCode ?? "quota-error"}: ${errMessage.slice(0, 140)})`);
         } else {
           log(`quota-routing: ${seat.slug}/${handoffSeat} hit quota error but provider could not be resolved for cooldown (${errCode ?? "quota-error"})`);
+        }
+
+        if (dispState.hasOverride && !dispState.fallbackToWorker) {
+          log(`quota-routing: ${seat.slug}/${handoffSeat} hit rate limit; strict disposition isolation enabled (not falling back to worker)`);
+          return { handled: false };
+        }
+
+        if (dispState.hasOverride && dispState.fallbackToWorker) {
+          const loaded = loadLanes(deps.stateDir, seat.slug);
+          let nextLane: string | undefined;
+          let nextAccount: string | undefined;
+          if (chain.length > 0) {
+            const ev = await deps.quotaReader.evaluateProjectRole(seat.slug, seat.role, {
+              includeAntigravity: chainContainsAntigravity(chain),
+              commit: true,
+            });
+            if (ev.selected && !ev.allExhausted) {
+              nextLane = ev.selected.lane;
+              nextAccount = ev.selected.account;
+            }
+          } else if (loaded.ok) {
+            nextLane = loaded.lanes.worker;
+          }
+          if (!nextLane) {
+            log(`quota-routing: ${seat.slug}/${handoffSeat} hit rate limit; no healthy fallback worker lane available`);
+            return { handled: false };
+          }
+          const parsedNext = parseLane(nextLane);
+          const curProviderModel = target.provider && target.model ? `${target.provider}/${target.model}`.toLowerCase() : target.provider.toLowerCase();
+          const nextProviderModel = parsedNext ? `${parsedNext.provider}/${parsedNext.model}`.toLowerCase() : nextLane.toLowerCase();
+          if (curProviderModel !== "" && curProviderModel === nextProviderModel && (target.accountSlot ?? "").toLowerCase() === (nextAccount ?? "").toLowerCase()) {
+            log(`quota-routing: ${seat.slug}/${handoffSeat} rate limit resolved to same target (${nextLane}); skipping handoff`);
+            return { handled: false };
+          }
+          triggeredAgentIds.add(input.agentId);
+          const reply = await deps.handoff({
+            slug: seat.slug,
+            seat: handoffSeat,
+            action: "replaceNow",
+            reason: "quota-limit",
+            toLane: nextLane,
+            ...(nextAccount ? { toAccountSlot: nextAccount } : {}),
+          });
+          if (!reply.ok) {
+            triggeredAgentIds.delete(input.agentId);
+            log(`quota-routing: reactive disposition fallback refused for ${seat.slug}/${handoffSeat} (${reply.code}: ${reply.error})`);
+            return { handled: false };
+          }
+          log(`quota-routing: reactive disposition fallback triggered for ${seat.slug}/${handoffSeat} → ${nextLane}${nextAccount ? ` [${nextAccount}]` : ""}`);
+          return { handled: true, role: seat.role };
         }
 
         if (chain.length < 2) return { handled: false };
@@ -429,6 +558,7 @@ export function createQuotaTurnMonitor(deps: {
       await maybeProactiveHandoff(input.agentId, seat, handoffSeat, config, {
         allowPriorityReturn: true,
         source: "turn-after",
+        agentInfo: mergedAgent,
       });
       return { handled: false };
     } catch (error) {
@@ -483,6 +613,7 @@ export function createQuotaTurnMonitor(deps: {
           await maybeProactiveHandoff(agent.id, seat, handoffSeat, config, {
             allowPriorityReturn: false,
             source: "sweep",
+            agentInfo: agent,
           });
         } catch (error) {
           log(`quota-routing: proactive sweep check failed for ${seat.slug}/${handoffSeat} — ${String(error)}`);
