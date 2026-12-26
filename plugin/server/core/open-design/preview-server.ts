@@ -89,9 +89,24 @@ function safeDecodeRelPath(rawSuffix: string): string | null {
 function injectHttpMockupBridge(html: string): string {
   const bridge =
     `<script>(()=>{const route=Object.fromEntries(new URLSearchParams(location.search));` +
-    `function apply(){Object.assign(document.documentElement.dataset,route);dispatchEvent(new MessageEvent("message",{data:{type:"scrum:set-state",...route}}))}` +
+    `let isolated=false;function show(){document.documentElement.style.visibility="visible"}` +
+    `function mountSolo(finalPass){if(isolated||!route.soloScreen)return;const target=String(route.soloScreen);let matched=null;` +
+    `const all=document.querySelectorAll("[data-screen]");for(let i=0;i<all.length;i++){if(all[i].getAttribute("data-screen")===target){matched=all[i];break}}` +
+    `if(matched){const node=matched.querySelector(".flow-frame-inner, .artboard-frame, .screen-frame")||matched;` +
+    `const wrap=document.createElement("div");wrap.id="factory-solo-root";wrap.style.cssText="position:relative;width:100%;height:100%;min-height:100%;margin:0;padding:0;overflow:auto;";` +
+    `node.style.transform="none";node.style.width="100%";node.style.height="100%";node.style.pointerEvents="auto";` +
+    `wrap.appendChild(node);document.body.innerHTML="";document.body.appendChild(wrap);document.body.className="";` +
+    `document.documentElement.style.cssText="width:100%;height:100%;margin:0;padding:0;overflow:hidden;";` +
+    `document.body.style.cssText="width:100%;height:100%;margin:0;padding:0;overflow:auto;background:var(--bg-canvas,#fff);";` +
+    `isolated=true;show();return}` +
+    `if(finalPass&&document.body){const box=document.createElement("div");` +
+    `box.style.cssText="min-height:100vh;display:flex;align-items:center;justify-content:center;font:14px/1.5 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;color:#334155;background:#f8fafc;padding:24px;text-align:center;";` +
+    `box.textContent='Screen "'+target+'" not found in Flow Board';document.body.innerHTML="";document.body.appendChild(box);` +
+    `document.body.className="";document.body.style.cssText="margin:0;padding:0;";isolated=true;show()}}` +
+    `if(route.soloScreen){document.documentElement.style.visibility="hidden";setTimeout(show,350);mountSolo(false)}` +
+    `function apply(){Object.assign(document.documentElement.dataset,route);dispatchEvent(new MessageEvent("message",{data:{type:"scrum:set-state",...route}}));if(route.soloScreen)mountSolo(false)}` +
     `if(document.readyState==="loading"){addEventListener("DOMContentLoaded",apply)}else{apply()}` +
-    `addEventListener("load",apply);` +
+    `addEventListener("load",()=>{apply();if(route.soloScreen)requestAnimationFrame(()=>mountSolo(true))});` +
     `addEventListener("message",e=>{if(e.source!==parent)return;if(e.data?.type==="scrum:set-state")Object.assign(document.documentElement.dataset,e.data);` +
     `if(e.data?.type==="factory:hotspot-flash"){const els=document.querySelectorAll("a[href],button,[data-screen],[role=button]");` +
     `els.forEach(el=>{el.style.outline="2px solid #38bdf8";el.style.outlineOffset="2px";setTimeout(()=>{el.style.outline="";el.style.outlineOffset=""},650)})}});` +

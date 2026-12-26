@@ -12,8 +12,8 @@ import { homedir as homedir2, tmpdir } from "node:os";
 import { dirname as dirname6, isAbsolute as isAbsolute4, join as join8, relative as relative2, resolve as resolve6, sep as sep3 } from "node:path";
 
 // src/open-design/open-design.ts
-import { existsSync as existsSync2, mkdirSync as mkdirSync2, readdirSync as readdirSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { dirname as dirname2, join as join2, resolve as resolve2 } from "node:path";
+import { existsSync as existsSync4, mkdirSync as mkdirSync3, readdirSync as readdirSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { dirname as dirname2, join as join5, resolve as resolve3 } from "node:path";
 
 // src/design-studio/brand-style.ts
 import {
@@ -605,77 +605,6 @@ function readDesignState(root) {
   }
 }
 
-// src/open-design/open-design.ts
-var OPEN_DESIGN_DIRECTIONS = [
-  { id: "editorial-monocle", colors: ["#f7f8f4", "#214f3d", "#162019", "#e9f0e5"], typography: "Georgia display; system UI sans", craft: "Generous breathing room, warm paper and sage tonal surfaces" },
-  { id: "modern-minimal", colors: ["#fafafa", "#09090b", "#e4e4e7"], typography: "System sans; tabular numerals", craft: "Crisp monochrome, hairline borders and precision grids" },
-  { id: "human-approachable", colors: ["#fbf9f5", "#a34e35", "#214f3d"], typography: "Georgia display; system UI sans", craft: "Warm cream, soft pills and friendly progressive wizards" },
-  { id: "tech-utility", colors: ["#f8fafc", "#0f172a", "#475569"], typography: "System sans; monospace telemetry", craft: "Dense slate utility, keyboard-first controls" },
-  { id: "brutalist-experimental", colors: ["#ffffff", "#000000", "#dedede"], typography: "Bold editorial display; system sans", craft: "High contrast editorial grids and bold structural rules" }
-];
-var OPEN_DESIGN_CONTRACT = `Open Design UX contract:
-Bind one direction, Brand Style Archetype (design/brand-style.json), or installed Brand Design System in DESIGN.md, styles.css :root tokens, mockups/design-manifest.json, and design/design-state.json. Embedded directions: ${OPEN_DESIGN_DIRECTIONS.map((d) => `${d.id}: ${d.colors.join(", ")}; ${d.typography}; ${d.craft}`).join("\n")}.
-One primary action per screen in thumb zone. Decompose journeys into focused steps with choice chips, radio cards, bottom sheets and SVG charts. Use drenched hero surfaces, borderless soft tonal surfaces, consistent system/editorial font pairings, 44px touch targets, visible focus and reduced motion. Card paragraphs stay within 280 visible characters.
-For mobile, start from the complete staged .od-frames/iphone.html, android.html or neutral.html shell and place product content in .phone-content. Preserve hardware chrome, safe areas and separate --phone-* tokens. Use .od-frames/layout.css (@layer od-layout). Desktop/responsive web pages are their own product surface. Reserve space for fixed navigation and scroll content internally.
-Deliver mockups/index.html (interactive), screens.html (story-grouped Flow Board with .frame-connection arrows and a System & Edge States group), styles.css, app.js, screens.css, screens-data.js and design-manifest.json {directionId or designSystemId, tokens, journeyGroups, screens, componentPatterns}. Expand journeys into as many focused screens as needed. EXPERIENCE.md declares Core Screens with ## Screen: kebab-case-id, Surface: mobile | desktop | responsive, primary journey and state behaviors.
-Prototype routing reads ?screen=<id>&state=<state>, reflects root dataset.screen/state and handles scrum:set-state messages. Preserve app navigation for contextual empty/loading/error/offline/permission-denied states. Keep screen/state controls in the outer Studio. Use product language and SVG icons; keep internal spec identifiers in documentation.
-Record actual offline Chromium evidence in browser.json: network: disabled, consoleErrors: [], pageErrors: [], viewports with screen, width/height, scrollWidth/clientWidth and SHA-256 PNG screenshot path/hash. Capture screens-board (screens-board.png) and every Core Screen at its declared surface (Mobile 390x844, Desktop 1280x800, responsive both). Record passing keyboard populated checks for each Core Screen and all five system states through edge screens/state handlers, or the legacy six-state matrix. Record detector {tool: open-design, passed: true, nonAdvisoryCount: 0, viewportsChecked, findings}. Derive it from factory open-design lint --dir <mockupsDir> and actual viewport checks; never invent results. Dev consumes the approved manifest, DESIGN.md, styles.css and screens.html; UI Dev and QA supply the same offline evidence before sign-off.`;
-function inspectOpenDesignHost(environment = process.env) {
-  const resourceRoot = environment.OPEN_DESIGN_RESOURCE_ROOT ?? (process.platform === "win32" ? join2(environment.LOCALAPPDATA ?? "", "Programs/Open Design/resources/open-design") : "/Applications/Open Design.app/Contents/Resources/open-design");
-  const available = existsSync2(resourceRoot);
-  const cli = join2(dirname2(resourceRoot), "app/prebundled/daemon/daemon-cli.mjs");
-  const catalog = join2(resourceRoot, "design-systems");
-  const designSystems = existsSync2(catalog) ? readdirSync2(catalog).filter((id) => existsSync2(join2(catalog, id, "tokens.css")) && existsSync2(join2(catalog, id, "DESIGN.md"))).sort().map((id) => ({ id, directory: join2(catalog, id), tokens: join2(catalog, id, "tokens.css"), design: join2(catalog, id, "DESIGN.md"), usage: join2(catalog, id, "USAGE.md"), components: join2(catalog, id, "components.manifest.json") })) : [];
-  const binary = process.platform === "darwin" ? resolve2(resourceRoot, "../../MacOS/Open Design") : process.platform === "win32" ? resolve2(resourceRoot, "../../Open Design.exe") : process.execPath;
-  return { binary: existsSync2(binary) ? binary : process.execPath, available: available || !!environment.OPEN_DESIGN_DAEMON_URL, resourceRoot: available ? resourceRoot : null, daemonUrl: environment.OPEN_DESIGN_DAEMON_URL ?? null, cli: existsSync2(cli) ? cli : null, designSystems };
-}
-
-// src/helper-mcp-sync.ts
-import { createHash as createHash3 } from "node:crypto";
-import { existsSync as existsSync6, accessSync, constants, readdirSync as readdirSync5, readFileSync as readFileSync7, lstatSync as lstatSync3, mkdirSync as mkdirSync5, rmSync as rmSync3, symlinkSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename as basename3, delimiter, dirname as dirname5, isAbsolute as isAbsolute3, join as join7, resolve as resolve5 } from "node:path";
-
-// src/events.ts
-var MAX_REFERENCE_TASK_BYTES = 8 * 1024;
-var MAX_REFERENCE_TOTAL_BYTES = 20 * 1024;
-var READ_ONLY_PEER_DISPOSITIONS = ["architect", "reviewer", "scout"];
-function isReadOnlyPeerDisposition(disposition) {
-  return READ_ONLY_PEER_DISPOSITIONS.includes(disposition ?? "");
-}
-
-// src/helper-mcp-store.ts
-import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { dirname as dirname3 } from "node:path";
-function readHelperJson(path, strict = false) {
-  try {
-    const value = JSON.parse(readFileSync2(path, "utf8"));
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected a JSON object");
-    return value;
-  } catch (error) {
-    if (strict && error.code !== "ENOENT") throw new Error("Cannot safely read existing Helper MCP state; repair the JSON or its file permissions before syncing");
-    return {};
-  }
-}
-function writeHelperJson(path, value) {
-  mkdirSync3(dirname3(path), { recursive: true, mode: 448 });
-  const temporary = `${path}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync3(temporary, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
-    renameSync(temporary, path);
-    chmodSync(path, 384);
-  } finally {
-    rmSync2(temporary, { force: true });
-  }
-}
-
-// src/project.ts
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { copyFileSync, existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync3, readdirSync as readdirSync3, realpathSync as realpathSync2, statSync, unlinkSync, writeFileSync as writeFileSync4 } from "node:fs";
-import { isAbsolute, basename, join as join3, parse, resolve as resolve3 } from "node:path";
-
 // src/errors.ts
 var FactoryError = class extends Error {
   code;
@@ -686,7 +615,34 @@ var FactoryError = class extends Error {
   }
 };
 
+// src/events.ts
+var MAX_REFERENCE_TASK_BYTES = 8 * 1024;
+var MAX_REFERENCE_TOTAL_BYTES = 20 * 1024;
+var READ_ONLY_PEER_DISPOSITIONS = ["architect", "reviewer", "scout"];
+function isReadOnlyPeerDisposition(disposition) {
+  return READ_ONLY_PEER_DISPOSITIONS.includes(disposition ?? "");
+}
+
+// src/constants.ts
+var DEFAULT_CONTRACT_TIMEOUT_SECONDS = 900;
+var DEFAULT_GATE_TIMEOUT_MS = DEFAULT_CONTRACT_TIMEOUT_SECONDS * 1e3;
+var GATE_OUTPUT_CAP_BYTES = 2 * 1024 * 1024;
+
+// src/project-settings.ts
+import { join as join4 } from "node:path";
+
+// src/json-store.ts
+import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
+import { readFileSync as readFileSync3 } from "node:fs";
+
+// src/history-admission.ts
+import { AsyncLocalStorage } from "node:async_hooks";
+
 // src/project.ts
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync2, readdirSync as readdirSync2, realpathSync as realpathSync2, statSync, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { isAbsolute, basename, join as join2, parse, resolve as resolve2 } from "node:path";
 var GIT_TIMEOUT_MS = 1e4;
 function resolveProject(cwd) {
   let stdout;
@@ -708,7 +664,7 @@ function resolveProject(cwd) {
   if (root === "" || commonDirRaw === "") {
     return { ok: false, reason: `git did not answer --show-toplevel --git-common-dir for ${cwd}` };
   }
-  const commonDirAbs = isAbsolute(commonDirRaw) ? commonDirRaw : resolve3(cwd, commonDirRaw);
+  const commonDirAbs = isAbsolute(commonDirRaw) ? commonDirRaw : resolve2(cwd, commonDirRaw);
   let gitCommonDir;
   try {
     gitCommonDir = realpathSync2(commonDirAbs);
@@ -719,27 +675,14 @@ function resolveProject(cwd) {
   return { ok: true, root, gitCommonDir, slug: `${basename(root)}-${hash}` };
 }
 
-// src/project-settings.ts
-import { join as join5 } from "node:path";
-
-// src/json-store.ts
-import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
-import { readFileSync as readFileSync4 } from "node:fs";
-
-// src/constants.ts
-var DEFAULT_CONTRACT_TIMEOUT_SECONDS = 900;
-var DEFAULT_GATE_TIMEOUT_MS = DEFAULT_CONTRACT_TIMEOUT_SECONDS * 1e3;
-var GATE_OUTPUT_CAP_BYTES = 2 * 1024 * 1024;
-
 // src/history-admission.ts
-import { AsyncLocalStorage } from "node:async_hooks";
 var offlineMaintenance = new AsyncLocalStorage();
 var context = new AsyncLocalStorage();
 
 // src/json-store.ts
 function readOptionalJson(path, code = "state-json-invalid") {
   try {
-    return JSON.parse(readFileSync4(path, "utf8"));
+    return JSON.parse(readFileSync3(path, "utf8"));
   } catch (error) {
     if (error.code === "ENOENT") return void 0;
     throw new FactoryError(code, `${code}: ${path}: ${String(error)}`);
@@ -748,8 +691,8 @@ function readOptionalJson(path, code = "state-json-invalid") {
 var mutation = new AsyncLocalStorage2();
 
 // src/open-design/open-design-link-state.ts
-import { existsSync as existsSync4, readFileSync as readFileSync5 } from "node:fs";
-import { join as join4 } from "node:path";
+import { existsSync as existsSync3, readFileSync as readFileSync4 } from "node:fs";
+import { join as join3 } from "node:path";
 
 // src/safe-id.ts
 function safeId(value) {
@@ -783,7 +726,7 @@ function isValidMcpName(value) {
 
 // src/open-design/open-design-link-state.ts
 function openDesignBundleReady(root) {
-  return existsSync4(join4(root, "design/index.html")) || existsSync4(join4(root, "design/screens.html"));
+  return existsSync3(join3(root, "design/index.html")) || existsSync3(join3(root, "design/screens.html"));
 }
 function parseOpenDesignLink(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
@@ -794,7 +737,7 @@ function parseOpenDesignLink(value) {
 function readOpenDesignLink(root) {
   let value;
   try {
-    value = JSON.parse(readFileSync5(join4(root, "design/open-design-link.json"), "utf8"));
+    value = JSON.parse(readFileSync4(join3(root, "design/open-design-link.json"), "utf8"));
   } catch (e) {
     if (e instanceof SyntaxError || e.code === "ENOENT") return void 0;
     throw e;
@@ -807,7 +750,7 @@ var PROJECT_RELEASE_MODES = ["off", "on-request", "auto"];
 var PROJECT_STORE_RELEASE_MODES = ["off", "on-request", "auto-staging"];
 function projectSettingsPath(state, slug) {
   if (!safeId(slug)) throw new FactoryError("invalid-project-slug", slug);
-  return join5(state, "projects", slug, "project-settings.json");
+  return join4(state, "projects", slug, "project-settings.json");
 }
 var isStringArray = (value) => Array.isArray(value) && value.every((item) => typeof item === "string");
 var ASCII_CONTROL_RE = /[\u0000-\u001f\u007f]/;
@@ -865,6 +808,63 @@ function readProjectSettings(state, slug) {
   if (value === void 0) return { schemaVersion: 1, revision: 0 };
   if (!projectSettingsAreValid(value)) throw new FactoryError("project-settings-invalid", `project-settings-invalid: ${path}`);
   return value;
+}
+
+// src/open-design/open-design.ts
+var OPEN_DESIGN_DIRECTIONS = [
+  { id: "editorial-monocle", colors: ["#f7f8f4", "#214f3d", "#162019", "#e9f0e5"], typography: "Georgia display; system UI sans", craft: "Generous breathing room, warm paper and sage tonal surfaces" },
+  { id: "modern-minimal", colors: ["#fafafa", "#09090b", "#e4e4e7"], typography: "System sans; tabular numerals", craft: "Crisp monochrome, hairline borders and precision grids" },
+  { id: "human-approachable", colors: ["#fbf9f5", "#a34e35", "#214f3d"], typography: "Georgia display; system UI sans", craft: "Warm cream, soft pills and friendly progressive wizards" },
+  { id: "tech-utility", colors: ["#f8fafc", "#0f172a", "#475569"], typography: "System sans; monospace telemetry", craft: "Dense slate utility, keyboard-first controls" },
+  { id: "brutalist-experimental", colors: ["#ffffff", "#000000", "#dedede"], typography: "Bold editorial display; system sans", craft: "High contrast editorial grids and bold structural rules" }
+];
+var OPEN_DESIGN_CONTRACT = `Open Design UX contract:
+Bind one direction, Brand Style Archetype (design/brand-style.json), or installed Brand Design System in DESIGN.md, styles.css :root tokens, mockups/design-manifest.json, and design/design-state.json. Embedded directions: ${OPEN_DESIGN_DIRECTIONS.map((d) => `${d.id}: ${d.colors.join(", ")}; ${d.typography}; ${d.craft}`).join("\n")}.
+One primary action per screen in thumb zone. Decompose journeys into focused steps with choice chips, radio cards, bottom sheets and SVG charts. Use drenched hero surfaces, borderless soft tonal surfaces, consistent system/editorial font pairings, 44px touch targets, visible focus and reduced motion. Card paragraphs stay within 280 visible characters.
+For mobile, start from the complete staged .od-frames/iphone.html, android.html or neutral.html shell and place product content in .phone-content. Preserve hardware chrome, safe areas and separate --phone-* tokens. Use .od-frames/layout.css (@layer od-layout). Desktop/responsive web pages are their own product surface. Reserve space for fixed navigation and scroll content internally.
+Deliver mockups/index.html (interactive), screens.html (story-grouped Flow Board with .frame-connection arrows and a System & Edge States group), styles.css, app.js, screens.css, screens-data.js and design-manifest.json {directionId or designSystemId, tokens, journeyGroups, screens, componentPatterns}. Expand journeys into as many focused screens as needed. EXPERIENCE.md declares Core Screens with ## Screen: kebab-case-id, Surface: mobile | desktop | responsive, primary journey and state behaviors.
+Prototype routing reads ?screen=<id>&state=<state>, reflects root dataset.screen/state and handles scrum:set-state messages. Preserve app navigation for contextual empty/loading/error/offline/permission-denied states. Keep screen/state controls in the outer Studio. Use product language and SVG icons; keep internal spec identifiers in documentation.
+Record actual offline Chromium evidence in browser.json: network: disabled, consoleErrors: [], pageErrors: [], viewports with screen, width/height, scrollWidth/clientWidth and SHA-256 PNG screenshot path/hash. Capture screens-board (screens-board.png) and every Core Screen at its declared surface (Mobile 390x844, Desktop 1280x800, responsive both). Record passing keyboard populated checks for each Core Screen and all five system states through edge screens/state handlers, or the legacy six-state matrix. Record detector {tool: open-design, passed: true, nonAdvisoryCount: 0, viewportsChecked, findings}. Derive it from factory open-design lint --dir <mockupsDir> and actual viewport checks; never invent results. Dev consumes the approved manifest, DESIGN.md, styles.css and screens.html; UI Dev and QA supply the same offline evidence before sign-off.`;
+function inspectOpenDesignHost(environment = process.env) {
+  const resourceRoot = environment.OPEN_DESIGN_RESOURCE_ROOT ?? (process.platform === "win32" ? join5(environment.LOCALAPPDATA ?? "", "Programs/Open Design/resources/open-design") : "/Applications/Open Design.app/Contents/Resources/open-design");
+  const available = existsSync4(resourceRoot);
+  const cli = join5(dirname2(resourceRoot), "app/prebundled/daemon/daemon-cli.mjs");
+  const catalog = join5(resourceRoot, "design-systems");
+  const designSystems = existsSync4(catalog) ? readdirSync3(catalog).filter((id) => existsSync4(join5(catalog, id, "tokens.css")) && existsSync4(join5(catalog, id, "DESIGN.md"))).sort().map((id) => ({ id, directory: join5(catalog, id), tokens: join5(catalog, id, "tokens.css"), design: join5(catalog, id, "DESIGN.md"), usage: join5(catalog, id, "USAGE.md"), components: join5(catalog, id, "components.manifest.json") })) : [];
+  const binary = process.platform === "darwin" ? resolve3(resourceRoot, "../../MacOS/Open Design") : process.platform === "win32" ? resolve3(resourceRoot, "../../Open Design.exe") : process.execPath;
+  return { binary: existsSync4(binary) ? binary : process.execPath, available: available || !!environment.OPEN_DESIGN_DAEMON_URL, resourceRoot: available ? resourceRoot : null, daemonUrl: environment.OPEN_DESIGN_DAEMON_URL ?? null, cli: existsSync4(cli) ? cli : null, designSystems };
+}
+
+// src/helper-mcp-sync.ts
+import { createHash as createHash3 } from "node:crypto";
+import { existsSync as existsSync6, accessSync, constants, readdirSync as readdirSync5, readFileSync as readFileSync7, lstatSync as lstatSync3, mkdirSync as mkdirSync5, rmSync as rmSync3, symlinkSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename as basename3, delimiter, dirname as dirname5, isAbsolute as isAbsolute3, join as join7, resolve as resolve5 } from "node:path";
+
+// src/helper-mcp-store.ts
+import { randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync as mkdirSync4, readFileSync as readFileSync5, renameSync, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { dirname as dirname3 } from "node:path";
+function readHelperJson(path, strict = false) {
+  try {
+    const value = JSON.parse(readFileSync5(path, "utf8"));
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected a JSON object");
+    return value;
+  } catch (error) {
+    if (strict && error.code !== "ENOENT") throw new Error("Cannot safely read existing Helper MCP state; repair the JSON or its file permissions before syncing");
+    return {};
+  }
+}
+function writeHelperJson(path, value) {
+  mkdirSync4(dirname3(path), { recursive: true, mode: 448 });
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync4(temporary, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
+    renameSync(temporary, path);
+    chmodSync(path, 384);
+  } finally {
+    rmSync2(temporary, { force: true });
+  }
 }
 
 // src/repo-capabilities.ts

@@ -4,7 +4,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { designStudioBundle } from "../src/open-design/preview-bundle.ts";
+import { designStudioBundle, designStudioModel } from "../src/open-design/preview-bundle.ts";
+import { designStudioHtml } from "../src/open-design/design-studio.ts";
 import { previews, serveDesignStudio } from "../src/open-design/preview-server.ts";
 import {
   defaultBrandStyleProfile,
@@ -392,4 +393,104 @@ test("serveDesignStudio serves lightweight HTML + direct static assets + approve
   });
   assert.equal(okPrep.status, 200);
   assert.deepEqual(lastPrep, { mode: "feature-update", brief: "Add loyalty card screen" });
+});
+
+test("designStudioModel detects solo-flow, live, and unrouted screenRouting and serves soloScreen bridge", async (t) => {
+  const soloRoot = mkdtempSync(join(tmpdir(), "factory-ds-solo-"));
+  const liveRoot = mkdtempSync(join(tmpdir(), "factory-ds-live-"));
+  const unroutedRoot = mkdtempSync(join(tmpdir(), "factory-ds-unrouted-"));
+  t.after(() => {
+    const entry = previews.get(`${soloRoot}:studio`);
+    entry?.server.close();
+    previews.delete(`${soloRoot}:studio`);
+    rmSync(soloRoot, { recursive: true, force: true });
+    rmSync(liveRoot, { recursive: true, force: true });
+    rmSync(unroutedRoot, { recursive: true, force: true });
+  });
+
+  // 1) Shared unrouted tablet.html + screens.html => solo-flow
+  mkdirSync(join(soloRoot, "design/tablet"), { recursive: true });
+  writeFileSync(join(soloRoot, "design/tablet/app.js"), "console.log('no routing here');\n");
+  writeFileSync(join(soloRoot, "design/tablet.html"), "<html><body><script src='tablet/app.js'></script></body></html>");
+  writeFileSync(join(soloRoot, "design/screens.html"), "<html><body><div data-screen='a'><div class='flow-frame-inner'>A</div></div></body></html>");
+  writeFileSync(
+    join(soloRoot, "design/design-manifest.json"),
+    JSON.stringify({
+      entries: { tabletApp: "tablet.html", flowBoard: "screens.html" },
+      screens: [
+        { id: "a", title: "Screen A", group: "Main", viewport: "1280x800", files: ["tablet.html"] },
+        { id: "b", title: "Screen B", group: "Main", viewport: "1280x800", files: ["tablet.html"] },
+      ],
+    }),
+  );
+  const soloModel = designStudioModel(soloRoot);
+  assert.equal(soloModel.screenRouting, "solo-flow");
+  assert.equal(soloModel.screens[0]?.renderMode, "solo-flow");
+  assert.equal(soloModel.screens[1]?.renderMode, "solo-flow");
+
+  const started = await serveDesignStudio(soloRoot);
+  const parsed = new URL(started.url);
+  const soloHtmlRes = await fetch(`${parsed.origin}${soloModel.assetBase ? "" : "/api/state"}${parsed.search}`);
+  assert.equal(soloHtmlRes.status, 200);
+  const stateJson = (await (await fetch(`${parsed.origin}/api/state${parsed.search}`)).json()) as { assetBase: string };
+  const screensRes = await fetch(`${parsed.origin}${stateJson.assetBase}/mockups/screens.html?soloScreen=a`);
+  assert.equal(screensRes.status, 200);
+  const screensHtml = await screensRes.text();
+  assert.match(screensHtml, /route\.soloScreen/);
+  assert.match(screensHtml, /factory-solo-root/);
+  assert.match(screensHtml, /not found in Flow Board/);
+
+  // 2) Shared entry with local script handling scrum:set-state => live
+  mkdirSync(join(liveRoot, "design/app"), { recursive: true });
+  writeFileSync(join(liveRoot, "design/app/router.js"), "window.addEventListener('message', e => { if (e.data?.type === 'scrum:set-state') render(e.data.screen); });");
+  writeFileSync(join(liveRoot, "design/index.html"), "<html><body><script src='app/router.js'></script></body></html>");
+  writeFileSync(
+    join(liveRoot, "design/design-manifest.json"),
+    JSON.stringify({
+      screens: [
+        { id: "home", title: "Home", files: ["index.html"] },
+        { id: "settings", title: "Settings", files: ["index.html"] },
+      ],
+    }),
+  );
+  const liveModel = designStudioModel(liveRoot);
+  assert.equal(liveModel.screenRouting, "live");
+  assert.equal(liveModel.screens[0]?.renderMode, "live");
+  assert.equal(liveModel.screens[1]?.renderMode, "live");
+
+  // 3) Shared unrouted entry without screens.html => unrouted
+  mkdirSync(join(unroutedRoot, "design"), { recursive: true });
+  writeFileSync(join(unroutedRoot, "design/index.html"), "<html><body><h1>Static app</h1></body></html>");
+  writeFileSync(
+    join(unroutedRoot, "design/design-manifest.json"),
+    JSON.stringify({
+      screens: [
+        { id: "home", title: "Home", files: ["index.html"] },
+        { id: "settings", title: "Settings", files: ["index.html"] },
+      ],
+    }),
+  );
+  const unroutedModel = designStudioModel(unroutedRoot);
+  assert.equal(unroutedModel.screenRouting, "unrouted");
+  assert.equal(unroutedModel.screens[0]?.renderMode, "unrouted");
+  assert.equal(unroutedModel.screens[1]?.renderMode, "unrouted");
+});
+
+test("designStudioHtml parses cleanly, stays compact, and provides Figma/Claude Design 3-column UI controls", () => {
+  const html = designStudioHtml();
+  assert.ok(Buffer.byteLength(html) < 100 * 1024, `expected < 100 KB, got ${Buffer.byteLength(html)}`);
+  const match = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(match, "expected inline script");
+  assert.doesNotThrow(() => new Function(match[1]));
+  assert.match(html, /const canMutate=Boolean\(model\.canMutate&&\/\^https\?:\$\/\.test\(location\.protocol\)\)/);
+  assert.match(html, /Screens &amp; Flows/);
+  assert.match(html, /id="tool-select"/);
+  assert.match(html, /id="tool-pan"/);
+  assert.match(html, /id="tool-pin"/);
+  assert.match(html, /id="zoom-menu"/);
+  assert.match(html, /id="sidebar-left"/);
+  assert.match(html, /id="sidebar-right"/);
+  assert.match(html, /id="pin-popover"/);
+  assert.match(html, /Flow Board/);
+  assert.doesNotMatch(html, /data-decision|api\/decision|factory:studio-decision|factory:studio-result|X-Scrum-Preview-Token|Waive Gate|Review &amp; Decision/);
 });

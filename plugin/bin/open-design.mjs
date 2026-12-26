@@ -2,13 +2,13 @@
 
 // src/open-design/open-design-cli.ts
 import { existsSync as existsSync2, readFileSync, readdirSync as readdirSync2 } from "node:fs";
-import { dirname as dirname2, join as join2 } from "node:path";
+import { dirname as dirname2, join as join3 } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 
 // src/open-design/open-design.ts
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join as join2, resolve } from "node:path";
 
 // src/open-design/open-design-assets.ts
 var OPEN_DESIGN_FRAMES = {
@@ -485,7 +485,7 @@ function parseBrandStyleProfile(raw) {
 }
 
 // src/open-design/open-design-lint.ts
-import { posix } from "node:path";
+import { posix as posix2 } from "node:path";
 
 // src/open-design/design-vocab.ts
 function designScreens(experience, manifest) {
@@ -506,13 +506,81 @@ function designScreens(experience, manifest) {
   return [];
 }
 
+// src/open-design/preview-bundle.ts
+import { basename, join, posix } from "node:path";
+
+// src/events.ts
+var MAX_REFERENCE_TASK_BYTES = 8 * 1024;
+var MAX_REFERENCE_TOTAL_BYTES = 20 * 1024;
+
+// src/constants.ts
+var DEFAULT_CONTRACT_TIMEOUT_SECONDS = 900;
+var DEFAULT_GATE_TIMEOUT_MS = DEFAULT_CONTRACT_TIMEOUT_SECONDS * 1e3;
+var GATE_OUTPUT_CAP_BYTES = 2 * 1024 * 1024;
+
+// src/json-store.ts
+import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
+
+// src/history-admission.ts
+import { AsyncLocalStorage } from "node:async_hooks";
+var offlineMaintenance = new AsyncLocalStorage();
+var context = new AsyncLocalStorage();
+
+// src/json-store.ts
+var mutation = new AsyncLocalStorage2();
+
+// src/open-design/preview-bundle.ts
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function detectEntryScreenRouting(entryPath, readText, screenIds) {
+  const entryHtml = readText(entryPath);
+  if (!entryHtml) return false;
+  const htmlNoComments = entryHtml.replace(/<!--[\s\S]*?-->/g, "");
+  const parts = [htmlNoComments];
+  const baseDir = posix.dirname(entryPath);
+  const seenScripts = /* @__PURE__ */ new Set();
+  for (const match of htmlNoComments.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi)) {
+    const rawRef = match[1].trim();
+    if (!rawRef || /^(?:https?:|data:|blob:|\/\/)/i.test(rawRef)) continue;
+    const cleanRef = rawRef.split(/[?#]/)[0];
+    if (!cleanRef || cleanRef.includes("\\") || cleanRef.includes("\0")) continue;
+    const resolved = posix.normalize(baseDir === "." ? cleanRef : posix.join(baseDir, cleanRef));
+    if (resolved.startsWith("..") || resolved.startsWith("/") || resolved.includes(".od-frames/")) continue;
+    if (seenScripts.has(resolved)) continue;
+    seenScripts.add(resolved);
+    const js = readText(resolved);
+    if (js) parts.push(js);
+  }
+  const combined = parts.join("\n");
+  if (/scrum:set-state/.test(combined)) return true;
+  if (/\bdataset\.screen\b/.test(combined)) return true;
+  if (/\bgetAttribute\s*\(\s*["']data-screen["']\s*\)/.test(combined)) return true;
+  if (/\bquerySelector(?:All)?\s*\([^)]*data-screen/.test(combined)) return true;
+  if (/(?:URLSearchParams|location\.search)[\s\S]{0,600}\bscreen\b|\bscreen\b[\s\S]{0,160}(?:URLSearchParams|location\.search)/i.test(combined)) {
+    return true;
+  }
+  const uniqueIds = [...new Set(screenIds.filter((id) => typeof id === "string" && id.trim().length > 0))];
+  if (uniqueIds.length >= 2) {
+    let matchedCount = 0;
+    for (const id of uniqueIds) {
+      const attrRe = new RegExp(`\\bdata-screen\\s*=\\s*["']${escapeRegExp(id)}["']`);
+      if (attrRe.test(combined)) {
+        matchedCount++;
+        if (matchedCount >= 2) return true;
+      }
+    }
+  }
+  return false;
+}
+
 // src/open-design/open-design-lint.ts
 function offlineAssetPath(path, reference) {
   if (/^(?:#|data:|blob:)/i.test(reference)) return null;
   const clean = reference.split(/[?#]/)[0];
   if (!clean) return null;
   if (/^(?:[a-z][\w+.-]*:|\/|\\)/i.test(clean) || /\\|\0/.test(clean)) throw Error(`unsafe offline asset ${reference}`);
-  const resolved = posix.normalize(posix.join(posix.dirname(path), clean));
+  const resolved = posix2.normalize(posix2.join(posix2.dirname(path), clean));
   if (!resolved.startsWith("mockups/")) throw Error(`asset escapes mockups: ${reference}`);
   return resolved;
 }
@@ -630,6 +698,50 @@ function runOpenDesignLint(files) {
       if (!/^(?:input|img|br|hr|meta|link|source|wbr|area|base|embed|param|track|col)$/.test(tag) && !m[0].endsWith("/>")) stack.push({ tag, mobile, card });
     }
   }
+  const rawManifest = files["mockups/design-manifest.json"];
+  if (rawManifest) {
+    try {
+      const manifest = JSON.parse(rawManifest);
+      if (Array.isArray(manifest.screens)) {
+        const resolveManifestEntry = (candidate) => {
+          if (typeof candidate !== "string") return void 0;
+          const clean = candidate.trim().replace(/^\/+/, "");
+          return clean && files["mockups/" + clean] !== void 0 ? clean : void 0;
+        };
+        const defaultEntry = resolveManifestEntry(manifest.entries?.app) ?? resolveManifestEntry(manifest.entries?.tabletApp) ?? (files["mockups/index.html"] !== void 0 ? "index.html" : void 0);
+        const byEntry = /* @__PURE__ */ new Map();
+        for (const screen of manifest.screens) {
+          if (typeof screen?.id !== "string" || !screen.id.trim()) continue;
+          const entry = (Array.isArray(screen.files) ? screen.files.filter((f) => typeof f === "string" && /\.html?$/i.test(f)).map((f) => resolveManifestEntry(f)).find((f) => Boolean(f)) : void 0) ?? defaultEntry;
+          if (!entry) continue;
+          const list = byEntry.get(entry) ?? [];
+          list.push(screen.id.trim());
+          byEntry.set(entry, list);
+        }
+        for (const [entry, ids] of byEntry.entries()) {
+          const distinctIds = [...new Set(ids)];
+          if (distinctIds.length < 2) continue;
+          const readText = (relPath) => {
+            try {
+              const target = offlineAssetPath("mockups/" + entry, relPath === entry ? posix2.basename(entry) : posix2.relative(posix2.dirname(entry), relPath));
+              return target ? files[target] ?? "" : "";
+            } catch {
+              return files["mockups/" + relPath] ?? "";
+            }
+          };
+          if (!detectEntryScreenRouting(entry, readText, distinctIds)) {
+            issues.push({
+              path: "mockups/" + entry,
+              line: 1,
+              category: "screen-routing",
+              message: "Shared entry HTML serves multiple manifest screens but does not handle ?screen=<id> or scrum:set-state routing"
+            });
+          }
+        }
+      }
+    } catch {
+    }
+  }
   return issues;
 }
 
@@ -649,19 +761,19 @@ Deliver mockups/index.html (interactive), screens.html (story-grouped Flow Board
 Prototype routing reads ?screen=<id>&state=<state>, reflects root dataset.screen/state and handles scrum:set-state messages. Preserve app navigation for contextual empty/loading/error/offline/permission-denied states. Keep screen/state controls in the outer Studio. Use product language and SVG icons; keep internal spec identifiers in documentation.
 Record actual offline Chromium evidence in browser.json: network: disabled, consoleErrors: [], pageErrors: [], viewports with screen, width/height, scrollWidth/clientWidth and SHA-256 PNG screenshot path/hash. Capture screens-board (screens-board.png) and every Core Screen at its declared surface (Mobile 390x844, Desktop 1280x800, responsive both). Record passing keyboard populated checks for each Core Screen and all five system states through edge screens/state handlers, or the legacy six-state matrix. Record detector {tool: open-design, passed: true, nonAdvisoryCount: 0, viewportsChecked, findings}. Derive it from factory open-design lint --dir <mockupsDir> and actual viewport checks; never invent results. Dev consumes the approved manifest, DESIGN.md, styles.css and screens.html; UI Dev and QA supply the same offline evidence before sign-off.`;
 function stageOpenDesignFrames(mockupsDir) {
-  const dir = join(mockupsDir, ".od-frames");
+  const dir = join2(mockupsDir, ".od-frames");
   mkdirSync(dir, { recursive: true });
   for (const [name, content] of Object.entries(OPEN_DESIGN_FRAMES)) {
-    if (!existsSync(join(dir, name))) writeFileSync(join(dir, name), content);
+    if (!existsSync(join2(dir, name))) writeFileSync(join2(dir, name), content);
   }
-  return Object.keys(OPEN_DESIGN_FRAMES).map((name) => join(dir, name));
+  return Object.keys(OPEN_DESIGN_FRAMES).map((name) => join2(dir, name));
 }
 function inspectOpenDesignHost(environment = process.env) {
-  const resourceRoot = environment.OPEN_DESIGN_RESOURCE_ROOT ?? (process.platform === "win32" ? join(environment.LOCALAPPDATA ?? "", "Programs/Open Design/resources/open-design") : "/Applications/Open Design.app/Contents/Resources/open-design");
+  const resourceRoot = environment.OPEN_DESIGN_RESOURCE_ROOT ?? (process.platform === "win32" ? join2(environment.LOCALAPPDATA ?? "", "Programs/Open Design/resources/open-design") : "/Applications/Open Design.app/Contents/Resources/open-design");
   const available = existsSync(resourceRoot);
-  const cli = join(dirname(resourceRoot), "app/prebundled/daemon/daemon-cli.mjs");
-  const catalog = join(resourceRoot, "design-systems");
-  const designSystems = existsSync(catalog) ? readdirSync(catalog).filter((id) => existsSync(join(catalog, id, "tokens.css")) && existsSync(join(catalog, id, "DESIGN.md"))).sort().map((id) => ({ id, directory: join(catalog, id), tokens: join(catalog, id, "tokens.css"), design: join(catalog, id, "DESIGN.md"), usage: join(catalog, id, "USAGE.md"), components: join(catalog, id, "components.manifest.json") })) : [];
+  const cli = join2(dirname(resourceRoot), "app/prebundled/daemon/daemon-cli.mjs");
+  const catalog = join2(resourceRoot, "design-systems");
+  const designSystems = existsSync(catalog) ? readdirSync(catalog).filter((id) => existsSync(join2(catalog, id, "tokens.css")) && existsSync(join2(catalog, id, "DESIGN.md"))).sort().map((id) => ({ id, directory: join2(catalog, id), tokens: join2(catalog, id, "tokens.css"), design: join2(catalog, id, "DESIGN.md"), usage: join2(catalog, id, "USAGE.md"), components: join2(catalog, id, "components.manifest.json") })) : [];
   const binary = process.platform === "darwin" ? resolve(resourceRoot, "../../MacOS/Open Design") : process.platform === "win32" ? resolve(resourceRoot, "../../Open Design.exe") : process.execPath;
   return { binary: existsSync(binary) ? binary : process.execPath, available: available || !!environment.OPEN_DESIGN_DAEMON_URL, resourceRoot: available ? resourceRoot : null, daemonUrl: environment.OPEN_DESIGN_DAEMON_URL ?? null, cli: existsSync(cli) ? cli : null, designSystems };
 }
@@ -676,7 +788,7 @@ function readMockupFiles(mockupsDir) {
     if (!existsSync2(dir)) return;
     for (const entry of readdirSync2(dir, { withFileTypes: true })) {
       if (entry.isSymbolicLink()) continue;
-      const path = join2(dir, entry.name), name = prefix + entry.name;
+      const path = join3(dir, entry.name), name = prefix + entry.name;
       if (entry.isDirectory()) walk(path, name + "/");
       else if (entry.isFile()) files[name] = /\.(?:html|css|js|json|md|svg)$/i.test(name) ? readFileSync(path, "utf8") : "[binary asset]";
     }
@@ -684,8 +796,8 @@ function readMockupFiles(mockupsDir) {
   readdirSync2(mockupsDir);
   walk(mockupsDir, "mockups/");
   for (const name of ["DESIGN.md", "EXPERIENCE.md", "brand-style.json"]) {
-    if (existsSync2(join2(mockupsDir, name)) && !files[name]) files[name] = readFileSync(join2(mockupsDir, name), "utf8");
-    else if (existsSync2(join2(dirname2(mockupsDir), name))) files[name] = readFileSync(join2(dirname2(mockupsDir), name), "utf8");
+    if (existsSync2(join3(mockupsDir, name)) && !files[name]) files[name] = readFileSync(join3(mockupsDir, name), "utf8");
+    else if (existsSync2(join3(dirname2(mockupsDir), name))) files[name] = readFileSync(join3(dirname2(mockupsDir), name), "utf8");
   }
   return files;
 }
@@ -708,7 +820,7 @@ async function openDesignCommand(action, dir, args = []) {
     const daemon = host.daemonUrl ?? (host.available ? "http://127.0.0.1:7456" : null);
     if (!daemon) return { code: 2, data: { error: "Native Open Design host unavailable; embedded engine remains usable" } };
     const headers = { "Content-Type": "application/json" };
-    const sidecar = host.resourceRoot && join2(dirname2(host.resourceRoot), "app/node_modules/@open-design/sidecar/dist/index.mjs");
+    const sidecar = host.resourceRoot && join3(dirname2(host.resourceRoot), "app/node_modules/@open-design/sidecar/dist/index.mjs");
     if (sidecar && existsSync2(sidecar)) {
       const { SidecarFactory } = await import(pathToFileURL(sidecar).href);
       const client = SidecarFactory.connectInherited();

@@ -4784,6 +4784,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       ...(input.brief?.trim() ? [`Owner brief: ${input.brief.trim()}`] : []),
       modeGuidance[input.mode],
       'Verification & Design Gate:',
+      '0. When multiple manifest screens share a single HTML entry (`index.html`, `tablet.html`, etc.), ensure it switches views on `?screen=<id>&state=<state>` and `scrum:set-state` messages so Artboard Canvas renders each screen distinctly.',
       '1. Run `factory open-design lint --dir design` (archetype-aware rules from `design/brand-style.json`).',
       '2. Dispatch a read-only `reviewer` peer to inspect the prototype screens, flow board, and visual craft against `design/brand-style.json`.',
       '3. **Design Gate:** STOP once verified and ask the Owner to open **Design Studio** from the Project panel to preview (`▶ Play Prototype`, `Changed / New Only`, `Compare vs Approved`, Pin comments) and click **Approve Design**. Do NOT start `engineer` implementation waves until approved.',

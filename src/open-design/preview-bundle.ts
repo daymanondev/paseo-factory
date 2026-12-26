@@ -1,6 +1,6 @@
 /** Self-contained Studio bundle supporting Factory-native `design/` and legacy Open Design links. */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, join, posix } from 'node:path';
 import { designStudioHtml } from './design-studio.ts';
 import { readOpenDesignLink, readOpenDesignFiles } from './open-design-link.ts';
 import { DESIGN_STATES, designTokens } from './design-vocab.ts';
@@ -18,10 +18,13 @@ import {
   type DesignScreenChange,
 } from '../design-studio/brand-style.ts';
 
+export type ScreenRenderMode = 'live' | 'solo-flow' | 'unrouted';
+
 export interface StudioScreen extends DesignScreen {
   entry?: string;
   viewport?: string;
   group?: string;
+  renderMode?: ScreenRenderMode;
 }
 
 export interface StudioModel {
@@ -44,6 +47,7 @@ export interface StudioModel {
   assetBase?: string;
   defaultEntry?: string;
   entries?: string[];
+  screenRouting?: ScreenRenderMode;
   design: { revision: number; digest: string; refs: unknown[]; browserEvidence: unknown[] };
   screens: StudioScreen[];
   states: readonly string[];
@@ -96,11 +100,66 @@ function inferSurfaceFromViewport(viewport: string | undefined): DesignScreen['s
   return 'responsive';
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Inspect an HTML entry and its local `<script src="...">` assets to determine
+ * whether it supports switching among multiple manifest screens.
+ */
+export function detectEntryScreenRouting(
+  entryPath: string,
+  readText: (relPath: string) => string,
+  screenIds: readonly string[],
+): boolean {
+  const entryHtml = readText(entryPath);
+  if (!entryHtml) return false;
+  const htmlNoComments = entryHtml.replace(/<!--[\s\S]*?-->/g, '');
+  const parts: string[] = [htmlNoComments];
+  const baseDir = posix.dirname(entryPath);
+  const seenScripts = new Set<string>();
+  for (const match of htmlNoComments.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi)) {
+    const rawRef = match[1].trim();
+    if (!rawRef || /^(?:https?:|data:|blob:|\/\/)/i.test(rawRef)) continue;
+    const cleanRef = rawRef.split(/[?#]/)[0];
+    if (!cleanRef || cleanRef.includes('\\') || cleanRef.includes('\0')) continue;
+    const resolved = posix.normalize(baseDir === '.' ? cleanRef : posix.join(baseDir, cleanRef));
+    if (resolved.startsWith('..') || resolved.startsWith('/') || resolved.includes('.od-frames/')) continue;
+    if (seenScripts.has(resolved)) continue;
+    seenScripts.add(resolved);
+    const js = readText(resolved);
+    if (js) parts.push(js);
+  }
+  const combined = parts.join('\n');
+  if (/scrum:set-state/.test(combined)) return true;
+  if (/\bdataset\.screen\b/.test(combined)) return true;
+  if (/\bgetAttribute\s*\(\s*["']data-screen["']\s*\)/.test(combined)) return true;
+  if (/\bquerySelector(?:All)?\s*\([^)]*data-screen/.test(combined)) return true;
+  if (/(?:URLSearchParams|location\.search)[\s\S]{0,600}\bscreen\b|\bscreen\b[\s\S]{0,160}(?:URLSearchParams|location\.search)/i.test(combined)) {
+    return true;
+  }
+  const uniqueIds = [...new Set(screenIds.filter((id) => typeof id === 'string' && id.trim().length > 0))];
+  if (uniqueIds.length >= 2) {
+    let matchedCount = 0;
+    for (const id of uniqueIds) {
+      const attrRe = new RegExp(`\\bdata-screen\\s*=\\s*["']${escapeRegExp(id)}["']`);
+      if (attrRe.test(combined)) {
+        matchedCount++;
+        if (matchedCount >= 2) return true;
+      }
+    }
+  }
+  return false;
+}
+
 function resolveStudioEntriesAndScreens(
   manifest: ManifestShape,
   filePaths: readonly string[],
   projectName: string,
-): { entries: string[]; defaultEntry?: string; screens: StudioScreen[] } {
+  readText: (relPath: string) => string,
+  hasFlowBoard: boolean,
+): { entries: string[]; defaultEntry?: string; screens: StudioScreen[]; screenRouting: ScreenRenderMode } {
   const fileSet = new Set(filePaths);
   const topHtml = filePaths.filter((p) => !p.includes('/') && /\.html?$/i.test(p) && p.toLowerCase() !== 'screens.html');
   const preferred: string[] = [];
@@ -165,10 +224,41 @@ function resolveStudioEntriesAndScreens(
         ? [{ id: 'preview', title: projectName, surface: 'responsive', body: '', line: 1, ...(defaultEntry ? { entry: defaultEntry } : {}) }]
         : [];
 
+  const entryIds = new Map<string, string[]>();
+  for (const s of screens) {
+    if (!s.entry) continue;
+    const list = entryIds.get(s.entry) ?? [];
+    list.push(s.id);
+    entryIds.set(s.entry, list);
+  }
+  const routingCache = new Map<string, boolean>();
+  for (const s of screens) {
+    const ids = s.entry ? (entryIds.get(s.entry) ?? []) : [];
+    const distinctIds = new Set(ids);
+    if (screens.length <= 1 || !s.entry || distinctIds.size <= 1) {
+      s.renderMode = 'live';
+      continue;
+    }
+    let routed = routingCache.get(s.entry);
+    if (routed === undefined) {
+      routed = detectEntryScreenRouting(s.entry, readText, [...distinctIds]);
+      routingCache.set(s.entry, routed);
+    }
+    if (routed) s.renderMode = 'live';
+    else if (hasFlowBoard) s.renderMode = 'solo-flow';
+    else s.renderMode = 'unrouted';
+  }
+  const screenRouting: ScreenRenderMode = screens.some((s) => s.renderMode === 'unrouted')
+    ? 'unrouted'
+    : screens.some((s) => s.renderMode === 'solo-flow')
+      ? 'solo-flow'
+      : 'live';
+
   return {
     entries: preferred,
     ...(defaultEntry ? { defaultEntry } : {}),
     screens,
+    screenRouting,
   };
 }
 
@@ -197,7 +287,14 @@ function buildBundleFromFiles(input: {
   const relPaths = Object.keys(input.files)
     .filter((k) => k.startsWith('mockups/'))
     .map((k) => k.slice('mockups/'.length));
-  const { entries, defaultEntry, screens } = resolveStudioEntriesAndScreens(manifest, relPaths, input.projectName);
+  const hasFlowBoard = Boolean(input.files['mockups/screens.html']);
+  const { entries, defaultEntry, screens, screenRouting } = resolveStudioEntriesAndScreens(
+    manifest,
+    relPaths,
+    input.projectName,
+    read,
+    hasFlowBoard,
+  );
   const brandStyleText = read('brand-style.json') || (input.brandStyle ? JSON.stringify(input.brandStyle, null, 2) : '');
   const documents = {
     design: read('DESIGN.md') || read('styles.css'),
@@ -206,7 +303,7 @@ function buildBundleFromFiles(input: {
     brandStyle: brandStyleText,
   };
   const model: StudioModel = {
-    flowBoard: Boolean(input.files['mockups/screens.html']),
+    flowBoard: hasFlowBoard,
     frames: ['iphone', 'android', 'neutral'],
     runId: input.projectName,
     projectName: input.projectName,
@@ -223,6 +320,7 @@ function buildBundleFromFiles(input: {
     canMutate: input.canMutate,
     ...(defaultEntry ? { defaultEntry } : {}),
     ...(entries.length > 0 ? { entries } : {}),
+    screenRouting,
     design: { revision: input.revision, digest: input.digest, refs: [], browserEvidence: [] },
     screens,
     states: DESIGN_STATES,
@@ -267,7 +365,14 @@ export function designStudioModel(
     manifest = {};
   }
 
-  const { entries, defaultEntry, screens } = resolveStudioEntriesAndScreens(manifest, filePaths, projectName);
+  const hasFlowBoard = fileSet.has('screens.html');
+  const { entries, defaultEntry, screens, screenRouting } = resolveStudioEntriesAndScreens(
+    manifest,
+    filePaths,
+    projectName,
+    readText,
+    hasFlowBoard,
+  );
 
   const source: StudioModel['source'] = link
     ? designState?.source === 'factory-native'
@@ -308,7 +413,7 @@ export function designStudioModel(
   };
 
   return {
-    flowBoard: fileSet.has('screens.html'),
+    flowBoard: hasFlowBoard,
     frames: ['iphone', 'android', 'neutral'],
     runId: projectName,
     projectName,
@@ -327,6 +432,7 @@ export function designStudioModel(
     ...(opts?.assetBase ? { assetBase: opts.assetBase } : {}),
     ...(defaultEntry ? { defaultEntry } : {}),
     ...(entries.length > 0 ? { entries } : {}),
+    screenRouting,
     design: { revision: designState?.revision ?? 0, digest, refs: [], browserEvidence: [] },
     screens,
     states: DESIGN_STATES,
@@ -523,7 +629,14 @@ function relayRuntime(bundle: { files: Record<string, string>; model: unknown })
         const init =
           '<script>(()=>{const route=' +
           JSON.stringify(route).replace(/</g, '\\u003c') +
-          ';function apply(){Object.assign(document.documentElement.dataset,route);dispatchEvent(new MessageEvent("message",{data:{type:"scrum:set-state",...route}}))}addEventListener("DOMContentLoaded",apply);addEventListener("load",apply);addEventListener("message",e=>{if(e.source!==parent)return;if(e.data?.type==="scrum:set-state")Object.assign(document.documentElement.dataset,e.data);if(e.data?.type==="factory:hotspot-flash"){const els=document.querySelectorAll("a[href],button,[data-screen],[role=button]");els.forEach(el=>{el.style.outline="2px solid #38bdf8";el.style.outlineOffset="2px";setTimeout(()=>{el.style.outline="";el.style.outlineOffset=""},650)})}});document.addEventListener("click",e=>{const anchor=e.target.closest?.("a[href]");if(anchor?.hash.startsWith("#factory-route=")){e.preventDefault();Object.assign(route,Object.fromEntries(new URLSearchParams(decodeURIComponent(anchor.hash.slice(15)))));apply()}},true)})();<\/script>';
+          ';let isolated=false;function show(){document.documentElement.style.visibility="visible"}' +
+          'function mountSolo(finalPass){if(isolated||!route.soloScreen)return;const target=String(route.soloScreen);let matched=null;const all=document.querySelectorAll("[data-screen]");for(let i=0;i<all.length;i++){if(all[i].getAttribute("data-screen")===target){matched=all[i];break}}' +
+          'if(matched){const node=matched.querySelector(".flow-frame-inner, .artboard-frame, .screen-frame")||matched;const wrap=document.createElement("div");wrap.id="factory-solo-root";wrap.style.cssText="position:relative;width:100%;height:100%;min-height:100%;margin:0;padding:0;overflow:auto;";node.style.transform="none";node.style.width="100%";node.style.height="100%";node.style.pointerEvents="auto";wrap.appendChild(node);document.body.innerHTML="";document.body.appendChild(wrap);document.body.className="";document.documentElement.style.cssText="width:100%;height:100%;margin:0;padding:0;overflow:hidden;";document.body.style.cssText="width:100%;height:100%;margin:0;padding:0;overflow:auto;background:var(--bg-canvas,#fff);";isolated=true;show();return}' +
+          'if(finalPass&&document.body){const box=document.createElement("div");box.style.cssText="min-height:100vh;display:flex;align-items:center;justify-content:center;font:14px/1.5 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;color:#334155;background:#f8fafc;padding:24px;text-align:center;";box.textContent=\'Screen "\'+target+\'" not found in Flow Board\';document.body.innerHTML="";document.body.appendChild(box);document.body.className="";document.body.style.cssText="margin:0;padding:0;";isolated=true;show()}}' +
+          'if(route.soloScreen){document.documentElement.style.visibility="hidden";setTimeout(show,350)}' +
+          'function apply(){Object.assign(document.documentElement.dataset,route);dispatchEvent(new MessageEvent("message",{data:{type:"scrum:set-state",...route}}));if(route.soloScreen)mountSolo(false)}' +
+          'addEventListener("DOMContentLoaded",apply);addEventListener("load",()=>{apply();if(route.soloScreen)requestAnimationFrame(()=>mountSolo(true))});' +
+          'addEventListener("message",e=>{if(e.source!==parent)return;if(e.data?.type==="scrum:set-state")Object.assign(document.documentElement.dataset,e.data);if(e.data?.type==="factory:hotspot-flash"){const els=document.querySelectorAll("a[href],button,[data-screen],[role=button]");els.forEach(el=>{el.style.outline="2px solid #38bdf8";el.style.outlineOffset="2px";setTimeout(()=>{el.style.outline="";el.style.outlineOffset=""},650)})}});document.addEventListener("click",e=>{const anchor=e.target.closest?.("a[href]");if(anchor?.hash.startsWith("#factory-route=")){e.preventDefault();Object.assign(route,Object.fromEntries(new URLSearchParams(decodeURIComponent(anchor.hash.slice(15)))));apply()}},true)})();<\/script>';
         const csp =
           '<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\' data: blob:; style-src \'unsafe-inline\' data: blob:; img-src data: blob:; font-src data: blob:; frame-src data: blob:; connect-src \'none\'; form-action \'none\'; base-uri \'none\'">';
         content = csp + init + content;

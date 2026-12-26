@@ -2,6 +2,7 @@ import { OPEN_DESIGN_FRAMES } from './open-design-assets.ts';
 import { posix } from 'node:path';
 import { designScreens } from './design-vocab.ts';
 import { getBrandArchetype, parseBrandStyleProfile } from '../design-studio/brand-style.ts';
+import { detectEntryScreenRouting } from './preview-bundle.ts';
 export interface Diagnostic {
   path: string;
   line: number;
@@ -119,6 +120,63 @@ export function runOpenDesignLint(files: Record<string, string>): Diagnostic[] {
       if (mobile && tag === 'table' && /<tr\b[^>]*>[\s\S]*?<t[dh]\b[^>]*>[\s\S]*?<t[dh]\b/i.test(markup.slice(m.index, markup.indexOf('</table>', m.index) + 8))) add('mobile-table', 'Replace multi-column mobile tables with cards or list rows', m.index);
       if (card && tag === 'p') { const end = markup.indexOf('</p>', m.index); if (end >= 0 && visible(markup.slice(m.index! + m[0].length, end)).length > 280) add('copy-budget', 'Card paragraphs must stay within 280 visible characters', m.index); }
       if (!/^(?:input|img|br|hr|meta|link|source|wbr|area|base|embed|param|track|col)$/.test(tag) && !m[0].endsWith('/>')) stack.push({ tag, mobile, card });
+    }
+  }
+  const rawManifest = files['mockups/design-manifest.json'];
+  if (rawManifest) {
+    try {
+      const manifest = JSON.parse(rawManifest) as {
+        entries?: Record<string, unknown>;
+        screens?: Array<{ id?: unknown; files?: unknown }>;
+      };
+      if (Array.isArray(manifest.screens)) {
+        const resolveManifestEntry = (candidate: unknown): string | undefined => {
+          if (typeof candidate !== 'string') return undefined;
+          const clean = candidate.trim().replace(/^\/+/, '');
+          return clean && files['mockups/' + clean] !== undefined ? clean : undefined;
+        };
+        const defaultEntry =
+          resolveManifestEntry(manifest.entries?.app) ??
+          resolveManifestEntry(manifest.entries?.tabletApp) ??
+          (files['mockups/index.html'] !== undefined ? 'index.html' : undefined);
+        const byEntry = new Map<string, string[]>();
+        for (const screen of manifest.screens) {
+          if (typeof screen?.id !== 'string' || !screen.id.trim()) continue;
+          const entry =
+            (Array.isArray(screen.files)
+              ? screen.files
+                  .filter((f): f is string => typeof f === 'string' && /\.html?$/i.test(f))
+                  .map((f) => resolveManifestEntry(f))
+                  .find((f): f is string => Boolean(f))
+              : undefined) ?? defaultEntry;
+          if (!entry) continue;
+          const list = byEntry.get(entry) ?? [];
+          list.push(screen.id.trim());
+          byEntry.set(entry, list);
+        }
+        for (const [entry, ids] of byEntry.entries()) {
+          const distinctIds = [...new Set(ids)];
+          if (distinctIds.length < 2) continue;
+          const readText = (relPath: string): string => {
+            try {
+              const target = offlineAssetPath('mockups/' + entry, relPath === entry ? posix.basename(entry) : posix.relative(posix.dirname(entry), relPath));
+              return target ? (files[target] ?? '') : '';
+            } catch {
+              return files['mockups/' + relPath] ?? '';
+            }
+          };
+          if (!detectEntryScreenRouting(entry, readText, distinctIds)) {
+            issues.push({
+              path: 'mockups/' + entry,
+              line: 1,
+              category: 'screen-routing',
+              message: 'Shared entry HTML serves multiple manifest screens but does not handle ?screen=<id> or scrum:set-state routing',
+            });
+          }
+        }
+      }
+    } catch {
+      // Malformed design-manifest.json is ignored here.
     }
   }
   return issues;

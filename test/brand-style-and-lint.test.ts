@@ -110,3 +110,44 @@ test("linkedDesignSpecification activates on Factory-native design/ and keeps vi
   assert.doesNotMatch(agentSpec, /\bLead\b|Peer contracts/);
   assert.match(agentSpec, /Inspect `design\/` in this worktree when your task touches UI/);
 });
+
+test("runOpenDesignLint reports screen-routing when multiple screens share an unrouted entry HTML", () => {
+  const manifest = JSON.stringify({
+    entries: { tabletApp: "tablet.html" },
+    screens: [
+      { id: "boot", title: "Boot", files: ["tablet.html"] },
+      { id: "sell", title: "Sell", files: ["tablet.html"] },
+    ],
+  });
+  const unrouted = runOpenDesignLint({
+    "mockups/design-manifest.json": manifest,
+    "mockups/tablet.html": "<html><body><script src='tablet/app.js'></script></body></html>",
+    "mockups/tablet/app.js": "console.log('always sell');",
+  });
+  assert.ok(unrouted.some((f) => f.category === "screen-routing" && f.path === "mockups/tablet.html"));
+
+  const routedByPostMessage = runOpenDesignLint({
+    "mockups/design-manifest.json": manifest,
+    "mockups/tablet.html": "<html><body><script src='tablet/app.js'></script></body></html>",
+    "mockups/tablet/app.js": "addEventListener('message', e => { if (e.data?.type === 'scrum:set-state') show(e.data.screen); });",
+  });
+  assert.equal(routedByPostMessage.some((f) => f.category === "screen-routing"), false);
+
+  const routedByQuery = runOpenDesignLint({
+    "mockups/design-manifest.json": manifest,
+    "mockups/tablet.html": "<html><body><script>const p = new URLSearchParams(location.search); const s = p.get('screen');</script></body></html>",
+  });
+  assert.equal(routedByQuery.some((f) => f.category === "screen-routing"), false);
+
+  const routedByMarkup = runOpenDesignLint({
+    "mockups/design-manifest.json": manifest,
+    "mockups/tablet.html": "<html><body><section data-screen='boot'></section><section data-screen='sell'></section></body></html>",
+  });
+  assert.equal(routedByMarkup.some((f) => f.category === "screen-routing"), false);
+
+  const singleScreen = runOpenDesignLint({
+    "mockups/design-manifest.json": JSON.stringify({ screens: [{ id: "only", files: ["tablet.html"] }] }),
+    "mockups/tablet.html": "<html><body><h1>Only</h1></body></html>",
+  });
+  assert.equal(singleScreen.some((f) => f.category === "screen-routing"), false);
+});

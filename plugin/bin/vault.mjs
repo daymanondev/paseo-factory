@@ -2640,8 +2640,8 @@ function writeHelperJson(path, value) {
 }
 
 // src/open-design/open-design.ts
-import { existsSync as existsSync5, mkdirSync as mkdirSync8, readdirSync as readdirSync6, writeFileSync as writeFileSync6 } from "node:fs";
-import { dirname as dirname9, join as join9, resolve as resolve6 } from "node:path";
+import { existsSync as existsSync6, mkdirSync as mkdirSync8, readdirSync as readdirSync6, writeFileSync as writeFileSync6 } from "node:fs";
+import { dirname as dirname9, join as join11, resolve as resolve6 } from "node:path";
 
 // src/design-studio/brand-style.ts
 import {
@@ -3233,45 +3233,14 @@ function readDesignState(root) {
   }
 }
 
-// src/open-design/open-design.ts
-var OPEN_DESIGN_DIRECTIONS = [
-  { id: "editorial-monocle", colors: ["#f7f8f4", "#214f3d", "#162019", "#e9f0e5"], typography: "Georgia display; system UI sans", craft: "Generous breathing room, warm paper and sage tonal surfaces" },
-  { id: "modern-minimal", colors: ["#fafafa", "#09090b", "#e4e4e7"], typography: "System sans; tabular numerals", craft: "Crisp monochrome, hairline borders and precision grids" },
-  { id: "human-approachable", colors: ["#fbf9f5", "#a34e35", "#214f3d"], typography: "Georgia display; system UI sans", craft: "Warm cream, soft pills and friendly progressive wizards" },
-  { id: "tech-utility", colors: ["#f8fafc", "#0f172a", "#475569"], typography: "System sans; monospace telemetry", craft: "Dense slate utility, keyboard-first controls" },
-  { id: "brutalist-experimental", colors: ["#ffffff", "#000000", "#dedede"], typography: "Bold editorial display; system sans", craft: "High contrast editorial grids and bold structural rules" }
-];
-var OPEN_DESIGN_CONTRACT = `Open Design UX contract:
-Bind one direction, Brand Style Archetype (design/brand-style.json), or installed Brand Design System in DESIGN.md, styles.css :root tokens, mockups/design-manifest.json, and design/design-state.json. Embedded directions: ${OPEN_DESIGN_DIRECTIONS.map((d) => `${d.id}: ${d.colors.join(", ")}; ${d.typography}; ${d.craft}`).join("\n")}.
-One primary action per screen in thumb zone. Decompose journeys into focused steps with choice chips, radio cards, bottom sheets and SVG charts. Use drenched hero surfaces, borderless soft tonal surfaces, consistent system/editorial font pairings, 44px touch targets, visible focus and reduced motion. Card paragraphs stay within 280 visible characters.
-For mobile, start from the complete staged .od-frames/iphone.html, android.html or neutral.html shell and place product content in .phone-content. Preserve hardware chrome, safe areas and separate --phone-* tokens. Use .od-frames/layout.css (@layer od-layout). Desktop/responsive web pages are their own product surface. Reserve space for fixed navigation and scroll content internally.
-Deliver mockups/index.html (interactive), screens.html (story-grouped Flow Board with .frame-connection arrows and a System & Edge States group), styles.css, app.js, screens.css, screens-data.js and design-manifest.json {directionId or designSystemId, tokens, journeyGroups, screens, componentPatterns}. Expand journeys into as many focused screens as needed. EXPERIENCE.md declares Core Screens with ## Screen: kebab-case-id, Surface: mobile | desktop | responsive, primary journey and state behaviors.
-Prototype routing reads ?screen=<id>&state=<state>, reflects root dataset.screen/state and handles scrum:set-state messages. Preserve app navigation for contextual empty/loading/error/offline/permission-denied states. Keep screen/state controls in the outer Studio. Use product language and SVG icons; keep internal spec identifiers in documentation.
-Record actual offline Chromium evidence in browser.json: network: disabled, consoleErrors: [], pageErrors: [], viewports with screen, width/height, scrollWidth/clientWidth and SHA-256 PNG screenshot path/hash. Capture screens-board (screens-board.png) and every Core Screen at its declared surface (Mobile 390x844, Desktop 1280x800, responsive both). Record passing keyboard populated checks for each Core Screen and all five system states through edge screens/state handlers, or the legacy six-state matrix. Record detector {tool: open-design, passed: true, nonAdvisoryCount: 0, viewportsChecked, findings}. Derive it from factory open-design lint --dir <mockupsDir> and actual viewport checks; never invent results. Dev consumes the approved manifest, DESIGN.md, styles.css and screens.html; UI Dev and QA supply the same offline evidence before sign-off.`;
-function inspectOpenDesignHost(environment = process.env) {
-  const resourceRoot = environment.OPEN_DESIGN_RESOURCE_ROOT ?? (process.platform === "win32" ? join9(environment.LOCALAPPDATA ?? "", "Programs/Open Design/resources/open-design") : "/Applications/Open Design.app/Contents/Resources/open-design");
-  const available = existsSync5(resourceRoot);
-  const cli = join9(dirname9(resourceRoot), "app/prebundled/daemon/daemon-cli.mjs");
-  const catalog = join9(resourceRoot, "design-systems");
-  const designSystems = existsSync5(catalog) ? readdirSync6(catalog).filter((id) => existsSync5(join9(catalog, id, "tokens.css")) && existsSync5(join9(catalog, id, "DESIGN.md"))).sort().map((id) => ({ id, directory: join9(catalog, id), tokens: join9(catalog, id, "tokens.css"), design: join9(catalog, id, "DESIGN.md"), usage: join9(catalog, id, "USAGE.md"), components: join9(catalog, id, "components.manifest.json") })) : [];
-  const binary = process.platform === "darwin" ? resolve6(resourceRoot, "../../MacOS/Open Design") : process.platform === "win32" ? resolve6(resourceRoot, "../../Open Design.exe") : process.execPath;
-  return { binary: existsSync5(binary) ? binary : process.execPath, available: available || !!environment.OPEN_DESIGN_DAEMON_URL, resourceRoot: available ? resourceRoot : null, daemonUrl: environment.OPEN_DESIGN_DAEMON_URL ?? null, cli: existsSync5(cli) ? cli : null, designSystems };
-}
-
-// src/helper-mcp-sync.ts
-import { createHash as createHash4 } from "node:crypto";
-import { existsSync as existsSync7, accessSync, constants, readdirSync as readdirSync7, readFileSync as readFileSync12, lstatSync as lstatSync3, mkdirSync as mkdirSync9, rmSync as rmSync5, symlinkSync } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { basename as basename7, delimiter, dirname as dirname10, isAbsolute as isAbsolute5, join as join12, resolve as resolve7 } from "node:path";
-
 // src/project-settings.ts
-import { join as join11 } from "node:path";
+import { join as join10 } from "node:path";
 
 // src/open-design/open-design-link-state.ts
-import { existsSync as existsSync6, readFileSync as readFileSync11 } from "node:fs";
-import { join as join10 } from "node:path";
+import { existsSync as existsSync5, readFileSync as readFileSync11 } from "node:fs";
+import { join as join9 } from "node:path";
 function openDesignBundleReady(root) {
-  return existsSync6(join10(root, "design/index.html")) || existsSync6(join10(root, "design/screens.html"));
+  return existsSync5(join9(root, "design/index.html")) || existsSync5(join9(root, "design/screens.html"));
 }
 function parseOpenDesignLink(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
@@ -3282,7 +3251,7 @@ function parseOpenDesignLink(value) {
 function readOpenDesignLink(root) {
   let value;
   try {
-    value = JSON.parse(readFileSync11(join10(root, "design/open-design-link.json"), "utf8"));
+    value = JSON.parse(readFileSync11(join9(root, "design/open-design-link.json"), "utf8"));
   } catch (e) {
     if (e instanceof SyntaxError || e.code === "ENOENT") return void 0;
     throw e;
@@ -3295,7 +3264,7 @@ var PROJECT_RELEASE_MODES = ["off", "on-request", "auto"];
 var PROJECT_STORE_RELEASE_MODES = ["off", "on-request", "auto-staging"];
 function projectSettingsPath(state, slug) {
   if (!safeId(slug)) throw new FactoryError("invalid-project-slug", slug);
-  return join11(state, "projects", slug, "project-settings.json");
+  return join10(state, "projects", slug, "project-settings.json");
 }
 var isStringArray = (value) => Array.isArray(value) && value.every((item) => typeof item === "string");
 var ASCII_CONTROL_RE = /[\u0000-\u001f\u007f]/;
@@ -3412,7 +3381,36 @@ function hydrateProjectSettingsFromVault(state, slug, remote, overwriteConfigs) 
   });
 }
 
+// src/open-design/open-design.ts
+var OPEN_DESIGN_DIRECTIONS = [
+  { id: "editorial-monocle", colors: ["#f7f8f4", "#214f3d", "#162019", "#e9f0e5"], typography: "Georgia display; system UI sans", craft: "Generous breathing room, warm paper and sage tonal surfaces" },
+  { id: "modern-minimal", colors: ["#fafafa", "#09090b", "#e4e4e7"], typography: "System sans; tabular numerals", craft: "Crisp monochrome, hairline borders and precision grids" },
+  { id: "human-approachable", colors: ["#fbf9f5", "#a34e35", "#214f3d"], typography: "Georgia display; system UI sans", craft: "Warm cream, soft pills and friendly progressive wizards" },
+  { id: "tech-utility", colors: ["#f8fafc", "#0f172a", "#475569"], typography: "System sans; monospace telemetry", craft: "Dense slate utility, keyboard-first controls" },
+  { id: "brutalist-experimental", colors: ["#ffffff", "#000000", "#dedede"], typography: "Bold editorial display; system sans", craft: "High contrast editorial grids and bold structural rules" }
+];
+var OPEN_DESIGN_CONTRACT = `Open Design UX contract:
+Bind one direction, Brand Style Archetype (design/brand-style.json), or installed Brand Design System in DESIGN.md, styles.css :root tokens, mockups/design-manifest.json, and design/design-state.json. Embedded directions: ${OPEN_DESIGN_DIRECTIONS.map((d) => `${d.id}: ${d.colors.join(", ")}; ${d.typography}; ${d.craft}`).join("\n")}.
+One primary action per screen in thumb zone. Decompose journeys into focused steps with choice chips, radio cards, bottom sheets and SVG charts. Use drenched hero surfaces, borderless soft tonal surfaces, consistent system/editorial font pairings, 44px touch targets, visible focus and reduced motion. Card paragraphs stay within 280 visible characters.
+For mobile, start from the complete staged .od-frames/iphone.html, android.html or neutral.html shell and place product content in .phone-content. Preserve hardware chrome, safe areas and separate --phone-* tokens. Use .od-frames/layout.css (@layer od-layout). Desktop/responsive web pages are their own product surface. Reserve space for fixed navigation and scroll content internally.
+Deliver mockups/index.html (interactive), screens.html (story-grouped Flow Board with .frame-connection arrows and a System & Edge States group), styles.css, app.js, screens.css, screens-data.js and design-manifest.json {directionId or designSystemId, tokens, journeyGroups, screens, componentPatterns}. Expand journeys into as many focused screens as needed. EXPERIENCE.md declares Core Screens with ## Screen: kebab-case-id, Surface: mobile | desktop | responsive, primary journey and state behaviors.
+Prototype routing reads ?screen=<id>&state=<state>, reflects root dataset.screen/state and handles scrum:set-state messages. Preserve app navigation for contextual empty/loading/error/offline/permission-denied states. Keep screen/state controls in the outer Studio. Use product language and SVG icons; keep internal spec identifiers in documentation.
+Record actual offline Chromium evidence in browser.json: network: disabled, consoleErrors: [], pageErrors: [], viewports with screen, width/height, scrollWidth/clientWidth and SHA-256 PNG screenshot path/hash. Capture screens-board (screens-board.png) and every Core Screen at its declared surface (Mobile 390x844, Desktop 1280x800, responsive both). Record passing keyboard populated checks for each Core Screen and all five system states through edge screens/state handlers, or the legacy six-state matrix. Record detector {tool: open-design, passed: true, nonAdvisoryCount: 0, viewportsChecked, findings}. Derive it from factory open-design lint --dir <mockupsDir> and actual viewport checks; never invent results. Dev consumes the approved manifest, DESIGN.md, styles.css and screens.html; UI Dev and QA supply the same offline evidence before sign-off.`;
+function inspectOpenDesignHost(environment = process.env) {
+  const resourceRoot = environment.OPEN_DESIGN_RESOURCE_ROOT ?? (process.platform === "win32" ? join11(environment.LOCALAPPDATA ?? "", "Programs/Open Design/resources/open-design") : "/Applications/Open Design.app/Contents/Resources/open-design");
+  const available = existsSync6(resourceRoot);
+  const cli = join11(dirname9(resourceRoot), "app/prebundled/daemon/daemon-cli.mjs");
+  const catalog = join11(resourceRoot, "design-systems");
+  const designSystems = existsSync6(catalog) ? readdirSync6(catalog).filter((id) => existsSync6(join11(catalog, id, "tokens.css")) && existsSync6(join11(catalog, id, "DESIGN.md"))).sort().map((id) => ({ id, directory: join11(catalog, id), tokens: join11(catalog, id, "tokens.css"), design: join11(catalog, id, "DESIGN.md"), usage: join11(catalog, id, "USAGE.md"), components: join11(catalog, id, "components.manifest.json") })) : [];
+  const binary = process.platform === "darwin" ? resolve6(resourceRoot, "../../MacOS/Open Design") : process.platform === "win32" ? resolve6(resourceRoot, "../../Open Design.exe") : process.execPath;
+  return { binary: existsSync6(binary) ? binary : process.execPath, available: available || !!environment.OPEN_DESIGN_DAEMON_URL, resourceRoot: available ? resourceRoot : null, daemonUrl: environment.OPEN_DESIGN_DAEMON_URL ?? null, cli: existsSync6(cli) ? cli : null, designSystems };
+}
+
 // src/helper-mcp-sync.ts
+import { createHash as createHash4 } from "node:crypto";
+import { existsSync as existsSync7, accessSync, constants, readdirSync as readdirSync7, readFileSync as readFileSync12, lstatSync as lstatSync3, mkdirSync as mkdirSync9, rmSync as rmSync5, symlinkSync } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { basename as basename7, delimiter, dirname as dirname10, isAbsolute as isAbsolute5, join as join12, resolve as resolve7 } from "node:path";
 function canonicalToolKey(name) {
   return name.trim().toLowerCase().replace(/[^a-z0-9_$]/g, "_");
 }
