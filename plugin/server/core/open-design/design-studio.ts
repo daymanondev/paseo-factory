@@ -76,6 +76,7 @@ aside.sidebar-right{width:312px;flex:none;background:var(--panel);border-left:1p
 #canvas.dragging{cursor:grabbing}
 #canvas.tool-pin{cursor:crosshair}
 #board{position:absolute;transform-origin:0 0;display:flex;flex-direction:column;gap:64px;padding:56px 56px 140px;width:max-content}
+#board.multi-col{display:grid;grid-template-columns:repeat(2,max-content);align-items:start;gap:56px}
 
 /* Figma-style Sections */
 section.canvas-section{border:1px solid rgba(148,163,184,.2);background:rgba(21,26,34,.56);border-radius:18px;padding:24px 28px 28px;width:max-content}
@@ -169,9 +170,13 @@ iframe{border:0;display:block;background:#fff}
 .dot{width:15px;height:15px;border-radius:999px;border:1px solid rgba(255,255,255,.22)}
 
 /* Prototype, Flow Board, Design Kit */
-#prototype{height:100%;overflow:auto;padding:16px;display:flex;flex-direction:column;align-items:center;gap:14px}
-.proto-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:center;background:var(--panel);border:1px solid var(--line);padding:8px 12px;border-radius:10px}
-#prototype-focus{width:max-content;margin:auto}
+#prototype{height:100%;overflow:hidden;padding:12px 16px 14px;display:flex;flex-direction:column;align-items:center;gap:10px}
+#prototype.proto-actual{overflow:auto}
+.proto-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:center;background:var(--panel);border:1px solid var(--line);padding:8px 12px;border-radius:10px;flex:none}
+.proto-stage{flex:1;min-height:0;width:100%;display:flex;align-items:center;justify-content:center;overflow:hidden;position:relative}
+#prototype.proto-actual .proto-stage{overflow:visible;display:block;flex:none}
+#prototype-focus{width:max-content;transform-origin:center center;flex:none}
+#prototype.proto-actual #prototype-focus{margin:0 auto;transform:none!important}
 #flow{height:100%;overflow:hidden;position:relative;touch-action:none;cursor:grab}
 #flow.interact{overflow:auto;touch-action:auto;cursor:default}
 #flow-bar{position:absolute;top:12px;right:14px;z-index:20;display:flex;gap:6px;background:rgba(21,26,34,.92);border:1px solid var(--line-2);border-radius:9px;padding:5px 7px;box-shadow:var(--shadow)}
@@ -282,10 +287,11 @@ td,th{padding:7px 9px;border:1px solid var(--line);text-align:left;font-size:12p
         <label id="proto-entry-wrap" hidden>Entry <select id="proto-entry"></select></label>
         <label>Device <select id="proto-device"><option value="iphone">Mobile (iPhone)</option><option value="android">Mobile (Android)</option><option value="tablet-landscape">Tablet Landscape (1280×800)</option><option value="tablet">Tablet Portrait (820×1180)</option><option value="desktop">Desktop (1280×800)</option></select></label>
         <button id="proto-restart">↺ Restart</button>
+        <button id="proto-fit" aria-pressed="true" title="Toggle fit to viewport vs 100%">Fit</button>
         <button id="proto-hotspots">Hotspots</button>
         <button id="proto-open-standalone">Open Standalone</button>
       </div>
-      <div id="prototype-focus"></div>
+      <div id="proto-stage" class="proto-stage"><div id="prototype-focus"></div></div>
     </section>
 
     <section id="kit" hidden aria-label="Brand Style and Design Kit">
@@ -414,7 +420,7 @@ const mk=(tag,cls,content)=>{const el=document.createElement(tag);if(cls)el.clas
 const message=s=>{$('message').textContent=s};
 const sizes={desktop:[1280,800],'tablet-landscape':[1280,800],tablet:[820,1180],mobile:[390,844]};
 let model,zoom=.5,x=0,y=0,activeTab='canvas',tool='select',space=false,drag=null,animId=0;
-let focusedScreen='',focusedViewport='mobile',selectedEntry='',protoDevice='',selectedArchetype='';
+let focusedScreen='',focusedViewport='mobile',selectedEntry='',protoDevice='',protoFit=true,selectedArchetype='';
 let pins=[],pendingPin=null,activePinId='',pinScope='all',changedMap=new Map(),collapsedGroups=new Set(),searchQuery='',flowInteract=true,flowLoaded=false,leftOpen=true,rightOpen=true,rightTab='feedback';
 try{const r=await fetch(endpoint('/api/state'));if(!r.ok)throw Error('Preview session unavailable');model=await r.json()}catch(e){message(e.message);return}
 const mockupUrl=(entryPath,params={},approved=false)=>{
@@ -592,15 +598,17 @@ function renderPinMarkersForStage(stage,screenId,vp){
 function drawBoard(){
   const board=$('board');board.replaceChildren();
   const list=visibleScreens();
-  if(!list.length){board.append(mk('div','muted','No screens match the current filter.'));return}
-  groupedScreens(list).forEach(([gName,items])=>{
+  if(!list.length){board.classList.remove('multi-col');board.append(mk('div','muted','No screens match the current filter.'));return}
+  const groups=groupedScreens(list);
+  board.classList.toggle('multi-col',groups.length>=3);
+  groups.forEach(([gName,items])=>{
     const sec=mk('section','canvas-section');sec.dataset.group=gName;
     const head=mk('div','section-head');
     head.append(mk('h2','',gName),mk('span','pill',items.length+' screen'+(items.length===1?'':'s')));
     head.onclick=()=>fitElement(sec,true);
     sec.append(head);
 
-    const hasWide=items.some(s=>viewports(s).some(v=>{const [w,h]=frameSize(s,v);return w>=900&&w>=h}));
+    const hasWide=items.some(s=>viewports(s).some(v=>frameSize(s,v)[0]>=760));
     const totalCards=items.reduce((n,s)=>n+viewports(s).length,0);
     const cols=hasWide?(totalCards===1?1:2):Math.min(4,Math.max(1,totalCards));
     const grid=mk('div','section-grid cols-'+cols);
@@ -788,6 +796,20 @@ function renderInspect(){
   }
 }
 
+function fitPrototype(){
+  const proto=$('prototype'),stage=$('proto-stage'),focus=$('prototype-focus'),btn=$('proto-fit');
+  if(!proto||!stage||!focus||!btn)return;
+  btn.setAttribute('aria-pressed',String(protoFit));
+  proto.classList.toggle('proto-actual',!protoFit);
+  if(!protoFit){focus.style.transform='';btn.textContent='100%';return}
+  const w=focus.offsetWidth,h=focus.offsetHeight;
+  if(!w||!h){btn.textContent='Fit';return}
+  const sw=Math.max(120,stage.clientWidth-20),sh=Math.max(120,stage.clientHeight-12);
+  const scale=Math.max(0.2,Math.min(1,sw/w,sh/h));
+  focus.style.transform='scale('+scale.toFixed(4)+')';
+  btn.textContent='Fit · '+Math.round(scale*100)+'%';
+}
+
 function drawPrototype(){
   const s=model.screens.find(item=>item.id===focusedScreen)||model.screens[0];
   if(!s){$('prototype-focus').replaceChildren(mk('div','muted','No interactive prototype screens yet.'));return}
@@ -799,8 +821,8 @@ function drawPrototype(){
   const f=document.createElement('iframe');f.width=fw;f.height=fh;f.title='Interactive Prototype';f.sandbox='allow-scripts';f.referrerPolicy='no-referrer';
   f.src=mockupUrl(activeEntry,{screen:s.id,state:$('state').value,viewport:vp,frame:vp==='mobile'?dev:undefined});
   f.addEventListener('load',()=>{try{f.contentWindow.postMessage({type:'scrum:set-state',screen:s.id,state:$('state').value,viewport:vp},'*')}catch{}});
-  if(vp==='mobile'&&model.frames?.length){f.width=dev==='android'?440:430;f.height=900;$('prototype-focus').replaceChildren(f)}
-  else $('prototype-focus').replaceChildren(deviceChrome(f,vp,s.title||s.id));
+  $('prototype-focus').replaceChildren(deviceChrome(f,vp,s.title||s.id));
+  requestAnimationFrame(fitPrototype);
 }
 
 async function openCompare(screenId,vp){
@@ -882,9 +904,9 @@ function fitAll(smooth=false){
   }
   const board=$('board'),c=$('canvas');
   const bw=Math.max(1,board.scrollWidth),bh=Math.max(1,board.scrollHeight);
-  const availW=Math.max(120,c.clientWidth-40),availH=Math.max(120,c.clientHeight-96);
+  const availW=Math.max(120,c.clientWidth-40),availH=Math.max(120,c.clientHeight-118);
   const tz=Math.max(.06,Math.min(1,Math.min(availW/bw,availH/bh)));
-  const tx=(c.clientWidth-bw*tz)/2,ty=Math.max(18,(c.clientHeight-56-bh*tz)/2);
+  const tx=(c.clientWidth-bw*tz)/2,ty=Math.max(16,(c.clientHeight-78-bh*tz)/2);
   smooth?animateTo(tx,ty,tz):(cancelAnim(),x=tx,y=ty,zoom=tz,applyTransform());
 }
 function fitElement(el,smooth=true){
@@ -913,6 +935,7 @@ function setRightTab(next){
 function syncPanels(){
   $('sidebar-left').hidden=!leftOpen||activeTab!=='canvas';
   $('sidebar-right').hidden=!rightOpen||activeTab==='kit';
+  if(activeTab==='prototype')requestAnimationFrame(fitPrototype);
 }
 function syncFlowModeUi(){
   $('flow').classList.toggle('interact',flowInteract);
@@ -928,7 +951,7 @@ function selectTab(tab){
   syncPanels();
   if(tab==='flow'){if(!flowLoaded&&model.flowBoard){$('flow-frame').src=mockupUrl('screens.html');flowLoaded=true}syncFlowModeUi()}
   if(tab==='canvas')applyTransform();
-  if(tab==='prototype')drawPrototype();
+  if(tab==='prototype'){drawPrototype();requestAnimationFrame(fitPrototype)}
 }
 
 /* Events */
@@ -1006,6 +1029,8 @@ $('flow-fit').onclick=()=>{flowInteract=false;syncFlowModeUi()};
 $('proto-entry').onchange=()=>{selectedEntry=$('proto-entry').value;drawPrototype()};
 $('proto-device').onchange=()=>{protoDevice=$('proto-device').value;drawPrototype()};
 $('proto-restart').onclick=drawPrototype;
+$('proto-fit').onclick=()=>{protoFit=!protoFit;fitPrototype()};
+window.addEventListener('resize',()=>{if(activeTab==='prototype')fitPrototype()});
 $('proto-hotspots').onclick=()=>{document.querySelectorAll('#prototype iframe').forEach(f=>{try{f.contentWindow.postMessage({type:'factory:hotspot-flash'},'*')}catch{}})};
 $('proto-open-standalone').onclick=()=>{const s=model.screens.find(item=>item.id===focusedScreen)||model.screens[0];window.open(mockupUrl(selectedEntry||screenEntry(s),{screen:s?s.id:undefined,state:$('state').value}),'_blank','noopener')};
 $('btn-prep').onclick=()=>{$('prep-mode').value=model.screens.length?'feature-update':'new';$('prep-brief').value='';$('prep-modal').hidden=false;$('prep-brief').focus()};
