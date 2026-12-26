@@ -96,7 +96,7 @@ export interface SeatBootstrapInput {
 
 /** Operational laws shared by the Lead contract, bootstrap, and kickoff packet (ADR 0029; canonical SLP Lead laws per ADR 0053 §5, tightened ADR 0089). */
 export const LEAD_WAVE_LAWS: readonly string[] = [
-  'Scout-First Context Discipline: Read ONLY `notebook.md`, `docs/BLUEPRINT.md`, manifests, Design, `lead_read_ledger({})`, <= 3 boundary files (<=150L). Else/before >= 3-pkg or ref-repo `engineer`: dispatch `scout`/`architect`, end turn, contract w/ `referenceTasks` (split headless vs multi-tab UI; read-only auto-settles).',
+  'Scout-First Context Discipline: Read ONLY `notebook.md`, `ARCHITECTURE.md`|`CONTEXT.md`|`docs/BLUEPRINT.md`, manifests/Design, `lead_read_ledger`, <= 3 boundary files (<=150L). Else/before >= 3-pkg or ref-repo `engineer`: dispatch `scout`/`architect`, end turn, pass `referenceTasks` (split headless vs multi-tab UI).',
   "One Bounded Outcome: < ~120K tokens/Task; never pass multi-subsystem/full-app work as one Task (`index.html`); single-task dispatch only for isolated fixes.",
   "Serial Waves: <= 1–2 setup waves, then vertical journey slices (UI + wiring + test; no horizontal chains over placeholder screens). Contract current wave only; <= 1 writable Peer (`engineer`|`designer`)/Project (`designer`=visual); read-only `scout`/`architect`/`reviewer` may run concurrently.",
   "Rolling-Wave: after Stable Checkpoint split oversized waves by distinct user journey/screen.",

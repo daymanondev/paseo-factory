@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.64.2] - 2026-12-26
+
+### Changed
+
+- Unify Docs Alignment (`ARCHITECTURE.md` / `CONTEXT.md` via `.paseo-factory/manifest.json`) with the Architecture Blueprint phase (`resolveProjectBlueprintPath`, `detectBootstrapPhase`, `buildSeatKickoffPacket` in `src/preflight.ts`, and `Scout-First Context Discipline` in `src/roles-contract.ts`). Projects aligned via **Adapt Docs** now reuse their aligned architecture doc directly as the Blueprint without needing a duplicate `docs/BLUEPRINT.md` (which remains highest priority when present), while greenfield `bootstrap` manifests stay in Phase 0.
+- Surface aligned `manifest.verification` (`fastSlice` / `fullGate` / `sequentialFlag`) as a 2-tier gate hint (`Repo manifest 2-tier gates`) on Lead kickoffs when an existing `notebook.md` predates `Fast Slice` / `Wave Gate` recipes, keeping `notebook.md` precedence and omitting the extra hint once `notebook.md` already defines 2-tier gates.
+- Guide Docs Alignment workers (`buildDocsAlignmentWorkerPrompt` in `src/docs-alignment.ts`) to structure `ARCHITECTURE.md` / `CONTEXT.md` as a concise Architecture Blueprint (module/folder ownership & dependency boundaries, runtime/data invariants, and oversized hotspot files `>1,000 LOC`).
+
 ## [0.64.1] - 2026-12-25
 
 ### Fixed

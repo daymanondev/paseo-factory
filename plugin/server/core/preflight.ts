@@ -353,17 +353,39 @@ function isNonSourceTrackedPath(relPath: string): boolean {
 }
 
 /**
+ * Resolves a Project's concise Architecture Blueprint path, preferring an
+ * explicit `docs/BLUEPRINT.md` and otherwise reusing an aligned
+ * `.paseo-factory/manifest.json` `docs.architecture` entry (`ARCHITECTURE.md`
+ * or `CONTEXT.md`) when present on disk. Greenfield `bootstrap` manifests omit
+ * `docs.architecture`, so they stay in Phase 0 until aligned or scaffolded.
+ */
+export function resolveProjectBlueprintPath(projectRoot: string): string | undefined {
+  if (projectRoot === "") return undefined;
+  if (existsSync(join(projectRoot, "docs", "BLUEPRINT.md"))) {
+    return "docs/BLUEPRINT.md";
+  }
+  const manifestRes = readRepoManifest(projectRoot);
+  if (manifestRes.ok) {
+    const arch = manifestRes.manifest.docs.architecture;
+    if (typeof arch === "string" && arch.trim() !== "" && existsSync(join(projectRoot, arch))) {
+      return arch;
+    }
+  }
+  return undefined;
+}
+
+/**
  * Auto-detects whether a Project is still in its 0->1 greenfield or
  * cross-platform port bootstrap phase so Lead kickoff emits Blueprint
  * guidance only before the first writable foundation wave lands (or until
- * `docs/BLUEPRINT.md` exists).
+ * a Blueprint / aligned architecture doc exists).
  */
 export function detectBootstrapPhase(input: {
   projectRoot: string;
   ledgerEvents: readonly LedgerEvent[];
   hasLinkedSiblings: boolean;
 }): BootstrapPhaseResult {
-  const hasBlueprintDoc = input.projectRoot !== "" && existsSync(join(input.projectRoot, "docs", "BLUEPRINT.md"));
+  const hasBlueprintDoc = resolveProjectBlueprintPath(input.projectRoot) !== undefined;
   const insideGitRepo =
     input.projectRoot !== "" &&
     runGitFast(input.projectRoot, ["rev-parse", "--is-inside-work-tree"]) === "true";
@@ -474,6 +496,7 @@ export function buildSeatKickoffPacket(input: SeatKickoffPacketInput): string {
   const releaseLines: string[] = [];
   const notebookLines: string[] = [];
   let hasNotebookRecipe = false;
+  let notebookText: string | undefined;
   if (input.stateDir !== undefined) {
     const releaseSettings = readReleaseSettings(input.stateDir, input.projectSlug);
     const releaseBranch = resolveKickoffReleaseBranch(input.projectRoot, releaseSettings.branch, branch);
@@ -481,6 +504,7 @@ export function buildSeatKickoffPacket(input: SeatKickoffPacketInput): string {
 
     const notebookPath = projectNotebookPath(input.stateDir, input.projectSlug);
     const notebook = readProjectNotebook(input.stateDir, input.projectSlug, input.projectRoot);
+    notebookText = notebook;
     hasNotebookRecipe = notebook !== undefined;
     notebookLines.push(`- Project notebook path: ${notebookPath}`);
     notebookLines.push(
@@ -495,13 +519,21 @@ export function buildSeatKickoffPacket(input: SeatKickoffPacketInput): string {
     const manifestRes = readRepoManifest(input.projectRoot);
     if (manifestRes.ok) {
       const { verification, defaults } = manifestRes.manifest;
-      if (!hasNotebookRecipe) {
-        const verificationParts: string[] = [];
-        if (verification.fastSlice) verificationParts.push(`fastSlice=\`${verification.fastSlice}\``);
-        if (verification.fullGate) verificationParts.push(`fullGate=\`${verification.fullGate}\``);
-        if (verification.sequentialFlag) verificationParts.push(`sequentialFlag=\`${verification.sequentialFlag}\``);
-        if (verificationParts.length > 0) {
+      const verificationParts: string[] = [];
+      if (verification.fastSlice) verificationParts.push(`fastSlice=\`${verification.fastSlice}\``);
+      if (verification.fullGate) verificationParts.push(`fullGate=\`${verification.fullGate}\``);
+      if (verification.sequentialFlag) verificationParts.push(`sequentialFlag=\`${verification.sequentialFlag}\``);
+      if (verificationParts.length > 0) {
+        if (!hasNotebookRecipe) {
           manifestContextLines.push(`- Repo manifest verification (Turn-1 fallback): ${verificationParts.join(" · ")}`);
+        } else {
+          const notebookHasTwoTier =
+            notebookText !== undefined && /\b(fast\s*slice|fastSlice|wave\s*gate)\b/i.test(notebookText);
+          if (!notebookHasTwoTier && Boolean(verification.fastSlice)) {
+            manifestContextLines.push(
+              `- Repo manifest 2-tier gates (notebook precedence; adopt for \`gateTier: "wave"\` vs \`"checkpoint"\`): ${verificationParts.join(" · ")}`,
+            );
+          }
         }
       }
       if (defaults.worktreeInclude !== undefined && defaults.worktreeInclude.length > 0) {
@@ -633,13 +665,14 @@ export function buildSeatKickoffPacket(input: SeatKickoffPacketInput): string {
         ]
       : [];
 
+  const blueprintPath = !isSupervisor ? resolveProjectBlueprintPath(input.projectRoot) : undefined;
   const section4Lines = [
     "## 4. Verification, Notebook & Helper Context",
     ...notebookLines,
     ...manifestContextLines,
-    ...(bootstrap?.hasBlueprintDoc
+    ...(blueprintPath !== undefined
       ? [
-          "- Architecture blueprint: `docs/BLUEPRINT.md` (read directly to orient module boundaries and wave slicing before dispatching scouts)",
+          `- Architecture blueprint: \`${blueprintPath}\` (read directly to orient module boundaries and wave slicing before dispatching scouts)`,
         ]
       : []),
     ...(notebookLines.length === 0

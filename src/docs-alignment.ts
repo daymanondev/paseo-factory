@@ -1358,6 +1358,7 @@ export function buildDocsAlignmentWorkerPrompt(input: {
     "   - Trim discoverable boilerplate and remove rules conflicting with isolated worktree development or fast-slice vs. full-gate verification.",
     `   - \`AGENTS.md\`: \`<= ${DOCS_ALIGNMENT_AGENTS_MAX_LINES}\` lines and \`<= ${DOCS_ALIGNMENT_AGENTS_MAX_BYTES}\` UTF-8 bytes.`,
     `   - \`${archFile}\`: \`<= ${DOCS_ALIGNMENT_ARCH_MAX_LINES}\` lines and \`<= ${DOCS_ALIGNMENT_ARCH_MAX_BYTES}\` UTF-8 bytes.`,
+    `   - Structure \`${archFile}\` as a concise Architecture Blueprint: module/folder ownership & dependency boundaries, key runtime/data invariants, and any oversized hotspot files (>1,000 LOC) that should be sliced rather than expanded.`,
     "3. **Multi-provider parity**:",
     "   - `CLAUDE.md` must exist and contain strictly `@AGENTS.md` (single line).",
     "4. **Topology-blind & secret hygiene**:",

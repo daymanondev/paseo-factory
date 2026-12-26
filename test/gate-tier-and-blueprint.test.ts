@@ -13,7 +13,15 @@ import {
   type LedgerEvent,
 } from "../src/index.ts";
 import { createFactory } from "../plugin/server/core/factory.ts";
-import { buildSeatKickoffPacket } from "../src/preflight.ts";
+import {
+  REPO_DOCS_PROFILE,
+  REPO_MANIFEST_PATH,
+  renderBootstrapDocs,
+  stampRepoManifestProvenance,
+  type RepoManifest,
+} from "../src/docs-alignment.ts";
+import { buildSeatKickoffPacket, resolveProjectBlueprintPath, writeProjectNotebook } from "../src/preflight.ts";
+import { LEAD_WAVE_LAWS } from "../src/roles-contract.ts";
 import { writeProjectRegistration } from "../plugin/server/projects.ts";
 import { handleSpoolRequest, parseSpoolRequest } from "../plugin/server/spool.ts";
 import { renderLedgerLine } from "../plugin/server/view.ts";
@@ -520,4 +528,108 @@ test("factory CLI rejects invalid --gate-tier and bridge.mjs validates/forwards 
   const bridgeSrc = readFileSync(join(process.cwd(), "plugin/bin/bridge.mjs"), "utf8");
   assert.match(bridgeSrc, /lead_set_contract: `gateTier` must be "wave" or "checkpoint"/);
   assert.match(bridgeSrc, /\.\.\.\(gateTier === undefined \? \{\} : \{ gateTier \}\)/);
+});
+
+test("aligned manifest architecture docs act as Blueprint, bootstrap stays Phase 0, and legacy notebooks surface 2-tier gate hints", (t) => {
+  const dir = makeTempDir("blueprint-manifest-");
+  disposeDir(t, dir);
+  const stateDir = join(dir, "state");
+
+  // 1. Aligned ARCHITECTURE.md and CONTEXT.md act as Blueprint without docs/BLUEPRINT.md
+  for (const arch of ["ARCHITECTURE.md", "CONTEXT.md"] as const) {
+    const slug = `aligned-${arch === "ARCHITECTURE.md" ? "arch" : "ctx"}`;
+    const { repo } = initRepo(dir, slug);
+    writeFileSync(join(repo, "AGENTS.md"), "# Repo Rules\n- Run `npm test`.\n");
+    writeFileSync(join(repo, "CLAUDE.md"), "@AGENTS.md\n");
+    writeFileSync(join(repo, arch), `# ${arch}\nModule boundaries.\n`);
+    mkdirSync(join(repo, ".paseo-factory"), { recursive: true });
+    const manifest: RepoManifest = {
+      schemaVersion: 1,
+      docsProfile: REPO_DOCS_PROFILE,
+      mode: "aligned",
+      alignedAt: "2026-12-26T00:00:00.000Z",
+      docs: { entry: "AGENTS.md", claudeShim: "CLAUDE.md", architecture: arch },
+      verification: {
+        fastSlice: "node --test test/fast.test.ts",
+        fullGate: "npm run check",
+        sequentialFlag: "--test-concurrency=1",
+      },
+      defaults: {},
+      docsDigest: "0".repeat(64),
+    };
+    const stamped = stampRepoManifestProvenance(manifest, repo, manifest.alignedAt);
+    writeFileSync(join(repo, REPO_MANIFEST_PATH), JSON.stringify(stamped, null, 2) + "\n");
+
+    assert.equal(resolveProjectBlueprintPath(repo), arch);
+    assert.deepEqual(
+      detectBootstrapPhase({ projectRoot: repo, ledgerEvents: [], hasLinkedSiblings: false }),
+      { active: false, mode: "none", hasBlueprintDoc: true, sourceFileCount: 0 },
+    );
+
+    const packetNoNb = buildSeatKickoffPacket({
+      role: "lead",
+      projectSlug: slug,
+      projectRoot: repo,
+      ledgerEvents: [],
+      stateDir,
+      omitSystemPromptDuplicates: true,
+    });
+    assert.doesNotMatch(packetNoNb, /## Bootstrap \/ Blueprint Phase/);
+    assert.match(packetNoNb, new RegExp(`- Architecture blueprint: \`${arch.replace(".", "\\.")}\``));
+
+    // Legacy single-gate notebook.md surfaces 2-tier manifest hint without Turn-1 fallback label
+    writeProjectNotebook(
+      stateDir,
+      "# Notebook\n## 1. Verification & Run Recipe\n- Run `npm run check`\n## 2. Recurrence Guard\n| Cause | Effect |\n|---|---|\n",
+      slug,
+      repo,
+    );
+    const packetLegacyNb = buildSeatKickoffPacket({
+      role: "lead",
+      projectSlug: slug,
+      projectRoot: repo,
+      ledgerEvents: [],
+      stateDir,
+      omitSystemPromptDuplicates: true,
+    });
+    assert.equal(packetLegacyNb.includes("Repo manifest verification (Turn-1 fallback)"), false);
+    assert.match(packetLegacyNb, /- Repo manifest 2-tier gates \(notebook precedence;/);
+    assert.match(packetLegacyNb, /fastSlice=`node --test test\/fast\.test\.ts`/);
+    assert.match(packetLegacyNb, /fullGate=`npm run check`/);
+
+    // Notebook already documenting Fast Slice omits the extra 2-tier hint
+    writeProjectNotebook(
+      stateDir,
+      "# Notebook\n## 1. Verification & Run Recipe\n- **Fast Slice**: `node --test test/fast.test.ts`\n- **Full Gate**: `npm run check`\n## 2. Recurrence Guard\n| Cause | Effect |\n|---|---|\n",
+      slug,
+      repo,
+    );
+    const packetTwoTierNb = buildSeatKickoffPacket({
+      role: "lead",
+      projectSlug: slug,
+      projectRoot: repo,
+      ledgerEvents: [],
+      stateDir,
+      omitSystemPromptDuplicates: true,
+    });
+    assert.equal(packetTwoTierNb.includes("Repo manifest 2-tier gates"), false);
+  }
+
+  // 2. Greenfield bootstrap manifest (no docs.architecture) stays in Phase 0
+  const { repo: bootRepo } = initRepo(dir, "boot-only");
+  const boot = renderBootstrapDocs(bootRepo, "boot-only");
+  for (const [rel, content] of Object.entries(boot.files)) {
+    mkdirSync(join(bootRepo, rel, ".."), { recursive: true });
+    writeFileSync(join(bootRepo, rel), content, "utf8");
+  }
+  assert.equal(resolveProjectBlueprintPath(bootRepo), undefined);
+  assert.deepEqual(
+    detectBootstrapPhase({ projectRoot: bootRepo, ledgerEvents: [], hasLinkedSiblings: false }),
+    { active: true, mode: "greenfield", hasBlueprintDoc: false, sourceFileCount: 0 },
+  );
+
+  // 3. Lead Scout-First Context Discipline names all three blueprint paths
+  assert.match(LEAD_WAVE_LAWS[0] ?? "", /ARCHITECTURE\.md/);
+  assert.match(LEAD_WAVE_LAWS[0] ?? "", /CONTEXT\.md/);
+  assert.match(LEAD_WAVE_LAWS[0] ?? "", /docs\/BLUEPRINT\.md/);
 });
