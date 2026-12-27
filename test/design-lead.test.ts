@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { createFactory } from "../plugin/server/core/factory.ts";
 import { createChoke } from "../plugin/server/choke.ts";
 import { createDesignLeadRunner } from "../plugin/server/design-lead-runner.ts";
+import { injectRoleOnCreate, injectSessionEnv } from "../plugin/server/roles.ts";
 import { checkRepoReleaseIntegrity } from "../plugin/server/release.ts";
 import { handleSpoolRequest } from "../plugin/server/spool.ts";
 import { createSurfaceHandlers, type SurfaceDaemonApi } from "../plugin/server/surface-rpc.ts";
@@ -629,4 +630,187 @@ test("checkRepoReleaseIntegrity accepts chore(design): commits limited to design
   const badRes = await checkRepoReleaseIntegrity({ factory, projectRoot: root });
   assert.equal(badRes.ok, false);
   if (!badRes.ok) assert.equal(badRes.code, "head-not-accepted");
+});
+
+test("DesignLeadRunner passes provider/model on create, extracts Paseo TurnTimelineEntry & turn.after replies, and injectSessionEnv refreshes MCP/contract hygiene", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "factory-dl-livefix-"));
+  const stateDir = mkdtempSync(join(tmpdir(), "factory-dl-livefix-state-"));
+  const home = mkdtempSync(join(tmpdir(), "factory-dl-livefix-home-"));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(stateDir, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  });
+  initGitRepo(root);
+  seedValidDesign(root);
+  const resolved = resolveProject(root);
+  assert.equal(resolved.ok, true);
+  const slug = resolved.ok ? resolved.slug : "";
+  ensureProjectRegistered(stateDir, resolved as { ok: true; root: string; gitCommonDir: string; slug: string });
+  mkdirSync(join(stateDir, "projects", slug), { recursive: true });
+  writeFileSync(
+    join(stateDir, "projects", slug, "lanes.json"),
+    JSON.stringify({
+      lead: "antigravity/gemini-pro-orchestrator-neon",
+      worker: "codex/gpt-6.2-sol:high",
+      supervisor: "antigravity/gemini-pro-orchestrator-neon",
+    }),
+  );
+
+  const createdProviders: string[] = [];
+  const agents = new Map<string, { id: string; labels: Record<string, string>; cwd: string; status: string }>();
+  let seq = 1;
+  let runnerRef!: ReturnType<typeof createDesignLeadRunner>;
+  const daemon = {
+    agents: {
+      async list() {
+        return { entries: [...agents.values()].map((agent) => ({ agent })) };
+      },
+      async create(input: { config: { provider: string }; cwd: string; title: string; labels: Record<string, string> }) {
+        createdProviders.push(input.config.provider);
+        const id = `agent-${seq++}`;
+        agents.set(id, { id, labels: input.labels, cwd: input.cwd, status: "idle" });
+        return { id };
+      },
+      ref(id: string) {
+        return {
+          async send(text: string) {
+            queueMicrotask(() => {
+              const rec = agents.get(id)!;
+              if (rec.labels.factoryInternal === "design-lead" && text.includes("[Owner Message from Design Studio]")) {
+                void runnerRef.dispatchPeer({
+                  projectRoot: root,
+                  project: slug,
+                  task: "nested-timeline",
+                  disposition: "scout",
+                  brief: "Inspect layout",
+                });
+                runnerRef.notifyTurnAfter({
+                  agentId: id,
+                  timeline: [{ type: "assistant_message", text: "Direct turn.after reply from Design Lead." }],
+                  outcome: { kind: "completed" },
+                });
+              } else if (rec.labels.factoryInternal === "design-peer") {
+                // Empty timeline in notifyTurnAfter -> falls back to refetchTurnTimeline with nested { item: { type, text } }
+                runnerRef.notifyTurnAfter({ agentId: id, outcome: { kind: "completed" } });
+              } else {
+                runnerRef.notifyTurnAfter({
+                  agentId: id,
+                  timeline: [{ type: "assistant_message", text: "Peer report acknowledged." }],
+                  outcome: { kind: "completed" },
+                });
+              }
+            });
+          },
+          async archive() {
+            agents.delete(id);
+          },
+          timeline: {
+            async refetch() {
+              const rec = agents.get(id);
+              if (rec?.labels.factoryInternal === "design-peer") {
+                return { entries: [{ item: { type: "assistant_message", text: "Nested TurnTimelineEntry scout report." } }] };
+              }
+              return { entries: [] };
+            },
+          },
+        };
+      },
+    },
+  };
+
+  const runner = createDesignLeadRunner({
+    stateDir,
+    home,
+    daemon: () => daemon as never,
+    inactivityTimeoutMs: 5_000,
+    maxTurnTimeoutMs: 10_000,
+  });
+  runnerRef = runner;
+
+  const sent = await runner.sendOwnerMessage({ projectRoot: root, project: slug, text: "Check sell layout" });
+  assert.equal(sent.ok, true);
+
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const st = readDesignLeadState(stateDir, slug);
+    if (st.waves.length > 0 && st.status === "idle") break;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+
+  assert.deepEqual(createdProviders, [
+    "antigravity/gemini-pro-orchestrator-neon",
+    "codex/gpt-6.2-sol",
+  ]);
+  const finalState = readDesignLeadState(stateDir, slug);
+  assert.ok(finalState.messages.some((m) => m.role === "lead" && m.text.includes("Direct turn.after reply from Design Lead.")));
+  assert.equal(finalState.waves[0]?.summary, "Nested TurnTimelineEntry scout report.");
+
+  // Verify injectRoleOnCreate sets modeId="auto" for codex and skips baked systemPrompt under liveRoleContract
+  const createdCodex = injectRoleOnCreate(
+    {
+      config: { provider: "codex/gpt-6.2-sol", cwd: root } as { provider: string; cwd: string; modeId?: string },
+      labels: { factoryInternal: "design-peer", designDisposition: "designer", project: slug, task: "t1" },
+    },
+    stateDir,
+    home,
+    { liveRoleContract: true },
+  );
+  assert.equal(createdCodex?.config.modeId, "auto");
+
+  const createdLiveLead = injectRoleOnCreate(
+    {
+      config: { provider: "opencode/glm-5", cwd: root } as { provider: string; cwd: string; systemPrompt?: string },
+      labels: { factoryInternal: "design-lead", project: slug },
+    },
+    stateDir,
+    home,
+    { liveRoleContract: true },
+  );
+  assert.equal(createdLiveLead?.config.systemPrompt, undefined);
+
+  // Verify injectSessionEnv strips appendSystemPrompt on history open and refreshes MCP on interactive open
+  const historyOpen = injectSessionEnv(
+    {
+      agentId: "dl-hist",
+      cwd: root,
+      env: {},
+      provider: "opencode/glm-5",
+      purpose: "history",
+      labels: { factoryInternal: "design-lead", project: slug },
+      appendSystemPrompt: ["stale"],
+    } as {
+      agentId: string;
+      cwd: string;
+      env: Record<string, string>;
+      provider: string;
+      purpose: string;
+      labels: Record<string, string>;
+      appendSystemPrompt?: string[];
+      mcpServers?: Record<string, unknown>;
+    },
+    stateDir,
+    home,
+    { liveRoleContract: true },
+  );
+  assert.equal(historyOpen?.appendSystemPrompt, undefined);
+  assert.equal(historyOpen?.mcpServers, undefined);
+
+  const interactiveOpen = injectSessionEnv(
+    {
+      agentId: "dl-live",
+      cwd: root,
+      env: {},
+      provider: "opencode/glm-5",
+      purpose: "interactive",
+      labels: { factoryInternal: "design-lead", project: slug },
+      mcpServers: { other: { type: "stdio", command: "true", args: [] } },
+    },
+    stateDir,
+    home,
+    { liveRoleContract: true },
+  );
+  assert.ok(interactiveOpen?.mcpServers && "paseo_factory" in interactiveOpen.mcpServers);
+  assert.ok(interactiveOpen?.mcpServers && "other" in interactiveOpen.mcpServers);
+  assert.equal(interactiveOpen?.appendSystemPrompt?.length, 1);
 });

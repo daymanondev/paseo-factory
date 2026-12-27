@@ -61,7 +61,7 @@ import { migrateLegacyRootState } from "./server/core/ledger-migration.ts";
 import { consumeStudioEventsSweep, hasActiveStoreReleases, onStoreReleaseActivityChange } from "./server/store-release.ts";
 import { readJsonObject } from "./server/core/store-release-probe.ts";
 
-const SHELL_VERSION = "0.66.0";
+const SHELL_VERSION = "0.66.1";
 
 const log = (message: string) => console.log(`[${PLUGIN_ID}] ${message}`);
 
@@ -1168,6 +1168,7 @@ export default function contribute(server: PluginServerContext) {
     docsAlignmentRunner.notifyTurnAfter({ agentId: input.agentId, outcome: input.outcome });
     designLeadRunner.notifyTurnAfter({
       agentId: input.agentId,
+      timeline: input.timeline,
       outcome: {
         kind: input.outcome.kind,
         ...(typeof input.outcome.error === "string"

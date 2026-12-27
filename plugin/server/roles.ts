@@ -1171,8 +1171,10 @@ export function injectRoleOnCreate<R extends AgentCreateRequest>(
     if (providerFamily === "opencode") {
       nextConfig.toolPolicy = { preapproved: [] };
       nextConfig.modeId = "build";
+    } else if (providerFamily === "codex") {
+      nextConfig.modeId = "auto";
     }
-    if (isDesignLead) {
+    if (isDesignLead && !(options?.liveRoleContract === true && providerFamily !== "pi")) {
       const existingPrompt = typeof nextConfig.systemPrompt === "string" ? nextConfig.systemPrompt : "";
       if (!existingPrompt.includes(DESIGN_LEAD_CONTRACT_SENTINEL)) {
         const contract = renderDesignLeadContract({ projectSlug: resolvedProj.slug, projectRoot: resolvedProj.root });
@@ -1817,11 +1819,56 @@ export function injectSessionEnv<
       ...(product ? { PASEO_FACTORY_PRODUCT: product.slug } : {}),
       ...(designDisposition ? { PASEO_FACTORY_DISPOSITION: designDisposition } : {}),
     };
+    const providerFamily = providerFamilyOf(typeof request.provider === "string" ? request.provider : "");
     const next: R & { appendSystemPrompt?: string[] } = {
       ...request,
       env: nextEnv,
     };
-    if (isDesignLead && options?.liveRoleContract === true) {
+    if (request.purpose === "interactive") {
+      if (providerFamily === "antigravity" && options?.perSessionAgyMcp !== true) {
+        provisionAgyPlugin({ stateDir, userHome });
+      } else {
+        if (providerFamily === "antigravity") {
+          provisionAgyPlugin({ stateDir, userHome, perSessionMcp: true });
+        }
+        const { bridgeBinPath } = ensureFactoryBinScripts(stateDir);
+        const bridgeServer = {
+          type: "stdio" as const,
+          command: process.execPath,
+          args: [
+            bridgeBinPath,
+            "--correlation",
+            bound.correlationId,
+            "--role",
+            internalRole,
+            "--state-dir",
+            stateDir,
+            "--project",
+            resolvedProj.slug,
+            "--workspace",
+            resolvedProj.root,
+            ...(nonEmptyString(request.labels.task) ? ["--task", nonEmptyString(request.labels.task)!] : []),
+          ],
+          env: {
+            ELECTRON_RUN_AS_NODE: "1",
+            PASEO_FACTORY_CORRELATION: bound.correlationId,
+            PASEO_FACTORY_SEAT: internalRole,
+            PASEO_FACTORY_STATE_DIR: stateDir,
+            PASEO_FACTORY_PROJECT: resolvedProj.slug,
+            ...(product ? { PASEO_FACTORY_PRODUCT: product.slug } : {}),
+            ...(designDisposition ? { PASEO_FACTORY_DISPOSITION: designDisposition } : {}),
+          },
+        };
+        next.mcpServers = {
+          ...(request.mcpServers ?? {}),
+          paseo_factory: bridgeServer,
+          ...(providerFamily === "opencode" ? { "paseo-factory": bridgeServer } : {}),
+        };
+      }
+    }
+    if (options?.liveRoleContract !== true || request.purpose === "history") {
+      delete next.appendSystemPrompt;
+    } else if (isDesignLead && request.purpose === "interactive" && providerFamily !== "pi") {
       const contract = renderDesignLeadContract({ projectSlug: resolvedProj.slug, projectRoot: resolvedProj.root });
       const existingAppend = Array.isArray(request.appendSystemPrompt) ? request.appendSystemPrompt : [];
       if (!existingAppend.includes(contract)) {

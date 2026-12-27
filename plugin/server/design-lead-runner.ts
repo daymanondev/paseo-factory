@@ -5,7 +5,7 @@
  * Gate checks outside `Supervisor`, `Engineering Lead`, and `ledger.jsonl`.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
   DESIGN_LEAD_DEFAULT_TIMEOUT_MS,
@@ -53,11 +53,11 @@ import { listProjectRegistrations, readProjectRegistration, resolveProject } fro
 import { withProjectIngressLock } from "./core/project-ingress-lock.ts";
 import { commitDesignStudioFilesOnRoot } from "./core/workspace.ts";
 import { readLeadContextTokens } from "./context-tokens.ts";
-import { restoreDaemonWorkspaceViaWs, stopAgentViaCli } from "./daemon-cli.ts";
+import { isPaseoWorkspaceArchivedOnDisk, restoreDaemonWorkspaceViaWs, stopAgentViaCli } from "./daemon-cli.ts";
 import { handoffMarkTokens } from "./handoff-limits.ts";
 import { laneProviderConfig } from "./provider-lanes.ts";
 import type { SurfaceAgentSnapshot } from "./surface-rpc.ts";
-import type { TurnTimelineSource } from "./turn-timeline.ts";
+import { refetchTurnTimeline, type TurnTimelineSource } from "./turn-timeline.ts";
 
 export interface DesignLeadDaemonApi {
   agents: {
@@ -110,7 +110,7 @@ export interface DesignLeadRunnerDeps {
 }
 
 type TurnWaitOutcome =
-  | { outcome: "completed" }
+  | { outcome: "completed"; assistantText?: string }
   | { outcome: "error"; error: string }
   | { outcome: "timeout"; error: string }
   | { outcome: "cancelled" };
@@ -123,11 +123,30 @@ interface PendingWaiter {
   cancel: () => void;
 }
 
+function safeRealpath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
 function extractTimelineTexts(entries: readonly unknown[]): string[] {
   const out: string[] = [];
   for (const raw of entries) {
     if (!raw || typeof raw !== "object") continue;
     const item = raw as Record<string, unknown>;
+    if (item.type === "assistant_message" && typeof item.text === "string" && item.text.trim() !== "") {
+      out.push(item.text.trim());
+      continue;
+    }
+    if (item.item && typeof item.item === "object") {
+      const nested = item.item as Record<string, unknown>;
+      if (nested.type === "assistant_message" && typeof nested.text === "string" && nested.text.trim() !== "") {
+        out.push(nested.text.trim());
+        continue;
+      }
+    }
     if (item.kind === "assistant_message" && typeof item.text === "string" && item.text.trim() !== "") {
       out.push(item.text.trim());
       continue;
@@ -274,9 +293,12 @@ export function createDesignLeadRunner(deps: DesignLeadRunnerDeps) {
     const timeline = daemon?.agents?.ref(agentId).timeline;
     if (!timeline?.refetch) return "";
     try {
-      const page = await timeline.refetch({ direction: "tail", limit: 12 });
-      const texts = extractTimelineTexts(page.entries ?? []);
-      return texts.length > 0 ? texts[texts.length - 1]! : "";
+      const entries = await refetchTurnTimeline(timeline);
+      const texts = extractTimelineTexts(entries);
+      if (texts.length > 0) return texts[texts.length - 1]!;
+      const fallbackPage = await timeline.refetch({ direction: "tail", limit: 20 });
+      const fallbackTexts = extractTimelineTexts(fallbackPage.entries ?? []);
+      return fallbackTexts.length > 0 ? fallbackTexts[fallbackTexts.length - 1]! : "";
     } catch {
       return "";
     }
@@ -295,7 +317,7 @@ export function createDesignLeadRunner(deps: DesignLeadRunnerDeps) {
     const parsed = parseLane(input.lane);
     const providerCfg = parsed ? laneProviderConfig(input.lane) : undefined;
     const workerConfig = {
-      provider: providerCfg ? providerCfg.provider : input.lane,
+      provider: providerCfg ? `${providerCfg.provider}/${providerCfg.model}` : input.lane,
       ...(input.thinkingOverride
         ? { thinkingOptionId: input.thinkingOverride }
         : providerCfg?.thinkingOptionId
@@ -304,7 +326,45 @@ export function createDesignLeadRunner(deps: DesignLeadRunnerDeps) {
       featureValues: { auto_accept: true },
     };
     const reg = readProjectRegistration(deps.stateDir, input.slug);
-    const targetWorkspaceId = reg?.workspaceId;
+    const realProjectRoot = safeRealpath(input.projectRoot);
+    const liveAgents = await listAgents();
+    const seatWorkspaceCandidates: string[] = [];
+    for (const agent of liveAgents) {
+      if (agent.labels?.project !== input.slug) continue;
+      if (agent.labels?.seat !== "supervisor" && agent.labels?.seat !== "lead") continue;
+      const wsId = typeof agent.workspaceId === "string" ? agent.workspaceId.trim() : "";
+      if (wsId === "") continue;
+      if (typeof agent.cwd === "string" && agent.cwd.trim() !== "" && safeRealpath(agent.cwd) !== realProjectRoot) {
+        continue;
+      }
+      if (!seatWorkspaceCandidates.includes(wsId)) {
+        seatWorkspaceCandidates.push(wsId);
+      }
+    }
+    const candidateWorkspaceIds = [
+      ...seatWorkspaceCandidates,
+      ...(typeof reg?.workspaceId === "string" &&
+      reg.workspaceId.trim() !== "" &&
+      !seatWorkspaceCandidates.includes(reg.workspaceId.trim())
+        ? [reg.workspaceId.trim()]
+        : []),
+    ];
+    let targetWorkspaceId =
+      candidateWorkspaceIds.find((id) => !isPaseoWorkspaceArchivedOnDisk(deps.home, id)) ??
+      candidateWorkspaceIds[0];
+    if (targetWorkspaceId && isPaseoWorkspaceArchivedOnDisk(deps.home, targetWorkspaceId)) {
+      await restoreDaemonWorkspaceViaWs(deps.home, targetWorkspaceId).catch(() => {});
+    }
+    if (!targetWorkspaceId && typeof daemon.workspaces?.open === "function") {
+      try {
+        const reopened = await daemon.workspaces.open({ cwd: input.projectRoot });
+        if (typeof reopened?.id === "string" && reopened.id.trim() !== "") {
+          targetWorkspaceId = reopened.id.trim();
+        }
+      } catch (err) {
+        log(`design-lead: workspaces.open(${input.projectRoot}) failed (${err instanceof Error ? err.message : String(err)})`);
+      }
+    }
     if (targetWorkspaceId && daemon.workspaces?.ref) {
       const createInWs = (wsId: string) =>
         daemon.workspaces!.ref(wsId).agents.create({
@@ -378,7 +438,7 @@ export function createDesignLeadRunner(deps: DesignLeadRunnerDeps) {
       await daemon.agents.ref(liveAgent.id).send(buildDesignLeadHandoffExtractionPrompt(designNotebookPath(deps.stateDir, slug)));
       const res = await waiter.promise;
       if (res.outcome === "completed") {
-        summary = await readLatestAssistantText(liveAgent.id);
+        summary = res.assistantText?.trim() || (await readLatestAssistantText(liveAgent.id));
       }
     } catch {
       // degraded handoff fallback
@@ -498,7 +558,7 @@ export function createDesignLeadRunner(deps: DesignLeadRunnerDeps) {
     void waiter.promise.then(async (turnRes) => {
       leadTurnInFlight.delete(slug);
       if (turnRes.outcome === "completed") {
-        const reply = await readLatestAssistantText(ensured.agentId);
+        const reply = turnRes.assistantText?.trim() || (await readLatestAssistantText(ensured.agentId));
         if (reply && reply !== baselineReply) {
           appendDesignLeadMessage(deps.stateDir, slug, { role: "lead", text: reply });
         }
@@ -590,7 +650,7 @@ export function createDesignLeadRunner(deps: DesignLeadRunnerDeps) {
           break;
         }
 
-        summary = await readLatestAssistantText(peerAgentId);
+        summary = turnRes.assistantText?.trim() || (await readLatestAssistantText(peerAgentId));
 
         if (!isDesigner) {
           revertUncommittedNonDesignIfNeeded(projectRoot);
@@ -702,7 +762,11 @@ export function createDesignLeadRunner(deps: DesignLeadRunnerDeps) {
       return activeAgentIds.has(agentId);
     },
 
-    notifyTurnAfter(input: { agentId: string; outcome: { kind: string; error?: string; message?: string } }): void {
+    notifyTurnAfter(input: {
+      agentId: string;
+      timeline?: readonly unknown[];
+      outcome: { kind: string; error?: string; message?: string };
+    }): void {
       const waiter = activeWaiters.get(input.agentId);
       if (!waiter) return;
       if (input.outcome.kind === "failed" || input.outcome.kind === "error") {
@@ -713,7 +777,9 @@ export function createDesignLeadRunner(deps: DesignLeadRunnerDeps) {
         waiter.resolve({ outcome: "cancelled" });
         return;
       }
-      waiter.resolve({ outcome: "completed" });
+      const texts = extractTimelineTexts(input.timeline ?? []);
+      const assistantText = texts.length > 0 ? texts[texts.length - 1] : undefined;
+      waiter.resolve({ outcome: "completed", ...(assistantText ? { assistantText } : {}) });
     },
 
     async recoverInterruptedRuns(): Promise<void> {
