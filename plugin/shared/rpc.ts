@@ -1001,6 +1001,23 @@ export const designStudioStatus = defineRpc({
       archetypes: z.array(z.unknown()),
       openDesignLink: OpenDesignProjectLinkSchema.nullable(),
       approvedCommit: z.string().nullable(),
+      designLead: z.unknown().nullable().optional(),
+    }),
+    Failure,
+  ]),
+});
+
+export const designLeadOpen = defineRpc({
+  name: 'factory.design_studio.open_lead',
+  input: z.object({ projectRoot: z.string() }),
+  output: z.union([
+    z.object({
+      ok: z.literal(true),
+      agentId: z.string(),
+      created: z.boolean(),
+      slug: z.string(),
+      projectRoot: z.string(),
+      designLead: z.unknown().nullable().optional(),
     }),
     Failure,
   ]),

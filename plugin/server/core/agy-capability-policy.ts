@@ -534,10 +534,17 @@ export function evaluateAgyCallMcpTool(
     return { decision: "allow" };
   }
 
-  if (ctx.seat === "supervisor" || ctx.seat === "lead") {
+  if (ctx.seat === "supervisor" || ctx.seat === "lead" || ctx.seat === "design_lead") {
     return {
       decision: "deny",
       reason: `Helper MCP "${server}" is Peer-only (ADR 0031); delegate database or external tool work to a Task Peer.`,
+    };
+  }
+
+  if (ctx.seat === "design_peer") {
+    return {
+      decision: "deny",
+      reason: `Helper MCP "${server}" is denied for ephemeral Design Peers.`,
     };
   }
 
@@ -838,11 +845,14 @@ function classifySkillCandidate(
   return { isSkillRead: false };
 }
 
+const DESIGN_LEAD_SKILLS = ["frontend-design", "web-design-guidelines", "codebase-design", "domain-modeling"] as const;
+const DESIGN_PEER_DEFAULT_SKILLS = ["frontend-design", "web-design-guidelines", "mobile-store-release"] as const;
+
 export function evaluateAgySkillRead(
   ctx: AgyHookContext,
   input: { targetPath: string },
 ): AgyPolicyDecision {
-  if (ctx.seat !== "lead" && ctx.seat !== "agent") {
+  if (ctx.seat !== "lead" && ctx.seat !== "agent" && ctx.seat !== "design_lead" && ctx.seat !== "design_peer") {
     return { decision: "allow" };
   }
 
@@ -897,6 +907,25 @@ export function evaluateAgySkillRead(
   let allowedSkills: Set<string>;
   if (ctx.seat === "lead") {
     allowedSkills = new Set(SLP_ROLE_SKILLS.lead);
+  } else if (ctx.seat === "design_lead") {
+    allowedSkills = new Set(DESIGN_LEAD_SKILLS);
+  } else if (ctx.seat === "design_peer") {
+    let configuredPacks: string[] | undefined;
+    if (effectiveSlug && stateDir) {
+      try {
+        configuredPacks = readProjectSettings(stateDir, effectiveSlug).skillPacks;
+      } catch {
+        configuredPacks = undefined;
+      }
+    }
+    const base = resolveRoleSkillsForProject({
+      stateDir: stateDir || undefined,
+      role: "peer",
+      projectRoot: effectiveProjectRoot,
+      userHome,
+      configuredPacks,
+    });
+    allowedSkills = new Set([...DESIGN_PEER_DEFAULT_SKILLS, ...base]);
   } else {
     let configuredPacks: string[] | undefined;
     if (effectiveSlug && stateDir) {
@@ -949,11 +978,14 @@ export function evaluateAgySkillRead(
           reason: `Skill read "${rawTarget}" resolves outside global skill "${globalMatch.skillName}" (escaping symlink denied for ${ctx.seat}).`,
         };
       }
-      if (ctx.seat === "lead") {
+      if (ctx.seat === "lead" || ctx.seat === "design_lead") {
         if (!allowedSkills.has(globalMatch.skillName)) {
           return {
             decision: "deny",
-            reason: `Lead skill read "${rawTarget}" denied; Lead is pinned to [${SLP_ROLE_SKILLS.lead.join(", ")}].`,
+            reason:
+              ctx.seat === "design_lead"
+                ? `Design Lead skill read "${rawTarget}" denied; Design Lead is pinned to [${DESIGN_LEAD_SKILLS.join(", ")}].`
+                : `Lead skill read "${rawTarget}" denied; Lead is pinned to [${SLP_ROLE_SKILLS.lead.join(", ")}].`,
           };
         }
       } else if (!allowedSkills.has(globalMatch.skillName)) {
@@ -994,8 +1026,8 @@ export function evaluateAgySkillRead(
           reason: `Skill read "${rawTarget}" resolves outside active Project scope (escaping symlink in skill "${classified.skillName}" denied for ${ctx.seat}).`,
         };
       }
-      if (ctx.seat === "lead") {
-        // Lead is strictly pinned to SLP_ROLE_SKILLS.lead in globalRoots (no repo skills)
+      if (ctx.seat === "lead" || ctx.seat === "design_lead") {
+        // Lead / Design Lead are strictly pinned to globalRoots (no repo skills)
         const inGlobalRoot = globalRoots.some((r) => isEqualOrInside(r, candidate));
         const candidateReal = isInsideRealActiveRoot(candidate, activeRoots) ? realpathWithFallback(candidate) : undefined;
         const isRepoSkill = repoSkills.some(
@@ -1007,7 +1039,10 @@ export function evaluateAgySkillRead(
         if (!inGlobalRoot || isRepoSkill || !allowedSkills.has(classified.skillName)) {
           return {
             decision: "deny",
-            reason: `Lead skill read "${rawTarget}" denied; Lead is pinned to [${SLP_ROLE_SKILLS.lead.join(", ")}].`,
+            reason:
+              ctx.seat === "design_lead"
+                ? `Design Lead skill read "${rawTarget}" denied; Design Lead is pinned to [${DESIGN_LEAD_SKILLS.join(", ")}].`
+                : `Lead skill read "${rawTarget}" denied; Lead is pinned to [${SLP_ROLE_SKILLS.lead.join(", ")}].`,
           };
         }
       } else if (!allowedSkills.has(classified.skillName) && !allowedByWorktreeSkill) {
@@ -1025,7 +1060,7 @@ export function evaluateAgySkillRead(
 export function agyStoreUiDenial(
   ctx: AgyHookContext, name: string, server: string, tool: string, command: string,
 ): string | undefined {
-  if (ctx.seat !== "lead" && ctx.seat !== "supervisor") return;
+  if (ctx.seat !== "lead" && ctx.seat !== "supervisor" && ctx.seat !== "design_lead" && ctx.seat !== "design_peer") return;
   const desktop = isDesktopControlTool(name, { server, tool });
   if (!desktop && !command) return;
   const projectRoot = resolveAgySeatProjectRoot(ctx);

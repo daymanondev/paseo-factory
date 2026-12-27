@@ -645,6 +645,59 @@ export const sharedTools: Record<string, ToolDefinition> = {
       },
     },
   },
+  design_lead_dispatch_peer: {
+    name: "design_lead_dispatch_peer",
+    description:
+      "Dispatch an ephemeral Design Peer inside the Project workspace (`designer` writes strictly `design/**` and runs the Mechanical Design Gate + auto-commit; `scout` and `reviewer` are read-only). End your turn immediately after calling this tool and wait for the verified completion report.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task: { type: "string", description: "Short safe task slug (letters, digits, '.', '_', '-')." },
+        disposition: {
+          type: "string",
+          enum: ["designer", "scout", "reviewer"],
+          description: "Design Peer role: `designer` (writable `design/**`), `scout` (read-only codebase/UI inspection), or `reviewer` (read-only visual critique).",
+        },
+        brief: { type: "string", description: "Clear task brief for the Design Peer (<= 5,000 chars)." },
+        thinking: {
+          type: "string",
+          enum: ["low", "medium", "high", "xhigh", "max"],
+          description: "Optional reasoning effort hint.",
+        },
+        skills: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional skill names for the Design Peer to consult.",
+        },
+        workspace: { type: "string", description: "Optional Project root path (defaults to current project root)." },
+      },
+      required: ["task", "disposition", "brief"],
+    },
+  },
+  design_lead_update_notebook: {
+    name: "design_lead_update_notebook",
+    description:
+      "Persist durable visual/brand/UX taste decisions in `<projectStateDir>/design-notebook.md` (<= 80 lines / <= 4,096 UTF-8 bytes).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        content: { type: "string", description: "Full replacement markdown content for design-notebook.md." },
+        workspace: { type: "string", description: "Optional Project root path." },
+      },
+      required: ["content"],
+    },
+  },
+  design_lead_status: {
+    name: "design_lead_status",
+    description:
+      "Read the Project's Design Lead state, design-notebook.md, brand-style.json, design-state.json, and screen count.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspace: { type: "string", description: "Optional Project root path." },
+      },
+    },
+  },
 };
 
 
@@ -652,6 +705,8 @@ export const sharedRoles = {
   supervisor: ["supervisor_accept_task", "supervisor_dispatch_lead", "supervisor_read_ledger", "supervisor_record_store_note", "supervisor_inspect_factory", "supervisor_setup_factory", "supervisor_end_cycle", "linked_list_files", "linked_read_file"],
   lead: ["lead_reply_peer", "lead_needs_human", "lead_set_contract", "lead_dispatch_agent", "lead_verify", "lead_merge", "lead_release", "lead_store_release", "lead_record_store_note", "lead_report_to_supervisor", "lead_close_task", "lead_update_notebook", "lead_read_ledger", "linked_list_files", "linked_read_file"],
   agent: ["agent_claim", "agent_ask", "linked_list_files", "linked_read_file"],
+  design_lead: ["design_lead_dispatch_peer", "design_lead_update_notebook", "design_lead_status", "linked_list_files", "linked_read_file"],
+  design_peer: ["linked_list_files", "linked_read_file"],
   unbound: ["factory_dispatch_supervisor", "factory_status"],
 };
 

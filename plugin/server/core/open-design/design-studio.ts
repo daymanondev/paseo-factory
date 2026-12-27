@@ -149,6 +149,13 @@ iframe{border:0;display:block;background:#fff}
 .rpanel-tabs button{flex:1;background:transparent;border:0;border-bottom:2px solid transparent;border-radius:0;padding:6px 4px 8px;font-size:12px;font-weight:600;color:var(--muted)}
 .rpanel-tabs button[aria-pressed=true]{background:transparent;color:var(--text);border-bottom-color:var(--accent)}
 .rpanel-pane{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.lead-head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 10px;border-bottom:1px solid var(--line);flex:none}
+.lead-thread{display:flex;flex-direction:column;gap:6px;padding:8px 10px;max-height:220px;overflow:auto;border-bottom:1px solid var(--line);flex:none}
+.lead-msg{padding:6px 8px;border-radius:7px;font-size:11.5px;line-height:1.38;white-space:pre-wrap;word-break:break-word}
+.lead-msg.owner{background:#1b2838;border:1px solid #2b435d;align-self:flex-end;max-width:94%}
+.lead-msg.lead{background:var(--panel-2);border:1px solid var(--line);align-self:flex-start;max-width:96%}
+.lead-msg.system{background:transparent;color:var(--muted);font-size:10.5px;padding:2px 4px;border-left:2px solid var(--line-2)}
+.lead-msg-meta{font-size:10px;color:var(--muted);margin-bottom:2px;display:flex;gap:6px;align-items:center}
 .pin-scope{display:flex;gap:4px;padding:8px 10px 4px;flex:none}
 .pin-scope button{flex:1;font-size:11px;padding:4px 6px}
 .pin-card{background:var(--panel-2);border:1px solid var(--line);border-radius:9px;padding:9px;display:flex;flex-direction:column;gap:5px;cursor:pointer}
@@ -228,7 +235,8 @@ td,th{padding:7px 9px;border:1px solid var(--line);text-align:left;font-size:12p
   <div class="tb-right">
     <button id="btn-prep" hidden>Prepare / Update…</button>
     <button id="btn-discard-draft" class="danger" hidden>Discard Draft</button>
-    <button id="btn-approve" class="approve" hidden>Approve Design</button>
+    <button id="btn-approve" hidden title="Lock approved snapshot without waking Supervisor">Approve</button>
+    <button id="btn-approve-handoff" class="approve" hidden title="Approve and notify Supervisor to begin implementation">Approve &amp; Implement</button>
     <button id="btn-toggle-right" class="icon-btn ghost" title="Toggle feedback panel (])" aria-label="Toggle feedback panel">◨</button>
   </div>
 </header>
@@ -325,18 +333,23 @@ td,th{padding:7px 9px;border:1px solid var(--line);text-align:left;font-size:12p
 
   <aside id="sidebar-right" class="sidebar-right" aria-label="Feedback and Inspector">
     <div class="rpanel-tabs">
-      <button id="rtab-feedback" aria-pressed="true">Feedback <span id="nav-pin-count"></span></button>
+      <button id="rtab-feedback" aria-pressed="true">Design Lead <span id="nav-pin-count"></span></button>
       <button id="rtab-inspect" aria-pressed="false">Inspect</button>
     </div>
     <div id="rpane-feedback" class="rpanel-pane">
+      <div class="lead-head">
+        <span id="lead-status-pill" class="pill">Idle</span>
+        <button id="btn-lead-stop" class="danger" hidden style="padding:2px 7px;font-size:11px">Stop</button>
+      </div>
+      <div id="lead-thread" class="lead-thread"></div>
       <div class="pin-scope">
         <button id="pin-scope-all" aria-pressed="true">All screens</button>
         <button id="pin-scope-sel" aria-pressed="false">This screen</button>
       </div>
       <div id="pin-list" class="side-scroll" style="display:flex;flex-direction:column;gap:7px"></div>
       <div class="feedback-composer">
-        <textarea id="general-change-note" placeholder="Tell the designer what should change…"></textarea>
-        <button id="btn-request-changes" class="primary" hidden>Request Changes</button>
+        <textarea id="general-change-note" placeholder="Chat with Design Lead or describe pin changes… (⌘+Enter)"></textarea>
+        <button id="btn-request-changes" class="primary" hidden>Send to Design Lead</button>
       </div>
     </div>
     <div id="rpane-inspect" class="rpanel-pane" hidden>
@@ -496,12 +509,64 @@ function refreshHeader(){
   $('routing-warning').hidden=model.screenRouting!=='unrouted';
   $('btn-prep').hidden=!(canMutate&&model.canPrep!==false);
   $('btn-approve').hidden=!canMutate||model.screens.length===0;
+  $('btn-approve-handoff').hidden=!canMutate||model.screens.length===0;
   $('btn-request-changes').hidden=!canMutate;
-  $('btn-request-changes').textContent=pins.length?'Request Changes ('+pins.length+')':'Request Changes';
+  $('btn-request-changes').textContent=pins.length?'Send to Design Lead ('+pins.length+' pin)':'Send to Design Lead';
   $('btn-discard-draft').hidden=!(canMutate&&model.status==='draft'&&model.hasApprovedSnapshot);
   $('btn-save-style').hidden=!canMutate;
   $('nav-pin-count').textContent=pins.length?'('+pins.length+')':'';
   $('changed-filter-wrap').hidden=changedCount===0;
+  renderLeadPanel();
+}
+let leadPollTimer=0;
+function renderLeadPanel(){
+  const dl=model.designLead||null;
+  const pill=$('lead-status-pill');const stopBtn=$('btn-lead-stop');const thread=$('lead-thread');
+  if(!pill||!thread)return;
+  const st=dl?.status||'idle';
+  if(st==='running_peer'&&dl?.activePeer){
+    pill.textContent=dl.activePeer.disposition+': '+dl.activePeer.task+'…';pill.className='pill draft';
+  }else if(st==='running_lead'){pill.textContent='Design Lead thinking…';pill.className='pill draft'}
+  else if(st==='handing_over'){pill.textContent='Rotating session…';pill.className='pill draft'}
+  else{pill.textContent='Design Lead · Idle';pill.className='pill approved'}
+  if(stopBtn)stopBtn.hidden=!(canMutate&&st!=='idle');
+  thread.replaceChildren();
+  const msgs=Array.isArray(dl?.messages)?dl.messages:[];
+  if(!msgs.length){thread.append(mk('div','muted','Direct chat with Design Lead — Supervisor and Engineering Lead stay clean.'));}
+  else{
+    msgs.slice(-20).forEach(m=>{
+      const box=mk('div','lead-msg '+(m.role||'system'));
+      const who=m.role==='owner'?'You':m.role==='lead'?'Design Lead':'Gate';
+      const meta=[who,m.pinCount?m.pinCount+' pin':'',m.commitSha?String(m.commitSha).slice(0,7):''].filter(Boolean).join(' · ');
+      box.append(mk('div','lead-msg-meta',meta),mk('div','',m.text||''));
+      thread.append(box);
+    });
+    thread.scrollTop=thread.scrollHeight;
+  }
+  if(st!=='idle'&&canMutate)ensureLeadPoll();
+  else if(leadPollTimer){clearInterval(leadPollTimer);leadPollTimer=0}
+}
+function ensureLeadPoll(){
+  if(leadPollTimer||!canMutate)return;
+  leadPollTimer=setInterval(async()=>{
+    try{
+      const prevRev=model.revision||0;
+      const r=await fetch(endpoint('/api/design-lead'));if(!r.ok)return;
+      const d=await r.json();
+      model.designLead=d.designLead||null;
+      renderLeadPanel();
+      if(Number(d.revision||0)>prevRev){
+        const s=await fetch(endpoint('/api/state'));
+        if(s.ok){
+          model=await s.json();
+          pins=Array.isArray(model.pins)?[...model.pins]:[];
+          changedMap=new Map((model.changedScreens||[]).map(c=>[c.id,c.change]));
+          refreshHeader();drawBoard();if(activeTab==='prototype')drawPrototype();renderScreenTree();renderPins();renderInspect();
+          message('Design updated by Design Lead (r'+(model.revision||0)+').');
+        }
+      }
+    }catch{}
+  },2000);
 }
 
 function makeFrame(screenObj,viewport,srcOverride){
@@ -1035,17 +1100,28 @@ $('proto-hotspots').onclick=()=>{document.querySelectorAll('#prototype iframe').
 $('proto-open-standalone').onclick=()=>{const s=model.screens.find(item=>item.id===focusedScreen)||model.screens[0];window.open(mockupUrl(selectedEntry||screenEntry(s),{screen:s?s.id:undefined,state:$('state').value}),'_blank','noopener')};
 $('btn-prep').onclick=()=>{$('prep-mode').value=model.screens.length?'feature-update':'new';$('prep-brief').value='';$('prep-modal').hidden=false;$('prep-brief').focus()};
 $('prep-close').onclick=()=>$('prep-modal').hidden=true;$('prep-cancel').onclick=()=>$('prep-modal').hidden=true;
-$('prep-submit').onclick=async()=>{try{const d=await apiPost('/api/prep',{mode:$('prep-mode').value,brief:$('prep-brief').value.trim(),archetype:model.brandStyle?.archetype,lockStyle:model.brandStyle?.locked});$('prep-modal').hidden=true;message(d.message||'Design wave dispatched to Supervisor.')}catch(e){message(e.message)}};
+$('prep-submit').onclick=async()=>{try{const d=await apiPost('/api/prep',{mode:$('prep-mode').value,brief:$('prep-brief').value.trim(),archetype:model.brandStyle?.archetype,lockStyle:model.brandStyle?.locked});$('prep-modal').hidden=true;message(d.message||'Dispatched to Design Lead.');ensureLeadPoll();if(d.designLead){model.designLead=d.designLead;renderLeadPanel()}}catch(e){message(e.message)}};
 $('btn-save-style').onclick=async()=>{try{const d=await apiPost('/api/brand-style',{archetype:selectedArchetype,locked:$('style-lock').checked,customNotes:$('style-notes').value});model.brandStyle=d.brandStyle;refreshHeader();renderInspect();$('brand-json').textContent=JSON.stringify(d.brandStyle,null,2);message('Brand style saved'+(d.commitSha?' ('+d.commitSha.slice(0,7)+')':'')+'.')}catch(e){message(e.message)}};
-$('btn-approve').onclick=async()=>{try{const d=await apiPost('/api/approve',{});model.status='approved';model.hasApprovedSnapshot=true;model.approvedCommit=d.commitSha||model.approvedCommit;pins=[];activePinId='';refreshHeader();drawBoard();renderPins();renderScreenTree();renderInspect();message('Design approved'+(d.commitSha?' ('+d.commitSha.slice(0,7)+')':'')+'. Supervisor notified.')}catch(e){message(e.message)}};
-async function sendChangeRequest(note){
-  await apiPost('/api/request-changes',{pins,note,activeScreen:focusedScreen});
-  $('changes-modal').hidden=true;$('general-change-note').value='';model.status='draft';refreshHeader();
-  message('Change request sent to Supervisor ('+pins.length+' pin(s)).');
+async function approveDesign(notifySupervisor){
+  const d=await apiPost('/api/approve',{notifySupervisor});
+  model.status='approved';model.hasApprovedSnapshot=true;model.approvedCommit=d.commitSha||model.approvedCommit;
+  pins=[];activePinId='';refreshHeader();drawBoard();renderPins();renderScreenTree();renderInspect();
+  message((notifySupervisor?'Approved & sent to Supervisor':'Design approved quietly')+(d.commitSha?' ('+d.commitSha.slice(0,7)+')':'')+'.');
 }
+$('btn-approve').onclick=async()=>{try{await approveDesign(false)}catch(e){message(e.message)}};
+$('btn-approve-handoff').onclick=async()=>{try{await approveDesign(true)}catch(e){message(e.message)}};
+$('btn-lead-stop').onclick=async()=>{try{const d=await apiPost('/api/design-lead/cancel',{});model.designLead=d.designLead||model.designLead;renderLeadPanel();message(d.message||'Cancelled.')}catch(e){message(e.message)}};
+async function sendChangeRequest(note){
+  const d=await apiPost('/api/design-lead/chat',{pins,message:note,activeScreen:focusedScreen});
+  $('changes-modal').hidden=true;$('general-change-note').value='';
+  if(d.designLead)model.designLead=d.designLead;
+  refreshHeader();ensureLeadPoll();
+  message(d.message||'Sent to Design Lead ('+pins.length+' pin(s)).');
+}
+$('general-change-note').addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key==='Enter'){e.preventDefault();$('btn-request-changes').click()}});
 $('btn-request-changes').onclick=async()=>{
   const note=$('general-change-note').value.trim();
-  if(!pins.length&&!note){$('changes-summary').textContent='Add a note or drop pin comments on any artboard first.';$('changes-note').value='';$('changes-modal').hidden=false;$('changes-note').focus();return}
+  if(!pins.length&&!note){$('changes-summary').textContent='Type a message for Design Lead or drop pins first.';$('changes-note').value='';$('changes-modal').hidden=false;$('changes-note').focus();return}
   try{await sendChangeRequest(note)}catch(e){message(e.message)}
 };
 $('changes-close').onclick=()=>$('changes-modal').hidden=true;$('changes-cancel').onclick=()=>$('changes-modal').hidden=true;

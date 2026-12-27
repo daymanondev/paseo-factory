@@ -25,6 +25,7 @@ import {
   type BrandStyleProfile,
   type DesignPinComment,
 } from '../design-studio/brand-style.ts';
+import type { DesignLeadPublicView } from '../design-lead.ts';
 import { designStudioHtml } from './design-studio.ts';
 import { approvedSnapshotBundle, designStudioModel, linkedPreviewBundle } from './preview-bundle.ts';
 
@@ -37,9 +38,12 @@ export type DesignStudioPrepMode = 'new' | 'adopt-incremental' | 'adopt-full' | 
 
 export interface DesignStudioServerHooks {
   getApprovedCommit?: () => string | undefined;
+  getDesignLeadStatus?: () => DesignLeadPublicView | null;
   onBrandStyleSaved?: (info: { profile: BrandStyleProfile; commitSha?: string }) => void | Promise<void>;
-  onApprove?: (info: { digest: string; commitSha?: string; screenCount: number; archetype?: string }) => void | Promise<void>;
+  onApprove?: (info: { digest: string; commitSha?: string; screenCount: number; archetype?: string; notifySupervisor?: boolean }) => void | Promise<void>;
   onRequestChanges?: (info: { pins: DesignPinComment[]; note: string; activeScreen?: string; commitSha?: string }) => void | Promise<void>;
+  onSendDesignLeadMessage?: (info: { message: string; pins: DesignPinComment[]; activeScreen?: string }) => Promise<{ ok: boolean; message?: string; designLead?: DesignLeadPublicView }> | { ok: boolean; message?: string; designLead?: DesignLeadPublicView };
+  onCancelDesignLead?: () => Promise<{ ok: boolean; message?: string }> | { ok: boolean; message?: string };
   onDiscardDraft?: (info: { restoredCommit: string; commitSha?: string }) => void | Promise<void>;
   onPrepDesign?: (info: {
     mode: DesignStudioPrepMode;
@@ -375,7 +379,12 @@ export async function serveDesignStudio(
     try {
       if (method === 'GET' || method === 'HEAD') {
         if (url.pathname === '/healthz' || url.pathname === '/api/state') {
-          const model = getModel();
+          const model = {
+            ...getModel(),
+            ...(url.pathname === '/api/state' && hooks?.getDesignLeadStatus
+              ? { designLead: hooks.getDesignLeadStatus() }
+              : {}),
+          };
           const headers: Record<string, string> = {
             'Content-Type': 'application/json; charset=utf-8',
             'Cache-Control': 'no-store',
@@ -387,6 +396,16 @@ export async function serveDesignStudio(
           }
           response.writeHead(200, headers);
           response.end(method === 'HEAD' ? undefined : JSON.stringify(model));
+          return;
+        }
+        if (url.pathname === '/api/design-lead') {
+          const state = readDesignState(root);
+          sendJson(response, 200, {
+            ok: true,
+            designLead: hooks?.getDesignLeadStatus?.() ?? null,
+            revision: state?.revision ?? 0,
+            status: state?.status ?? 'not-set',
+          });
           return;
         }
         if (url.pathname === '/api/approved-snapshot') {
@@ -523,7 +542,75 @@ export async function serveDesignStudio(
           sendJson(response, 400, { ok: false, message: result.message });
           return;
         }
-        sendJson(response, 200, { ok: true, message: result.message ?? 'Design wave dispatched to Supervisor.' });
+        sendJson(response, 200, { ok: true, message: result.message ?? 'Dispatched to Design Lead.' });
+        return;
+      }
+
+      if (url.pathname === '/api/design-lead/chat') {
+        const messageText = typeof body.message === 'string' ? body.message.trim().slice(0, 2000) : '';
+        const rawPins = Array.isArray(body.pins) ? body.pins : [];
+        const pins = rawPins
+          .map((p) => parseDesignPinComment(p))
+          .filter((p): p is DesignPinComment => p !== undefined)
+          .slice(0, 100);
+        const activeScreen = typeof body.activeScreen === 'string' ? body.activeScreen.trim() : undefined;
+        if (!messageText && pins.length === 0) {
+          sendJson(response, 400, { ok: false, message: 'Message or pin comments required.' });
+          return;
+        }
+        if (pins.length > 0) {
+          const prev = readDesignState(root);
+          writeDesignState(root, {
+            schemaVersion: 1,
+            source: prev?.source ?? 'factory-native',
+            status: prev?.status ?? 'draft',
+            revision: prev?.revision ?? 1,
+            ...(prev?.approvedCommit ? { approvedCommit: prev.approvedCommit } : {}),
+            ...(prev?.approvedDigest ? { approvedDigest: prev.approvedDigest } : {}),
+            ...(prev?.approvedAt ? { approvedAt: prev.approvedAt } : {}),
+            ...(prev?.adoptionMode ? { adoptionMode: prev.adoptionMode } : {}),
+            ...(prev?.summary ? { summary: prev.summary } : {}),
+            ...(prev?.changedScreens ? { changedScreens: prev.changedScreens } : {}),
+            pins,
+            lastRequestChangesAt: new Date().toISOString(),
+            ...(messageText ? { lastChangeNote: messageText } : {}),
+          });
+          commitDesignStudioFilesOnRoot(root, {
+            commitMessage: 'chore(design): record Design Studio feedback pins',
+          });
+        }
+        if (hooks?.onSendDesignLeadMessage) {
+          const res = await hooks.onSendDesignLeadMessage({ message: messageText, pins, activeScreen });
+          cachedFp = '';
+          sendJson(response, res.ok ? 200 : 400, {
+            ok: res.ok,
+            message: res.message ?? (res.ok ? 'Sent to Design Lead.' : 'Failed to message Design Lead.'),
+            designLead: res.designLead ?? hooks.getDesignLeadStatus?.() ?? null,
+          });
+          return;
+        }
+        if (hooks?.onRequestChanges) {
+          await hooks.onRequestChanges({ pins, note: messageText, ...(activeScreen ? { activeScreen } : {}) });
+          cachedFp = '';
+          sendJson(response, 200, { ok: true, message: 'Sent to Design Lead.', designLead: hooks.getDesignLeadStatus?.() ?? null });
+          return;
+        }
+        sendJson(response, 501, { ok: false, message: 'Design Lead chat is unavailable in standalone mode.' });
+        return;
+      }
+
+      if (url.pathname === '/api/design-lead/cancel') {
+        if (!hooks?.onCancelDesignLead) {
+          sendJson(response, 501, { ok: false, message: 'Design Lead cancel unavailable in standalone mode.' });
+          return;
+        }
+        const res = await hooks.onCancelDesignLead();
+        cachedFp = '';
+        sendJson(response, res.ok ? 200 : 400, {
+          ok: res.ok,
+          message: res.message ?? 'Cancelled.',
+          designLead: hooks.getDesignLeadStatus?.() ?? null,
+        });
         return;
       }
 
@@ -559,16 +646,19 @@ export async function serveDesignStudio(
           return;
         }
         const sha = commit.committed ? commit.commitSha : commit.headSha;
+        const notifySupervisor = body.notifySupervisor === true;
         await hooks?.onApprove?.({
           digest,
           ...(sha ? { commitSha: sha } : {}),
           screenCount: model.screens.length,
           ...(model.brandStyle?.archetype ? { archetype: model.brandStyle.archetype } : {}),
+          notifySupervisor,
         });
         sendJson(response, 200, {
           ok: true,
           status: 'approved',
           digest,
+          notifySupervisor,
           ...(sha ? { commitSha: sha } : {}),
         });
         return;

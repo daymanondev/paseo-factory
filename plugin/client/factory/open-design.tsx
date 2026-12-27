@@ -4,6 +4,7 @@ import { Modal, ScrollView } from '@getpaseo/plugin/client/ui';
 import { useEffect, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 import {
+  designLeadOpen,
   designStudioAdoptOpenDesign,
   designStudioStatus,
   openDesignCatalog,
@@ -34,12 +35,14 @@ export function OpenDesignControl({
   root,
   sourceKey = root,
   onChanged,
+  onOpenAgent,
   part = 'card',
 }: {
   theme: PluginTheme;
   root: string;
   sourceKey?: string;
   onChanged: () => void;
+  onOpenAgent?: (agentId: string) => void;
   part?: 'card' | 'menu' | 'unified';
 }) {
   const palette = factoryPalette(theme);
@@ -53,12 +56,14 @@ export function OpenDesignControl({
   const unlink = useRpc(openDesignUnlink);
   const preview = useRpc(openDesignPreview);
   const studioStatusRpc = useRpc(designStudioStatus);
+  const openLeadRpc = useRpc(designLeadOpen);
   const adoptRpc = useRpc(designStudioAdoptOpenDesign);
 
   const [link, setLink] = useState<Link>(null);
   const [update, setUpdate] = useState(false);
   const [bundleReady, setBundleReady] = useState(false);
   const [hasBrandStyle, setHasBrandStyle] = useState(false);
+  const [leadStatusText, setLeadStatusText] = useState('');
   const [projects, setProjects] = useState<Catalog>([]);
   const [localProjects, setLocalProjects] = useState<Awaited<ReturnType<typeof readLocalDesignCatalog>>>([]);
   const [picking, setPicking] = useState(false);
@@ -76,6 +81,15 @@ export function OpenDesignControl({
   const current = useRef<Link>(null);
   const syncing = useRef(false);
 
+  const formatLeadStatusText = (designLead: unknown): string => {
+    const dl = designLead as { status?: string; activePeer?: { task?: string; disposition?: string } | null } | null | undefined;
+    return dl?.status === 'running_peer' && dl.activePeer?.task
+      ? `Design Lead running ${dl.activePeer.disposition ?? 'peer'}: ${dl.activePeer.task}`
+      : dl?.status === 'running_lead'
+        ? 'Design Lead thinking…'
+        : '';
+  };
+
   const refresh = async () => {
     const result = await status({ projectRoot: root });
     if (!result.ok) throw new Error(result.error);
@@ -87,6 +101,7 @@ export function OpenDesignControl({
       if (ds.ok) {
         setBundleReady(ds.bundleReady);
         setHasBrandStyle(ds.brandStyle !== null && ds.brandStyle !== undefined);
+        setLeadStatusText(formatLeadStatusText(ds.designLead));
       }
     } catch {
       // keep legacy status working on older servers
@@ -117,6 +132,7 @@ export function OpenDesignControl({
             if (!stopped && ds.ok) {
               setBundleReady(ds.bundleReady);
               setHasBrandStyle(ds.brandStyle !== null && ds.brandStyle !== undefined);
+              setLeadStatusText(formatLeadStatusText(ds.designLead));
             }
           } catch {
             // ignore optional status probe error
@@ -194,6 +210,13 @@ export function OpenDesignControl({
     setStudioUrlNote(`Design Studio ready at ${finalUrl}`);
   });
 
+  const openDesignLead = () => void act(async () => {
+    const response = await openLeadRpc({ projectRoot: root });
+    if (!response.ok) throw new Error(response.error);
+    if (onOpenAgent) onOpenAgent(response.agentId);
+    setStudioUrlNote('Design Lead ready.');
+  });
+
   const runUnlink = () => void act(async () => {
     const response = await unlink({ projectRoot: root });
     if (!response.ok) throw new Error(response.error);
@@ -246,9 +269,13 @@ export function OpenDesignControl({
         {isMenu ? <Btn theme={theme} small icon="Palette" label={link ? `Linked: ${link.projectName} — change…` : 'Link Open Design…'} disabled={busy} onPress={openPicker} /> : null}
         {isMenu && link ? <Btn theme={theme} small label="Unlink" disabled={busy} onPress={runUnlink} /> : null}
         {isCard && canOpenStudio ? <Btn theme={theme} small icon="ExternalLink" testID="factory-open-design-studio" label="Open Design Studio" disabled={busy} onPress={openStudio} /> : null}
+        {isCard ? <Btn theme={theme} small icon="MessageSquare" testID="factory-open-design-lead" label="Open Design Lead" disabled={busy} onPress={openDesignLead} /> : null}
         {isCard && link ? <Btn theme={theme} small icon="RefreshCw" testID="factory-open-design-sync" label={syncLabel} disabled={busy} onPress={runSync} /> : null}
         {isUnified ? (
-          <Btn theme={theme} small icon="ExternalLink" variant="primary" accentColour={palette.lead} testID="factory-open-design-studio" label="Open Design Studio" disabled={busy} onPress={openStudio} />
+          <>
+            <Btn theme={theme} small icon="ExternalLink" variant="primary" accentColour={palette.lead} testID="factory-open-design-studio" label="Open Design Studio" disabled={busy} onPress={openStudio} />
+            <Btn theme={theme} small icon="MessageSquare" variant="secondary" testID="factory-open-design-lead" label="Open Design Lead" disabled={busy} onPress={openDesignLead} />
+          </>
         ) : null}
       </View>
 
@@ -265,6 +292,9 @@ export function OpenDesignControl({
         </View>
       ) : null}
 
+      {leadStatusText ? (
+        <Text testID="factory-design-lead-status" style={text(theme, 'meta')}>{leadStatusText}</Text>
+      ) : null}
       {studioUrlNote ? (
         <Text testID="factory-design-studio-url-note" style={text(theme, 'meta')}>{studioUrlNote}</Text>
       ) : null}

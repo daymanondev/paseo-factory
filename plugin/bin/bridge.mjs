@@ -1255,7 +1255,14 @@ function resolveBridgeContext() {
     pEnv.PASEO_FACTORY_SEAT ??
     ""
   ).trim();
-  const role = rawRole === "supervisor" || rawRole === "lead" || rawRole === "agent" ? rawRole : undefined;
+  const role =
+    rawRole === "supervisor" ||
+    rawRole === "lead" ||
+    rawRole === "agent" ||
+    rawRole === "design_lead" ||
+    rawRole === "design_peer"
+      ? rawRole
+      : undefined;
 
   const workspace =
     (cliFlags.workspace ?? record?.projectRoot ?? env.PASEO_AGENT_CWD ?? pEnv.PASEO_AGENT_CWD ?? process.cwd()).trim();
@@ -2741,12 +2748,64 @@ var sharedTools = {
         full: { type: "boolean", description: "When true, return every historical Task row instead of collapsing settled Tasks." }
       }
     }
+  },
+  design_lead_dispatch_peer: {
+    name: "design_lead_dispatch_peer",
+    description: "Dispatch an ephemeral Design Peer inside the Project workspace (`designer` writes strictly `design/**` and runs the Mechanical Design Gate + auto-commit; `scout` and `reviewer` are read-only). End your turn immediately after calling this tool and wait for the verified completion report.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task: { type: "string", description: "Short safe task slug (letters, digits, '.', '_', '-')." },
+        disposition: {
+          type: "string",
+          enum: ["designer", "scout", "reviewer"],
+          description: "Design Peer role: `designer` (writable `design/**`), `scout` (read-only codebase/UI inspection), or `reviewer` (read-only visual critique)."
+        },
+        brief: { type: "string", description: "Clear task brief for the Design Peer (<= 5,000 chars)." },
+        thinking: {
+          type: "string",
+          enum: ["low", "medium", "high", "xhigh", "max"],
+          description: "Optional reasoning effort hint."
+        },
+        skills: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional skill names for the Design Peer to consult."
+        },
+        workspace: { type: "string", description: "Optional Project root path (defaults to current project root)." }
+      },
+      required: ["task", "disposition", "brief"]
+    }
+  },
+  design_lead_update_notebook: {
+    name: "design_lead_update_notebook",
+    description: "Persist durable visual/brand/UX taste decisions in `<projectStateDir>/design-notebook.md` (<= 80 lines / <= 4,096 UTF-8 bytes).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        content: { type: "string", description: "Full replacement markdown content for design-notebook.md." },
+        workspace: { type: "string", description: "Optional Project root path." }
+      },
+      required: ["content"]
+    }
+  },
+  design_lead_status: {
+    name: "design_lead_status",
+    description: "Read the Project's Design Lead state, design-notebook.md, brand-style.json, design-state.json, and screen count.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspace: { type: "string", description: "Optional Project root path." }
+      }
+    }
   }
 };
 var sharedRoles = {
   supervisor: ["supervisor_accept_task", "supervisor_dispatch_lead", "supervisor_read_ledger", "supervisor_record_store_note", "supervisor_inspect_factory", "supervisor_setup_factory", "supervisor_end_cycle", "linked_list_files", "linked_read_file"],
   lead: ["lead_reply_peer", "lead_needs_human", "lead_set_contract", "lead_dispatch_agent", "lead_verify", "lead_merge", "lead_release", "lead_store_release", "lead_record_store_note", "lead_report_to_supervisor", "lead_close_task", "lead_update_notebook", "lead_read_ledger", "linked_list_files", "linked_read_file"],
   agent: ["agent_claim", "agent_ask", "linked_list_files", "linked_read_file"],
+  design_lead: ["design_lead_dispatch_peer", "design_lead_update_notebook", "design_lead_status", "linked_list_files", "linked_read_file"],
+  design_peer: ["linked_list_files", "linked_read_file"],
   unbound: ["factory_dispatch_supervisor", "factory_status"]
 };
 sharedTools.supervisor_read_ledger = { ...sharedTools.factory_status, name: "supervisor_read_ledger" };
@@ -4340,7 +4399,7 @@ function resolveSessionStoreReleaseCapability(ctx, args) {
 function isToolEnabledForCapability(name, role, capability) {
   if (name === "linked_list_files" || name === "linked_read_file") {
     return (
-      (role === "supervisor" || role === "lead" || role === "agent") &&
+      (role === "supervisor" || role === "lead" || role === "agent" || role === "design_lead" || role === "design_peer") &&
       capability.productSlug !== null &&
       capability.memberCount >= 2
     );
@@ -5751,6 +5810,116 @@ async function handleToolCall(name, rawArgs) {
     });
     if (!reply.ok) return toolResult(`${reply.code}: ${reply.message}`, true);
     return toolResult(`Blocker escalated to Lead (${reply.mailId ?? "queued"}). End your turn and wait for Lead guidance.`);
+  }
+
+  if (name === "design_lead_status") {
+    const workspace =
+      (typeof args.workspace === "string" && args.workspace.trim() !== "" ? resolve(args.workspace.trim()) : undefined) ??
+      ctx.projectRoot ??
+      ctx.workspace;
+    const projectSlug = ctx.projectSlug ?? (workspace ? resolveProjectFromDir(workspace, ctx.stateDir)?.slug : undefined);
+    const projectRoot = ctx.projectRoot ?? workspace;
+    const stateDirForProject = projectSlug && ctx.stateDir ? join(ctx.stateDir, "projects", projectSlug) : undefined;
+    const readJsonSafe = (p) => {
+      try {
+        return p && existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : null;
+      } catch {
+        return null;
+      }
+    };
+    const readTextSafe = (p) => {
+      try {
+        return p && existsSync(p) ? readFileSync(p, "utf8") : "";
+      } catch {
+        return "";
+      }
+    };
+    const leadState = readJsonSafe(stateDirForProject ? join(stateDirForProject, "design-lead.json") : "");
+    const notebook = readTextSafe(stateDirForProject ? join(stateDirForProject, "design-notebook.md") : "");
+    const brandStyle = readJsonSafe(projectRoot ? join(projectRoot, "design", "brand-style.json") : "");
+    const designState = readJsonSafe(projectRoot ? join(projectRoot, "design", "design-state.json") : "");
+    const manifest = readJsonSafe(projectRoot ? join(projectRoot, "design", "design-manifest.json") : "");
+    const screens = Array.isArray(manifest?.screens) ? manifest.screens.map((s) => s?.id).filter(Boolean) : [];
+    return toolResult(
+      JSON.stringify({
+        ok: true,
+        project: projectSlug ?? null,
+        projectRoot: projectRoot ?? null,
+        status: leadState?.status ?? "idle",
+        activePeer: leadState?.activePeer
+          ? {
+              task: leadState.activePeer.task,
+              disposition: leadState.activePeer.disposition,
+              attempts: leadState.activePeer.attempts,
+            }
+          : null,
+        designStatus: designState?.status ?? (screens.length ? "draft" : "not-set"),
+        revision: designState?.revision ?? 0,
+        brandStyle: brandStyle ? { archetype: brandStyle.archetype, locked: Boolean(brandStyle.locked) } : null,
+        screenCount: screens.length,
+        screens: screens.slice(0, 60),
+        notebook,
+        recentWaves: Array.isArray(leadState?.waves) ? leadState.waves.slice(-5) : [],
+      }),
+    );
+  }
+
+  if (name === "design_lead_update_notebook") {
+    const content = typeof args.content === "string" ? args.content : "";
+    if (content.trim() === "") return toolResult("design_lead_update_notebook requires non-empty `content`.", true);
+    const workspace =
+      (typeof args.workspace === "string" && args.workspace.trim() !== "" ? resolve(args.workspace.trim()) : undefined) ??
+      ctx.projectRoot ??
+      ctx.workspace;
+    const reply = await roundTripSpool(ctx, {
+      id: randomId(),
+      kind: "design_lead_notebook",
+      ...(workspace ? { workspace } : {}),
+      ...(ctx.projectSlug ? { project: ctx.projectSlug } : {}),
+      content,
+    });
+    if (!reply.ok) return toolResult(`${reply.code}: ${reply.message}`, true);
+    return toolResult(reply.summary ?? "Updated design-notebook.md.");
+  }
+
+  if (name === "design_lead_dispatch_peer") {
+    const task = typeof args.task === "string" ? args.task.trim() : "";
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(task)) {
+      return toolResult("design_lead_dispatch_peer requires a safe `task` slug matching /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.", true);
+    }
+    const disposition = typeof args.disposition === "string" ? args.disposition.trim() : "";
+    if (disposition !== "designer" && disposition !== "scout" && disposition !== "reviewer") {
+      return toolResult('design_lead_dispatch_peer `disposition` must be "designer", "scout", or "reviewer".', true);
+    }
+    const brief = typeof args.brief === "string" ? args.brief.trim() : "";
+    if (brief === "" || brief.length > 5000) {
+      return toolResult("design_lead_dispatch_peer requires `brief` (1..5000 chars).", true);
+    }
+    const thinking = typeof args.thinking === "string" && ["low", "medium", "high", "xhigh", "max"].includes(args.thinking.trim())
+      ? args.thinking.trim()
+      : undefined;
+    const skills = Array.isArray(args.skills)
+      ? args.skills.filter((s) => typeof s === "string" && s.trim() !== "").map((s) => s.trim()).slice(0, 12)
+      : undefined;
+    const workspace =
+      (typeof args.workspace === "string" && args.workspace.trim() !== "" ? resolve(args.workspace.trim()) : undefined) ??
+      ctx.projectRoot ??
+      ctx.workspace;
+    const reply = await roundTripSpool(ctx, {
+      id: randomId(),
+      kind: "design_lead_dispatch",
+      ...(workspace ? { workspace } : {}),
+      ...(ctx.projectSlug ? { project: ctx.projectSlug } : {}),
+      task,
+      disposition,
+      brief,
+      ...(thinking ? { thinking } : {}),
+      ...(skills && skills.length > 0 ? { skills } : {}),
+    });
+    if (!reply.ok) return toolResult(`${reply.code}: ${reply.message}`, true);
+    return toolResult(
+      `Dispatched Design Peer (${disposition}) for task ${task} (${reply.peerAgentId ?? "started"}). End your turn immediately and wait for the completion report.`,
+    );
   }
 
   return toolResult(`Unknown tool "${name}".`, true);

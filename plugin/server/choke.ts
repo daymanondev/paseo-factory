@@ -1452,8 +1452,183 @@ export function createChoke(options: ChokeOptions): Choke {
     }
   }
 
+  const resolveInternalProjectRoot = (agent: PermissionAskedEvent["agent"]): { slug: string; realProjectRoot: string; realStateDir: string } | undefined => {
+    const slug = typeof agent.labels?.project === "string" ? agent.labels.project.trim() : "";
+    if (slug === "") return undefined;
+    const regRoot = readProjectRegistration(factory.stateDir, slug)?.root;
+    if (typeof regRoot !== "string" || regRoot.trim() === "") return undefined;
+    try {
+      const realProjectRoot = realpathSync(regRoot);
+      const realStateDir = realpathSafePath(factory.stateDir);
+      return { slug, realProjectRoot, realStateDir };
+    } catch {
+      return undefined;
+    }
+  };
+
+  const resolveCandidateInRoot = (rawTarget: string, baseCwd: string): { valid: boolean; abs: string; real: string; symlink: boolean } => {
+    const trimmed = rawTarget.trim();
+    if (!trimmed) return { valid: false, abs: "", real: "", symlink: false };
+    const expanded = trimmed === "~" ? homeDir : trimmed.startsWith("~/") ? join(homeDir, trimmed.slice(2)) : trimmed;
+    const abs = isAbsolute(expanded) ? resolve(expanded) : resolve(baseCwd, expanded);
+    let symlink = false;
+    let real = abs;
+    try {
+      symlink = lstatSync(abs).isSymbolicLink();
+      real = realpathSync(abs);
+    } catch {
+      real = realpathSafePath(abs);
+    }
+    return { valid: true, abs, real, symlink };
+  };
+
+  const decideDesignLeadAsk = (
+    agent: PermissionAskedEvent["agent"],
+    request: AgentPermissionRequest,
+  ): ChokeDecision => {
+    if (isForbiddenPaseoToolName(request.name, request.mcp)) {
+      return { behavior: "deny", rule: "seat-paseo-tool-fence", reason: "raw Paseo agent/messaging tool is forbidden inside Design Lead" };
+    }
+    const ctx = resolveInternalProjectRoot(agent);
+    const shellCmd = extractShellCommand(request);
+    if (shellCmd !== undefined) {
+      const expandedCmd = expandStateDirEnv(shellCmd, factory.stateDir);
+      if (isProcessKillAgainstFactory(expandedCmd)) {
+        return { behavior: "deny", rule: "seat-process-fence", reason: "Design Lead cannot signal Paseo or factory processes" };
+      }
+      const heredocs = inspectShellHeredocs(expandedCmd);
+      if (heredocs.interpreter || heredocs.commandSubstitution) {
+        return { behavior: "deny", rule: "design-lead-write-fence", reason: "Design Lead cannot run heredocs or command substitutions; delegate via design_lead_dispatch_peer" };
+      }
+      if (/\bgit\s+(?:add|commit|push|reset|checkout|clean|rebase|merge|tag|cherry-pick)\b/i.test(expandedCmd)) {
+        return { behavior: "deny", rule: "design-lead-git-fence", reason: "Design Lead cannot run mutating git commands; the server commits verified design/ updates" };
+      }
+      for (const segment of rawShellSegments(stripNonInterpreterHeredocs(expandedCmd))) {
+        if (extractWriteTargets(segment).length > 0) {
+          return { behavior: "deny", rule: "design-lead-write-fence", reason: "Design Lead cannot write files directly; dispatch a designer Peer via design_lead_dispatch_peer" };
+        }
+      }
+      return { behavior: "allow" };
+    }
+    const lowerToolName = request.name.trim().toLowerCase();
+    const detailType = request.detail?.type;
+    if (detailType === "write" || detailType === "edit" || WRITE_TOOL_NAME_PLACEHOLDERS.has(lowerToolName)) {
+      return { behavior: "deny", rule: "design-lead-write-fence", reason: "Design Lead cannot edit repository files directly; dispatch a designer Peer via design_lead_dispatch_peer" };
+    }
+    if (ctx) {
+      for (const readPath of extractDocsAlignmentReadPaths(request)) {
+        const info = resolveCandidateInRoot(readPath, agent.cwd || ctx.realProjectRoot);
+        if (info.valid && (isProtectedFactoryStatePath(info.abs, ctx.realStateDir, undefined) || isProtectedFactoryStatePath(info.real, ctx.realStateDir, undefined))) {
+          return { behavior: "deny", rule: "design-lead-state-fence", reason: `Design Lead cannot read protected factory state path (${readPath})` };
+        }
+      }
+    }
+    return { behavior: "allow" };
+  };
+
+  const decideDesignPeerAsk = (
+    agent: PermissionAskedEvent["agent"],
+    request: AgentPermissionRequest,
+  ): ChokeDecision => {
+    if (isForbiddenPaseoToolName(request.name, request.mcp)) {
+      return { behavior: "deny", rule: "seat-paseo-tool-fence", reason: "raw Paseo agent/messaging tool is forbidden inside Design Peer" };
+    }
+    if (request.kind === "question") {
+      return { behavior: "deny", rule: "design-peer-unattended", reason: "Design Peer runs unattended and cannot ask interactive questions" };
+    }
+    const ctx = resolveInternalProjectRoot(agent);
+    if (!ctx) {
+      return { behavior: "deny", rule: "design-peer-scope", reason: "Design Peer missing verifiable Project registration" };
+    }
+    const disposition = String(agent.labels?.designDisposition ?? "").trim().toLowerCase();
+    const isWritableDesigner = disposition === "designer";
+    const tmpRoot = realpathSafePath(process.env.TMPDIR || "/tmp");
+    const isAllowedDesignWrite = (rawTarget: string): boolean => {
+      const info = resolveCandidateInRoot(rawTarget, agent.cwd || ctx.realProjectRoot);
+      if (!info.valid || info.symlink) return false;
+      if (isProtectedFactoryStatePath(info.abs, ctx.realStateDir, undefined) || isProtectedFactoryStatePath(info.real, ctx.realStateDir, undefined)) {
+        return false;
+      }
+      const inProject = info.real === ctx.realProjectRoot || info.real.startsWith(`${ctx.realProjectRoot}${sep}`);
+      if (inProject) {
+        if (!isWritableDesigner) return false;
+        const rel = relative(ctx.realProjectRoot, info.real).replace(/\\/g, "/");
+        return rel === "design" || rel.startsWith("design/");
+      }
+      if (info.real === tmpRoot || info.real.startsWith(`${tmpRoot}${sep}`) || info.real.startsWith("/tmp/") || info.real.startsWith("/private/tmp/")) {
+        return true;
+      }
+      return false;
+    };
+    const shellCmd = extractShellCommand(request);
+    if (shellCmd !== undefined) {
+      const expandedCmd = expandStateDirEnv(shellCmd, factory.stateDir);
+      if (isProcessKillAgainstFactory(expandedCmd)) {
+        return { behavior: "deny", rule: "design-peer-process-fence", reason: "Design Peer cannot signal Paseo or factory processes" };
+      }
+      if (/\bgit\s+(?:add|commit|push|reset|checkout|clean|rebase|merge|tag|cherry-pick)\b/i.test(expandedCmd)) {
+        return { behavior: "deny", rule: "design-peer-git-fence", reason: "Design Peer cannot run mutating git commands; server commits verified design/ updates" };
+      }
+      for (const segment of rawShellSegments(stripNonInterpreterHeredocs(expandedCmd))) {
+        for (const target of extractWriteTargets(segment)) {
+          if (!isAllowedDesignWrite(target)) {
+            return {
+              behavior: "deny",
+              rule: isWritableDesigner ? "design-peer-write-fence" : "read-only-design-peer-fence",
+              reason: isWritableDesigner
+                ? `designer Design Peer may only write inside design/** (blocked: ${target})`
+                : `read-only Design Peer (${disposition || "unknown"}) cannot write files (blocked: ${target})`,
+            };
+          }
+        }
+      }
+      return { behavior: "allow" };
+    }
+    const lowerToolName = request.name.trim().toLowerCase();
+    const detailType = request.detail?.type;
+    const isExplicitWriteTool = detailType === "write" || detailType === "edit" || WRITE_TOOL_NAME_PLACEHOLDERS.has(lowerToolName);
+    const filePaths = extractWriteFilePaths(request);
+    if (isExplicitWriteTool && filePaths.length === 0) {
+      return { behavior: "deny", rule: "design-peer-write-fence", reason: "Design Peer write tool missing verifiable target path" };
+    }
+    if (filePaths.length > 0) {
+      for (const fp of filePaths) {
+        if (!isAllowedDesignWrite(fp)) {
+          return {
+            behavior: "deny",
+            rule: isWritableDesigner ? "design-peer-write-fence" : "read-only-design-peer-fence",
+            reason: isWritableDesigner
+              ? `designer Design Peer may only write inside design/** (blocked: ${fp})`
+              : `read-only Design Peer (${disposition || "unknown"}) cannot write files (blocked: ${fp})`,
+          };
+        }
+      }
+      return { behavior: "allow" };
+    }
+    return { behavior: "allow" };
+  };
+
   const choke: Choke = {
     async onPermissionAsked({ agent, request }, paseo) {
+      if (agent.labels?.factoryInternal === "design-lead" || agent.labels?.factoryInternal === "design-peer") {
+        const isLead = agent.labels.factoryInternal === "design-lead";
+        const decision = isLead ? decideDesignLeadAsk(agent, request) : decideDesignPeerAsk(agent, request);
+        const response: AgentPermissionResponse =
+          decision.behavior === "allow"
+            ? { behavior: "allow" }
+            : { behavior: "deny", message: decision.reason };
+        log(
+          decision.behavior === "allow"
+            ? `choke: allowed ${agent.labels.factoryInternal} agent ${agent.id}: ${request.name}`
+            : `choke: DENIED ${agent.labels.factoryInternal} agent ${agent.id} (${decision.rule}): ${decision.reason}`,
+        );
+        try {
+          await paseo.agents.ref(agent.id).respondToPermission({ requestId: request.id, response });
+        } catch (err) {
+          log(`choke: could not respond to ${agent.labels.factoryInternal} ask from ${agent.id} (${err instanceof Error ? err.message : String(err)})`);
+        }
+        return;
+      }
       if (agent.labels?.factoryInternal === "docs-alignment") {
         const decision = decideDocsAlignmentAsk(agent, request);
         const response: AgentPermissionResponse =

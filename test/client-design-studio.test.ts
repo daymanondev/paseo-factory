@@ -225,6 +225,7 @@ test("OpenDesignControl opens external standalone web URL without preview.bundle
         await new Promise<void>((r) => setTimeout(r, 25));
       });
       assert.ok(container.querySelector('[data-testid="factory-open-design-studio"]'));
+      assert.ok(container.querySelector('[data-testid="factory-open-design-lead"]'));
       assert.equal(container.querySelector('[data-testid="factory-design-brand-style"]'), null);
       assert.equal(container.querySelector('[data-testid="factory-design-prep"]'), null);
 

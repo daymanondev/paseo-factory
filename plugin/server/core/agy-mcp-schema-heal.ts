@@ -6,7 +6,7 @@ import { catalog } from "./mcp/catalog.ts";
 import { LEGACY_ROLE_TOOL_ALIASES } from "./mcp/shared.ts";
 import type { ToolDefinition } from "./mcp/shared.ts";
 
-const ALLOWED_ROLES = new Set(["supervisor", "lead", "agent"]);
+const ALLOWED_ROLES = new Set(["supervisor", "lead", "agent", "design_lead", "design_peer"]);
 const AGY_APP_DATA_NAMES = ["antigravity", "antigravity-cli"] as const;
 const AGY_SERVER_DIR_NAMES = ["paseo-factory_paseo_factory", "paseo_factory"] as const;
 

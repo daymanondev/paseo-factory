@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-export type SeatCorrelationRole = "supervisor" | "lead" | "agent";
+export type SeatCorrelationRole = "supervisor" | "lead" | "agent" | "design_lead" | "design_peer";
 
 export interface SeatCorrelationRecord {
   correlationId: string;
@@ -27,7 +27,13 @@ export function correlationsPathFor(stateDir: string): string {
 }
 
 function isValidRole(value: unknown): value is SeatCorrelationRole {
-  return value === "supervisor" || value === "lead" || value === "agent";
+  return (
+    value === "supervisor" ||
+    value === "lead" ||
+    value === "agent" ||
+    value === "design_lead" ||
+    value === "design_peer"
+  );
 }
 
 function isValidRecord(value: unknown): value is SeatCorrelationRecord {

@@ -90,12 +90,14 @@ import { isPaseoWorkspaceArchivedOnDisk, restoreDaemonWorkspaceViaWs } from "./d
 import type { CompanionToolRunner } from "./core/companion-tools.ts";
 import { executeFactorySetup, inspectFactoryForProduct, inspectFactoryForProject } from "./factory-setup-runner.ts";
 import type { FactorySetupRunnerDeps } from "./factory-setup-runner.ts";
+import { DESIGN_PEER_DISPOSITIONS, type DesignPeerDisposition } from "./core/design-lead.ts";
+import type { DesignLeadRunner } from "./design-lead-runner.ts";
 import type { DocsAlignmentRunInput, DocsAlignmentRunResult } from "./docs-alignment-runner.ts";
 import type { SurfaceAgentSnapshot, SurfaceDaemonApi } from "./surface-rpc.ts";
 import type { HistoryImportSource } from "./core/history-import.ts";
 
 /** Seat identity stamped from `PASEO_FACTORY_SEAT` (v0.0.23, ADR 0015 §1). */
-export type SpoolSeat = "supervisor" | "lead" | "agent";
+export type SpoolSeat = "supervisor" | "lead" | "agent" | "design_lead" | "design_peer";
 
 export interface ContractRequest {
   id: string;
@@ -811,9 +813,35 @@ export interface SpoolProductCancelDispatchRequest {
   seat?: SpoolSeat;
 }
 
+export interface SpoolDesignLeadDispatchRequest {
+  id: string;
+  kind: "design_lead_dispatch";
+  project?: string;
+  workspace?: string;
+  task: string;
+  disposition: DesignPeerDisposition;
+  brief: string;
+  thinking?: string;
+  skills?: string[];
+  submitter?: string;
+  seat?: SpoolSeat;
+}
+
+export interface SpoolDesignLeadNotebookRequest {
+  id: string;
+  kind: "design_lead_notebook";
+  project?: string;
+  workspace?: string;
+  content: string;
+  submitter?: string;
+  seat?: SpoolSeat;
+}
+
 export type SpoolRequest =
   | ({ id: string; kind: "upgrade"; submitter?: string; seat?: SpoolSeat } & Omit<UpgradeInput, "controlId">)
   | { id: string; kind: "history_import" | "history_import_status"; sources?: HistoryImportSource[]; project?: string; submitter?: string; seat?: SpoolSeat }
+  | SpoolDesignLeadDispatchRequest
+  | SpoolDesignLeadNotebookRequest
   | ContractRequest
   | ClaimRequest
   | AcceptRequest
@@ -943,11 +971,8 @@ export type SpoolReply =
       resolvedProvider?: string;
       /** Lead-rotate replies: the agent the rotation cancelled + archived. */
       agentId?: string;
-      /**
-       * Lead-dispatch replies (v0.0.20): the Project the mail landed in, the
-       * ensured Lead's agent id, the queued mail's id, and the Project's
-       * rotation state at dispatch time (absent on disk reads as "normal").
-       */
+      /** The Project the mail landed in, the ensured Lead's agent id, the queued mail's id, etc. */
+      peerAgentId?: string;
       project?: string;
       leadAgentId?: string;
       supervisorAgentId?: string;
@@ -1008,7 +1033,9 @@ export function spoolRootFor(stateDir: string): string {
 
 function parseOptionalSeat(value: unknown): { ok: true; seat?: SpoolSeat } | { ok: false } {
   if (value === undefined) return { ok: true };
-  if (value === "supervisor" || value === "lead" || value === "agent") return { ok: true, seat: value };
+  if (value === "supervisor" || value === "lead" || value === "agent" || value === "design_lead" || value === "design_peer") {
+    return { ok: true, seat: value };
+  }
   return { ok: false };
 }
 
@@ -1045,6 +1072,42 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
   const projectSlugParsed = parseOptionalProjectSlug(req.projectSlug);
   if (!projectSlugParsed.ok) return undefined;
   const projectSlugField = projectSlugParsed.projectSlug === undefined ? {} : { projectSlug: projectSlugParsed.projectSlug };
+  if (req.kind === "design_lead_notebook") {
+    if (typeof req.content !== "string" || req.content.trim() === "") return undefined;
+    if (req.project !== undefined && typeof req.project !== "string") return undefined;
+    if (req.workspace !== undefined && typeof req.workspace !== "string") return undefined;
+    return {
+      id: req.id,
+      kind: "design_lead_notebook",
+      content: req.content,
+      ...(req.project !== undefined ? { project: req.project } : {}),
+      ...(req.workspace !== undefined ? { workspace: req.workspace } : {}),
+      ...seatField,
+      ...submitterField,
+    };
+  }
+  if (req.kind === "design_lead_dispatch") {
+    if (typeof req.task !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(req.task.trim())) return undefined;
+    if (typeof req.disposition !== "string" || !(DESIGN_PEER_DISPOSITIONS as readonly string[]).includes(req.disposition)) return undefined;
+    if (typeof req.brief !== "string" || req.brief.trim() === "" || req.brief.length > 5000) return undefined;
+    if (req.project !== undefined && typeof req.project !== "string") return undefined;
+    if (req.workspace !== undefined && typeof req.workspace !== "string") return undefined;
+    if (req.thinking !== undefined && typeof req.thinking !== "string") return undefined;
+    if (req.skills !== undefined && (!Array.isArray(req.skills) || req.skills.some((s) => typeof s !== "string"))) return undefined;
+    return {
+      id: req.id,
+      kind: "design_lead_dispatch",
+      task: req.task.trim(),
+      disposition: req.disposition as DesignPeerDisposition,
+      brief: req.brief.trim(),
+      ...(req.project !== undefined ? { project: req.project } : {}),
+      ...(req.workspace !== undefined ? { workspace: req.workspace } : {}),
+      ...(req.thinking !== undefined ? { thinking: req.thinking } : {}),
+      ...(req.skills !== undefined ? { skills: req.skills as string[] } : {}),
+      ...seatField,
+      ...submitterField,
+    };
+  }
   if (req.kind === "upgrade") {
     if (!["preflight", "apply", "resume", "restore"].includes(String(req.action)) || (req.transactionId !== undefined && typeof req.transactionId !== "string") || (req.projectSlug !== undefined && typeof req.projectSlug !== "string")) return undefined;
     return { id: req.id, kind: "upgrade", action: req.action as UpgradeInput["action"], ...(req.transactionId === undefined ? {} : { transactionId: req.transactionId as string }), ...(req.projectSlug === undefined ? {} : { projectSlug: req.projectSlug as string }), ...seatField, ...submitterField };
@@ -3429,7 +3492,9 @@ export async function handleSpoolRequest(
     request.kind === "history_import_status" ||
     request.kind === "vault-import" ||
     request.kind === "vault-keystore-writeback" ||
-    request.kind === "store-notebook-write"
+    request.kind === "store-notebook-write" ||
+    request.kind === "design_lead_dispatch" ||
+    request.kind === "design_lead_notebook"
   ) {
     return handleAdmittedSpoolRequest(effective, request, deps, registry, routing.slug);
   }
@@ -3503,6 +3568,60 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         return "";
       }
     };
+    if (
+      (effectiveSeat === "design_lead" || effectiveSeat === "design_peer") &&
+      request.kind !== "design_lead_dispatch" &&
+      request.kind !== "design_lead_notebook" &&
+      request.kind !== "linked_list" &&
+      request.kind !== "linked_read"
+    ) {
+      return {
+        id: request.id,
+        ok: false,
+        code: "design-seat-isolated",
+        message: `Seat ${effectiveSeat} is isolated from Engineering Ledger operations (${request.kind}).`,
+      };
+    }
+    if (request.kind === "design_lead_notebook" || request.kind === "design_lead_dispatch") {
+      if (!deps.designLeadRunner) {
+        return { id: request.id, ok: false, code: "design-lead-unavailable", message: "Design Lead runner is not active on this server." };
+      }
+      if (effectiveSeat !== undefined && effectiveSeat !== "design_lead") {
+        return {
+          id: request.id,
+          ok: false,
+          code: "design-lead-only",
+          message: `Only Design Lead may invoke ${request.kind}.`,
+        };
+      }
+      if (request.kind === "design_lead_notebook") {
+        const res = deps.designLeadRunner.updateNotebook({
+          ...(request.workspace ? { projectRoot: request.workspace } : {}),
+          ...(request.project ? { project: request.project } : {}),
+          content: request.content,
+        });
+        return res.ok
+          ? { id: request.id, ok: true, summary: res.summary }
+          : { id: request.id, ok: false, code: res.code, message: res.message };
+      }
+      const res = await deps.designLeadRunner.dispatchPeer({
+        ...(request.workspace ? { projectRoot: request.workspace } : {}),
+        ...(request.project ? { project: request.project } : {}),
+        task: request.task,
+        disposition: request.disposition,
+        brief: request.brief,
+        ...(request.thinking ? { thinking: request.thinking } : {}),
+        ...(request.skills ? { skills: request.skills } : {}),
+      });
+      return res.ok
+        ? {
+            id: request.id,
+            ok: true,
+            summary: `Dispatched ${res.disposition} Design Peer for task ${res.task}`,
+            peerAgentId: res.peerAgentId,
+          }
+        : { id: request.id, ok: false, code: res.code, message: res.message };
+    }
     if (request.kind === "upgrade") {
       if (effectiveSeat !== undefined) return { id: request.id, ok: false, code: "seat-cannot-upgrade", message: "Persistent history upgrade/restore requires Owner authority" };
       return upgradeReply(request.id, await upgradeFactory(factory, { ...request, controlId: request.id }));
@@ -3939,7 +4058,8 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
       // between this check, setContract, and queued-only dequeue in cancelMatching.
       if (hasRunningTaskGate()) return gateInFlightReply();
       const hasLivePeer = previousPeers.some((peer) => peer.status !== "error");
-      const contractEvt = factory.setContract({
+    const coreSeat = effectiveSeat === "supervisor" || effectiveSeat === "lead" || effectiveSeat === "agent" ? effectiveSeat : undefined;
+    const contractEvt = factory.setContract({
         task: request.task,
         workspace: request.workspace,
         gate: request.gate ?? "",
@@ -3962,7 +4082,7 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         ...(hasLivePeer ? { hasLivePeer: true } : {}),
         ...(request.resetPeer === true ? { resetPeer: true } : {}),
         by: request.submitter,
-        ...(effectiveSeat === undefined ? {} : { seat: effectiveSeat }),
+        ...(coreSeat === undefined ? {} : { seat: coreSeat }),
       });
       if (gateQueue !== undefined) {
         await gateQueue.cancelMatching(
@@ -5071,7 +5191,8 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
     // close, so a refusal touches no Peer and no workspace.
     if (request.kind === "close") {
       const closedBy = request.by ?? request.submitter;
-      const authority = effectiveSeat ?? (request.by === "lead" ? "lead" : "owner");
+      const coreSeat = effectiveSeat === "supervisor" || effectiveSeat === "lead" || effectiveSeat === "agent" ? effectiveSeat : undefined;
+      const authority = coreSeat ?? (request.by === "lead" ? "lead" : "owner");
       factory.validateClose({ task: request.task, reason: request.reason, authority });
       const closeContract = factory.contractFor(request.task);
       if (gateQueue !== undefined) {
@@ -5506,7 +5627,7 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         ...(request.acknowledgeWatch === undefined ? {} : { acknowledgeWatch: request.acknowledgeWatch }),
       },
       {
-        authority: effectiveSeat ?? (request.by === "lead" ? "lead" : "owner"),
+        authority: (effectiveSeat === "supervisor" || effectiveSeat === "lead" || effectiveSeat === "agent" ? effectiveSeat : undefined) ?? (request.by === "lead" ? "lead" : "owner"),
         daemon: resolvedDaemon,
         home,
         ...(deps.markPluginArchive !== undefined ? { markPluginArchive: deps.markPluginArchive } : {}),
@@ -5688,6 +5809,8 @@ export interface SpoolOptions {
   clearPluginArchive?: (agentId: string) => void;
   /** Docs alignment runner hook forwarded into `factory_setup` (`align_project_docs`). */
   runDocsAlignment?: (input: DocsAlignmentRunInput) => Promise<DocsAlignmentRunResult>;
+  /** Persistent Design Lead runner hook for `design_lead_dispatch` / `design_lead_notebook`. */
+  designLeadRunner?: DesignLeadRunner;
   /** Checks whether a docs alignment run is currently live in memory. */
   isDocsAlignmentRunActive?: (slug: string, runId: string) => boolean;
   /** Quiet-Point Early-Yield hint appended to Lead `contract`/`accept`/`close` summaries when rotation is pending with no Peer in flight. */

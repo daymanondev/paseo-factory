@@ -1520,6 +1520,7 @@ export function FactoryShell({
                   root={view.project.root}
                   sourceKey={`${serverId ?? "local"}:${view.project.root}`}
                   onChanged={refresh}
+                  onOpenAgent={openAgent}
                 />
               ) : null
             }

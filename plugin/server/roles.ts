@@ -31,6 +31,7 @@ import type { StoreReleaseCapability } from "./core/store-release-capability.ts"
 import { buildKickoffProductTopology, buildLinkedSiblingManifest } from "./core/product-contracts.ts";
 import { formatLinkedProjectsBlock } from "./core/peer-prompt.ts";
 import type { KickoffProductTopology } from "./core/preflight.ts";
+import { DESIGN_LEAD_CONTRACT_SENTINEL, renderDesignLeadContract } from "./core/design-lead.ts";
 import { findProductByProject, listProductRegistrations, readProductRegistration, writeProductRegistration } from "./core/products.ts";
 import { isReviveInFlight, listRevivablePeerRecords, readRevivableSeat } from "./core/revivable-seats.ts";
 import type { RevivableSeatRecord } from "./core/revivable-seats.ts";
@@ -1109,6 +1110,92 @@ export function injectRoleOnCreate<R extends AgentCreateRequest>(
   const reqLabels =
     (request as { labels?: Record<string, string> }).labels ??
     (request.config as { labels?: Record<string, string> }).labels;
+  if (reqLabels?.factoryInternal === "design-lead" || reqLabels?.factoryInternal === "design-peer") {
+    const isDesignLead = reqLabels.factoryInternal === "design-lead";
+    const internalRole = isDesignLead ? "design_lead" : "design_peer";
+    const labeledSlug = nonEmptyString(reqLabels.project);
+    const reg = labeledSlug ? readProjectRegistration(stateDir, labeledSlug) : undefined;
+    const resolvedProj = reg ? { ok: true as const, slug: reg.slug, root: reg.root } : resolveProject(request.config.cwd);
+    if (!resolvedProj.ok) return undefined;
+    const correlations = new CorrelationRegistry(stateDir);
+    const issued = correlations.issue({
+      role: internalRole,
+      projectSlug: resolvedProj.slug,
+      projectRoot: resolvedProj.root,
+      ...(nonEmptyString(reqLabels.task) ? { task: nonEmptyString(reqLabels.task)! } : {}),
+    });
+    const rawProvider = typeof request.config.provider === "string" ? request.config.provider.trim() : "";
+    const providerFamily = providerFamilyOf(rawProvider);
+    const { bridgeBinPath } = ensureFactoryBinScripts(stateDir);
+    const nextConfig: Record<string, unknown> = { ...request.config };
+    delete nextConfig.labels;
+    const designDisposition = !isDesignLead ? (nonEmptyString(reqLabels.designDisposition) ?? "scout") : undefined;
+    if (providerFamily === "antigravity" && options?.perSessionAgyMcp !== true) {
+      delete nextConfig.mcpServers;
+      provisionAgyPlugin({ stateDir, userHome, agyPluginsDir: options?.agyPluginsDir });
+    } else {
+      if (providerFamily === "antigravity") {
+        provisionAgyPlugin({ stateDir, userHome, agyPluginsDir: options?.agyPluginsDir, perSessionMcp: true });
+      }
+      const bridgeServer = {
+        type: "stdio" as const,
+        command: process.execPath,
+        args: [
+          bridgeBinPath,
+          "--correlation",
+          issued.correlationId,
+          "--role",
+          internalRole,
+          "--state-dir",
+          stateDir,
+          "--project",
+          resolvedProj.slug,
+          "--workspace",
+          resolvedProj.root,
+          ...(nonEmptyString(reqLabels.task) ? ["--task", nonEmptyString(reqLabels.task)!] : []),
+        ],
+        env: {
+          ELECTRON_RUN_AS_NODE: "1",
+          PASEO_FACTORY_CORRELATION: issued.correlationId,
+          PASEO_FACTORY_SEAT: internalRole,
+          PASEO_FACTORY_STATE_DIR: stateDir,
+          PASEO_FACTORY_PROJECT: resolvedProj.slug,
+          ...(designDisposition ? { PASEO_FACTORY_DISPOSITION: designDisposition } : {}),
+        },
+      };
+      nextConfig.mcpServers = {
+        paseo_factory: bridgeServer,
+        ...(providerFamily === "opencode" ? { "paseo-factory": bridgeServer } : {}),
+      };
+    }
+    if (providerFamily === "opencode") {
+      nextConfig.toolPolicy = { preapproved: [] };
+      nextConfig.modeId = "build";
+    }
+    if (isDesignLead) {
+      const existingPrompt = typeof nextConfig.systemPrompt === "string" ? nextConfig.systemPrompt : "";
+      if (!existingPrompt.includes(DESIGN_LEAD_CONTRACT_SENTINEL)) {
+        const contract = renderDesignLeadContract({ projectSlug: resolvedProj.slug, projectRoot: resolvedProj.root });
+        nextConfig.systemPrompt = existingPrompt ? `${existingPrompt.trimEnd()}\n\n${contract}` : contract;
+      }
+    }
+    const product = findProductByProject(stateDir, resolvedProj.slug);
+    const mergedEnv: Record<string, string> = {
+      ...(request.env ?? {}),
+      PASEO_FACTORY_SEAT: internalRole,
+      PASEO_FACTORY_PROJECT: resolvedProj.slug,
+      PASEO_FACTORY_PROJECT_ROOT: resolvedProj.root,
+      PASEO_FACTORY_STATE_DIR: stateDir,
+      PASEO_FACTORY_CORRELATION: issued.correlationId,
+      ...(product ? { PASEO_FACTORY_PRODUCT: product.slug } : {}),
+      ...(designDisposition ? { PASEO_FACTORY_DISPOSITION: designDisposition } : {}),
+    };
+    return sanitizeAgentCreateHookResult({
+      ...request,
+      config: nextConfig,
+      env: mergedEnv,
+    }) as R;
+  }
   if (typeof reqLabels?.factoryInternal === "string" && reqLabels.factoryInternal.trim() !== "") {
     return undefined;
   }
@@ -1691,6 +1778,58 @@ export function injectSessionEnv<
   userHome?: string,
   options?: InjectSessionEnvOptions,
 ): (R & { appendSystemPrompt?: string[] }) | undefined {
+  if (request.labels?.factoryInternal === "design-lead" || request.labels?.factoryInternal === "design-peer") {
+    const isDesignLead = request.labels.factoryInternal === "design-lead";
+    const internalRole = isDesignLead ? "design_lead" : "design_peer";
+    const labeledSlug = nonEmptyString(request.labels.project);
+    const reg = labeledSlug ? readProjectRegistration(stateDir, labeledSlug) : undefined;
+    const resolvedProj = reg ? { ok: true as const, slug: reg.slug, root: reg.root } : resolveProject(request.cwd);
+    if (!resolvedProj.ok) return undefined;
+    const correlations = new CorrelationRegistry(stateDir);
+    const existingCorr = nonEmptyString(request.env?.PASEO_FACTORY_CORRELATION);
+    const record =
+      (existingCorr ? correlations.associate(existingCorr, request.agentId) : undefined) ??
+      correlations.resolve(request.agentId) ??
+      correlations
+        .list()
+        .reverse()
+        .find((r) => r.role === internalRole && r.projectSlug === resolvedProj.slug && r.agentId === undefined);
+    const bound =
+      record !== undefined && record.agentId !== request.agentId
+        ? correlations.associate(record.correlationId, request.agentId) ?? record
+        : record ??
+          correlations.issue({
+            role: internalRole,
+            projectSlug: resolvedProj.slug,
+            projectRoot: resolvedProj.root,
+            ...(nonEmptyString(request.labels.task) ? { task: nonEmptyString(request.labels.task)! } : {}),
+            agentId: request.agentId,
+          });
+    const designDisposition = !isDesignLead ? (nonEmptyString(request.labels.designDisposition) ?? "scout") : undefined;
+    const product = findProductByProject(stateDir, resolvedProj.slug);
+    const nextEnv: Record<string, string> = {
+      ...request.env,
+      PASEO_FACTORY_SEAT: internalRole,
+      PASEO_FACTORY_PROJECT: resolvedProj.slug,
+      PASEO_FACTORY_PROJECT_ROOT: resolvedProj.root,
+      PASEO_FACTORY_STATE_DIR: stateDir,
+      PASEO_FACTORY_CORRELATION: bound.correlationId,
+      ...(product ? { PASEO_FACTORY_PRODUCT: product.slug } : {}),
+      ...(designDisposition ? { PASEO_FACTORY_DISPOSITION: designDisposition } : {}),
+    };
+    const next: R & { appendSystemPrompt?: string[] } = {
+      ...request,
+      env: nextEnv,
+    };
+    if (isDesignLead && options?.liveRoleContract === true) {
+      const contract = renderDesignLeadContract({ projectSlug: resolvedProj.slug, projectRoot: resolvedProj.root });
+      const existingAppend = Array.isArray(request.appendSystemPrompt) ? request.appendSystemPrompt : [];
+      if (!existingAppend.includes(contract)) {
+        next.appendSystemPrompt = [...existingAppend, contract];
+      }
+    }
+    return next;
+  }
   if (typeof request.labels?.factoryInternal === "string" && request.labels.factoryInternal.trim() !== "") {
     return undefined;
   }
@@ -1862,7 +2001,7 @@ export function injectSessionEnv<
 
   if (typeof existingCorrId === "string" && existingCorrId.trim() !== "") {
     const associated = correlations.associate(existingCorrId.trim(), request.agentId);
-    if (associated !== undefined) {
+    if (associated !== undefined && associated.role !== "design_lead" && associated.role !== "design_peer") {
       if (
         !isHistoryOpen &&
         (associated.role === "supervisor" || associated.role === "lead") &&

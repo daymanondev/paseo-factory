@@ -14,7 +14,7 @@
  * - `process-kill` (command-position gate, v0.0.84) across all roles
  * - Contract `--scope`, memory write fence, and `<stateDir>` protection for `agent`
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
@@ -1942,12 +1942,64 @@ var sharedTools = {
         full: { type: "boolean", description: "When true, return every historical Task row instead of collapsing settled Tasks." }
       }
     }
+  },
+  design_lead_dispatch_peer: {
+    name: "design_lead_dispatch_peer",
+    description: "Dispatch an ephemeral Design Peer inside the Project workspace (`designer` writes strictly `design/**` and runs the Mechanical Design Gate + auto-commit; `scout` and `reviewer` are read-only). End your turn immediately after calling this tool and wait for the verified completion report.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task: { type: "string", description: "Short safe task slug (letters, digits, '.', '_', '-')." },
+        disposition: {
+          type: "string",
+          enum: ["designer", "scout", "reviewer"],
+          description: "Design Peer role: `designer` (writable `design/**`), `scout` (read-only codebase/UI inspection), or `reviewer` (read-only visual critique)."
+        },
+        brief: { type: "string", description: "Clear task brief for the Design Peer (<= 5,000 chars)." },
+        thinking: {
+          type: "string",
+          enum: ["low", "medium", "high", "xhigh", "max"],
+          description: "Optional reasoning effort hint."
+        },
+        skills: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional skill names for the Design Peer to consult."
+        },
+        workspace: { type: "string", description: "Optional Project root path (defaults to current project root)." }
+      },
+      required: ["task", "disposition", "brief"]
+    }
+  },
+  design_lead_update_notebook: {
+    name: "design_lead_update_notebook",
+    description: "Persist durable visual/brand/UX taste decisions in `<projectStateDir>/design-notebook.md` (<= 80 lines / <= 4,096 UTF-8 bytes).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        content: { type: "string", description: "Full replacement markdown content for design-notebook.md." },
+        workspace: { type: "string", description: "Optional Project root path." }
+      },
+      required: ["content"]
+    }
+  },
+  design_lead_status: {
+    name: "design_lead_status",
+    description: "Read the Project's Design Lead state, design-notebook.md, brand-style.json, design-state.json, and screen count.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspace: { type: "string", description: "Optional Project root path." }
+      }
+    }
   }
 };
 var sharedRoles = {
   supervisor: ["supervisor_accept_task", "supervisor_dispatch_lead", "supervisor_read_ledger", "supervisor_record_store_note", "supervisor_inspect_factory", "supervisor_setup_factory", "supervisor_end_cycle", "linked_list_files", "linked_read_file"],
   lead: ["lead_reply_peer", "lead_needs_human", "lead_set_contract", "lead_dispatch_agent", "lead_verify", "lead_merge", "lead_release", "lead_store_release", "lead_record_store_note", "lead_report_to_supervisor", "lead_close_task", "lead_update_notebook", "lead_read_ledger", "linked_list_files", "linked_read_file"],
   agent: ["agent_claim", "agent_ask", "linked_list_files", "linked_read_file"],
+  design_lead: ["design_lead_dispatch_peer", "design_lead_update_notebook", "design_lead_status", "linked_list_files", "linked_read_file"],
+  design_peer: ["linked_list_files", "linked_read_file"],
   unbound: ["factory_dispatch_supervisor", "factory_status"]
 };
 var LEGACY_ROLE_TOOL_ALIASES = {
@@ -1979,7 +2031,7 @@ var slpCatalog = {
 var catalog = slpCatalog;
 
 // src/agy-mcp-schema-heal.ts
-var ALLOWED_ROLES = /* @__PURE__ */ new Set(["supervisor", "lead", "agent"]);
+var ALLOWED_ROLES = /* @__PURE__ */ new Set(["supervisor", "lead", "agent", "design_lead", "design_peer"]);
 var AGY_APP_DATA_NAMES = ["antigravity", "antigravity-cli"];
 var AGY_SERVER_DIR_NAMES = ["paseo-factory_paseo_factory", "paseo_factory"];
 function resolveEffectiveHome() {
@@ -5259,10 +5311,16 @@ function evaluateAgyCallMcpTool(ctx, input) {
   if (!isHelperOrRepoTarget) {
     return { decision: "allow" };
   }
-  if (ctx.seat === "supervisor" || ctx.seat === "lead") {
+  if (ctx.seat === "supervisor" || ctx.seat === "lead" || ctx.seat === "design_lead") {
     return {
       decision: "deny",
       reason: `Helper MCP "${server}" is Peer-only (ADR 0031); delegate database or external tool work to a Task Peer.`
+    };
+  }
+  if (ctx.seat === "design_peer") {
+    return {
+      decision: "deny",
+      reason: `Helper MCP "${server}" is denied for ephemeral Design Peers.`
     };
   }
   if (ctx.seat !== "agent") {
@@ -5509,8 +5567,10 @@ function classifySkillCandidate(candidatePath, globalRoots, agyPluginRoots, acti
   }
   return { isSkillRead: false };
 }
+var DESIGN_LEAD_SKILLS = ["frontend-design", "web-design-guidelines", "codebase-design", "domain-modeling"];
+var DESIGN_PEER_DEFAULT_SKILLS = ["frontend-design", "web-design-guidelines", "mobile-store-release"];
 function evaluateAgySkillRead(ctx, input) {
-  if (ctx.seat !== "lead" && ctx.seat !== "agent") {
+  if (ctx.seat !== "lead" && ctx.seat !== "agent" && ctx.seat !== "design_lead" && ctx.seat !== "design_peer") {
     return { decision: "allow" };
   }
   const rawTarget = input.targetPath.trim();
@@ -5543,6 +5603,25 @@ function evaluateAgySkillRead(ctx, input) {
   let allowedSkills;
   if (ctx.seat === "lead") {
     allowedSkills = new Set(SLP_ROLE_SKILLS.lead);
+  } else if (ctx.seat === "design_lead") {
+    allowedSkills = new Set(DESIGN_LEAD_SKILLS);
+  } else if (ctx.seat === "design_peer") {
+    let configuredPacks;
+    if (effectiveSlug && stateDir) {
+      try {
+        configuredPacks = readProjectSettings(stateDir, effectiveSlug).skillPacks;
+      } catch {
+        configuredPacks = void 0;
+      }
+    }
+    const base = resolveRoleSkillsForProject({
+      stateDir: stateDir || void 0,
+      role: "peer",
+      projectRoot: effectiveProjectRoot,
+      userHome,
+      configuredPacks
+    });
+    allowedSkills = /* @__PURE__ */ new Set([...DESIGN_PEER_DEFAULT_SKILLS, ...base]);
   } else {
     let configuredPacks;
     if (effectiveSlug && stateDir) {
@@ -5583,11 +5662,11 @@ function evaluateAgySkillRead(ctx, input) {
           reason: `Skill read "${rawTarget}" resolves outside global skill "${globalMatch.skillName}" (escaping symlink denied for ${ctx.seat}).`
         };
       }
-      if (ctx.seat === "lead") {
+      if (ctx.seat === "lead" || ctx.seat === "design_lead") {
         if (!allowedSkills.has(globalMatch.skillName)) {
           return {
             decision: "deny",
-            reason: `Lead skill read "${rawTarget}" denied; Lead is pinned to [${SLP_ROLE_SKILLS.lead.join(", ")}].`
+            reason: ctx.seat === "design_lead" ? `Design Lead skill read "${rawTarget}" denied; Design Lead is pinned to [${DESIGN_LEAD_SKILLS.join(", ")}].` : `Lead skill read "${rawTarget}" denied; Lead is pinned to [${SLP_ROLE_SKILLS.lead.join(", ")}].`
           };
         }
       } else if (!allowedSkills.has(globalMatch.skillName)) {
@@ -5620,7 +5699,7 @@ function evaluateAgySkillRead(ctx, input) {
           reason: `Skill read "${rawTarget}" resolves outside active Project scope (escaping symlink in skill "${classified.skillName}" denied for ${ctx.seat}).`
         };
       }
-      if (ctx.seat === "lead") {
+      if (ctx.seat === "lead" || ctx.seat === "design_lead") {
         const inGlobalRoot = globalRoots.some((r) => isEqualOrInside(r, candidate));
         const candidateReal = isInsideRealActiveRoot(candidate, activeRoots) ? realpathWithFallback(candidate) : void 0;
         const isRepoSkill = repoSkills.some(
@@ -5629,7 +5708,7 @@ function evaluateAgySkillRead(ctx, input) {
         if (!inGlobalRoot || isRepoSkill || !allowedSkills.has(classified.skillName)) {
           return {
             decision: "deny",
-            reason: `Lead skill read "${rawTarget}" denied; Lead is pinned to [${SLP_ROLE_SKILLS.lead.join(", ")}].`
+            reason: ctx.seat === "design_lead" ? `Design Lead skill read "${rawTarget}" denied; Design Lead is pinned to [${DESIGN_LEAD_SKILLS.join(", ")}].` : `Lead skill read "${rawTarget}" denied; Lead is pinned to [${SLP_ROLE_SKILLS.lead.join(", ")}].`
           };
         }
       } else if (!allowedSkills.has(classified.skillName) && !allowedByWorktreeSkill) {
@@ -5643,7 +5722,7 @@ function evaluateAgySkillRead(ctx, input) {
   return { decision: "allow" };
 }
 function agyStoreUiDenial(ctx, name, server, tool, command) {
-  if (ctx.seat !== "lead" && ctx.seat !== "supervisor") return;
+  if (ctx.seat !== "lead" && ctx.seat !== "supervisor" && ctx.seat !== "design_lead" && ctx.seat !== "design_peer") return;
   const desktop = isDesktopControlTool(name, { server, tool });
   if (!desktop && !command) return;
   const projectRoot = resolveAgySeatProjectRoot(ctx);
@@ -6117,7 +6196,13 @@ process.stdin.on("end", () => {
   }
 
   const ctx = resolveContext(payload);
-  if (ctx.seat !== "supervisor" && ctx.seat !== "lead" && ctx.seat !== "agent") {
+  if (
+    ctx.seat !== "supervisor" &&
+    ctx.seat !== "lead" &&
+    ctx.seat !== "agent" &&
+    ctx.seat !== "design_lead" &&
+    ctx.seat !== "design_peer"
+  ) {
     allow();
   }
 
@@ -6272,6 +6357,116 @@ process.stdin.on("end", () => {
         agyMcpSchemaHeal.healAgyMcpSchemasForCommand({ seat: ctx.seat, command: cmd });
       } catch {
         // Fail open: schema healing on shell inspection must never block allowed commands.
+      }
+      allow();
+    }
+    allow();
+  }
+
+  if (ctx.seat === "design_lead") {
+    if (WRITE_TOOL_NAMES.has(toolName)) {
+      deny(
+        "Design Lead write fence: Design Lead cannot write repository files directly; dispatch a `designer` Peer via `design_lead_dispatch_peer`.",
+      );
+    }
+    if (SHELL_TOOL_NAMES.has(toolName)) {
+      const heredocs = inspectShellHeredocs(String(toolInput.CommandLine ?? toolInput.command ?? toolInput.cmd ?? "").trim());
+      const cmd = heredocs.command;
+      if (isProcessKillAgainstFactory(cmd)) deny(PROCESS_KILL_FENCE_MESSAGE);
+      const relFence = releaseFenceReason(cmd);
+      if (relFence) deny(relFence);
+      if (heredocs.interpreter || heredocs.commandSubstitution) {
+        deny("Design Lead write fence: delegate file edits via `design_lead_dispatch_peer` instead of heredocs or command substitutions.");
+      }
+      if (isForbiddenLeadGit(cmd) || /\bgit\s+(?:add|commit|push|reset|checkout|clean|rebase|merge|tag|cherry-pick)\b/i.test(cmd)) {
+        deny("Design Lead git fence: mutating git commands are forbidden; the server commits verified `design/` updates on GREEN.");
+      }
+      if (extractShellWriteTargets(cmd).length > 0) {
+        deny("Design Lead write fence: delegate file edits via `design_lead_dispatch_peer`.");
+      }
+      try {
+        agyMcpSchemaHeal.healAgyMcpSchemasForCommand({ seat: ctx.seat, command: cmd });
+      } catch {
+        // fail open
+      }
+      allow();
+    }
+    allow();
+  }
+
+  if (ctx.seat === "design_peer") {
+    const realSafe = (p) => {
+      const abs = stripTrailingSlash(resolve(p));
+      try { return stripTrailingSlash(realpathSync(abs)); } catch {
+        const parent = stripTrailingSlash(resolve(abs, ".."));
+        if (parent !== abs) {
+          try { return stripTrailingSlash(join(realpathSync(parent), abs.slice(parent.length + 1))); } catch {}
+        }
+        return abs;
+      }
+    };
+    const baseRoot = realSafe(agyCapabilityPolicy.resolveAgySeatProjectRoot(ctx) || process.cwd());
+    const resolvedState = ctx.stateDir ? realSafe(ctx.stateDir) : "";
+    let disposition = String(process.env.PASEO_FACTORY_DISPOSITION ?? "").trim().toLowerCase();
+    if (!disposition && ctx.stateDir && ctx.projectSlug) {
+      try {
+        const dlPath = join(ctx.stateDir, "projects", ctx.projectSlug, "design-lead.json");
+        if (existsSync(dlPath)) {
+          const parsed = JSON.parse(readFileSync(dlPath, "utf8"));
+          if (typeof parsed?.activePeer?.disposition === "string") {
+            disposition = parsed.activePeer.disposition.trim().toLowerCase();
+          }
+        }
+      } catch {
+        // fail closed below
+      }
+    }
+    const isWritableDesigner = disposition === "designer";
+    const tmpBase = realSafe(process.env.TMPDIR || "/tmp");
+    const checkDesignPeerPath = (rawTarget) => {
+      const raw = String(rawTarget ?? "").trim();
+      if (raw === "" || raw === "/dev/null") return null;
+      const resolvedCandidate = realSafe(isAbsolute(raw) ? raw : join(baseRoot, raw));
+      if (isProtectedStatePath(resolvedCandidate, resolvedState, undefined)) {
+        return `Write to protected factory state path "${raw}" is forbidden (design-peer-state-fence).`;
+      }
+      if (resolvedCandidate === baseRoot || resolvedCandidate.startsWith(`${baseRoot}/`)) {
+        if (!isWritableDesigner) {
+          return `Write to "${raw}" is forbidden (read-only-design-peer-fence) — this Design Peer disposition is read-only.`;
+        }
+        const rel = resolvedCandidate === baseRoot ? "." : resolvedCandidate.slice(baseRoot.length + 1);
+        if (rel === "design" || rel.startsWith("design/")) {
+          return null;
+        }
+        return `Write to "${rel}" is forbidden (design-peer-write-fence) — writable \`designer\` Design Peers may only edit files inside \`design/**\`.`;
+      }
+      if (resolvedCandidate === tmpBase || resolvedCandidate.startsWith(`${tmpBase}/`) || resolvedCandidate.startsWith("/tmp/") || resolvedCandidate.startsWith("/private/tmp/")) {
+        return null;
+      }
+      return `Write outside project \`design/\` ("${raw}") is forbidden (design-peer-write-fence).`;
+    };
+    if (WRITE_TOOL_NAMES.has(toolName)) {
+      const err = checkDesignPeerPath(extractTargetPath(toolInput));
+      if (err) deny(err);
+      allow();
+    }
+    if (SHELL_TOOL_NAMES.has(toolName)) {
+      const heredocs = inspectShellHeredocs(String(toolInput.CommandLine ?? toolInput.command ?? toolInput.cmd ?? "").trim());
+      const cmd = heredocs.command;
+      if (isProcessKillAgainstFactory(cmd)) deny(PROCESS_KILL_FENCE_MESSAGE);
+      const relFence = releaseFenceReason(cmd);
+      if (relFence) deny(relFence);
+      if (/\bgit\s+(?:add|commit|push|reset|checkout|clean|rebase|merge|tag|cherry-pick)\b/i.test(cmd)) {
+        deny("Design Peer git fence: do not run mutating git commands; the server verifies and commits `design/**` automatically.");
+      }
+      for (const target of extractShellWriteTargets(cmd)) {
+        const err = checkDesignPeerPath(target);
+        if (err) deny(err);
+      }
+      try {
+        agyMcpSchemaHeal.healAgyMcpSchemasForCommand({ seat: ctx.seat, command: cmd });
+      } catch {
+        // fail open
       }
       allow();
     }

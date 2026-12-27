@@ -752,7 +752,7 @@ function correlationsPathFor(stateDir) {
   return join(stateDir, "correlations.json");
 }
 function isValidRole(value) {
-  return value === "supervisor" || value === "lead" || value === "agent";
+  return value === "supervisor" || value === "lead" || value === "agent" || value === "design_lead" || value === "design_peer";
 }
 function isValidRecord(value) {
   if (typeof value !== "object" || value === null) return false;

@@ -43,6 +43,7 @@ import { onHandoffProgressChange } from "./server/handoff-progress.ts";
 import { stateUpdates, supportsSubscriptionContract } from "./shared/rpc.ts";
 import { createLeadMailRuntime, type LeadTurnEndedInput } from "./server/lead-mailbox.ts";
 import { createProductService } from "./server/product-service.ts";
+import { createDesignLeadRunner } from "./server/design-lead-runner.ts";
 import { createDocsAlignmentRunner } from "./server/docs-alignment-runner.ts";
 import { syncPeerHelpersBeforeCreate, injectRoleOnCreate, prefersCodexAutoReview, injectSessionEnv, sanitizeAgentCreateHookResult } from "./server/roles.ts";
 import { factoryRegistryFor } from "./server/projects.ts";
@@ -60,7 +61,7 @@ import { migrateLegacyRootState } from "./server/core/ledger-migration.ts";
 import { consumeStudioEventsSweep, hasActiveStoreReleases, onStoreReleaseActivityChange } from "./server/store-release.ts";
 import { readJsonObject } from "./server/core/store-release-probe.ts";
 
-const SHELL_VERSION = "0.65.1";
+const SHELL_VERSION = "0.66.0";
 
 const log = (message: string) => console.log(`[${PLUGIN_ID}] ${message}`);
 
@@ -365,11 +366,26 @@ export default function contribute(server: PluginServerContext) {
     },
   });
 
+  const designLeadRunner = createDesignLeadRunner({
+    stateDir,
+    home,
+    daemon: () => paseoApi as never,
+    onLog: log,
+    onStateChange: ({ projectSlug, projectRoot }) => {
+      stateHub.emit("surface.design_lead", { projectSlug, projectRoot });
+    },
+    markPluginArchive: (agentId: string) => leadMail.markPluginArchive(agentId),
+    clearPluginArchive: (agentId: string) => leadMail.clearPluginArchive(agentId),
+  });
+
   let booted = false;
   const initializeOrdinaryRuntime = (): void => {
     if (booted || pendingUpgradeFor(stateDir) !== undefined) return;
     void docsAlignmentRunner.recoverInterruptedRuns().catch((err) => {
       log(`docs-alignment: startup recovery deferred — ${err instanceof Error ? err.message : String(err)}`);
+    });
+    void designLeadRunner.recoverInterruptedRuns().catch((err) => {
+      log(`design-lead: startup recovery deferred — ${err instanceof Error ? err.message : String(err)}`);
     });
     factory.history.runSync(() => {
       for (const reg of listProjectRegistrations(stateDir)) {
@@ -619,6 +635,7 @@ export default function contribute(server: PluginServerContext) {
     userHome: homedir(),
     activeSetupProposalRuns,
     docsAlignmentRunner,
+    designLeadRunner,
     ...(pluginDir === undefined ? {} : { pluginDir }),
     daemon: () => paseoApi as never,
     reviveBridge,
@@ -1149,6 +1166,17 @@ export default function contribute(server: PluginServerContext) {
     // schedules the atomic rollup flush — zero Ledger lines per turn.
     usage.recordTurnEnd(input.agentId).catch((error) => log(`usage: turn capture deferred — ${String(error)}`));
     docsAlignmentRunner.notifyTurnAfter({ agentId: input.agentId, outcome: input.outcome });
+    designLeadRunner.notifyTurnAfter({
+      agentId: input.agentId,
+      outcome: {
+        kind: input.outcome.kind,
+        ...(typeof input.outcome.error === "string"
+          ? { error: input.outcome.error }
+          : input.outcome.error && typeof input.outcome.error === "object" && "message" in input.outcome.error
+            ? { error: String(input.outcome.error.message) }
+            : {}),
+      },
+    });
     const quotaAgent = agentInfo
       ? {
           ...(typeof agentInfo.provider === "string" ? { provider: agentInfo.provider } : {}),
@@ -1363,6 +1391,7 @@ export default function contribute(server: PluginServerContext) {
     },
     runDocsAlignment: (alignInput) => docsAlignmentRunner.run(alignInput),
     isDocsAlignmentRunActive: docsAlignmentRunner.isRunActive,
+    designLeadRunner,
     peerMail: leadMail.notifyPeer,
     usageMeter: (input) => usage.meterTaskBoundary(input),
     recordUsage: async (input) => {
@@ -1461,7 +1490,8 @@ export default function contribute(server: PluginServerContext) {
         const isFactoryInternal =
           (typeof openLabels?.factoryInternal === "string" && openLabels.factoryInternal.trim() !== "") ||
           docsAlignmentRunner.isWorktreeCwd(next.cwd) ||
-          docsAlignmentRunner.isActiveAgent(request.agentId);
+          docsAlignmentRunner.isActiveAgent(request.agentId) ||
+          designLeadRunner.isActiveAgent(request.agentId);
         if (!isFactoryInternal) {
           const openedWorkspaceId =
             typeof next.workspaceId === "string" && next.workspaceId.trim() !== "" ? next.workspaceId.trim() : undefined;

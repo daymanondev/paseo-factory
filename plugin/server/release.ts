@@ -12,6 +12,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { isSeatMemoryRelativePathAllowed } from "./core/choke.ts";
+import { TRUSTED_DESIGN_COMMIT_PREFIX, isTrustedDesignStudioCommitPath } from "./core/design-lead.ts";
 import {
   DOCS_ALIGNMENT_ALIGN_COMMIT_SUBJECT,
   DOCS_ALIGNMENT_ALLOWED_RELATIVE_FILES,
@@ -465,6 +466,10 @@ export async function checkRepoReleaseIntegrity(input: {
       ) {
         continue;
       }
+      const isTrustedDesignSubject = commit.subject.startsWith(TRUSTED_DESIGN_COMMIT_PREFIX);
+      if (isTrustedDesignSubject && commit.files.every((file) => isTrustedDesignStudioCommitPath(file))) {
+        continue;
+      }
       const trustedSubject = TRUSTED_STORE_ASSET_COMMIT_SUBJECTS.has(commit.subject);
       if (
         trustedSubject &&
@@ -473,7 +478,9 @@ export async function checkRepoReleaseIntegrity(input: {
         continue;
       }
       for (const file of commit.files) {
-        if (trustedSubject) {
+        if (isTrustedDesignSubject) {
+          if (!isTrustedDesignStudioCommitPath(file)) nonAccepted.push(file);
+        } else if (trustedSubject) {
           if (!isTrustedStoreAssetCommitPath(file, customExpoIconPaths, configuredScreenshotDir)) nonAccepted.push(file);
         } else if (!isSeatMemoryRelativePathAllowed(file)) {
           nonAccepted.push(file);

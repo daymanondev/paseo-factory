@@ -491,6 +491,9 @@ test("designStudioHtml parses cleanly, stays compact, and provides Figma/Claude 
   assert.match(html, /id="sidebar-left"/);
   assert.match(html, /id="sidebar-right"/);
   assert.match(html, /id="pin-popover"/);
+  assert.match(html, /id="btn-approve-handoff"/);
+  assert.match(html, /id="lead-thread"/);
+  assert.match(html, /id="lead-status-pill"/);
   assert.match(html, /Flow Board/);
   assert.doesNotMatch(html, /data-decision|api\/decision|factory:studio-decision|factory:studio-result|X-Scrum-Preview-Token|Waive Gate|Review &amp; Decision/);
 });

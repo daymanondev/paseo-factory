@@ -155,6 +155,7 @@ import type { DaemonPluginAction, DaemonPluginItem, DaemonPluginSourceStatus, Da
 import { createSnapshotCache } from "./snapshot-cache.ts";
 import type { StateHub } from "./state-hub.ts";
 import { clearDocsAlignmentState, docsAlignmentWorktreeDir, inspectProjectDocsAlignment } from "./core/docs-alignment.ts";
+import type { DesignLeadRunner } from "./design-lead-runner.ts";
 import { docsAlignmentInspectionToView, type DocsAlignmentRunner } from "./docs-alignment-runner.ts";
 import { effectiveLanesForReconcile, reconcilePaseoRoleProviders } from "./core/role-providers.ts";
 import { FACTORY_SEAT_PROVIDER_IDS, SEAT_TITLES, inferRoleFromProviderId, isPiSeat, isSupervisorCandidate, resolveEffectiveProviderFamily, resolveEffectiveSupervisorStoreReleaseCapability } from "./roles.ts";
@@ -173,7 +174,7 @@ import type { CompanionCatalogEntry, CompanionToolCatalogEntry, ManageablePlugin
 import type { SpoolLeadDispatchRequest, SpoolSupervisorReportRequest, SpoolReply } from "./spool.ts";
 import {
   openDesignCatalog, openDesignExport, openDesignStatus, openDesignSync, openDesignUnlink, openDesignPreview,
-  designStudioStatus, designStudioSetStyle, designStudioAdoptOpenDesign, designStudioPrep,
+  designStudioStatus, designStudioSetStyle, designStudioAdoptOpenDesign, designStudioPrep, designLeadOpen,
   lanesSet,
   lanesReset,
   lanesSetBatch,
@@ -620,6 +621,8 @@ export interface SurfaceDeps {
   stateHub?: StateHub;
   /** Server-side Project Docs Alignment runner (ADR 0100). */
   docsAlignmentRunner?: DocsAlignmentRunner;
+  /** Persistent Design Lead runner (ADR 0102). */
+  designLeadRunner?: DesignLeadRunner;
   onLog?: (message: string) => void;
 }
 
@@ -4756,6 +4759,27 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
     },
     context?: SurfaceCallContext,
   ) => {
+    if (deps.designLeadRunner) {
+      const res = await deps.designLeadRunner.sendOwnerMessage({
+        projectRoot: project.root,
+        project: project.slug,
+        mode: input.mode,
+        text: input.brief?.trim() || `Prepare Design Studio baseline (${input.mode}).`,
+        ...(input.archetype ? { archetype: input.archetype } : {}),
+        ...(input.lockStyle !== undefined ? { lockStyle: input.lockStyle } : {}),
+      });
+      if (!res.ok) return { ok: false as const, code: res.code, error: res.error };
+      const ensured = await deps.designLeadRunner.ensureLead({ projectRoot: project.root, project: project.slug });
+      if (!ensured.ok) return { ok: false as const, code: ensured.code, error: ensured.error };
+      return {
+        ok: true as const,
+        agentId: ensured.agentId,
+        created: ensured.created,
+        slug: project.slug,
+        projectRoot: project.root,
+        mode: input.mode,
+      };
+    }
     if (input.archetype) {
       await withProjectIngressLock(deps.stateDir, project.slug, async () => {
         const prev = readBrandStyle(project.root);
@@ -4773,21 +4797,10 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       });
       snapshotCache.invalidateAll();
     }
-    const modeGuidance: Record<typeof input.mode, string> = {
-      new: 'Case 1 (0 -> 1 new product design): Dispatch Lead -> `designer` (`disposition: "designer"`, skills `frontend-design`, `web-design-guidelines`) to author `design/brand-style.json` (respect `locked: true` if already set), `design/DESIGN.md`, `design/EXPERIENCE.md`, `design/styles.css`, interactive playable `design/index.html` (`?screen=<id>&state=<state>`), story-grouped `design/screens.html`, `design/design-manifest.json`, `.od-frames/*`, and `design/design-state.json` (`source: "factory-native"`, `status: "draft"`, `adoptionMode: "new"`).',
-      'adopt-incremental': 'Case 2b (Incremental Adopt for existing app): Dispatch Lead -> `scout` (inspect existing app screens, colors, typography) -> `designer` to author `design/brand-style.json` and a baseline `design/` covering core screens plus upcoming feature screens (`adoptionMode: "incremental-adopt"`, `status: "draft"`).',
-      'adopt-full': 'Case 2b (Full Baseline Adopt for existing app): Dispatch Lead -> `scout` -> `designer` to author `design/brand-style.json` and baseline `design/` covering all primary app screens (`adoptionMode: "full-adopt"`, `status: "draft"`).',
-      'feature-update': 'Case 3 (Feature Update Preview on approved baseline): Preserve existing screens and approved navigation so `▶ Play Prototype` runs seamlessly from existing screens into new feature screens. Update/add only the requested feature screens, set `design/design-state.json` to `status: "draft"` with accurate `changedScreens` (`new` | `modified`), and keep `approvedCommit` intact for `Compare vs Approved`.',
-    };
     const directive = [
       `Factory Design Studio prep for \`${project.slug}\` (${project.root}, mode=${input.mode}).`,
       ...(input.brief?.trim() ? [`Owner brief: ${input.brief.trim()}`] : []),
-      modeGuidance[input.mode],
-      'Verification & Design Gate:',
-      '0. When multiple manifest screens share a single HTML entry (`index.html`, `tablet.html`, etc.), ensure it switches views on `?screen=<id>&state=<state>` and `scrum:set-state` messages so Artboard Canvas renders each screen distinctly.',
-      '1. Run `factory open-design lint --dir design` (archetype-aware rules from `design/brand-style.json`).',
-      '2. Dispatch a read-only `reviewer` peer to inspect the prototype screens, flow board, and visual craft against `design/brand-style.json`.',
-      '3. **Design Gate:** STOP once verified and ask the Owner to open **Design Studio** from the Project panel to preview (`▶ Play Prototype`, `Changed / New Only`, `Compare vs Approved`, Pin comments) and click **Approve Design**. Do NOT start `engineer` implementation waves until approved.',
+      'Run `factory open-design lint --dir design` and ask the Owner to review in Factory Design Studio before coding.',
     ].join('\n');
     const anchor = resolveSupervisorAnchorProject(project.slug, project.root);
     const ensured = await serializeSeat(`${anchor.slug}:supervisor`, () =>
@@ -4830,6 +4843,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         if (input.operation === 'preview.url') {
           const started = await serveDesignStudio(project.root, {
             getApprovedCommit: () => readProjectSettings(deps.stateDir, project.slug).designStudioApprovedCommit,
+            getDesignLeadStatus: () => deps.designLeadRunner?.getStatus({ projectRoot: project.root, project: project.slug }) ?? null,
             onBrandStyleSaved: async () => {
               snapshotCache.invalidateAll();
             },
@@ -4843,12 +4857,14 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
                 });
               }
               snapshotCache.invalidateAll();
+              if (info.notifySupervisor !== true) return;
               const anchor = resolveSupervisorAnchorProject(project.slug, project.root);
               const wakeMsg = [
                 `Factory Design Studio approval recorded for \`${project.slug}\`.`,
                 `- Commit: ${info.commitSha ?? '(unchanged)'}`,
                 `- Screens: ${info.screenCount}`,
                 ...(info.archetype ? [`- Brand Style: ${info.archetype}`] : []),
+                '- Spec pointers: `design/DESIGN.md`, `design/design-manifest.json`, `design/brand-style.json`',
                 'The Design Gate is now APPROVED. You may dispatch Lead for implementation waves when ready.',
               ].join('\n');
               await serializeSeat(`${anchor.slug}:supervisor`, () =>
@@ -4857,6 +4873,16 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
             },
             onRequestChanges: async (info) => {
               snapshotCache.invalidateAll();
+              if (deps.designLeadRunner) {
+                await deps.designLeadRunner.sendOwnerMessage({
+                  projectRoot: project.root,
+                  project: project.slug,
+                  text: info.note,
+                  pins: info.pins,
+                  activeScreen: info.activeScreen,
+                });
+                return;
+              }
               const anchor = resolveSupervisorAnchorProject(project.slug, project.root);
               const pinLines = info.pins.map((p, i) =>
                 `  #${i + 1} [${p.screenId} · ${p.viewport} · ${p.state} @ (${p.xPct}%, ${p.yPct}%)]: ${p.note}`,
@@ -4872,13 +4898,34 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
                 ensureSeatUnlocked('supervisor', { projectRoot: anchor.root, message: wakeMsg }, undefined, { roleProvider: true }),
               ).catch(() => {});
             },
+            onSendDesignLeadMessage: async (info) => {
+              snapshotCache.invalidateAll();
+              if (!deps.designLeadRunner) {
+                return { ok: false, message: 'Design Lead runner is unavailable.' };
+              }
+              const res = await deps.designLeadRunner.sendOwnerMessage({
+                projectRoot: project.root,
+                project: project.slug,
+                text: info.message,
+                pins: info.pins,
+                activeScreen: info.activeScreen,
+              });
+              return res.ok
+                ? { ok: true, message: res.message, designLead: res.designLead }
+                : { ok: false, message: res.error };
+            },
+            onCancelDesignLead: async () => {
+              if (!deps.designLeadRunner) return { ok: false, message: 'Design Lead runner is unavailable.' };
+              const res = await deps.designLeadRunner.cancelActiveWork({ projectRoot: project.root, project: project.slug });
+              return res.ok ? { ok: true, message: res.message } : { ok: false, message: res.message };
+            },
             onDiscardDraft: async () => {
               snapshotCache.invalidateAll();
             },
             onPrepDesign: async (info) => {
               const res = await runDesignStudioPrep(project, info);
               return res.ok
-                ? { ok: true as const, message: 'Design wave dispatched to Supervisor.' }
+                ? { ok: true as const, message: deps.designLeadRunner ? 'Dispatched to Design Lead.' : 'Design wave dispatched to Supervisor.' }
                 : { ok: false as const, message: res.error };
             },
           });
@@ -4911,7 +4958,19 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
           archetypes: [...BRAND_STYLE_ARCHETYPES],
           openDesignLink: link,
           approvedCommit,
+          designLead: deps.designLeadRunner?.getStatus({ projectRoot: project.root, project: project.slug }) ?? null,
         };
+      } catch (error) { return failure(codeOf(error), messageOf(error)); }
+    },
+    async designLeadOpen(input: { projectRoot: string }) {
+      try {
+        const project = projectOrRefusal(input.projectRoot); if (!project.ok) return project;
+        if (!deps.designLeadRunner) {
+          return failure('design-lead-unavailable', 'Design Lead runner is not active on this server.');
+        }
+        const res = await deps.designLeadRunner.ensureLead({ projectRoot: project.root, project: project.slug });
+        if (!res.ok) return failure(res.code, res.error);
+        return res;
       } catch (error) { return failure(codeOf(error), messageOf(error)); }
     },
     async designStudioSetStyle(input: {
@@ -6117,6 +6176,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       const project = target.project;
 
       await deps.docsAlignmentRunner?.cancelForProject(project.slug);
+      await deps.designLeadRunner?.archiveProjectAgents(project.slug);
 
       if (deps.productService !== undefined) {
         await handleProjectDeleteProductCoordination(
@@ -6229,6 +6289,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         catch (err) { return failure("repository-reset-refused", messageOf(err)); }
       }
       await deps.docsAlignmentRunner?.cancelForProject(project.slug);
+      await deps.designLeadRunner?.archiveProjectAgents(project.slug);
       const daemon = resolveDaemon(context);
       const { projectDir, worktreesDir, projectTaskSet, archivedAgents } =
         await cleanupProjectArtifacts(daemon, project, {
@@ -9058,6 +9119,7 @@ export function registerSurfaceRpc(
   server.handle(designStudioSetStyle, input => handlers.designStudioSetStyle(input));
   server.handle(designStudioAdoptOpenDesign, input => handlers.designStudioAdoptOpenDesign(input));
   server.handle(designStudioPrep, (input, context) => handlers.designStudioPrep(input, pass(context)));
+  server.handle(designLeadOpen, input => handlers.designLeadOpen(input));
   server.handle(accountsImportCodex, input => handlers.accountsImportCodex(input));
   server.handle(accountsLoginCodex, input => handlers.accountsLoginCodex(input));
   server.handle(accountsTestCodex, input => handlers.accountsTestCodex(input));
