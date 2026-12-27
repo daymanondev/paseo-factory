@@ -657,7 +657,7 @@ test("DesignLeadRunner passes provider/model on create, extracts Paseo TurnTimel
     }),
   );
 
-  const createdProviders: string[] = [];
+  const createdConfigs: Array<{ provider: string; featureValues?: Record<string, unknown>; providerOptions?: Record<string, unknown> }> = [];
   const agents = new Map<string, { id: string; labels: Record<string, string>; cwd: string; status: string }>();
   let seq = 1;
   let runnerRef!: ReturnType<typeof createDesignLeadRunner>;
@@ -666,8 +666,13 @@ test("DesignLeadRunner passes provider/model on create, extracts Paseo TurnTimel
       async list() {
         return { entries: [...agents.values()].map((agent) => ({ agent })) };
       },
-      async create(input: { config: { provider: string }; cwd: string; title: string; labels: Record<string, string> }) {
-        createdProviders.push(input.config.provider);
+      async create(input: {
+        config: { provider: string; featureValues?: Record<string, unknown>; providerOptions?: Record<string, unknown> };
+        cwd: string;
+        title: string;
+        labels: Record<string, string>;
+      }) {
+        createdConfigs.push(input.config);
         const id = `agent-${seq++}`;
         agents.set(id, { id, labels: input.labels, cwd: input.cwd, status: "idle" });
         return { id };
@@ -738,18 +743,33 @@ test("DesignLeadRunner passes provider/model on create, extracts Paseo TurnTimel
     await new Promise((r) => setTimeout(r, 25));
   }
 
-  assert.deepEqual(createdProviders, [
-    "antigravity/gemini-pro-orchestrator-neon",
-    "codex/gpt-6.2-sol",
-  ]);
+  assert.deepEqual(
+    createdConfigs.map((c) => c.provider),
+    ["antigravity/gemini-pro-orchestrator-neon", "codex/gpt-6.2-sol"],
+  );
+  for (const cfg of createdConfigs) {
+    assert.equal(cfg.featureValues?.auto_accept, undefined);
+    assert.equal(cfg.providerOptions?.auto_accept, undefined);
+  }
   const finalState = readDesignLeadState(stateDir, slug);
   assert.ok(finalState.messages.some((m) => m.role === "lead" && m.text.includes("Direct turn.after reply from Design Lead.")));
   assert.equal(finalState.waves[0]?.summary, "Nested TurnTimelineEntry scout report.");
 
-  // Verify injectRoleOnCreate sets modeId="auto" for codex and skips baked systemPrompt under liveRoleContract
+  // Verify injectRoleOnCreate sets modeId="auto" for codex, strips auto_accept, and sets multi_agent_v2=false
   const createdCodex = injectRoleOnCreate(
     {
-      config: { provider: "codex/gpt-6.2-sol", cwd: root } as { provider: string; cwd: string; modeId?: string },
+      config: {
+        provider: "codex/gpt-6.2-sol",
+        cwd: root,
+        featureValues: { auto_accept: true },
+        providerOptions: { auto_accept: true },
+      } as {
+        provider: string;
+        cwd: string;
+        modeId?: string;
+        featureValues?: Record<string, unknown>;
+        providerOptions?: Record<string, unknown>;
+      },
       labels: { factoryInternal: "design-peer", designDisposition: "designer", project: slug, task: "t1" },
     },
     stateDir,
@@ -757,6 +777,9 @@ test("DesignLeadRunner passes provider/model on create, extracts Paseo TurnTimel
     { liveRoleContract: true },
   );
   assert.equal(createdCodex?.config.modeId, "auto");
+  assert.equal(createdCodex?.config.featureValues, undefined);
+  assert.equal(createdCodex?.config.providerOptions?.auto_accept, undefined);
+  assert.deepEqual(createdCodex?.config.providerOptions?.features, { multi_agent_v2: false });
 
   const createdLiveLead = injectRoleOnCreate(
     {

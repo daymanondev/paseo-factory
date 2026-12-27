@@ -323,7 +323,6 @@ export function createDesignLeadRunner(deps: DesignLeadRunnerDeps) {
         : providerCfg?.thinkingOptionId
           ? { thinkingOptionId: providerCfg.thinkingOptionId }
           : {}),
-      featureValues: { auto_accept: true },
     };
     const reg = readProjectRegistration(deps.stateDir, input.slug);
     const realProjectRoot = safeRealpath(input.projectRoot);
@@ -375,7 +374,9 @@ export function createDesignLeadRunner(deps: DesignLeadRunnerDeps) {
       try {
         return await createInWs(targetWorkspaceId);
       } catch (err) {
-        log(`design-lead: workspace ${targetWorkspaceId} create failed (${err instanceof Error ? err.message : String(err)}) — recovering`);
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/Invalid provider|Unrecognized key/i.test(msg)) throw err;
+        log(`design-lead: workspace ${targetWorkspaceId} create failed (${msg}) — recovering`);
         const restored = await restoreDaemonWorkspaceViaWs(deps.home, targetWorkspaceId);
         if (restored.ok) {
           try {

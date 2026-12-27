@@ -1447,7 +1447,7 @@ export function createDocsAlignmentRunner(deps: DocsAlignmentRunnerDeps): DocsAl
       const workerConfig = {
         provider: `${laneConfig.provider}/${laneConfig.model}`,
         ...(laneConfig.thinkingOptionId !== undefined ? { thinkingOptionId: laneConfig.thinkingOptionId } : {}),
-        featureValues: { auto_accept: true },
+        ...(laneConfig.provider === "opencode" ? { featureValues: { auto_accept: true } } : {}),
       };
       const workerLabels = {
         factoryInternal: "docs-alignment",

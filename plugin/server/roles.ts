@@ -1169,10 +1169,39 @@ export function injectRoleOnCreate<R extends AgentCreateRequest>(
       };
     }
     if (providerFamily === "opencode") {
+      const existingFeatures = isRecord(nextConfig.featureValues) ? nextConfig.featureValues : {};
+      const existingOpts = isRecord(nextConfig.providerOptions) ? nextConfig.providerOptions : {};
+      nextConfig.featureValues = { ...existingFeatures, auto_accept: true };
+      nextConfig.providerOptions = { ...existingOpts, auto_accept: true };
       nextConfig.toolPolicy = { preapproved: [] };
       nextConfig.modeId = "build";
     } else if (providerFamily === "codex") {
+      const existingOpts = isRecord(nextConfig.providerOptions) ? { ...nextConfig.providerOptions } : {};
+      delete existingOpts.auto_accept;
+      const existingCodexFeatures = isRecord(existingOpts.features) ? existingOpts.features : {};
       nextConfig.modeId = "auto";
+      nextConfig.providerOptions = {
+        ...existingOpts,
+        features: { ...existingCodexFeatures, multi_agent_v2: false },
+      };
+      if (isRecord(nextConfig.featureValues)) {
+        const cleanFeatures = { ...nextConfig.featureValues };
+        delete cleanFeatures.auto_accept;
+        if (Object.keys(cleanFeatures).length > 0) nextConfig.featureValues = cleanFeatures;
+        else delete nextConfig.featureValues;
+      }
+    } else if (providerFamily !== "copilot") {
+      if (isRecord(nextConfig.featureValues) && "auto_accept" in nextConfig.featureValues) {
+        const cleanFeatures = { ...nextConfig.featureValues };
+        delete cleanFeatures.auto_accept;
+        if (Object.keys(cleanFeatures).length > 0) nextConfig.featureValues = cleanFeatures;
+        else delete nextConfig.featureValues;
+      }
+      if (isRecord(nextConfig.providerOptions) && "auto_accept" in nextConfig.providerOptions) {
+        const cleanOpts = { ...nextConfig.providerOptions };
+        delete cleanOpts.auto_accept;
+        nextConfig.providerOptions = cleanOpts;
+      }
     }
     if (isDesignLead && !(options?.liveRoleContract === true && providerFamily !== "pi")) {
       const existingPrompt = typeof nextConfig.systemPrompt === "string" ? nextConfig.systemPrompt : "";
