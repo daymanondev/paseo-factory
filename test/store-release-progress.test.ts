@@ -533,3 +533,76 @@ test("Production observation matches upload receipt and preserves failed run, ig
     assert.equal(check(change).lastRun?.playObservation, undefined);
   }
 });
+
+test("release panels show verification, phase ETA, pause, and a failed checkpoint without a false deployment", () => {
+  const input = basePanelInput({ release: { branch: "uat", requestedAt: "2026-12-01T14:55:00Z" } });
+  assert.match(foldPanel(input).activity!.headline, /Verification/);
+  input.ledgerEvents = [
+    { seq: 1, event: "gate_started", task: "OLD", cmd: "build", attempt: 1, ts: "2026-12-01T14:35:00Z" },
+    { seq: 2, event: "gate_finished", task: "OLD", attempt: 1, ts: "2026-12-01T14:50:00Z", exit: 0, verdict: "green", sha: "a".repeat(40), note: "ok" },
+    { seq: 3, event: "gate_started", task: "NEW", cmd: "build", attempt: 1, ts: "2026-12-01T14:56:00Z" },
+  ];
+  const active = { id: "id", task: "NEW", attempt: 1, status: "running" as const, position: 1, aheadCount: 0,
+    aheadLabel: null, paused: false, queuedAt: "2026-12-01T14:55:00Z", startedAt: "2026-12-01T14:56:00Z", stage: "POS tests" };
+  input.gateQueue = [active];
+  const view = foldPanel(input).activity!;
+  assert.equal(view.kind, "release");
+  assert.match(view.headline, /Testing · POS tests/);
+  assert.match(view.detail!, /11 min left in Gate/);
+  input.gateQueue = [{ ...active, status: "queued", paused: true, startedAt: null }];
+  assert.match(foldPanel(input).activity!.headline, /paused/i);
+  input.gateQueue = [];
+  input.ledgerEvents = [...input.ledgerEvents, { seq: 4, event: "gate_finished", task: "NEW", attempt: 1,
+    ts: "2026-12-01T14:59:00Z", exit: 1, verdict: "red", note: "private failure" }];
+  const error = foldPanel(input).activity!;
+  assert.equal(error.tone, "error");
+  assert.doesNotMatch(JSON.stringify(error), /private failure|Deploying/);
+});
+
+test("deployment evidence matches the published SHA and branch, never an earlier green deploy or a CI build", async () => {
+  const { readDeployment } = await import("../plugin/server/release-progress.ts");
+  const time = Date.parse("2026-12-01T14:55:00Z");
+  const published = { branch: "uat", commit: "a".repeat(40), ts: new Date(time - 60000).toISOString() };
+  const ok = { headBranch: "uat", headSha: "b".repeat(40), status: "completed", conclusion: "success", workflowName: "Deploy UAT",
+    workflowDatabaseId: 12, databaseId: 19, createdAt: new Date(time - 1200000).toISOString(), updatedAt: new Date(time - 900000).toISOString() };
+  const rows = [ok, { ...ok, headSha: published.commit, headBranch: "production" },
+    { ...ok, headSha: published.commit, workflowName: "CI", workflowDatabaseId: 13 }];
+  const read = () => readDeployment("/repo/app", published, time, async call => {
+    assert.equal(call.command, "gh");
+    assert.equal(call.args[0], "run");
+    return Buffer.from(JSON.stringify(rows));
+  });
+  assert.equal(await read(), undefined);
+  const active = { ...ok, headSha: published.commit, databaseId: 21, status: "in_progress", conclusion: "", createdAt: new Date(time - 60000).toISOString() };
+  rows.push(active);
+  const running = await read();
+  assert.equal(running?.label, "Deploying");
+  assert.match(running!.detail, /4 min left/);
+  Object.assign(active, { status: "completed", conclusion: "failure" });
+  assert.equal((await read())?.tone, "error");
+  active.conclusion = "success";
+  assert.equal((await read())?.label, "Deployment succeeded");
+});
+
+test("automatic checkpoints and short Git pushes notify scoped Desktop views and clear live state", async t => {
+  const { onReleaseProgress, releaseProgress, trackRelease } = await import("../plugin/server/release-progress.ts");
+  const { setProjectReleaseSettings } = await import("../plugin/server/core/project-settings.ts");
+  const state = mkdtempSync(join(tmpdir(), "release-progress-"));
+  t.after(() => rmSync(state, { recursive: true, force: true }));
+  const slug = "app-123abc";
+  setProjectReleaseSettings(state, slug, { mode: "auto", branch: "uat" });
+  const phases: string[] = [];
+  const current = () => releaseProgress(state, slug, state, [], Date.now());
+  const off = onReleaseProgress(state, changed => {
+    assert.equal(changed, slug);
+    phases.push(current()?.live?.phase ?? "done");
+  });
+  t.after(off);
+  await trackRelease(state, slug, async update => { update("Pushing branch"); });
+  assert.deepEqual(phases, ["Verification", "Pushing branch", "done"]);
+  assert.equal(current(), undefined);
+  const active = releaseProgress(state, slug, state, [
+    { seq: 1, ts: new Date().toISOString(), event: "gate_started", task: "release-check-123456789abc", attempt: 1, cmd: "build" },
+  ], Date.now());
+  assert.equal(active?.branch, "uat");
+});

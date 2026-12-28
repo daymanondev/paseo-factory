@@ -78,7 +78,7 @@ export function ensureClean(path: string) {
   }
 }
 
-async function remoteHead(c: IntegrationContext, branch: string) {
+export async function remoteHead(c: IntegrationContext, branch: string) {
   git(c.root, "check-ref-format", "--branch", branch);
   if (!git(c.root, "remote").split("\n").includes("origin")) return undefined;
   const ref = "refs/heads/" + branch;

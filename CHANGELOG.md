@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.69.0] - 2026-12-28
+
+### Added
+
+- Lead can request a checkpoint on the integration commit with `lead_release({action: "checkpoint", sha})`. The queue replays the accepted checkpoint and reports back without creating a Peer, pushing a branch or consuming release approval.
+- A checkpoint can opt into reuse for changes confined to verification Markdown. Factory checks the tested parent, command, host environment, approval and evidence. The new report cites the original SHA.
+- Project and overview panels show release progress, queue state, estimated Gate time and GitHub Actions deployment results matched to the released commit and branch.
+
 ## [0.68.0] - 2026-12-28
 
 ### Added

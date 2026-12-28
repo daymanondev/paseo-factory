@@ -1,3 +1,4 @@
+import { checkpointIdentity, reuseVerificationReport, type CheckpointSource } from "./checkpoint-reuse.ts";
 import { integrationTarget, isIntegrated, ensureClean, requireCheckpoint, pendingTips } from "./integration.ts";
 import { pendingUpgradeFor } from "./upgrade-state.ts";
 import { readLocalWriterIdentity } from "./writer-identity.ts";
@@ -1272,6 +1273,7 @@ export function createFactory(options: FactoryOptions): Factory {
     };
   };
 
+  let checkpointSource: CheckpointSource | undefined;
   const executeClaimPipeline = async (input: {
     task: string;
     attempt: number;
@@ -1400,13 +1402,17 @@ export function createFactory(options: FactoryOptions): Factory {
       );
     }
 
+    const gateTimeout = timeoutMs ?? options.timeoutMs ?? contractTimeoutMs(contract);
+    const identity = isReadOnlyPeerDisposition(contract.disposition) ? undefined : checkpointIdentity(contract, gateTimeout);
+    const reused = signal?.aborted || shutdownSignal?.aborted ? undefined
+      : reuseVerificationReport(checkpointSource, identity, ledger.events, executionDir, resolved.full);
     let result: GateResult;
     try {
-      result = await runGate({
+      result = reused ?? await runGate({
         cmd: contract.gate,
         cwd: executionDir,
         ...(contract.artifact.trim() === "" ? {} : { artifact: contract.artifact }),
-        timeoutMs: timeoutMs ?? options.timeoutMs ?? contractTimeoutMs(contract),
+        timeoutMs: gateTimeout,
         ...(signal === undefined ? {} : { signal }),
         ...(shutdownSignal === undefined ? {} : { shutdownSignal }),
         ...(cancelNote === undefined ? {} : { cancelNote }),
@@ -1487,7 +1493,11 @@ export function createFactory(options: FactoryOptions): Factory {
       }
     }
 
-    return finish(finishCtx, attempt, result, resolved.full, watchContext());
+    const outcome = await finish(finishCtx, attempt, result, resolved.full, watchContext());
+    if (!reused && identity && outcome.verdict === "green") {
+      checkpointSource = { identity, gate: outcome.gate };
+    }
+    return outcome;
   };
 
   const resolveAcceptanceCheck = (

@@ -417,14 +417,14 @@ function NowRunningSection({
     );
   }
 
-  if (activity.kind === "wave" || activity.kind === "directive") {
+  if (activity.kind === "wave" || activity.kind === "directive" || activity.kind === "release") {
     const sinceMs = activity.sinceAt !== null ? Date.parse(activity.sinceAt) : Number.NaN;
     const elapsed = Number.isFinite(sinceMs) ? formatElapsedDuration(Math.max(0, now - sinceMs)) : null;
     const badgeLabel = activity.badgeLabel ?? (activity.kind === "wave" ? "Active wave" : "Directive");
     const badgeColour =
       activity.tone === "error" ? palette.bad : activity.tone === "waiting" ? palette.wait : palette.ok;
     return (
-      <Card theme={theme} testID="factory-panel-now-running" gap={SPACING[1]}>
+      <Card theme={theme} testID={activity.kind === "release" ? "factory-panel-release-progress" : "factory-panel-now-running"} gap={SPACING[1]}>
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: SPACING[1.5] }}>
           <ToneBadge theme={theme} label={badgeLabel} colour={badgeColour} dot />
           <Text style={{ ...text(theme, "rowTitle"), flex: 1, minWidth: 160 }} numberOfLines={2}>

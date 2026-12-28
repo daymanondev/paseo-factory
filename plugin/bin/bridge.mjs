@@ -2229,7 +2229,7 @@ var sharedTools = {
       type: "object",
       properties: {
         task: { type: "string", description: "Unique Task ID (letters, digits, '.', '_', '-')." },
-        gate: { type: "string", description: "Gate command to verify the Task's outcome and regression invariants. Workers run focused checks only. Leave full suites to one checkpoint. Emit [factory-stage] build, typecheck, tests, tests:pos, tests:api or registry before each phase. Mandatory for writable dispositions (engineer | designer); optional (defaults to empty) for scout | architect | reviewer (ADR 0054)." },
+        gate: { type: "string", description: "Gate command to verify the Task's outcome and regression invariants. Workers run focused checks only. Leave full suites to one checkpoint. When inputs come only from tracked code outside docs/verification and stable host env, put # factory:reuse-verification-docs alone on line 1 of identical checkpoint commands to reuse a fresh green build for report-only edits. Emit [factory-stage] build, typecheck, tests, tests:pos, tests:api or registry before each phase. Mandatory for writable dispositions (engineer | designer); optional (defaults to empty) for scout | architect | reviewer (ADR 0054)." },
         gateTier: {
           type: "string",
           enum: ["wave", "checkpoint"],
@@ -2434,14 +2434,16 @@ var sharedTools = {
   },
   lead_release: {
     name: "lead_release",
-    description: "Publish a Gate-verified Release for the Project at `version` (`vX.Y.Z`): creates an annotated tag on HEAD, fast-forward pushes the configured Release branch to `origin`, pushes the tag, and creates the GitHub Release (within the Owner's Release mode).",
+    description: "Use action checkpoint with full integration sha before release. Sync upstream and reuse or queue the latest accepted checkpoint without a Peer. Review changed HEAD on base-moved. End turn if queued. Publish separately at `version` (`vX.Y.Z`): creates an annotated tag on HEAD, fast-forward pushes the configured Release branch to `origin`, pushes the tag, and creates the GitHub Release (within the Owner's Release mode).",
     inputSchema: {
       type: "object",
       properties: {
+        action: { type: "string", enum: ["checkpoint", "publish"], description: "Defaults to publish. Checkpoint never pushes or tags." },
+        sha: { type: "string", description: "Required for checkpoint only. Full integration HEAD." },
         version: { type: "string", description: 'Semver version to release (e.g. "0.14.0").' },
         workspace: { type: "string", description: "Optional Project root path." }
       },
-      required: ["version"]
+      required: []
     }
   },
   lead_store_release: {
@@ -5138,8 +5140,15 @@ async function handleToolCall(name, rawArgs) {
   }
 
   if (name === "lead_release") {
+    const checkpoint = args.action === "checkpoint";
+    if (checkpoint) {
+      if (args.version !== undefined || args.gate !== undefined || typeof args.sha !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(args.sha))
+        return toolResult("Checkpoint requires only the full integration sha and optional workspace.", true);
+    } else if ((args.action !== undefined && args.action !== "publish") || args.sha !== undefined) {
+      return toolResult("Use action checkpoint with sha or publish with version.", true);
+    }
     const version = typeof args.version === "string" ? args.version.trim() : "";
-    if (version === "") {
+    if (!checkpoint && version === "") {
       return toolResult("lead_release requires a non-empty `version` string (e.g. \"0.14.0\").", true);
     }
     const workspace =
@@ -5149,7 +5158,7 @@ async function handleToolCall(name, rawArgs) {
     const reply = await roundTripSpool(ctx, {
       id: randomId(),
       kind: "release",
-      version,
+      ...(checkpoint ? { action: "checkpoint", sha: args.sha } : { version }),
       ...(ctx.projectSlug !== undefined ? { projectSlug: ctx.projectSlug } : {}),
       ...(workspace !== undefined && workspace !== null && workspace !== "" ? { workspace } : {}),
       seat: "lead",

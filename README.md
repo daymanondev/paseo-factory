@@ -12,7 +12,9 @@ cannot edit. A green verdict is evidence, not acceptance.
 
 See the [integration recovery runbook](docs/adr/0103-isolated-integration-and-recovery.md) for blocked merges, isolated checkouts and exact-commit verification.
 
-**Status: v0.68.0.** The verification core and installed plugin have automated
+See [release checkpoints and progress](docs/adr/0104-release-checkpoints-and-progress.md) for the Lead workflow and safe verification report reuse.
+
+**Status: v0.69.0.** The verification core and installed plugin have automated
 validation through `npm run check`; the CI workflow covers Node 22 and 24.
 The Paseo 0.13 plugin owns the Ledger as its single
 writer and serves CLI, MCP and surface RPC entrances. Acceptance uses trusted

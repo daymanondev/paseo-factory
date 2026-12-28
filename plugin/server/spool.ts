@@ -1,4 +1,5 @@
-import { queueIntegrationCheck, recoverIntegration } from "./integration.ts";
+import { trackRelease } from "./release-progress.ts";
+import { queueIntegrationCheck, recoverIntegration, releaseCheckpoint } from "./integration.ts";
 import { integrationTarget } from "./core/integration.ts";
 import { pendingLandings } from "./core/task-state.ts";
 import { spoolRequestSemanticKey } from "./core/mcp/transport.ts";
@@ -63,7 +64,7 @@ const SPOOL_PEER_ASK_SOURCES = ["agent_ask", "legacy_blocker"] as const;
 import { CorrelationRegistry, readCorrelations } from "./core/correlations.ts";
 import { loadLanes, normalizeLanesWithProviders, parseLane, PEER_THINKING_LEVELS, providerCatalogAlias, resolveEffectivePeerThinking, resolvePeerThinkingLane } from "./core/lanes.ts";
 import type { Lanes, LaneThinkingCatalogEntry, PeerThinkingLevel } from "./core/lanes.ts";
-import { listProjectRegistrations, readProjectRegistration, resolveProject, writeProjectRegistration } from "./core/project.ts";
+import { listProjectRegistrations, projectStateDir, readProjectRegistration, resolveProject, writeProjectRegistration } from "./core/project.ts";
 import { findProductByProject, readProductRegistration, resolveProductMember } from "./core/products.ts";
 import type { ProductContractPolicy } from "./core/products.ts";
 import { linkedListFiles, linkedReadFile } from "./core/product-contracts.ts";
@@ -618,10 +619,12 @@ export interface AskRequest {
   projectSlug?: string;
 }
 
-export interface SpoolReleaseRequest {
+export type SpoolReleaseRequest = (
+  | { action: "checkpoint"; sha: string }
+  | { action?: "publish"; version: string }
+) & {
   id: string;
   kind: "release";
-  version: string;
   workspace?: string;
   projectSlug?: string;
   submitter?: string;
@@ -1547,13 +1550,16 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
     };
   }
   if (req.kind === "release") {
-    if (typeof req.version !== "string" || req.version.trim() === "") return undefined;
+    if (req.action !== undefined && req.action !== "checkpoint" && req.action !== "publish") return undefined;
+    if (req.action === "checkpoint") {
+      if (req.version !== undefined || req.gate !== undefined || typeof req.sha !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(req.sha)) return undefined;
+    } else if (req.sha !== undefined || typeof req.version !== "string" || req.version.trim() === "") return undefined;
     if (req.workspace !== undefined && (typeof req.workspace !== "string" || req.workspace.trim() === "")) return undefined;
     if (req.projectSlug !== undefined && (typeof req.projectSlug !== "string" || req.projectSlug.trim() === "")) return undefined;
     return {
       id: req.id,
       kind: "release",
-      version: req.version.trim(),
+      ...(req.action === "checkpoint" ? { action: "checkpoint" as const, sha: req.sha as string } : { version: (req.version as string).trim() }),
       ...(req.workspace === undefined ? {} : { workspace: req.workspace }),
       ...(req.projectSlug === undefined ? {} : { projectSlug: req.projectSlug }),
       ...submitterField,
@@ -3445,6 +3451,23 @@ export function createGateQueueSettler(input: {
       item.useRootFactory === true || input.registry === undefined
         ? input.rootFactory
         : input.registry.factoryForProject(item.projectSlug);
+    const releaseContract = item.mechanical === "lead_verify" && item.task === "release-check-" + item.sha.slice(0, 12)
+      ? targetFactory.contractFor(item.task) : undefined;
+    if (releaseContract?.gateTier === "checkpoint" && releaseContract.by === "lead" &&
+        releaseContract.base === item.sha && releaseContract.workspace === item.cwd &&
+        dirname(item.cwd) === join(projectStateDir(targetFactory.stateDir, item.projectSlug), "integration")) {
+      let text = "Release checkpoint RED. Inspect the report before retrying. No publication.";
+      if (outcome.verdict === "green") {
+        try {
+          await targetFactory.accept({ task: item.task, attempt: outcome.attempt, accepted_by: "system", authority: "lead" });
+          text = "Release checkpoint GREEN. Call lead_release with version after the required review. No Peer or report-only commit needed.";
+        } catch {
+          text = "Release checkpoint needs review. Inspect the ledger before publishing.";
+        }
+      }
+      await input.peerMail?.({ kind: "verdict", projectSlug: item.projectSlug, task: item.task, text: text + " SHA " + item.sha });
+      return;
+    }
     // Owner checkpoints have no Peer to wake and never dispatch release work.
     if (item.task.startsWith("integration-check-") && item.mechanical && item.cwd.includes("/integration/")) return;
     await settleClaimOutcome({
@@ -5359,6 +5382,15 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
           message: "release requires a registered Project workspace",
         };
       }
+      if (request.action === "checkpoint") {
+        if (effectiveSeat !== "lead" || !gateQueue) throw new FactoryError("lead-required", "Use the Lead seat with the Desktop Gate queue.");
+        const registered = readProjectRegistration(factory.stateDir, target.projectSlug);
+        if (!registered || registered.root !== target.projectRoot || routedSlug !== target.projectSlug)
+          throw new FactoryError("unknown-project", "Checkpoint requires the registered Project root.");
+        const context = { stateDir: factory.stateDir, slug: target.projectSlug, root: target.projectRoot };
+        const summary = await releaseCheckpoint(factory, context, gateQueue, request.sha);
+        return { id: request.id, ok: true, summary };
+      }
       const res = await releaseProject({
         factory,
         stateDir: factory.stateDir,
@@ -5672,7 +5704,7 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
       priorAcceptance?.accepted_by === "system" &&
       priorAcceptance.attempt === request.attempt;
     const acceptedBy = request.by ?? request.submitter;
-    const accepted = await executeAcceptance(
+    const accept = () => executeAcceptance(
       factory,
       {
         task: request.task,
@@ -5688,6 +5720,9 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         ...(deps.clearPluginArchive !== undefined ? { clearPluginArchive: deps.clearPluginArchive } : {}),
       },
     );
+    const accepted = routedSlug && acceptContract && !isReadOnlyPeerDisposition(acceptContract.disposition)
+      ? await trackRelease(factory.stateDir, routedSlug, phase => { phase("Merging"); return accept(); })
+      : await accept();
     if (!alreadyAutoSettled) {
       // The acceptance is a terminal Task boundary too (v0.0.87, ADR 0043 §3):
       // the accepted attempt's Peer gets its final flush and — when tokens

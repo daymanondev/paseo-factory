@@ -247,3 +247,179 @@ test("a task that changes after Gate approval cannot be removed or integrated", 
   assert.equal(readFileSync(join(worktree, "app"), "utf8"), "new unreviewed file");
   assert.equal(integrationTarget(context), undefined);
 });
+
+test("an opted-in verification report reuses a completed checkpoint and still records evidence on the new SHA", async (t) => {
+  const { context, factory, dir } = setup(t);
+  const { path } = await prepareIntegration(context, factory);
+  const marker = join(dir, "builds");
+  const gate = `# factory:reuse-verification-docs\necho run >> "${marker}" && test -s app`;
+  async function run(task: string, cmd = gate) {
+    const sha = git(path, "rev-parse", "HEAD");
+    factory.setContract({ task, workspace: path, gate: cmd, gateTier: "checkpoint" });
+    const result = await factory.claim({ task, sha, mechanical: "lead_verify" });
+    assert.equal(result.verdict, "green");
+    assert.equal(result.gate.sha, sha);
+    await factory.accept({ task, attempt: 1 });
+    return result.gate;
+  }
+  const first = await run("BUILD");
+  mkdirSync(join(path, "docs/verification"), { recursive: true });
+  const report = join(path, "docs/verification/result.md");
+  writeFileSync(report, "results");
+  gitCommitChanges(path, "verification evidence");
+  const next = await run("REPORT");
+  assert.equal(readFileSync(marker, "utf8"), "run\n");
+  assert.match(next.note, /reused/i);
+  assert.ok(next.note.includes(first.sha!));
+  assert.equal(requireCheckpoint(factory, integrationTarget(context)!).task, "REPORT");
+  writeFileSync(report, "more results");
+  writeFileSync(join(path, "pnpm-lock.yaml"), "changed");
+  gitCommitChanges(path, "dependencies");
+  await run("DEPS");
+  writeFileSync(report, "new results");
+  gitCommitChanges(path, "report");
+  await run("POLICY", gate + " && test -s docs/verification/result.md");
+  assert.equal(readFileSync(marker, "utf8"), "run\nrun\nrun\n");
+});
+
+test("Lead checkpoints the merged integration SHA through the queue without a Peer, push or duplicate run", async (t) => {
+  const { root, dir, context } = setup(t);
+  const { createFactoryRegistry } = await import("../plugin/server/projects.ts");
+  const { createGateQueue } = await import("../plugin/server/gate-queue.ts");
+  const { ensureProjectRegistered, resolveProject } = await import("../plugin/server/core/project.ts");
+  const { setProjectReleaseSettings } = await import("../plugin/server/core/project-settings.ts");
+  const { createGateQueueSettler, handleSpoolRequest, parseSpoolRequest } = await import("../plugin/server/spool.ts");
+  const stateDir = join(context.stateDir, "direct");
+  const registry = createFactoryRegistry({ stateDir });
+  const project = resolveProject(root);
+  assert(project.ok);
+  ensureProjectRegistered(stateDir, project);
+  const factory = registry.factoryForProject(project.slug);
+  const remote = join(dir, "origin");
+  git(root, "clone", root, remote);
+  git(root, "remote", "add", "origin", remote);
+  const target = await prepareIntegration({ ...context, stateDir }, factory);
+  writeFileSync(join(target.path, "app"), "landed");
+  const sha = gitCommitChanges(target.path, "product");
+  factory.setContract({
+    task: "PRODUCT",
+    workspace: target.path,
+    gate: "test -s app && test ! -e owner",
+    gateTier: "checkpoint",
+  });
+  await factory.claim({ task: "PRODUCT", sha, mechanical: "lead_verify" });
+  await factory.accept({ task: "PRODUCT", attempt: 1 });
+  const messages: string[] = [];
+  const gateQueue = createGateQueue({
+    stateDir,
+    factory: registry.root,
+    registry,
+    onSettled: createGateQueueSettler({
+      rootFactory: registry.root,
+      registry,
+      peerMail: async (msg) => {
+        messages.push(msg.text);
+      },
+    }),
+  });
+  t.after(() => gateQueue.stop());
+  const send = async (pin: string, seat = "lead") => {
+    const req = parseSpoolRequest({
+      id: "check",
+      kind: "release",
+      action: "checkpoint",
+      sha: pin,
+      seat,
+      projectSlug: context.slug,
+      workspace: root,
+    });
+    assert(req);
+    return handleSpoolRequest(registry.root, req, { gateQueue }, registry);
+  };
+  setProjectReleaseSettings(stateDir, project.slug, { mode: "on-request", branch: "uat" });
+  assert.equal((await send(sha)).ok, false);
+  const payload = { id: "bad", kind: "release", action: "checkpoint", sha, seat: "lead", projectSlug: context.slug };
+  for (const invalid of [{ version: "1.2.3" }, { gate: "true" }, { sha: "bad" }, { action: "other" }])
+    assert.equal(parseSpoolRequest({ ...payload, ...invalid }), undefined);
+  setProjectReleaseSettings(stateDir, project.slug, { mode: "auto", branch: "uat" });
+  for (const seat of ["agent", "supervisor"]) assert.equal((await send(sha, seat)).ok, false);
+  const ready = await send(sha);
+  assert(ready.ok && /already green/i.test(ready.summary), JSON.stringify(ready));
+  writeFileSync(join(remote, "upstream"), "change");
+  const upstream = gitCommitChanges(remote, "upstream");
+  assert.equal((await send(sha)).ok, false);
+  const next = git(target.path, "rev-parse", "HEAD");
+  assert.notEqual(next, sha);
+  gateQueue.pause();
+  const queued = await send(next);
+  assert(queued.ok && /queued/i.test(queued.summary), JSON.stringify(queued));
+  assert.equal((await send(next)).ok, false);
+  assert.equal(gateQueue.snapshot().queued.length, 1);
+  gateQueue.resume();
+  for (let i = 0; i < 150 && !messages.length; i++) await new Promise((r) => setTimeout(r, 30));
+  assert.match(messages.join(" "), /green.*lead_release/i);
+  const proof = requireCheckpoint(factory, integrationTarget({ ...context, stateDir })!);
+  assert.equal(factory.worktreeFor(proof.task), undefined);
+  assert(factory.ledger.events.some((e) => e.event === "attempt_accepted" && e.task === proof.task));
+  assert.equal(factory.ledger.events.filter((e) => e.event === "gate_started").length, 2);
+  assert.equal(git(remote, "rev-parse", "HEAD"), upstream);
+  assert(!existsSync(join(root, "upstream")));
+  assert.equal(git(root, "tag", "--list"), "");
+
+  // Once the tested revision reaches the remote, another author can advance
+  // the branch without creating a merge. The new tip still needs its own Gate.
+  git(remote, "fetch", root, next);
+  git(remote, "merge", "--ff-only", next);
+  writeFileSync(join(remote, "app"), "newly published");
+  const advanced = gitCommitChanges(remote, "fast-forward");
+  assert.equal((await send(next)).ok, false);
+  assert.equal(git(target.path, "rev-parse", "HEAD"), advanced);
+  const fresh = await send(advanced);
+  assert(fresh.ok && /queued/i.test(fresh.summary), JSON.stringify(fresh));
+  for (let i = 0; i < 150 && messages.length < 2; i++) await new Promise((r) => setTimeout(r, 30));
+  assert.match(messages[1]!, /green.*lead_release/i);
+  writeFileSync(join(remote, "app"), "");
+  const failing = gitCommitChanges(remote, "failing upstream");
+  assert.equal((await send(advanced)).ok, false);
+  assert((await send(failing)).ok);
+  for (let i = 0; i < 150 && messages.length < 3; i++) await new Promise((r) => setTimeout(r, 30));
+  assert.match(messages[2]!, /RED/);
+  assert.throws(() => requireCheckpoint(factory, integrationTarget({ ...context, stateDir })!), /green checkpoint/);
+  assert.equal(factory.ledger.events.filter((e) => e.event === "attempt_accepted").length, 3);
+  writeFileSync(join(target.path, "app"), "private change");
+  const privateHead = gitCommitChanges(target.path, "private");
+  assert.equal((await send(privateHead)).ok, false);
+  assert.equal(git(remote, "rev-parse", "HEAD"), failing);
+});
+
+test("report reuse fails closed on environment drift, removed evidence, unaccepted work and missing opt-in", async (t) => {
+  const { factory, context, dir } = setup(t);
+  const { path } = await prepareIntegration(context, factory);
+  const count = join(dir, "counter");
+  const gate = `# factory:reuse-verification-docs\necho build >> "${count}"`;
+  mkdirSync(join(path, "docs/verification"), { recursive: true });
+  const run = async (task: string, accept = true, cmd = gate) => {
+    writeFileSync(join(path, "docs/verification/report.md"), task);
+    const sha = gitCommitChanges(path, task);
+    factory.setContract({ task, workspace: path, gateTier: "checkpoint", gate: cmd });
+    const result = await factory.claim({ task, sha, mechanical: "lead_verify" });
+    if (accept) await factory.accept({ task, attempt: 1 });
+    return result.gate;
+  };
+  await run("A", false);
+  await run("B");
+  const key = "FACTORY_TEST_ENV_" + process.pid;
+  try {
+    process.env[key] = "changed";
+    const evidence = await run("C");
+    const { unlinkSync } = await import("node:fs");
+    unlinkSync(evidence.outputPath!);
+    await run("D");
+    const plain = gate.split("\n")[1]!;
+    await run("E", true, plain);
+    await run("F", true, plain);
+  } finally {
+    delete process.env[key];
+  }
+  assert.equal(readFileSync(count, "utf8"), "build\n".repeat(6));
+});

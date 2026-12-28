@@ -31,6 +31,7 @@ import { claimCliBinDir, ensureClaimCli, ensureGitShim, ensureOwnerCli, injectCl
 import { createChoke, normalizeAgentCreateRequest, startGitBlockIngestion } from "./server/choke.ts";
 import { createTimelineFetcher } from "./server/timeline.ts";
 import type { TimelineSourceApi } from "./server/timeline.ts";
+import { onReleaseProgress } from "./server/release-progress.ts";
 import { createGateQueueSettler, spoolRootFor, startSpool } from "./server/spool.ts";
 import { createGateQueue } from "./server/gate-queue.ts";
 import { createUsageRuntime } from "./server/usage-rollup.ts";
@@ -61,7 +62,7 @@ import { migrateLegacyRootState } from "./server/core/ledger-migration.ts";
 import { consumeStudioEventsSweep, hasActiveStoreReleases, onStoreReleaseActivityChange } from "./server/store-release.ts";
 import { readJsonObject } from "./server/core/store-release-probe.ts";
 
-const SHELL_VERSION = "0.68.0";
+const SHELL_VERSION = "0.69.0";
 
 const log = (message: string) => console.log(`[${PLUGIN_ID}] ${message}`);
 
@@ -948,6 +949,9 @@ export default function contribute(server: PluginServerContext) {
     }
   };
   ensureStudioEventsWatcher();
+  const offReleaseStateHub = onReleaseProgress(stateDir, projectSlug => {
+    stateHub.emit("release.activity", { projectSlug });
+  });
   const offStoreReleaseStateHub = onStoreReleaseActivityChange(() => {
     ensureReleaseLabRunsWatcher();
     ensureStudioEventsWatcher();
@@ -1564,6 +1568,7 @@ export default function contribute(server: PluginServerContext) {
     stopped = true;
     notifyPaseoWaiters();
     offHandoffProgress();
+    offReleaseStateHub();
     offStoreReleaseStateHub();
     releaseLabRunsWatcher?.close();
     studioEventsWatcher?.close();

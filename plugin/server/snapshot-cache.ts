@@ -1,3 +1,4 @@
+import { releaseProgress } from "./release-progress.ts";
 /**
  * Snapshot gather, async probes, and short-TTL / StateHub-invalidated caches
  * extracted from `surface-rpc.ts` (Phase B2):
@@ -1148,6 +1149,7 @@ export function createSnapshotCache(deps: SnapshotCacheDeps) {
         supervisorCandidates,
         setupProposal: enrichedProject === null ? null : deps.readRecoveredSetupProposal(enrichedProject.slug),
         ...(panelGateQueue === undefined ? {} : { gateQueue: panelGateQueue }),
+        release: enrichedProject ? releaseProgress(deps.stateDir, enrichedProject.slug, enrichedProject.root, events, panelNow, deps.vaultRunner) : undefined,
         ...(panelStoreRelease !== null ? { storeRelease: panelStoreRelease } : {}),
         ...(panelLatestDirective !== null ? { latestDirective: panelLatestDirective } : {}),
         ...(revivableSeats !== undefined ? { revivableSeats } : {}),

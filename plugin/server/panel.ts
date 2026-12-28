@@ -1,3 +1,4 @@
+import { foldReleaseProgress, type ReleaseProgress } from "./release-progress.ts";
 import type { HandoffProgress } from "../shared/handoff.ts";
 /**
  * The Project panel's server-side view-model (v0.6.0, ADR 0056 §5): the one
@@ -101,6 +102,7 @@ export interface PanelInput {
   setupProposal?: SetupProposalRecord | null;
   storeRelease?: { lastRun: StoreReleaseRunInfo | null; activeHole: StoreReleaseHoleInfo | null } | null;
   latestDirective?: { text: string; ts: string; resolvedByReport: boolean } | null;
+  release?: ReleaseProgress;
   lastRelease?: { version: string; tag: string; ts: string } | null;
   ledgerEvents?: readonly LedgerEvent[];
   product?: ProductPanelContext | null;
@@ -859,6 +861,9 @@ export function foldProjectActivity(
       storeReleaseHole: hole,
     };
   }
+
+  if (input.release && (!input.release.deployment || (!peers.length && !input.gateQueue?.length)))
+    return foldReleaseProgress(input.release, input.ledgerEvents ?? [], input.gateQueue ?? [], input.now);
 
   // 2. Active Serial Wave (open Peer or active/queued Gate)
   const queueEntries = input.gateQueue ?? [];

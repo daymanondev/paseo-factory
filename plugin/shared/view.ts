@@ -1005,7 +1005,7 @@ export const StoreReleaseRunSummarySchema = z.object({
 });
 export type StoreReleaseRunSummary = z.infer<typeof StoreReleaseRunSummarySchema>;
 
-export const ProjectActivityKindSchema = z.enum(["store-release", "wave", "directive", "idle"]);
+export const ProjectActivityKindSchema = z.enum(["store-release", "release", "wave", "directive", "idle"]);
 export type ProjectActivityKind = z.infer<typeof ProjectActivityKindSchema>;
 
 export const ProjectActivityViewSchema = z.object({

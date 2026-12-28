@@ -2827,6 +2827,13 @@ test("bridge.mjs: lead_release runs end-to-end via the Spool against a real bare
           requests: [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "lead_release", arguments: { version } } }],
         });
 
+      const checkpoint = await runMcpSession({
+        args: ["--correlation", leadCorr.correlationId, "--state-dir", stateDir],
+        cwd: repoDir,
+        requests: [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "lead_release", arguments: { action: "checkpoint", sha: landedSha } } }],
+      });
+      assert.match(JSON.stringify(checkpoint[0].result), /release-not-granted/);
+      assert.equal(ghCalls.length, 0);
       // 1. Supervisor and Agent cannot call lead_release
       for (const [roleCorr, label] of [[supCorr, "supervisor"], [agentCorr, "agent"]] as const) {
         const res = await runMcpSession({

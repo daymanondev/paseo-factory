@@ -1,3 +1,4 @@
+import { releaseProgress } from "./release-progress.ts";
 import { saveSkillPack, deleteSkillPack } from './core/skill-packs.ts';
 import { recentSeatModels } from "./seat-model-history.ts";
 import { readPeerHandover } from "./peer-handoff.ts";
@@ -1637,6 +1638,8 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       return true;
     }
     if (slug !== undefined) {
+      const integrationDir = join(projectStateDir(deps.stateDir, slug), "integration");
+      if (normWs.startsWith(realpathSafe(integrationDir) + "/")) return true;
       const worktreesDir = join(projectStateDir(deps.stateDir, slug), "worktrees");
       if (contract.workspace === worktreesDir || contract.workspace.startsWith(`${worktreesDir}/`)) {
         return true;
@@ -4479,6 +4482,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         supervisorCandidates: [],
         setupProposal: readRecoveredSetupProposal(registration.slug),
         gateQueue: panelGateQueueEntries(queueSnap, registration.slug, registration.root, regBySlug),
+        release: releaseProgress(deps.stateDir, registration.slug, registration.root, events, now, deps.vaultRunner),
         storeRelease: storeReleaseState,
         latestDirective,
         ledgerEvents: events,

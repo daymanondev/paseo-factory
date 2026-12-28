@@ -297,7 +297,7 @@ function OverviewProjectRow({
           {project.handoffActive ? (
             <ToneBadge theme={theme} label="Handing off" colour={palette.move} dot />
           ) : null}
-          {project.activity?.kind === "store-release" && project.activity.storeReleaseHole == null ? (
+          {(project.activity?.kind === "store-release" || project.activity?.kind === "release") && project.activity.storeReleaseHole == null ? (
             <ToneBadge
               theme={theme}
               testID={`factory-overview-project-releasing-${project.slug}`}
@@ -394,7 +394,7 @@ function OverviewProjectRow({
           }}
           numberOfLines={1}
         >
-          {`${project.activity.kind === "idle" ? "Last: " : ""}${project.activity.headline}${project.activity.sinceAt !== null ? ` · ${formatRelativeAgo(project.activity.sinceAt, now)}` : ""}`}
+          {`${project.activity.kind === "idle" ? "Last: " : ""}${project.activity.headline}${project.activity.kind === "release" && project.activity.detail ? ` · ${project.activity.detail}` : ""}${project.activity.sinceAt !== null ? ` · ${formatRelativeAgo(project.activity.sinceAt, now)}` : ""}`}
         </Text>
       ) : null}
 

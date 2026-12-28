@@ -5531,3 +5531,17 @@ test("merge blocker shows the retained work and a desktop-only integration retry
   assert.match(mobile,/Retry on Paseo Desktop/);
   assert(!hasHook(mobile,"factory-panel-needs-you-action-merge-blocked"));
 });
+
+test("release progress shows the active phase, branch and remaining Gate estimate on desktop and mobile", async () => {
+  const panel = makePanel({ activity: {
+    kind: "release", badgeLabel: "Release · uat", headline: "Testing · POS tests", tone: "normal",
+    detail: "T-20 · about 11 min left in Gate", sinceAt: new Date().toISOString(), updatedAt: null,
+  } });
+  for (const mobile of [false, true]) {
+    const html = await render(panel, { mobile });
+    const card = elementOf(html, "factory-panel-release-progress");
+    assert.match(card, /Release · uat/);
+    assert.match(card, /Testing · POS tests/);
+    assert.match(card, /11 min left in Gate/);
+  }
+});

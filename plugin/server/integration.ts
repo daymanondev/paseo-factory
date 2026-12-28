@@ -1,3 +1,7 @@
+import { trackRelease } from "./release-progress.ts";
+import { readReleaseRequest, readReleaseSettings } from "./core/project-settings.ts";
+import { checkRepoReleaseIntegrity } from "./release.ts";
+import { isReadOnlyPeerDisposition } from "./core/events.ts";
 import { executeAcceptance } from "./commands.ts";
 import { FactoryError } from "./core/errors.ts";
 import type { Factory } from "./core/factory.ts";
@@ -7,10 +11,11 @@ import {
   isIntegrated,
   pendingTips,
   prepareIntegration,
+  remoteHead,
   requireCheckpoint,
   type IntegrationContext,
 } from "./core/integration.ts";
-import { pendingLandings } from "./core/task-state.ts";
+import { pendingLandings, projectTask } from "./core/task-state.ts";
 import type { GateQueue } from "./gate-queue.ts";
 import type { SurfaceDaemonApi } from "./surface-rpc.ts";
 
@@ -69,14 +74,16 @@ export async function queueIntegrationCheck(
   queue: GateQueue,
   gate: string,
   sha: string,
+  release = false,
 ) {
   guard(factory, c, { queue });
   const target = integrationTarget(c);
-  if (!target || target.head !== sha) throw new FactoryError("base-moved", "Prepare integration and specify its exact HEAD.");
+  if (!target || target.head !== sha)
+    throw new FactoryError("base-moved", "Prepare integration and specify its exact HEAD.");
   await checkUpstream(c, target);
   if (pendingTips(factory, c).some((t) => !isIntegrated(target, t.sha)))
     throw new FactoryError("merge-blocked", "Prepare all pending tips before running a checkpoint.");
-  const task = "integration-check-" + sha.slice(0, 12);
+  const task = (release ? "release-check-" : "integration-check-") + sha.slice(0, 12);
   if (factory.ledger.eventsFor(task).some((e) => e.event === "attempt_accepted"))
     throw new FactoryError("already-accepted", "This integration checkpoint has already settled.");
   factory.setContract({
@@ -86,10 +93,11 @@ export async function queueIntegrationCheck(
     gateTier: "checkpoint",
     base: sha,
     timeoutSeconds: 3600,
-    by: "owner",
+    by: release ? "lead" : "owner",
   });
   const admitted = await factory.admitClaim({ task, sha, mechanical: "lead_verify" });
-  if (admitted.status !== "queued") throw new FactoryError("invalid-claim", "Could not enqueue integration checkpoint.");
+  if (admitted.status !== "queued")
+    throw new FactoryError("invalid-claim", "Could not enqueue integration checkpoint.");
   queue.enqueue({
     projectSlug: c.slug,
     task,
@@ -101,5 +109,73 @@ export async function queueIntegrationCheck(
     timeoutMs: admitted.timeoutMs,
     mechanical: "lead_verify",
   });
+  if (release)
+    return `Queued ${task} #${admitted.attempt} on ${sha}. End your turn and wait for the verdict. No push or tag.`;
   return `Queued ${task} #${admitted.attempt} on ${sha}. Run integration retry after GREEN.`;
+}
+
+// Lead can replay an accepted checkpoint. No caller-supplied commands, version,
+// release-intent consumption or branch publication on this path.
+export async function releaseCheckpoint(factory: Factory, c: IntegrationContext, queue: GateQueue, sha: string) {
+  const settings = readReleaseSettings(c.stateDir, c.slug);
+  if (settings.mode === "off" || (settings.mode === "on-request" && !readReleaseRequest(c.stateDir, c.slug)))
+    throw new FactoryError("release-not-granted", "An active release grant is required.");
+  guard(factory, c, { queue });
+  if (pendingLandings(factory.ledger.events).length)
+    throw new FactoryError("merge-blocked", "Resolve pending approvals first.");
+  const current = integrationTarget(c);
+  if (!current || current.head !== sha)
+    throw new FactoryError("base-moved", "Inspect the integration HEAD before requesting a checkpoint.");
+  // Decline unpublished unreviewed local changes before synchronizing origin.
+  const integrity = await checkRepoReleaseIntegrity({ factory, projectRoot: current.path });
+  if (!integrity.ok) {
+    // A fast-forward to the exact remote branch can include upstream code
+    // beyond our last approval. Never exempt unpublished local revisions.
+    if (integrity.code !== "head-not-accepted" || (await remoteHead(c, current.branch)) !== sha)
+      throw new FactoryError(integrity.code, integrity.message);
+  }
+  const target = await trackRelease(c.stateDir, c.slug, (phase) => {
+    phase("Merging");
+    return prepareIntegration(c, factory);
+  });
+  if (target.head !== sha)
+    throw new FactoryError(
+      "base-moved",
+      `Upstream changed. Review integration HEAD ${target.head} and request a checkpoint on that SHA.`,
+    );
+  const events = factory.ledger.events;
+  const reset = events.findLastIndex((e) => (e.event as string) === "project_reset");
+  for (let i = events.length - 1; i > reset; i--) {
+    const event = events[i]!;
+    if (event.event !== "attempt_accepted") continue;
+    const state = projectTask(factory.ledger.eventsFor(event.task), event.task);
+    const contract = state.contract;
+    const proof = state.currentAttempt?.gate;
+    if (
+      contract?.gateTier !== "checkpoint" ||
+      isReadOnlyPeerDisposition(contract.disposition) ||
+      !state.settled ||
+      !state.currentAttempt?.reportComplete ||
+      !proof?.sha ||
+      proof.verdict !== "green" ||
+      proof.attempt !== event.attempt ||
+      (contract.workspace !== c.root && contract.workspace !== target.path) ||
+      !isIntegrated(target, proof.sha)
+    )
+      continue;
+    if (proof.sha === sha) {
+      requireCheckpoint(factory, target);
+      return `Already GREEN at ${sha}. No Gate rerun or publication.`;
+    }
+    if (contract.artifact.trim() || contract.freshEyes || contract.watch || !contract.gate.trim())
+      throw new FactoryError(
+        "checkpoint-required",
+        "This checkpoint requires task-specific evidence. Use Owner integration verification.",
+      );
+    return queueIntegrationCheck(factory, c, queue, contract.gate, sha, true);
+  }
+  throw new FactoryError(
+    "checkpoint-required",
+    "No accepted checkpoint recipe on this integration line. Use Owner integration verification.",
+  );
 }

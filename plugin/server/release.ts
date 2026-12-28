@@ -1,3 +1,4 @@
+import { trackRelease } from "./release-progress.ts";
 /**
  * Lead-owned Release runner (v0.14.0, ADR 0061):
  * runs inside the plugin server (never inside bridge.mjs), resolving `git` and
@@ -504,6 +505,10 @@ export async function checkRepoReleaseIntegrity(input: {
 }
 
 export async function releaseProject(input: ReleaseProjectInput): Promise<ReleaseProjectResult> {
+  return trackRelease(input.stateDir, input.projectSlug, phase => publish(input, phase));
+}
+
+async function publish(input: ReleaseProjectInput, phase: (name: "Tagging" | "Pushing branch" | "Pushing tag" | "Publishing GitHub release") => void): Promise<ReleaseProjectResult> {
   const runner = input.runner ?? builtinVaultRunner;
   const cleanVersion = normalizeVersion(input.version);
   if (!SEMVER_PATTERN.test(cleanVersion)) {
@@ -546,7 +551,10 @@ export async function releaseProject(input: ReleaseProjectInput): Promise<Releas
     if (managed) {
       if (settings.branch && settings.branch !== managed.branch) return preFail("branch-mismatch","The configured branch differs from the integration target.");
       await checkUpstream(context,managed);
-      requireCheckpoint(input.factory,managed);
+      const proof = requireCheckpoint(input.factory,managed);
+      if (proof.task.startsWith("release-check-") && !input.factory.ledger.eventsFor(proof.task).some(
+        e => e.event === "attempt_accepted" && e.attempt === proof.attempt && e.landing !== "pending-conflict"))
+        return preFail("integration-not-ready", "Wait for the release checkpoint verdict and acceptance.");
       input = {...input,projectRoot:managed.path};
     }
   } catch (err) {
@@ -622,6 +630,7 @@ export async function releaseProject(input: ReleaseProjectInput): Promise<Releas
     return { ok: false, step, code, message };
   };
 
+  phase("Tagging");
   // Step 1: annotated tag vX.Y.Z on HEAD
   const verifyLocalTag = await runCli(runner, "git", ["rev-parse", "-q", "--verify", `refs/tags/${tag}`], input.projectRoot);
   if (verifyLocalTag.ok && verifyLocalTag.stdout.trim() !== "") {
@@ -647,6 +656,7 @@ export async function releaseProject(input: ReleaseProjectInput): Promise<Releas
     }
   }
 
+  phase("Pushing branch");
   // Step 2: fast-forward push HEAD to Release branch on origin
   const remoteBranchRes = await runCli(runner, "git", ["ls-remote", "--heads", "origin", `refs/heads/${branch}`], input.projectRoot);
   const remoteBranchSha = remoteBranchRes.ok
@@ -662,6 +672,7 @@ export async function releaseProject(input: ReleaseProjectInput): Promise<Releas
     }
   }
 
+  phase("Pushing tag");
   // Step 3: push tag to origin
   const remoteTagRes = await runCli(
     runner,
@@ -694,6 +705,7 @@ export async function releaseProject(input: ReleaseProjectInput): Promise<Releas
     }
   }
 
+  phase("Publishing GitHub release");
   // Step 4: gh release create
   let releaseUrl: string | null = null;
   const viewRes = await runCli(runner, "gh", ["release", "view", tag, "--json", "url"], input.projectRoot);

@@ -1420,7 +1420,7 @@ var sharedTools = {
       type: "object",
       properties: {
         task: { type: "string", description: "Unique Task ID (letters, digits, '.', '_', '-')." },
-        gate: { type: "string", description: "Gate command to verify the Task's outcome and regression invariants. Workers run focused checks only. Leave full suites to one checkpoint. Emit [factory-stage] build, typecheck, tests, tests:pos, tests:api or registry before each phase. Mandatory for writable dispositions (engineer | designer); optional (defaults to empty) for scout | architect | reviewer (ADR 0054)." },
+        gate: { type: "string", description: "Gate command to verify the Task's outcome and regression invariants. Workers run focused checks only. Leave full suites to one checkpoint. When inputs come only from tracked code outside docs/verification and stable host env, put # factory:reuse-verification-docs alone on line 1 of identical checkpoint commands to reuse a fresh green build for report-only edits. Emit [factory-stage] build, typecheck, tests, tests:pos, tests:api or registry before each phase. Mandatory for writable dispositions (engineer | designer); optional (defaults to empty) for scout | architect | reviewer (ADR 0054)." },
         gateTier: {
           type: "string",
           enum: ["wave", "checkpoint"],
@@ -1625,14 +1625,16 @@ var sharedTools = {
   },
   lead_release: {
     name: "lead_release",
-    description: "Publish a Gate-verified Release for the Project at `version` (`vX.Y.Z`): creates an annotated tag on HEAD, fast-forward pushes the configured Release branch to `origin`, pushes the tag, and creates the GitHub Release (within the Owner's Release mode).",
+    description: "Use action checkpoint with full integration sha before release. Sync upstream and reuse or queue the latest accepted checkpoint without a Peer. Review changed HEAD on base-moved. End turn if queued. Publish separately at `version` (`vX.Y.Z`): creates an annotated tag on HEAD, fast-forward pushes the configured Release branch to `origin`, pushes the tag, and creates the GitHub Release (within the Owner's Release mode).",
     inputSchema: {
       type: "object",
       properties: {
+        action: { type: "string", enum: ["checkpoint", "publish"], description: "Defaults to publish. Checkpoint never pushes or tags." },
+        sha: { type: "string", description: "Required for checkpoint only. Full integration HEAD." },
         version: { type: "string", description: 'Semver version to release (e.g. "0.14.0").' },
         workspace: { type: "string", description: "Optional Project root path." }
       },
-      required: ["version"]
+      required: []
     }
   },
   lead_store_release: {
@@ -4807,7 +4809,7 @@ var LEAD_WAVE_LAWS = [
   "Challenge Reconciliation: On `agent_ask`: require `layer` on `REOPEN_REQUEST`; fix `gate_mismatch`; `DEPENDENCY_REQUEST`; split `BLOCKED`. Reply via `lead_reply_peer` (`lead_repoke_agent`), `lead_set_contract` (default `resetPeer: false`; `true` on drift/disposition change). Terminal -> `lead_needs_human`; choices -> `lead_report_to_supervisor`.",
   "Independent Reviewer \u2014 default NO: `reviewer` only if Brief pre-solved, decide-first seam, hard-to-reverse, suspect proof, `REOPEN_REQUEST` withdrawn without new evidence, or visual wave.",
   "Project Notebook & Recurrence Guard: `<projectStateDir>/notebook.md` (<= 80 lines/4 KB; `## 1. Verification & Run Recipe` + `## 2. Recurrence Guard` <= 12 rows). Record strictly project-owned verification/run facts \u2014 never record Factory MCP tool names, CLI commands/flags, or SLP workflow laws. Writer: `lead_update_notebook` (`factory notebook`), never `.scratch/notebook.md` or `AGENTS.md`/`CONTEXT.md`. >= 2 `Task (seq N)`s -> <= 1 hardening/Checkpoint (mechanical first; 4-Line Ratification Card); retire `verified`/3w, expire `1x`/5w.",
-  "Release Discipline: Own `lead_release` (`off`|`on-request`|`auto`, post-product). Prep `engineer` wave: manifests/`CHANGELOG.md` (`## [Unreleased]` -> `## [x.y.z]`; never auto-bump major incl. `0.x -> 1.0`). Clean HEAD, idle Gate.",
+  "Release Discipline: `lead_release({action:'checkpoint',sha})` before publish (`off`|`on-request`|`auto`). Prep manifests/`CHANGELOG.md` (`## [Unreleased]` -> `## [x.y.z]`; never auto-bump major incl. `0.x -> 1.0`). Clean HEAD, idle Gate.",
   "Internal English Law: Contracts, mail, notebook, handoffs, docs in English (except UI/i18n copy)."
 ];
 var LEAD_STORE_RELEASE_LAW = "Store Release Discipline: Relay `Console handoff guide` for `Hole`/`day0`/`account-policy` via `lead_report_to_supervisor`. Store APIs via `lead_store_release` only (`probe`, `auto-staging`, auto-pushes `HEAD`). No store browser, Computer Use or shell. Use `lead_record_store_note`. Never `submit`/promote to production without explicit Owner sign-off. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`.";
