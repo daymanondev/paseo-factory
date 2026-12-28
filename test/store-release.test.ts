@@ -5181,3 +5181,327 @@ test("builtinStoreReleaseRunner remote watchdog stays alive while run is queued 
   assert.equal(out.exitCode, 0);
   assert.equal(out.stdout, "done");
 });
+
+test("storeReleaseProject restores leaked ephemeral build mutations on local stage completion and allows follow-up submit", async (t) => {
+  const dir = makeTempDir("store-release-rollback-guard-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const repoDir = join(dir, "mobile-app");
+  mkdirSync(join(repoDir, "PrintConnect.xcodeproj"), { recursive: true });
+  mkdirSync(join(repoDir, "android", "app"), { recursive: true });
+  mkdirSync(join(repoDir, ".store-release"), { recursive: true });
+  const pbxPath = join(repoDir, "PrintConnect.xcodeproj", "project.pbxproj");
+  const gradlePath = join(repoDir, "android", "app", "build.gradle");
+  const manifestPath = join(repoDir, ".store-release", "manifest.json");
+  const origPbx = "CURRENT_PROJECT_VERSION = 1;\n";
+  const origGradle = "versionCode 1\n";
+  writeFileSync(pbxPath, origPbx);
+  writeFileSync(gradlePath, origGradle);
+  writeFileSync(manifestPath, JSON.stringify({ schemaVersion: 1, platforms: ["android", "ios"], versionName: "1.0.4" }));
+  gitCommitAll(repoDir);
+  const realRepo = realpathSync(repoDir);
+
+  const project = ensureProjectRegistered(stateDir, realRepo);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+
+  await landAcceptedCommit(factory, realRepo, "T-1", "README.md", "# Demo\n");
+
+  installFakeRunnerPlugin(paseoHome);
+  const pluginDir = join(paseoHome, "plugins", "factory-release-lab", "ver-001", "plugin");
+  const listPlugins = async () => ({
+    ok: true as const,
+    plugins: [{ id: "factory-release-lab", path: pluginDir, enabled: true, status: "running" as const }],
+  });
+  writeVaultStoreEnv(paseoHome, {
+    ASC_KEY_PATH: "/tmp/secret-asc.p8",
+    ASC_KEY_ID: "KEY123",
+    ASC_ISSUER: "ISSUER456",
+    APPLE_TEAM_ID: "TEAM123",
+    GPLAY_KEY_PATH: "/tmp/secret-gplay.json",
+  });
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "on-request" });
+  setStoreReleaseRequest(stateDir, project.slug, { target: "staging", platforms: ["android", "ios"] });
+
+  const stageRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: realRepo,
+    action: "stage",
+    platforms: ["android", "ios"],
+    listPlugins,
+    runner: async () => {
+      // Simulate a runner mutating tracked build files AND .store-release/manifest.json without cleaning up
+      writeFileSync(pbxPath, "CURRENT_PROJECT_VERSION = 13;\n");
+      writeFileSync(gradlePath, "versionCode 13\n");
+      writeFileSync(manifestPath, JSON.stringify({ schemaVersion: 1, platforms: ["android", "ios"], versionName: "1.0.4", iosBuildNumber: 13 }));
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({ id: "run-leak-1", status: "completed", platforms: ["android", "ios"], phases: [] }),
+        stderr: "",
+      };
+    },
+  });
+  assert.equal(stageRes.ok, true);
+  if (stageRes.ok && stageRes.action !== "probe") {
+    await stageRes.settled;
+  }
+
+  assert.equal(readFileSync(pbxPath, "utf8"), origPbx);
+  assert.equal(readFileSync(gradlePath, "utf8"), origGradle);
+  const statusAfterStage = execFileSync("git", ["status", "--porcelain"], { cwd: realRepo, encoding: "utf8" }).trim();
+  assert.equal(statusAfterStage, "", "manifest auto-commit succeeds and leaked build files are restored");
+
+  // Follow-up submit passes checkRepoReleaseIntegrity cleanly without root-dirty
+  setStoreReleaseRequest(stateDir, project.slug, { target: "production", platforms: ["ios"] });
+  const submitRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: realRepo,
+    action: "submit",
+    platforms: ["ios"],
+    listPlugins,
+    runner: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({ id: "run-leak-2", status: "completed", platforms: ["ios"], phases: [] }),
+      stderr: "",
+    }),
+  });
+  assert.equal(submitRes.ok, true);
+  if (submitRes.ok && submitRes.action !== "probe") {
+    await submitRes.settled;
+  }
+});
+
+test("storeReleaseProject restores leaked pbxproj on local stage timeout while preserving pre-existing dirty files on resume", async (t) => {
+  const dir = makeTempDir("store-release-rollback-timeout-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const repoDir = join(dir, "mobile-app");
+  mkdirSync(join(repoDir, "PrintConnect.xcodeproj"), { recursive: true });
+  mkdirSync(join(repoDir, "ios", "Demo"), { recursive: true });
+  mkdirSync(join(repoDir, ".store-release"), { recursive: true });
+  const pbxPath = join(repoDir, "PrintConnect.xcodeproj", "project.pbxproj");
+  const plistPath = join(repoDir, "ios", "Demo", "Info.plist");
+  const origPbx = "CURRENT_PROJECT_VERSION = 1;\n";
+  const origPlist = "<plist><dict/></plist>\n";
+  writeFileSync(pbxPath, origPbx);
+  writeFileSync(plistPath, origPlist);
+  writeFileSync(join(repoDir, ".store-release", "manifest.json"), JSON.stringify({ schemaVersion: 1, platforms: ["ios"], versionName: "1.0.4" }));
+  gitCommitAll(repoDir);
+  const realRepo = realpathSync(repoDir);
+
+  const project = ensureProjectRegistered(stateDir, realRepo);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+
+  await landAcceptedCommit(factory, realRepo, "T-1", "README.md", "# Demo\n");
+
+  installFakeRunnerPlugin(paseoHome);
+  const pluginDir = join(paseoHome, "plugins", "factory-release-lab", "ver-001", "plugin");
+  const listPlugins = async () => ({
+    ok: true as const,
+    plugins: [{ id: "factory-release-lab", path: pluginDir, enabled: true, status: "running" as const }],
+  });
+  writeVaultStoreEnv(paseoHome, {
+    ASC_KEY_PATH: "/tmp/secret-asc.p8",
+    ASC_KEY_ID: "KEY123",
+    ASC_ISSUER: "ISSUER456",
+    APPLE_TEAM_ID: "TEAM123",
+    GPLAY_KEY_PATH: "/tmp/secret-gplay.json",
+  });
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "on-request" });
+
+  // 1. Timed-out local stage restores leaked pbxproj
+  setStoreReleaseRequest(stateDir, project.slug, { target: "staging", platforms: ["ios"] });
+  const timedOutRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: realRepo,
+    action: "stage",
+    platforms: ["ios"],
+    listPlugins,
+    runner: async () => {
+      writeFileSync(pbxPath, "CURRENT_PROJECT_VERSION = 99;\n");
+      return { exitCode: -1, stdout: "", stderr: "killed", timedOut: true };
+    },
+  });
+  assert.equal(timedOutRes.ok, true, timedOutRes.ok ? "" : `${timedOutRes.code}: ${timedOutRes.message}`);
+  if (timedOutRes.ok && timedOutRes.action !== "probe") {
+    await timedOutRes.settled;
+  }
+  assert.equal(readFileSync(pbxPath, "utf8"), origPbx);
+
+  // 2. Pre-existing dirty Info.plist is NOT touched on resume (which skips checkRepoReleaseIntegrity)
+  const userPlistEdit = "<plist><dict><key>UserEdit</key><true/></dict></plist>\n";
+  writeFileSync(plistPath, userPlistEdit);
+  const runsDir = join(paseoHome, "release-lab", "runs");
+  mkdirSync(runsDir, { recursive: true });
+  writeFileSync(
+    join(runsDir, "rel-paused-1.json"),
+    JSON.stringify({
+      id: "rel-paused-1",
+      playbook: "stage-release",
+      status: "paused-hole",
+      pausedAtHole: { kind: "price-conflict", phase: "phase-4-iap-and-metadata-sync" },
+    }),
+  );
+  setStoreReleaseRequest(stateDir, project.slug, { target: "staging", platforms: ["ios"], resumeRunId: "rel-paused-1" });
+  const resumeRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: realRepo,
+    action: "resume",
+    runId: "rel-paused-1",
+    resolution: "Keep Live Store Price",
+    platforms: ["ios"],
+    listPlugins,
+    runner: async () => {
+      writeFileSync(pbxPath, "CURRENT_PROJECT_VERSION = 14;\n");
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({ id: "rel-paused-1", status: "completed", platforms: ["ios"], phases: [] }),
+        stderr: "",
+      };
+    },
+  });
+  assert.equal(resumeRes.ok, true);
+  if (resumeRes.ok && resumeRes.action !== "probe") {
+    await resumeRes.settled;
+  }
+  assert.equal(readFileSync(pbxPath, "utf8"), origPbx, "newly leaked pbxproj is restored");
+  assert.equal(readFileSync(plistPath, "utf8"), userPlistEdit, "pre-existing dirty Info.plist is preserved");
+});
+
+test("storeReleaseProject fast-forward pushes unpushed repair + post-stage auto-commit on local target when release.mode=auto, without moving tags or failing without origin", async (t) => {
+  const dir = makeTempDir("store-release-post-sync-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  const repoDir = join(dir, "mobile-app");
+  const bareOrigin = join(dir, "origin.git");
+  mkdirSync(join(repoDir, "android", "app"), { recursive: true });
+  mkdirSync(join(repoDir, ".store-release"), { recursive: true });
+  const manifestPath = join(repoDir, ".store-release", "manifest.json");
+  writeFileSync(join(repoDir, "android", "app", "build.gradle"), "versionCode 14\n");
+  writeFileSync(manifestPath, JSON.stringify({ schemaVersion: 1, platforms: ["android"], versionName: "1.4.1" }));
+  gitCommitAll(repoDir);
+  const realRepo = realpathSync(repoDir);
+  const branch = execFileSync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: realRepo, encoding: "utf8" }).trim();
+  const taggedSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: realRepo, encoding: "utf8" }).trim();
+
+  execFileSync("git", ["init", "--bare", bareOrigin], { stdio: "pipe" });
+  execFileSync("git", ["remote", "add", "origin", bareOrigin], { cwd: realRepo, stdio: "pipe" });
+  execFileSync("git", ["tag", "-a", "v1.4.1", "-m", "v1.4.1"], { cwd: realRepo, stdio: "pipe" });
+  execFileSync("git", ["push", "-u", "origin", `HEAD:refs/heads/${branch}`], { cwd: realRepo, stdio: "pipe" });
+  execFileSync("git", ["push", "origin", "v1.4.1"], { cwd: realRepo, stdio: "pipe" });
+
+  const project = ensureProjectRegistered(stateDir, realRepo);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+
+  // Unpushed accepted repair wave (like T-84) after tag v1.4.1
+  await landAcceptedCommit(factory, realRepo, "T-84", "preflight.py", "# local preflight\n");
+
+  installFakeRunnerPlugin(paseoHome);
+  const pluginDir = join(paseoHome, "plugins", "factory-release-lab", "ver-001", "plugin");
+  const listPlugins = async () => ({
+    ok: true as const,
+    plugins: [{ id: "factory-release-lab", path: pluginDir, enabled: true, status: "running" as const }],
+  });
+  writeVaultStoreEnv(paseoHome, {
+    GPLAY_KEY_PATH: "/tmp/secret-gplay.json",
+  });
+  writeReleaseLabTargetSettings(paseoHome, project.slug, "local");
+  setProjectReleaseSettings(stateDir, project.slug, { mode: "auto" });
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "on-request" });
+  setStoreReleaseRequest(stateDir, project.slug, { target: "staging", platforms: ["android"] });
+
+  const wakeups: string[] = [];
+  const stageRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: realRepo,
+    action: "stage",
+    platforms: ["android"],
+    listPlugins,
+    notifyLead: async (msg) => {
+      wakeups.push(msg.text);
+    },
+    runner: async () => {
+      // Simulate post-stage manifest mutation auto-committed as 4207bcf
+      writeFileSync(
+        manifestPath,
+        JSON.stringify({ schemaVersion: 1, platforms: ["android"], versionName: "1.4.1", androidVersionCode: 14 }),
+      );
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({ id: "run-post-sync-1", status: "completed", platforms: ["android"], phases: [] }),
+        stderr: "",
+      };
+    },
+  });
+  assert.equal(stageRes.ok, true);
+  if (stageRes.ok && stageRes.action !== "probe") {
+    await stageRes.settled;
+  }
+
+  const localHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: realRepo, encoding: "utf8" }).trim();
+  const originHead = execFileSync("git", ["rev-parse", `refs/heads/${branch}`], { cwd: bareOrigin, encoding: "utf8" }).trim();
+  const originTagCommit = execFileSync("git", ["rev-parse", "v1.4.1^{commit}"], { cwd: bareOrigin, encoding: "utf8" }).trim();
+  assert.equal(originHead, localHead, "repair commit + post-stage manifest auto-commit must be pushed to origin");
+  assert.equal(originTagCommit, taggedSha, "existing v1.4.1 tag must remain immutable");
+  assert.ok(
+    wakeups.some((text) => text.includes("Remote branch sync: pushed") && text.includes(`-> origin/${branch}`)),
+    `expected Remote branch sync note in Lead wakeup, got: ${wakeups.join("\n---\n")}`,
+  );
+
+  // Removing origin is non-fatal on local submit completion
+  execFileSync("git", ["remote", "remove", "origin"], { cwd: realRepo, stdio: "pipe" });
+  setStoreReleaseRequest(stateDir, project.slug, { target: "production", platforms: ["android"] });
+  const submitRes = await storeReleaseProject({
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot: realRepo,
+    action: "submit",
+    platforms: ["android"],
+    listPlugins,
+    notifyLead: async (msg) => {
+      wakeups.push(msg.text);
+    },
+    runner: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({ id: "run-post-sync-2", status: "completed", platforms: ["android"], phases: [] }),
+      stderr: "",
+    }),
+  });
+  assert.equal(submitRes.ok, true);
+  if (submitRes.ok && submitRes.action !== "probe") {
+    await submitRes.settled;
+  }
+  assert.equal(
+    factory.ledger.events.some((e) => e.event === "store_release_completed" && e.runId === "run-post-sync-2"),
+    true,
+  );
+  assert.ok(
+    wakeups.some((text) => text.includes("Remote branch sync skipped (store-release-origin-missing)")),
+    `expected non-fatal sync warning in Lead wakeup, got: ${wakeups.join("\n---\n")}`,
+  );
+});

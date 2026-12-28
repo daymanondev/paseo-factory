@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.67.1] - 2026-12-28
+
+### Fixed
+
+- Add clean-start rollback guard (`listTrackedDirtyPathsOnRoot` and `restoreEphemeralStoreBuildMutationsOnRoot` in `src/workspace.ts`, wired into `settleStoreReleaseRun` in `plugin/server/store-release.ts`) to automatically revert leaked native build-version mutations (`*.xcodeproj/project.pbxproj`, `Info.plist`, `build.gradle(.kts)`) on `local` Store release completion, failure, or `SIGKILL` timeout without touching pre-existing dirty files.
+- Add post-completion fast-forward remote branch sync (`maybeSyncCompletedStoreReleaseBranch` in `plugin/server/store-release.ts`) so unpushed Gate-accepted repair waves and post-stage `.store-release/**` auto-commits automatically fast-forward to `origin/<branch>` when `release.mode === "auto"` (including `local` runs) or after post-run auto-commits on `github-actions`, keeping `v*` tags immutable and failing non-fatally when `origin` is absent.
+
 ## [0.67.0] - 2026-12-28
 
 ### Added

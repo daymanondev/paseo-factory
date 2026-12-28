@@ -24,6 +24,7 @@ import type { Factory } from "./core/factory.ts";
 import { listProjectRegistrations, type ProjectRegistration } from "./core/project.ts";
 import {
   clearStoreReleaseRequest,
+  readReleaseSettings,
   readStoreReleaseRequest,
   readStoreReleaseSettings,
   type StoreReleaseRequest,
@@ -61,7 +62,13 @@ import {
 } from "./core/vault.ts";
 import { assertContainedProjectFile } from "./core/vault-containment.ts";
 import { readPreferredVaultManifest } from "./core/vault-materialization.ts";
-import { commitApprovedStoreAssetsOnRoot, type CommitStoreAssetsResult } from "./core/workspace.ts";
+import {
+  commitApprovedStoreAssetsOnRoot,
+  headCommitSync,
+  listTrackedDirtyPathsOnRoot,
+  restoreEphemeralStoreBuildMutationsOnRoot,
+  type CommitStoreAssetsResult,
+} from "./core/workspace.ts";
 import { listDaemonPlugins, type DaemonPluginItem } from "./daemon-cli.ts";
 import {
   checkRepoReleaseIntegrity,
@@ -2100,6 +2107,46 @@ function formatStoreReleaseCompletionDigest(stdoutObj: ParsedRunnerSummary | nul
   return lines;
 }
 
+async function maybeSyncCompletedStoreReleaseBranch(params: {
+  input: StoreReleaseInput;
+  ctx: ValidatedStoreReleaseContext;
+  postCommitRes: CommitStoreAssetsResult;
+  vaultRunner: VaultRunner;
+}): Promise<string | undefined> {
+  const { input, ctx, postCommitRes, vaultRunner } = params;
+  const releaseSettings = readReleaseSettings(input.stateDir, input.projectSlug);
+  const shouldSync =
+    releaseSettings.mode === "auto" ||
+    (ctx.effectiveExecutionTarget === "github-actions" && postCommitRes.ok && postCommitRes.committed);
+  if (!shouldSync) return undefined;
+
+  const integrity = await checkRepoReleaseIntegrity({
+    factory: input.factory,
+    projectRoot: input.projectRoot,
+    runner: vaultRunner,
+  });
+  if (!integrity.ok) {
+    return `Remote branch sync skipped (${integrity.code}): ${integrity.message}`;
+  }
+  const pinnedBranch = releaseSettings.branch?.trim();
+  if (pinnedBranch && integrity.branch !== pinnedBranch) {
+    return `Remote branch sync skipped: checked-out branch ${integrity.branch} does not match configured release branch ${pinnedBranch}`;
+  }
+  const syncRes = await syncBranchForRemoteStoreRelease({
+    projectRoot: input.projectRoot,
+    branch: integrity.branch,
+    commit: integrity.commit,
+    runner: vaultRunner,
+  });
+  if (!syncRes.ok) {
+    return `Remote branch sync skipped (${syncRes.code}): ${syncRes.message}`;
+  }
+  if (syncRes.synced) {
+    return `Remote branch sync: pushed ${syncRes.synced.commit.slice(0, 7)} -> origin/${syncRes.synced.branch}`;
+  }
+  return undefined;
+}
+
 async function settleStoreReleaseRun(params: {
   input: StoreReleaseInput;
   ctx: ValidatedStoreReleaseContext;
@@ -2112,6 +2159,17 @@ async function settleStoreReleaseRun(params: {
   runStartedAt: number;
 }): Promise<StoreReleaseSettledPause | undefined> {
   const { input, ctx, action, trackingRunId, runner, vaultRunner, cliArgs, runnerEnv, runStartedAt } = params;
+  const isLocalRun = ctx.effectiveExecutionTarget === "local";
+  const preRunTrackedDirty = isLocalRun ? listTrackedDirtyPathsOnRoot(input.projectRoot) : null;
+  const headBefore = isLocalRun ? headCommitSync(input.projectRoot) : undefined;
+  const maybeRestoreLeakedBuildFiles = (pbxprojOnly: boolean): string[] => {
+    if (!isLocalRun || preRunTrackedDirty === null) return [];
+    return restoreEphemeralStoreBuildMutationsOnRoot(input.projectRoot, {
+      preExistingDirtyPaths: preRunTrackedDirty,
+      ...(headBefore !== undefined ? { headBefore } : {}),
+      pbxprojOnly,
+    }).restoredPaths;
+  };
   let out: StoreReleaseRunnerOutput;
   try {
     out = await runner({
@@ -2144,6 +2202,7 @@ async function settleStoreReleaseRun(params: {
     typeof stdoutObj?.id === "string" && stdoutObj.id.trim() !== "" ? stdoutObj.id.trim() : trackingRunId;
 
   if (out.timedOut === true) {
+    const restoredOnTimeout = maybeRestoreLeakedBuildFiles(false);
     const effectiveTimeoutMs = input.timeoutMs ?? DEFAULT_RUNNER_TIMEOUT_MS;
     const preferredRunIds = [
       ...(typeof stdoutObj?.id === "string" && stdoutObj.id.trim() !== "" ? [stdoutObj.id.trim()] : []),
@@ -2164,13 +2223,17 @@ async function settleStoreReleaseRun(params: {
       }
     }
     const detailSuffix = detailContext.length > 0 ? ` (${detailContext.join(", ")})` : "";
+    const restoredNote =
+      restoredOnTimeout.length > 0
+        ? ` · restored ephemeral build file(s): ${restoredOnTimeout.join(", ")}`
+        : "";
     await recordAndNotifyStoreReleaseFailure({
       input,
       action,
       runId: settledRunId,
       failureClass: "tool-bug",
       code: "runner-timed-out",
-      detail: `release-lab ${action} timed out after ${effectiveTimeoutMs}ms${detailSuffix}`,
+      detail: `release-lab ${action} timed out after ${effectiveTimeoutMs}ms${detailSuffix}${restoredNote}`,
       diagnosticTail: trimDiagnosticTail(out.stderr || out.stdout),
     });
     return undefined;
@@ -2182,15 +2245,29 @@ async function settleStoreReleaseRun(params: {
 
   // Day-0 Android keystore write-back on both `paused-hole` (day0-store-init) and `completed`
   const keystoreWriteBackNote = await maybeWriteBackAndroidKeystore(input, stdoutObj, vaultRunner);
+  const isDay0Hole =
+    stdoutObj?.status === "paused-hole" &&
+    (stdoutObj.pausedAtHole?.kind === "day0-store-init" ||
+      stdoutObj.phases?.some(
+        (p) =>
+          p.state === "paused-hole" &&
+          (p.hole === "day0-store-init" || (isPlainRecord(p.hole) && p.hole.kind === "day0-store-init")),
+      ));
+  const restoredLeakedBuildFiles = maybeRestoreLeakedBuildFiles(Boolean(isDay0Hole));
+  const restoredBuildFilesNote =
+    restoredLeakedBuildFiles.length > 0
+      ? `Restored ephemeral build file(s): ${restoredLeakedBuildFiles.join(", ")}`
+      : undefined;
   const postCommitRes = autoCommitStoreReleaseOutputsOnRoot(input.projectRoot, {
     paseoHome: input.paseoHome,
   });
-  const postCommitNote =
+  const autoCommitNote =
     postCommitRes.ok && postCommitRes.committed
       ? `Store release auto-commit: committed ${postCommitRes.commitSha.slice(0, 7)} (${postCommitRes.committedPaths.length} file(s))`
       : !postCommitRes.ok
         ? `Store release auto-commit skipped (${postCommitRes.reason}): ${postCommitRes.message}`
         : undefined;
+  const postCommitNote = [restoredBuildFilesNote, autoCommitNote].filter(Boolean).join(" · ") || undefined;
 
   if (stdoutObj?.status === "paused-hole") {
     const pausedHole = stdoutObj.pausedAtHole;
@@ -2315,6 +2392,12 @@ async function settleStoreReleaseRun(params: {
         summary,
       });
     });
+    const postSyncNote = await maybeSyncCompletedStoreReleaseBranch({
+      input,
+      ctx,
+      postCommitRes,
+      vaultRunner,
+    });
     const completionDigest = formatStoreReleaseCompletionDigest(stdoutObj);
     await input.notifyLead?.({
       slug: input.projectSlug,
@@ -2323,6 +2406,7 @@ async function settleStoreReleaseRun(params: {
         ...completionDigest,
         ...(keystoreWriteBackNote ? [`Vault write-back: ${keystoreWriteBackNote}`] : []),
         ...(postCommitNote ? [postCommitNote] : []),
+        ...(postSyncNote ? [postSyncNote] : []),
         `Next: Update per-app Store notebook card if appropriate and report completion to Supervisor.`,
       ].join("\n"),
     });

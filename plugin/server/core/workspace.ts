@@ -243,6 +243,79 @@ function ensureRootGitignoreEntries(projectRoot: string, entries: readonly strin
 }
 
 /**
+ * Lists tracked dirty paths (relative POSIX paths) on `<project-root>` using
+ * NUL-delimited `git status --porcelain -z --untracked-files=no`. Returns `null`
+ * if git fails.
+ */
+export function listTrackedDirtyPathsOnRoot(projectRoot: string): Set<string> | null {
+  const res = gitIn(projectRoot, ["status", "--porcelain", "-z", "--untracked-files=no"]);
+  if (res.error !== undefined || res.status !== 0) return null;
+  const dirty = new Set<string>();
+  const tokens = res.stdout.split("\0");
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token.length < 4) continue;
+    const statusX = token[0];
+    const statusY = token[1];
+    const norm = normalizeSafeRepoRelativePath(token.slice(3));
+    if (norm !== null) dirty.add(norm);
+    if (statusX === "R" || statusX === "C" || statusY === "R" || statusY === "C") {
+      i += 1;
+      const origToken = tokens[i];
+      if (origToken !== undefined && origToken.length > 0) {
+        const origNorm = normalizeSafeRepoRelativePath(origToken);
+        if (origNorm !== null) dirty.add(origNorm);
+      }
+    }
+  }
+  return dirty;
+}
+
+function isEphemeralStoreBuildMutationPath(relPath: string, pbxprojOnly: boolean): boolean {
+  if (/(?:^|\/)[^/]+\.xcodeproj\/project\.pbxproj$/.test(relPath)) return true;
+  if (pbxprojOnly) return false;
+  return (
+    /(?:^|\/)Info\.plist$/.test(relPath) ||
+    /^(?:android\/)?app\/build\.gradle(?:\.kts)?$/.test(relPath)
+  );
+}
+
+/**
+ * Defense-in-depth rollback for ephemeral store-build version mutations left
+ * behind on `<project-root>` by a `local` `release-lab` run (e.g. after SIGKILL
+ * timeout or an older runner binary). Never touches paths that were already
+ * dirty before the run, and skips rollback if `HEAD` moved during the run.
+ */
+export function restoreEphemeralStoreBuildMutationsOnRoot(
+  projectRoot: string,
+  opts: {
+    preExistingDirtyPaths: ReadonlySet<string>;
+    headBefore?: string;
+    pbxprojOnly?: boolean;
+  },
+): { restoredPaths: string[] } {
+  if (opts.headBefore !== undefined && headCommitSync(projectRoot) !== opts.headBefore) {
+    return { restoredPaths: [] };
+  }
+  const currentDirty = listTrackedDirtyPathsOnRoot(projectRoot);
+  if (currentDirty === null || currentDirty.size === 0) {
+    return { restoredPaths: [] };
+  }
+  const pbxprojOnly = opts.pbxprojOnly === true;
+  const matched = [...currentDirty]
+    .filter((p) => !opts.preExistingDirtyPaths.has(p) && isEphemeralStoreBuildMutationPath(p, pbxprojOnly))
+    .sort();
+  if (matched.length === 0) {
+    return { restoredPaths: [] };
+  }
+  const checkout = gitIn(projectRoot, ["checkout", "HEAD", "--", ...matched]);
+  if (checkout.error !== undefined || checkout.status !== 0) {
+    return { restoredPaths: [] };
+  }
+  return { restoredPaths: matched };
+}
+
+/**
  * Trusted server-side auto-commit for Store Asset Studio exports on
  * `<project-root>` (ADR 0094). Validates that 100% of dirty/untracked paths
  * (ignoring untracked install/test artifacts via `isUntrackedInstallArtifact`)
