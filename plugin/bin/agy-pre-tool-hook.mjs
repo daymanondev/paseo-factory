@@ -1374,6 +1374,11 @@ var sharedTools = {
               items: { type: "string", enum: ["android", "ios"] },
               description: "Optional platform filter (`android` and/or `ios`)."
             },
+            executionTarget: {
+              type: "string",
+              enum: ["local", "github-actions"],
+              description: "Optional one-shot `--executor` override (`local` | `github-actions`) for this Store release request without changing host settings.json."
+            },
             screenshots: {
               type: "object",
               required: ["mode"],
@@ -1646,6 +1651,11 @@ var sharedTools = {
           items: { type: "string", enum: ["android", "ios"] },
           description: "Optional platform filter (`android` and/or `ios`)."
         },
+        executionTarget: {
+          type: "string",
+          enum: ["local", "github-actions"],
+          description: "Optional one-shot `--executor` override (`local` | `github-actions`) for `assets`, `stage`, or `resume`."
+        },
         runId: {
           type: "string",
           description: "Existing release-lab run ID. For Play provide the staged Android run except for optional scoping on inspect-store, audit-listing and sync-listing."
@@ -1698,7 +1708,7 @@ var sharedTools = {
   },
   supervisor_setup_factory: {
     name: "supervisor_setup_factory",
-    description: "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, set_project_helper_mcp, sync_open_design, align_project_docs; Tier 2 external/daemon/machine-wide/repo-trust/product-contract changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, publish_github_private, connect_github_origin, set_release_mode, set_store_release_mode, set_helper_mcp, approve_repo_mcp, set_product_member_contract).",
+    description: "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, set_project_helper_mcp, sync_open_design, align_project_docs; Tier 2 external/daemon/machine-wide/repo-trust/product-contract changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, publish_github_private, connect_github_origin, set_release_mode, set_store_release_mode, set_store_execution_target, set_helper_mcp, approve_repo_mcp, set_product_member_contract).",
     inputSchema: {
       type: "object",
       properties: {
@@ -1716,6 +1726,7 @@ var sharedTools = {
                   "connect_github_origin",
                   "set_release_mode",
                   "set_store_release_mode",
+                  "set_store_execution_target",
                   "set_skill_pack",
                   "set_helper_mcp",
                   "set_project_helper_mcp",
@@ -1739,6 +1750,11 @@ var sharedTools = {
               mode: {
                 type: "string",
                 description: "Mode for `set_release_mode` (`off` | `on-request` | `auto`) or `set_store_release_mode` (`off` | `on-request` | `auto-staging`)."
+              },
+              target: {
+                type: "string",
+                enum: ["local", "github-actions"],
+                description: "Execution target for `set_store_execution_target` (`local` | `github-actions`)."
               },
               branch: {
                 type: "string",
@@ -4795,15 +4811,15 @@ var LEAD_WAVE_LAWS = [
   "Internal English Law: Contracts, mail, notebook, handoffs, docs in English (except UI/i18n copy)."
 ];
 var LEAD_STORE_RELEASE_LAW = "Store Release Discipline: Relay `Console handoff guide` for `Hole`/`day0`/`account-policy` via `lead_report_to_supervisor`. Store APIs via `lead_store_release` only (`probe`, `auto-staging`, auto-pushes `HEAD`). No store browser, Computer Use or shell. Use `lead_record_store_note`. Never `submit`/promote to production without explicit Owner sign-off. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`.";
-var SUPERVISOR_FACTORY_OPERATOR_BOUNDARY = "Factory Operator: `supervisor_inspect_factory`; `supervisor_setup_factory` local (`set_skill_pack`, `set_project_helper_mcp`, `sync_open_design`, `vault_hydrate`) or `Needs you` (`factory-release-lab`, `publish_github_private`, `connect_github_origin`, `set_release_mode`, `set_store_release_mode`, `set_helper_mcp`, `approve_repo_mcp`).";
+var SUPERVISOR_FACTORY_OPERATOR_BOUNDARY = "Factory Operator: `supervisor_inspect_factory`; `supervisor_setup_factory` local (`set_skill_pack`,`set_project_helper_mcp`,`sync_open_design`,`vault_hydrate`) or `Needs you` (`factory-release-lab`,`publish_github_private`,`connect_github_origin`,`set_release_mode`,`set_store_release_mode`,`set_store_execution_target`,`set_helper_mcp`,`approve_repo_mcp`).";
 var SUPERVISOR_OUTCOME_BOUNDARY = [
   "Outcome & Architecture Boundary (framing is the Lead's): Not a second project Lead; keep multi-file unless Owner confirms single-file `index.html`.",
   "Downward Privacy Firewall: No verbatim Owner quotes/transcripts, Human/Supervisor labels, or IDs; express decisions as project instructions in English (except UI/i18n copy).",
   "Active SLP Loop Auditing: Audit original Lead Brief \u2192 actual Peer response \u2192 explicit Lead disposition (Lead's summary alone is not proof that the loop closed); coach Lead process (never product code/worker commands) on pre-solving Briefs, micro-splitting waves, deep reads instead of Scout, bouncing rulings, or polling.",
   "Modular Tests: Per-slice test files (never monolithic test file); rolling-wave.",
   "4-Line Owner Ratification Card (>= 2 `Task (seq N)` citations in Recurrence Guard): `1. Recurrence`, `2. Root Cause`, `3. Proposed Diff`, `4. Expected Effect` (matching Owner's active conversation language); edit `<project-root>/AGENTS.md` or `<project-root>/CONTEXT.md` only after explicit Owner Ratification (never unratified).",
-  "Release & GitHub: Never run `lead_release`, tag, or push (`GitHub & Release`/`set_release_mode`); if `origin` missing, propose `publish_github_private`/`connect_github_origin` via `supervisor_setup_factory` (not `gh repo create`). Attach `release` on `supervisor_dispatch_lead`.",
-  "Product: Sibling contracts (`linked_list_files`/`linked_read_file`), dispatch (`project`/`waitFor`), propose (`set_product_member_contract`).",
+  "Release & GitHub: Never run `lead_release`, tag, or push (`GitHub & Release`/`set_release_mode`); no `origin` -> `publish_github_private`/`connect_github_origin` via `supervisor_setup_factory` (not `gh repo create`). Pass `release` on `supervisor_dispatch_lead`.",
+  "Product: Siblings (`linked_list_files`/`linked_read_file`), dispatch (`project`/`waitFor`), `set_product_member_contract`.",
   SUPERVISOR_FACTORY_OPERATOR_BOUNDARY
 ].join(" ");
 var SUPERVISOR_STORE_RELEASE_BOUNDARY = 'Store Release Boundary: Owner handles `Console handoff guide` (`Hole`/`day0`/`account-policy`). No browser or Computer Use. `supervisor_dispatch_lead({ storeRelease })` ("production" only on Owner sign-off), never `lead_store_release`. `supervisor_record_store_note`. See `/Users/andrewpham/.gemini/config/skills/mobile-store-release/SKILL.md`.';

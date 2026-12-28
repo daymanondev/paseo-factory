@@ -4979,3 +4979,205 @@ test("Lead forwards Supervisor screenshot selection only to a compatible Release
   await res.settled;
   assert.deepEqual(JSON.parse(args[args.indexOf("--screenshot-plan") + 1]!), screenshots);
 });
+
+test("storeReleaseProject forwards --executor override on assets/stage/resume, omits on probe/submit, and enforces on-request intent fence", async t => {
+  const { writeReleaseLabProjectExecutionTarget } = await import("../src/release-lab-settings.ts");
+  const dir = makeTempDir("store-exec-override-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  installFakeRunnerPlugin(paseoHome);
+  writeVaultStoreEnv(paseoHome, { GPLAY_KEY_PATH: "/tmp/synth-gplay.json" });
+  const projectRoot = makeMobileRepo(dir, ["android"]);
+  const project = ensureProjectRegistered(stateDir, projectRoot);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+
+  const headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: projectRoot, encoding: "utf8" }).trim();
+  factory.setContract({ task: "T-1", workspace: projectRoot, gate: "true", artifact: "README.md" });
+  factory.ledger.append({ event: "claim_reported", task: "T-1", attempt: 1, sha: headSha });
+  factory.ledger.append({ event: "gate_started", task: "T-1", attempt: 1, cmd: "true" });
+  factory.ledger.append({ event: "gate_finished", task: "T-1", attempt: 1, exit: 0, verdict: "green", note: "ok", sha: headSha });
+  factory.ledger.append({ event: "report_written", task: "T-1", attempt: 1, path: "report-T-1-1.md" });
+  await factory.accept({ task: "T-1", attempt: 1, accepted_by: "lead" });
+
+  writeReleaseLabProjectExecutionTarget(paseoHome, project.slug, "github-actions");
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "on-request" });
+
+  const calls: Array<readonly string[]> = [];
+  const base = {
+    factory,
+    stateDir,
+    paseoHome,
+    projectSlug: project.slug,
+    projectRoot,
+    platforms: ["android" as const],
+    listPlugins: async () => ({ ok: false as const, reason: "offline" }),
+    runner: async (call: { args: readonly string[] }) => {
+      calls.push(call.args);
+      return { exitCode: 0, stdout: JSON.stringify({ id: "run-exec-1", status: "completed" }), stderr: "" };
+    },
+  };
+
+  // Unauthorized Lead override when pendingRequest.executionTarget is unset -> blocked
+  setStoreReleaseRequest(stateDir, project.slug, { target: "staging", platforms: ["android"] });
+  const refused = await storeReleaseProject({ ...base, action: "stage", executionTarget: "local" });
+  assert.equal(refused.ok, false);
+  if (!refused.ok) assert.equal(refused.code, "no-store-release-intent");
+
+  // Authorized request with executionTarget: "local" passes --executor local on stage (no remote origin required!)
+  setStoreReleaseRequest(stateDir, project.slug, { target: "staging", platforms: ["android"], executionTarget: "local" });
+  const staged = await storeReleaseProject({ ...base, action: "stage" });
+  assert.ok(staged.ok && "settled" in staged);
+  await staged.settled;
+  assert.deepEqual(calls.at(-1)?.slice(-2), ["--executor", "local"]);
+
+  // probe omits --executor even when executionTarget is passed
+  const probed = await storeReleaseProject({ ...base, action: "probe", executionTarget: "local" });
+  assert.ok(probed.ok);
+  assert.equal(calls.at(-1)?.includes("--executor"), false);
+
+  // submit omits --executor (submit-production is always local)
+  setStoreReleaseRequest(stateDir, project.slug, { target: "production", platforms: ["android"], executionTarget: "local" });
+  const submitted = await storeReleaseProject({ ...base, action: "submit" });
+  assert.ok(submitted.ok && "settled" in submitted);
+  await submitted.settled;
+  assert.equal(calls.at(-1)?.includes("--executor"), false);
+
+  // resume forwards --executor local
+  setStoreReleaseRequest(stateDir, project.slug, { target: "staging", platforms: ["android"], resumeRunId: "run-exec-1", executionTarget: "local" });
+  const resumed = await storeReleaseProject({ ...base, action: "resume", runId: "run-exec-1" });
+  assert.ok(resumed.ok && "settled" in resumed);
+  await resumed.settled;
+  assert.deepEqual(calls.at(-1)?.slice(-2), ["--executor", "local"]);
+});
+
+test("storeReleaseProject rejects duplicate concurrent same-project run with store-release-busy and serializes two local projects FIFO", async t => {
+  const dir = makeTempDir("store-fifo-busy-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  installFakeRunnerPlugin(paseoHome);
+  writeVaultStoreEnv(paseoHome, { GPLAY_KEY_PATH: "/tmp/synth-gplay.json" });
+
+  const rootA = makeMobileRepo(join(dir, "a"), ["android"]);
+  const rootB = makeMobileRepo(join(dir, "b"), ["android"]);
+  const projA = ensureProjectRegistered(stateDir, rootA);
+  const projB = ensureProjectRegistered(stateDir, rootB);
+  assert.ok(projA.ok && projB.ok);
+
+  const factoryA = createFactory({ stateDir: join(stateDir, "projects", projA.slug) });
+  const factoryB = createFactory({ stateDir: join(stateDir, "projects", projB.slug) });
+  t.after(() => {
+    factoryA.history.stop();
+    factoryB.history.stop();
+  });
+
+  setProjectStoreReleaseSettings(stateDir, projA.slug, { mode: "auto-staging" });
+  setProjectStoreReleaseSettings(stateDir, projB.slug, { mode: "auto-staging" });
+
+  const events: string[] = [];
+  let releaseA!: () => void;
+  const gateA = new Promise<void>((resolve) => {
+    releaseA = resolve;
+  });
+
+  const runA = await storeReleaseProject({
+    factory: factoryA,
+    stateDir,
+    paseoHome,
+    projectSlug: projA.slug,
+    projectRoot: rootA,
+    action: "assets",
+    platforms: ["android"],
+    listPlugins: async () => ({ ok: false as const, reason: "offline" }),
+    runner: async () => {
+      events.push("A-start");
+      await gateA;
+      events.push("A-end");
+      return { exitCode: 0, stdout: JSON.stringify({ id: "run-a", status: "completed" }), stderr: "" };
+    },
+  });
+  assert.ok(runA.ok && "settled" in runA);
+
+  // Same project while active -> store-release-busy
+  const dupA = await storeReleaseProject({
+    factory: factoryA,
+    stateDir,
+    paseoHome,
+    projectSlug: projA.slug,
+    projectRoot: rootA,
+    action: "assets",
+    platforms: ["android"],
+    listPlugins: async () => ({ ok: false as const, reason: "offline" }),
+    runner: async () => ({ exitCode: 0, stdout: "{}", stderr: "" }),
+  });
+  assert.equal(dupA.ok, false);
+  if (!dupA.ok) assert.equal(dupA.code, "store-release-busy");
+
+  // Different project on same paseoHome queues FIFO behind A
+  const runB = await storeReleaseProject({
+    factory: factoryB,
+    stateDir,
+    paseoHome,
+    projectSlug: projB.slug,
+    projectRoot: rootB,
+    action: "assets",
+    platforms: ["android"],
+    listPlugins: async () => ({ ok: false as const, reason: "offline" }),
+    runner: async () => {
+      events.push("B-start");
+      events.push("B-end");
+      return { exitCode: 0, stdout: JSON.stringify({ id: "run-b", status: "completed" }), stderr: "" };
+    },
+  });
+  assert.ok(runB.ok && "settled" in runB);
+
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(events, ["A-start"], "project B must wait FIFO until project A finishes");
+
+  releaseA();
+  await Promise.all([runA.settled, runB.settled]);
+  assert.deepEqual(events, ["A-start", "A-end", "B-start", "B-end"]);
+});
+
+test("builtinStoreReleaseRunner remote watchdog stays alive while run is queued behind busy runner", async t => {
+  const dir = makeTempDir("store-watchdog-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "paseo-home");
+  const runsDir = join(paseoHome, "release-lab", "runs");
+  mkdirSync(runsDir, { recursive: true });
+  const runId = "run-watchdog-q";
+  const scriptPath = join(dir, "child.mjs");
+  writeFileSync(scriptPath, "setTimeout(() => { process.stdout.write('done'); }, 220);\n", "utf8");
+  writeFileSync(
+    join(runsDir, `${runId}.json`),
+    JSON.stringify({
+      id: runId,
+      projectSlug: "demo",
+      projectRoot: dir,
+      status: "running",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      remoteDispatch: { status: "queued" },
+    }),
+    "utf8",
+  );
+
+  const out = await builtinStoreReleaseRunner({
+    binPath: scriptPath,
+    args: [],
+    cwd: dir,
+    env: {},
+    executionTarget: "github-actions",
+    paseoHome,
+    projectSlug: "demo",
+    runId,
+    watchdogPollMs: 50,
+    queueCeilingMs: 1_500,
+  });
+  assert.equal(out.timedOut, false);
+  assert.equal(out.exitCode, 0);
+  assert.equal(out.stdout, "done");
+});

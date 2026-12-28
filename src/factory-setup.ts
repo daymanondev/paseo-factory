@@ -15,6 +15,8 @@ import { atomicJson, readOptionalJson, stateMutation } from "./json-store.ts";
 import { projectStateDir } from "./project.ts";
 import { PROJECT_RELEASE_MODES, PROJECT_STORE_RELEASE_MODES } from "./project-settings.ts";
 import type { ProjectReleaseMode, ProjectStoreReleaseMode } from "./project-settings.ts";
+import { STORE_EXECUTION_TARGETS, isValidStoreExecutionTarget } from "./release-lab-settings.ts";
+import type { StoreExecutionTarget } from "./release-lab-settings.ts";
 import { normalizeContractPaths } from "./product-contracts.ts";
 import { MCP_NAME_MAX_CHARS, normalizeMcpName, safeId } from "./safe-id.ts";
 
@@ -39,6 +41,7 @@ export const FACTORY_SETUP_CANONICAL_ORDER = [
   "connect_github_origin",
   "set_release_mode",
   "set_store_release_mode",
+  "set_store_execution_target",
   "set_skill_pack",
   "set_helper_mcp",
   "set_project_helper_mcp",
@@ -57,6 +60,7 @@ export type FactorySetupAction =
   | { kind: "connect_github_origin"; owner: string; name: string }
   | { kind: "set_release_mode"; mode: ProjectReleaseMode; branch?: string | null }
   | { kind: "set_store_release_mode"; mode: ProjectStoreReleaseMode }
+  | { kind: "set_store_execution_target"; target: StoreExecutionTarget }
   | { kind: "set_skill_pack"; pack: string; enabled: boolean }
   | { kind: "set_helper_mcp"; name: string; enabled: boolean }
   | { kind: "set_project_helper_mcp"; name: string; enabled: boolean }
@@ -139,13 +143,14 @@ const CANONICAL_ORDER_RANK: Record<FactorySetupActionKind, number> = {
   connect_github_origin: 3,
   set_release_mode: 4,
   set_store_release_mode: 5,
-  set_skill_pack: 6,
-  set_helper_mcp: 7,
-  set_project_helper_mcp: 8,
-  approve_repo_mcp: 9,
-  sync_open_design: 10,
-  set_product_member_contract: 11,
-  align_project_docs: 12,
+  set_store_execution_target: 6,
+  set_skill_pack: 7,
+  set_helper_mcp: 8,
+  set_project_helper_mcp: 9,
+  approve_repo_mcp: 10,
+  sync_open_design: 11,
+  set_product_member_contract: 12,
+  align_project_docs: 13,
 };
 
 const ALLOWED_KEYS_BY_KIND: Record<FactorySetupActionKind, ReadonlySet<string>> = {
@@ -154,6 +159,7 @@ const ALLOWED_KEYS_BY_KIND: Record<FactorySetupActionKind, ReadonlySet<string>> 
   connect_github_origin: new Set(["kind", "owner", "name"]),
   set_release_mode: new Set(["kind", "mode", "branch"]),
   set_store_release_mode: new Set(["kind", "mode"]),
+  set_store_execution_target: new Set(["kind", "target"]),
   set_skill_pack: new Set(["kind", "pack", "enabled"]),
   set_helper_mcp: new Set(["kind", "name", "enabled"]),
   set_project_helper_mcp: new Set(["kind", "name", "enabled"]),
@@ -403,6 +409,15 @@ function validateActionAtIndex(raw: unknown, index: number): FactorySetupAction 
       }
       return { kind: "set_store_release_mode", mode: raw.mode as ProjectStoreReleaseMode };
     }
+    case "set_store_execution_target": {
+      if (!isValidStoreExecutionTarget(raw.target)) {
+        throw new FactoryError(
+          "invalid-setup-action",
+          `${prefix}set_store_execution_target.target must be one of ${STORE_EXECUTION_TARGETS.join(", ")}`,
+        );
+      }
+      return { kind: "set_store_execution_target", target: raw.target };
+    }
     case "set_skill_pack": {
       if (typeof raw.pack !== "string" || !safeId(raw.pack)) {
         throw new FactoryError("invalid-setup-action", `${prefix}set_skill_pack.pack must be a safe identifier`);
@@ -581,6 +596,8 @@ function actionTargetKey(action: FactorySetupAction): string {
       return "set_release_mode";
     case "set_store_release_mode":
       return "set_store_release_mode";
+    case "set_store_execution_target":
+      return "set_store_execution_target";
     case "set_skill_pack":
       return `set_skill_pack:${action.pack}`;
     case "set_helper_mcp":
@@ -642,6 +659,8 @@ function normalizeSetupAction(action: FactorySetupAction): FactorySetupAction {
         : { kind: "set_release_mode", mode: action.mode, branch: action.branch };
     case "set_store_release_mode":
       return { kind: "set_store_release_mode", mode: action.mode };
+    case "set_store_execution_target":
+      return { kind: "set_store_execution_target", target: action.target };
     case "set_skill_pack":
       return { kind: "set_skill_pack", pack: action.pack, enabled: action.enabled };
     case "set_helper_mcp":
@@ -741,6 +760,7 @@ export function classifySetupActionTier(action: FactorySetupAction): FactorySetu
     case "connect_github_origin":
     case "set_release_mode":
     case "set_store_release_mode":
+    case "set_store_execution_target":
     case "set_helper_mcp":
     case "approve_repo_mcp":
     case "set_product_member_contract":
@@ -764,6 +784,7 @@ export function classifySetupActionScope(action: FactorySetupAction): FactorySet
     case "connect_github_origin":
     case "set_release_mode":
     case "set_store_release_mode":
+    case "set_store_execution_target":
     case "set_skill_pack":
     case "set_project_helper_mcp":
     case "approve_repo_mcp":
@@ -791,6 +812,8 @@ export function formatSetupActionLabel(action: FactorySetupAction): string {
       return `Set Release mode -> ${action.mode}${action.branch ? ` (branch ${action.branch})` : ""}`;
     case "set_store_release_mode":
       return `Set Store release mode -> ${action.mode}`;
+    case "set_store_execution_target":
+      return `Set Store execution target -> ${action.target === "github-actions" ? "GitHub Actions" : "Local"}`;
     case "set_skill_pack":
       return `${action.enabled ? "Enable" : "Disable"} skill pack "${action.pack}"`;
     case "set_helper_mcp":

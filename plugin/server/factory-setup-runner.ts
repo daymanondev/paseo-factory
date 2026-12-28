@@ -54,6 +54,11 @@ import {
   setProjectStoreReleaseSettings,
   setRepoMcpTrust,
 } from "./core/project-settings.ts";
+import {
+  readReleaseLabProjectSettings,
+  writeReleaseLabProjectExecutionTarget,
+  type StoreExecutionTarget,
+} from "./core/release-lab-settings.ts";
 import type { ProjectReleaseMode, ProjectStoreReleaseMode } from "./core/project-settings.ts";
 import { resolveStoreReleaseCapability } from "./core/store-release-capability.ts";
 import type { StoreReleaseSupervisorTier } from "./core/store-release-capability.ts";
@@ -187,6 +192,8 @@ export interface FactoryInspectSnapshot {
   };
   storeRelease: {
     mode: ProjectStoreReleaseMode;
+    executionTarget: StoreExecutionTarget;
+    remoteDispatchRepo: string | null;
     supervisorTier: StoreReleaseSupervisorTier;
     leadEnabled: boolean;
   };
@@ -284,6 +291,10 @@ export interface ApplySetupProposalOptions {
   applyStoreReleaseMode?: (input: {
     project: FactorySetupProjectTarget;
     mode: ProjectStoreReleaseMode;
+  }) => Promise<string | void> | string | void;
+  applyStoreExecutionTarget?: (input: {
+    project: FactorySetupProjectTarget;
+    target: StoreExecutionTarget;
   }) => Promise<string | void> | string | void;
   applyReleaseMode?: (input: {
     project: FactorySetupProjectTarget;
@@ -513,6 +524,7 @@ export async function inspectFactoryForProject(
 
   const releaseSettings = readReleaseSettings(deps.stateDir, project.slug);
   const storeReleaseSettings = readStoreReleaseSettings(deps.stateDir, project.slug);
+  const releaseLabSettings = readReleaseLabProjectSettings(deps.home, project.slug);
 
   const releaseLab = await resolveReleaseLabWithDaemon(deps.home, deps.listPlugins ?? listDaemonPlugins);
   const skillsPack = inspectFactorySkillPack(userHome);
@@ -655,6 +667,8 @@ export async function inspectFactoryForProject(
     },
     storeRelease: {
       mode: storeReleaseSettings.mode,
+      executionTarget: releaseLabSettings.executionTarget,
+      remoteDispatchRepo: releaseLabSettings.remoteDispatchRepo,
       supervisorTier: capability.supervisorTier,
       leadEnabled: capability.leadEnabled,
     },
@@ -988,6 +1002,16 @@ async function executeSingleSetupAction(
       setProjectStoreReleaseSettings(deps.stateDir, project.slug, { mode: action.mode });
       return `Set Store release mode to ${action.mode}`;
     }
+    case "set_store_execution_target": {
+      if (options.applyStoreExecutionTarget !== undefined) {
+        const res = await options.applyStoreExecutionTarget({ project, target: action.target });
+        return typeof res === "string" && res.trim() !== ""
+          ? res
+          : `Set Store execution target to ${action.target}`;
+      }
+      writeReleaseLabProjectExecutionTarget(deps.home, project.slug, action.target);
+      return `Set Store execution target to ${action.target}`;
+    }
     case "set_skill_pack": {
       if (options.applySkillPack !== undefined) {
         return await options.applySkillPack({ project, pack: action.pack, enabled: action.enabled });
@@ -1259,6 +1283,13 @@ export async function executeFactorySetup(
         ok: false,
         code: "store-release-not-mobile",
         error: `Store release mode "${action.mode}" requires a mobile Project (android, ios, or expo); ${project.slug} is not detected as a mobile Project.`,
+      };
+    }
+    if (action.kind === "set_store_execution_target" && !capability.isMobile) {
+      return {
+        ok: false,
+        code: "store-release-not-mobile",
+        error: `Store execution target "${action.target}" requires a mobile Project (android, ios, or expo); ${project.slug} is not detected as a mobile Project.`,
       };
     }
     if (action.kind === "set_helper_mcp") {
@@ -1579,6 +1610,17 @@ export async function executeFactorySetup(
         `Missing Private Vault store keys (${missingKeys.join(", ")}). Configure them in Settings -> Private Vault before staging or submitting builds.`,
       );
     }
+  }
+  const setsGithubActionsTarget = canonicalActions.some(
+    (action) => action.kind === "set_store_execution_target" && action.target === "github-actions",
+  );
+  const configuresOriginInBundle = canonicalActions.some(
+    (action) => action.kind === "publish_github_private" || action.kind === "connect_github_origin",
+  );
+  if (setsGithubActionsTarget && !gitHasOrigin(project.root) && !configuresOriginInBundle) {
+    warnings.push(
+      "Execution target github-actions requires git remote 'origin' pointing to a private GitHub repository before running remote Store releases.",
+    );
   }
 
   // Recover any crashed "applying" proposal before checking busy state

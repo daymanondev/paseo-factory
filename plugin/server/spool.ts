@@ -336,6 +336,7 @@ export interface SpoolReleaseIntent {
 export interface SpoolStoreReleaseIntent {
   target: "assets" | "staging" | "production";
   platforms?: StoreReleasePlatformTarget[];
+  executionTarget?: "local" | "github-actions";
   screenshots?: ScreenshotPlan;
   resumeRunId?: string;
   resolution?: unknown;
@@ -629,6 +630,7 @@ export interface SpoolStoreReleaseRequest {
   kind: "store-release";
   action: StoreReleaseAction | PlayAction;
   platforms?: StoreReleasePlatformTarget[];
+  executionTarget?: "local" | "github-actions";
   runId?: string;
   resolution?: unknown;
   workspace?: string;
@@ -1341,6 +1343,9 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
     if (rec.resumeRunId !== undefined && (typeof rec.resumeRunId !== "string" || rec.resumeRunId.trim() === "")) {
       return { ok: false };
     }
+    if (rec.executionTarget !== undefined && rec.executionTarget !== "local" && rec.executionTarget !== "github-actions") {
+      return { ok: false };
+    }
     if (rec.screenshots !== undefined && (!validScreenshotPlan(rec.screenshots) || rec.resumeRunId || target === "production")) return { ok: false };
     const resumeRunId = typeof rec.resumeRunId === "string" ? rec.resumeRunId.trim() : undefined;
     return {
@@ -1349,6 +1354,7 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
         storeRelease: {
           target,
           ...(platforms !== undefined ? { platforms } : {}),
+          ...(rec.executionTarget !== undefined ? { executionTarget: rec.executionTarget } : {}),
           ...(rec.screenshots ? { screenshots: rec.screenshots } : {}),
           ...(resumeRunId !== undefined ? { resumeRunId } : {}),
           ...(rec.resolution !== undefined ? { resolution: rec.resolution } : {}),
@@ -1548,6 +1554,9 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
       platforms = normalizeStoreReleasePlatforms(req.platforms);
       if (platforms === undefined) return undefined;
     }
+    if (req.executionTarget !== undefined && req.executionTarget !== "local" && req.executionTarget !== "github-actions") {
+      return undefined;
+    }
     if (req.runId !== undefined && (typeof req.runId !== "string" || req.runId.trim() === "")) return undefined;
     if (req.workspace !== undefined && (typeof req.workspace !== "string" || req.workspace.trim() === "")) return undefined;
     if (req.projectSlug !== undefined && (typeof req.projectSlug !== "string" || req.projectSlug.trim() === "")) return undefined;
@@ -1556,6 +1565,7 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
       kind: "store-release",
       action: req.action as StoreReleaseAction | PlayAction,
       ...(platforms === undefined ? {} : { platforms }),
+      ...(req.executionTarget !== undefined ? { executionTarget: req.executionTarget } : {}),
       ...(typeof req.runId === "string" ? { runId: req.runId.trim() } : {}),
       ...(req.resolution === undefined ? {} : { resolution: req.resolution }),
       ...(req.workspace === undefined ? {} : { workspace: req.workspace }),
@@ -5367,6 +5377,7 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         projectRoot: target.projectRoot,
         action: request.action,
         ...(request.platforms !== undefined ? { platforms: request.platforms } : {}),
+        ...(request.executionTarget !== undefined ? { executionTarget: request.executionTarget } : {}),
         ...(request.runId !== undefined ? { runId: request.runId } : {}),
         ...(request.resolution !== undefined ? { resolution: request.resolution } : {}),
         runner: deps.storeReleaseRunner,

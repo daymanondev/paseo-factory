@@ -51,6 +51,11 @@ export const sharedTools: Record<string, ToolDefinition> = {
               items: { type: "string", enum: ["android", "ios"] },
               description: "Optional platform filter (`android` and/or `ios`).",
             },
+            executionTarget: {
+              type: "string",
+              enum: ["local", "github-actions"],
+              description: "Optional one-shot `--executor` override (`local` | `github-actions`) for this Store release request without changing host settings.json.",
+            },
             screenshots: {
               type: "object", required: ["mode"], additionalProperties: false,
               properties: {
@@ -340,6 +345,11 @@ export const sharedTools: Record<string, ToolDefinition> = {
           items: { type: "string", enum: ["android", "ios"] },
           description: "Optional platform filter (`android` and/or `ios`).",
         },
+        executionTarget: {
+          type: "string",
+          enum: ["local", "github-actions"],
+          description: "Optional one-shot `--executor` override (`local` | `github-actions`) for `assets`, `stage`, or `resume`.",
+        },
         runId: {
           type: "string",
           description: "Existing release-lab run ID. For Play provide the staged Android run except for optional scoping on inspect-store, audit-listing and sync-listing.",
@@ -395,7 +405,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
   supervisor_setup_factory: {
     name: "supervisor_setup_factory",
     description:
-      "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, set_project_helper_mcp, sync_open_design, align_project_docs; Tier 2 external/daemon/machine-wide/repo-trust/product-contract changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, publish_github_private, connect_github_origin, set_release_mode, set_store_release_mode, set_helper_mcp, approve_repo_mcp, set_product_member_contract).",
+      "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, set_project_helper_mcp, sync_open_design, align_project_docs; Tier 2 external/daemon/machine-wide/repo-trust/product-contract changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, publish_github_private, connect_github_origin, set_release_mode, set_store_release_mode, set_store_execution_target, set_helper_mcp, approve_repo_mcp, set_product_member_contract).",
     inputSchema: {
       type: "object",
       properties: {
@@ -413,6 +423,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
                   "connect_github_origin",
                   "set_release_mode",
                   "set_store_release_mode",
+                  "set_store_execution_target",
                   "set_skill_pack",
                   "set_helper_mcp",
                   "set_project_helper_mcp",
@@ -436,6 +447,11 @@ export const sharedTools: Record<string, ToolDefinition> = {
               mode: {
                 type: "string",
                 description: "Mode for `set_release_mode` (`off` | `on-request` | `auto`) or `set_store_release_mode` (`off` | `on-request` | `auto-staging`).",
+              },
+              target: {
+                type: "string",
+                enum: ["local", "github-actions"],
+                description: "Execution target for `set_store_execution_target` (`local` | `github-actions`).",
               },
               branch: {
                 type: "string",

@@ -484,6 +484,7 @@ test("canonicalizeSetupActions sorts in dependency order with deterministic tie-
     "connect_github_origin",
     "set_release_mode",
     "set_store_release_mode",
+    "set_store_execution_target",
     "set_skill_pack",
     "set_helper_mcp",
     "set_project_helper_mcp",
@@ -1526,4 +1527,89 @@ test("ADR 0093: vault-transport GitHub & sensitive-file helpers parse remotes, s
       }, "octocat/demo"),
     (e: unknown) => e instanceof FactoryError && e.code === "gh-auth-required",
   );
+});
+
+test("set_store_execution_target validates as Tier 2 project-scoped action and release-lab-settings preserves sibling fields atomically", async (t) => {
+  const { readReleaseLabProjectSettings, writeReleaseLabProjectExecutionTarget, releaseLabSettingsPath } =
+    await import("../src/release-lab-settings.ts");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const paseoHome = mkdtempSync(join(tmpdir(), "rl-settings-bridge-"));
+  t.after(() => rmSync(paseoHome, { recursive: true, force: true }));
+
+  const action: FactorySetupAction = { kind: "set_store_execution_target", target: "github-actions" };
+  assert.equal(classifySetupActionTier(action), 2);
+  assert.equal(classifySetupActionScope(action), "project-scoped");
+  assert.equal(isSetupActionMachineWide(action), false);
+  assert.equal(formatSetupActionLabel(action), "Set Store execution target -> GitHub Actions");
+  assert.equal(
+    formatSetupActionLabel({ kind: "set_store_execution_target", target: "local" }),
+    "Set Store execution target -> Local",
+  );
+  assert.equal(SetupProposalActionSchema.safeParse(action).success, true);
+  assert.equal(SetupProposalActionSchema.safeParse({ kind: "set_store_execution_target", target: "cloud" }).success, false);
+
+  const ordered = canonicalizeSetupActions([
+    { kind: "set_skill_pack", pack: "expo", enabled: true },
+    { kind: "set_store_execution_target", target: "local" },
+    { kind: "set_store_release_mode", mode: "on-request" },
+  ]);
+  assert.deepEqual(
+    ordered.map((a) => a.kind),
+    ["set_store_release_mode", "set_store_execution_target", "set_skill_pack"],
+  );
+  assert.throws(
+    () =>
+      validateFactorySetupInput(
+        [
+          { kind: "set_store_execution_target", target: "local" },
+          { kind: "set_store_execution_target", target: "github-actions" },
+        ],
+        "Conflicting targets",
+      ),
+    (e: unknown) => e instanceof FactoryError && e.code === "setup-action-conflict",
+  );
+
+  // Preserve top-level and sibling project fields in release-lab/settings.json
+  mkdirSync(join(paseoHome, "release-lab"), { recursive: true });
+  writeFileSync(
+    releaseLabSettingsPath(paseoHome),
+    JSON.stringify({
+      version: 1,
+      remoteDispatchRepo: "acme/hub",
+      runnerLabels: ["self-hosted", "macOS"],
+      cleanupMode: "persistent",
+      projects: {
+        "sibling-app": { executionTarget: "github-actions", runnerLabels: ["self-hosted", "linux"] },
+        "target-app": { executionTarget: "github-actions", remoteDispatchRepo: "acme/custom-hub", cleanupMode: "strict" },
+      },
+    }),
+    "utf8",
+  );
+
+  assert.deepEqual(readReleaseLabProjectSettings(paseoHome, "target-app"), {
+    executionTarget: "github-actions",
+    remoteDispatchRepo: "acme/custom-hub",
+  });
+  assert.deepEqual(readReleaseLabProjectSettings(paseoHome, "new-app"), {
+    executionTarget: "local",
+    remoteDispatchRepo: "acme/hub",
+  });
+
+  const updated = writeReleaseLabProjectExecutionTarget(paseoHome, "target-app", "local");
+  assert.deepEqual(updated, { executionTarget: "local", remoteDispatchRepo: "acme/custom-hub" });
+  const rawAfter = JSON.parse(readFileSync(releaseLabSettingsPath(paseoHome), "utf8")) as Record<string, unknown>;
+  assert.equal(rawAfter.remoteDispatchRepo, "acme/hub");
+  assert.deepEqual(rawAfter.runnerLabels, ["self-hosted", "macOS"]);
+  assert.equal(rawAfter.cleanupMode, "persistent");
+  const projects = rawAfter.projects as Record<string, Record<string, unknown>>;
+  assert.deepEqual(projects["sibling-app"], {
+    executionTarget: "github-actions",
+    runnerLabels: ["self-hosted", "linux"],
+  });
+  assert.deepEqual(projects["target-app"], {
+    executionTarget: "local",
+    remoteDispatchRepo: "acme/custom-hub",
+    cleanupMode: "strict",
+  });
 });

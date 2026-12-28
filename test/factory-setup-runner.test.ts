@@ -2055,3 +2055,64 @@ test("ADR 0093: applySetupProposalSteps bypasses 15s gh cache and probeGhOwners 
   assert.equal(loggedOutApply.ok, false);
   if (!loggedOutApply.ok) assert.equal(loggedOutApply.code, "gh-auth-required");
 });
+
+test("inspectFactoryForProject surfaces executionTarget/remoteDispatchRepo and set_store_execution_target enforces mobile guard, !hasOrigin warning, and atomic write", async (t) => {
+  const { readReleaseLabProjectSettings, writeReleaseLabProjectExecutionTarget, releaseLabSettingsPath } =
+    await import("../src/release-lab-settings.ts");
+  const dir = makeTempDir("setup-exec-target-");
+  disposeDir(t, dir);
+  const home = join(dir, "home");
+  const stateDir = join(home, "plugin-state", "paseo-factory");
+  const mobileRoot = join(dir, "mobile-app");
+  const webRoot = join(dir, "web-app");
+  mkdirSync(join(mobileRoot, "ios", "App.xcodeproj"), { recursive: true });
+  mkdirSync(webRoot, { recursive: true });
+  const mobileProj = { slug: "mobile-app-111111", root: mobileRoot };
+  const webProj = { slug: "web-app-222222", root: webRoot };
+
+  mkdirSync(join(home, "release-lab"), { recursive: true });
+  writeFileSync(
+    releaseLabSettingsPath(home),
+    JSON.stringify({
+      version: 1,
+      remoteDispatchRepo: "daymanondev/release-lab-hub",
+      projects: { [mobileProj.slug]: { executionTarget: "github-actions" } },
+    }),
+    "utf8",
+  );
+
+  const deps: FactorySetupRunnerDeps = {
+    home,
+    stateDir,
+    listPlugins: async () => ({ ok: true, plugins: [] }),
+  };
+
+  // Tier 0 inspection reports executionTarget + remoteDispatchRepo
+  const inspected = await inspectFactoryForProject(deps, mobileProj);
+  assert.equal(inspected.storeRelease.executionTarget, "github-actions");
+  assert.equal(inspected.storeRelease.remoteDispatchRepo, "daymanondev/release-lab-hub");
+
+  // Non-mobile project rejected
+  const refusedNonMobile = await executeFactorySetup(deps, webProj, {
+    actions: [{ kind: "set_store_execution_target", target: "local" }],
+    reason: "Switch non-mobile target",
+  });
+  assert.equal(refusedNonMobile.ok, false);
+  if (!refusedNonMobile.ok) assert.equal(refusedNonMobile.code, "store-release-not-mobile");
+
+  // Mobile without origin warns when targeting github-actions
+  writeReleaseLabProjectExecutionTarget(home, mobileProj.slug, "local");
+  const ghaProposal = await executeFactorySetup(deps, mobileProj, {
+    actions: [{ kind: "set_store_execution_target", target: "github-actions" }],
+    reason: "Offload heavy mobile builds to GitHub Actions",
+  });
+  assert.equal(ghaProposal.ok, true);
+  if (!ghaProposal.ok || ghaProposal.applied) return;
+  assert.ok(ghaProposal.warnings.some((w: string) => /origin/i.test(w)));
+
+  // Approve & apply writes release-lab/settings.json atomically
+  const record = readSetupProposal(stateDir, mobileProj.slug)!;
+  const applied = await applySetupProposalSteps(deps, mobileProj, record);
+  assert.equal(applied.ok, true);
+  assert.equal(readReleaseLabProjectSettings(home, mobileProj.slug).executionTarget, "github-actions");
+});

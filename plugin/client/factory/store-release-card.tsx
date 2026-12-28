@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Text, View } from "react-native";
 import type {
+  StoreExecutionTarget,
   StoreReleaseMode,
   StoreReleasePlatform,
   StoreReleaseRunSummary,
@@ -36,6 +37,7 @@ export interface StoreReleaseCardFeedback {
 
 export interface StoreReleaseActions {
   setMode?: (mode: StoreReleaseMode) => void | Promise<void>;
+  setExecutionTarget?: (target: StoreExecutionTarget) => void | Promise<void>;
   clearPendingRequest?: () => void | Promise<void>;
   openAssetStudio?: (runId?: string, tab?: "brand" | "screenshots") => void | Promise<void>;
   prepareStoreAssets?: () => void | Promise<void>;
@@ -304,6 +306,8 @@ export function StoreReleaseCard({
   }, [storeRelease.projectRoot, attentionKey]);
 
   const activeModeColour = modeColour(palette, storeRelease.mode);
+  const effectiveTarget: StoreExecutionTarget = storeRelease.executionTarget ?? "local";
+  const targetInteractive = !mobile && actions.setExecutionTarget !== undefined;
   const assetsBadge = assetsStatusBadgeMeta(palette, storeRelease.assetsStatus);
   const platformLabels = storeRelease.platforms.map((p) => PLATFORM_LABELS[p]);
   const modeInteractive = !mobile && actions.setMode !== undefined;
@@ -396,6 +400,15 @@ export function StoreReleaseCard({
                 colour={activeModeColour}
                 dot={storeRelease.mode !== "off"}
               />
+              {storeRelease.executionTarget !== undefined ? (
+                <ToneBadge
+                  theme={theme}
+                  testID="factory-panel-store-release-target-badge"
+                  label={storeRelease.executionTarget === "github-actions" ? "GitHub Actions" : "Local"}
+                  colour={storeRelease.executionTarget === "github-actions" ? palette.lead : palette.idle}
+                  dot={false}
+                />
+              ) : null}
               {storeRelease.platforms.map((platform) => (
                 <ToneBadge
                   key={platform}
@@ -580,6 +593,48 @@ export function StoreReleaseCard({
             </View>
             <Text style={text(theme, "meta")}>{STORE_RELEASE_MODE_MEANINGS[storeRelease.mode]}</Text>
           </StoreReleaseRow>
+
+          {storeRelease.isMobile ? (
+            <StoreReleaseRow
+              theme={theme}
+              wide={wide}
+              label="Execution target"
+              testID="factory-panel-store-release-target"
+            >
+              <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: SPACING[1.5] }}>
+                {targetInteractive ? (
+                  <SegmentedControl
+                    theme={theme}
+                    size="sm"
+                    optionTestIDPrefix="factory-panel-store-release-target"
+                    value={effectiveTarget}
+                    disabled={busy}
+                    onChange={(nextTarget) => {
+                      if (nextTarget !== effectiveTarget) void actions.setExecutionTarget?.(nextTarget);
+                    }}
+                    options={[
+                      { value: "local", label: "Local", accentColour: palette.idle },
+                      { value: "github-actions", label: "GitHub Actions", accentColour: palette.lead },
+                    ]}
+                  />
+                ) : (
+                  <ToneBadge
+                    theme={theme}
+                    label={effectiveTarget === "github-actions" ? "GitHub Actions" : "Local"}
+                    colour={effectiveTarget === "github-actions" ? palette.lead : palette.idle}
+                    dot={false}
+                  />
+                )}
+              </View>
+              <Text style={text(theme, "meta")}>
+                {effectiveTarget === "github-actions"
+                  ? storeRelease.remoteDispatchRepo
+                    ? `Remote runner via Hub: ${storeRelease.remoteDispatchRepo}`
+                    : "Remote runner via per-repo GitHub Actions workflow"
+                  : "Builds and uploads run locally on this machine."}
+              </Text>
+            </StoreReleaseRow>
+          ) : null}
 
           {feedback !== null ? (
             <Text

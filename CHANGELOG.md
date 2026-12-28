@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.67.0] - 2026-12-28
+
+### Added
+
+- Add pure core Release Lab settings bridge (`src/release-lab-settings.ts`) and Tier 2 `project-scoped` Setup Proposal action `set_store_execution_target` (`"local" | "github-actions"`) across `src/factory-setup.ts`, `src/mcp/shared.ts`, `src/roles-contract.ts`, `plugin/shared/rpc.ts`, `plugin/server/factory-setup-runner.ts`, and `plugin/server/surface-rpc.ts`, preserving `version: 1`, Hub settings, and sibling projects atomically.
+- Add Desktop `Execution target` `SegmentedControl` + Hub caption in `StoreReleaseCard` (`plugin/client/factory/store-release-card.tsx`, `plugin/client/factory/shell.tsx`, `plugin/shared/view.ts`) wired to Owner-only `storeReleaseWrite({ executionTarget })` without dropping `pendingRequest`.
+- Support per-dispatch `executionTarget` overrides on `supervisor_dispatch_lead({ storeRelease })` and `lead_store_release`, enforcing an `on-request` intent fence against unauthorized Lead target overrides and forwarding `--executor` to `release-lab` on `assets`, `stage`, and `resume` (`plugin/server/store-release.ts`).
+- Add `(paseoHome, projectSlug)` `store-release-busy` concurrency guard, `paseoHome`-scoped `local` FIFO execution queue (starting the outer runner timeout only after dequeue), and queue-aware sliding remote watchdog (`REMOTE_BUSY_QUEUE_RUNNER_CEILING_MS = 130m` while `release-lab` run state is `queued`).
+
 ## [0.66.2] - 2026-12-27
 
 ## [0.66.1] - 2026-12-27

@@ -2761,6 +2761,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
             setStoreReleaseRequest(deps.stateDir, slug, {
               target: request.storeRelease.target,
               ...(request.storeRelease.platforms !== undefined ? { platforms: request.storeRelease.platforms } : {}),
+              ...(request.storeRelease.executionTarget !== undefined ? { executionTarget: request.storeRelease.executionTarget } : {}),
               ...(request.storeRelease.screenshots !== undefined ? { screenshots: request.storeRelease.screenshots } : {}),
               ...(request.storeRelease.resumeRunId !== undefined ? { resumeRunId: request.storeRelease.resumeRunId } : {}),
               ...(request.storeRelease.resolution !== undefined ? { resolution: request.storeRelease.resolution } : {}),

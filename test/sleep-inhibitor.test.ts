@@ -18,10 +18,10 @@ class Child extends EventEmitter {
   kill() { this.kills++; return true; }
 }
 
-function setupActiveStoreReleaseFixture(dir: string) {
+function setupActiveStoreReleaseFixture(dir: string, repoSubdir = 'mobile-app') {
   const paseoHome = join(dir, 'paseo-home');
   const stateDir = join(paseoHome, 'plugin-state', 'paseo-factory');
-  const repoDir = join(dir, 'mobile-app');
+  const repoDir = join(dir, repoSubdir);
   mkdirSync(join(repoDir, 'ios', 'Demo.xcodeproj'), { recursive: true });
   writeFileSync(join(repoDir, 'README.md'), '# Mobile\n');
   writeFileSync(join(repoDir, 'ios', 'Podfile'), "platform :ios, '15.0'\n");
@@ -88,8 +88,13 @@ test('createSleepInhibitionMonitor keeps caffeinate -i alive while async Store r
   const dir = makeTempDir('sleep-store-release-');
   disposeDir(t, dir);
   const fx = setupActiveStoreReleaseFixture(dir);
-  t.after(() => fx.factory.history.stop());
+  const fx2 = setupActiveStoreReleaseFixture(dir, 'mobile-app-2');
+  t.after(() => {
+    fx.factory.history.stop();
+    fx2.factory.history.stop();
+  });
   await fx.factory.accept({ task: 'T-SLEEP', attempt: 1, accepted_by: 'lead' });
+  await fx2.factory.accept({ task: 'T-SLEEP', attempt: 1, accepted_by: 'lead' });
 
   t.mock.timers.enable({ apis: ['setTimeout'] });
 
@@ -124,6 +129,10 @@ test('createSleepInhibitionMonitor keeps caffeinate -i alive while async Store r
   let resolveSecond!: () => void;
   const firstGate = new Promise<void>(resolve => { resolveFirst = resolve; });
   const secondGate = new Promise<void>(resolve => { resolveSecond = resolve; });
+  t.after(() => {
+    resolveFirst?.();
+    resolveSecond?.();
+  });
 
   const firstRes = await storeReleaseProject({
     factory: fx.factory,
@@ -156,13 +165,13 @@ test('createSleepInhibitionMonitor keeps caffeinate -i alive while async Store r
   await monitor.refresh();
   assert.equal(children[0]!.kills, 0);
 
-  // Start a second concurrent Store release; finishing the first keeps inhibition held.
+  // Start a second concurrent Store release on a second project; finishing the first keeps inhibition held.
   const secondRes = await storeReleaseProject({
-    factory: fx.factory,
-    stateDir: fx.stateDir,
-    paseoHome: fx.paseoHome,
-    projectSlug: fx.slug,
-    projectRoot: fx.repoDir,
+    factory: fx2.factory,
+    stateDir: fx2.stateDir,
+    paseoHome: fx2.paseoHome,
+    projectSlug: fx2.slug,
+    projectRoot: fx2.repoDir,
     action: 'stage',
     listPlugins: async () => ({ ok: false as const, reason: 'offline' }),
     runner: async () => {

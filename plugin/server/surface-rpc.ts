@@ -15,6 +15,7 @@ import type { FactorySetupRunnerDeps } from "./factory-setup-runner.ts";
 import { discoverRepoMcps } from "./core/repo-capabilities.ts";
 import { normalizeMcpName, safeId } from "./core/safe-id.ts";
 import { detectMobilePlatforms, inspectStoreAssetsStatus, readLatestStoreReleaseRun, reconcileStoreReleaseRunStatus } from "./core/store-release-probe.ts";
+import { readReleaseLabProjectSettings, writeReleaseLabProjectExecutionTarget, type StoreExecutionTarget } from "./core/release-lab-settings.ts";
 import { resolveStoreReleaseCapability } from "./core/store-release-capability.ts";
 import { screenshotDecision } from "./screenshot-decision.ts";
 import { hasActiveStoreReleaseForProject, resolveReleaseLabWithDaemon, resolveStoreReleaseRunnerBin } from "./store-release.ts";
@@ -1358,16 +1359,20 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       projectEvents = [];
     }
     const { lastRun, activeHole } = readReconciledStoreReleaseForProject(project, projectEvents);
+    const rlSettings = readReleaseLabProjectSettings(deps.home, project.slug);
     return {
       project: project.slug,
       projectRoot: project.root,
       mode: stored.mode,
+      executionTarget: rlSettings.executionTarget,
+      remoteDispatchRepo: rlSettings.remoteDispatchRepo,
       updatedAt: stored.updatedAt ?? null,
       pendingRequest: pending === undefined
         ? null
         : {
             target: pending.target,
             ...(pending.platforms !== undefined ? { platforms: pending.platforms } : {}),
+            ...(pending.executionTarget !== undefined ? { executionTarget: pending.executionTarget } : {}),
             ...(pending.resumeRunId !== undefined ? { resumeRunId: pending.resumeRunId } : {}),
             requestedAt: pending.requestedAt,
           },
@@ -7411,6 +7416,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         projectRoot?: string;
         project?: string;
         mode?: ProjectStoreReleaseMode;
+        executionTarget?: StoreExecutionTarget;
         clearPendingRequest?: boolean;
         seat?: string;
       },
@@ -7420,24 +7426,31 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       if (isProjectSeat(callerSeat)) {
         return failure(
           "seat-cannot-grant",
-          `Seat ${callerSeat} cannot change Store release settings; Store release mode is Owner-only.`,
+          `Seat ${callerSeat} cannot change Store release settings; Store release settings are Owner-only.`,
         );
       }
       const target = resolveActTarget(input, "update store release settings");
       if (!target.ok) return target;
-      if (input.mode === undefined && input.clearPendingRequest !== true) {
+      if (input.mode === undefined && input.executionTarget === undefined && input.clearPendingRequest !== true) {
         return failure(
           "invalid-store-release-settings",
-          "pass mode or clearPendingRequest to update store release settings",
+          "pass mode, executionTarget, or clearPendingRequest to update store release settings",
         );
       }
       try {
+        if (input.executionTarget !== undefined) {
+          writeReleaseLabProjectExecutionTarget(deps.home, target.project.slug, input.executionTarget);
+          log(`store-release: ${target.project.slug} executionTarget=${input.executionTarget}`);
+        }
         if (input.mode === undefined) {
-          const hadPending = readStoreReleaseRequest(deps.stateDir, target.project.slug) !== undefined;
-          clearStoreReleaseRequest(deps.stateDir, target.project.slug);
-          const droppedPendingRequest = hadPending && readStoreReleaseRequest(deps.stateDir, target.project.slug) === undefined;
+          let droppedPendingRequest = false;
+          if (input.clearPendingRequest === true) {
+            const hadPending = readStoreReleaseRequest(deps.stateDir, target.project.slug) !== undefined;
+            clearStoreReleaseRequest(deps.stateDir, target.project.slug);
+            droppedPendingRequest = hadPending && readStoreReleaseRequest(deps.stateDir, target.project.slug) === undefined;
+            log(`store-release: ${target.project.slug} clearPendingRequest=true dropped=${droppedPendingRequest}`);
+          }
           const settings = await readStoreReleaseViewForProject(target.project);
-          log(`store-release: ${target.project.slug} clearPendingRequest=true dropped=${droppedPendingRequest}`);
           return {
             ok: true as const,
             droppedPendingRequest,
@@ -7969,6 +7982,11 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
             supervisorNeedsHandoff = res.supervisorNeedsHandoff;
             supervisorHandoffAgentId = res.supervisorHandoffAgentId;
             return `Set Store release mode to ${res.settings.mode}`;
+          },
+          applyStoreExecutionTarget: async ({ project: p, target }) => {
+            writeReleaseLabProjectExecutionTarget(deps.home, p.slug, target);
+            log(`store-release: ${p.slug} executionTarget=${target} (via Setup Proposal)`);
+            return `Set Store execution target to ${target}`;
           },
           applySkillPack: async ({ project: p, pack, enabled }) => {
             const res = await handlers.skillsTogglePack({ projectRoot: p.root, pack, enabled });

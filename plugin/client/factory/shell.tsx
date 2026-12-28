@@ -522,6 +522,32 @@ export function FactoryShell({
     }
   };
 
+  const updateStoreExecutionTarget = async (executionTarget: "local" | "github-actions") => {
+    if (activeReleaseRoot === null || storeReleaseBusy || mobile) return;
+    setStoreReleaseBusy(true);
+    setStoreReleaseFeedback(null);
+    try {
+      const reply = await storeReleaseWriteCall({ projectRoot: activeReleaseRoot, executionTarget });
+      if (!reply.ok) {
+        setStoreReleaseFeedback({ text: reply.error, tone: "error" });
+        return;
+      }
+      setStoreReleaseView(reply.settings);
+      await refreshStoreReleaseView(activeReleaseRoot);
+      setStoreReleaseFeedback({
+        text: `Execution target set to ${executionTarget === "github-actions" ? "GitHub Actions" : "Local"}.`,
+        tone: "success",
+      });
+    } catch (error) {
+      setStoreReleaseFeedback({
+        text: error instanceof Error ? error.message : String(error),
+        tone: "error",
+      });
+    } finally {
+      setStoreReleaseBusy(false);
+    }
+  };
+
   const clearStoreReleasePendingRequest = async (): Promise<void> => {
     if (activeReleaseRoot === null || storeReleaseBusy || mobile) return;
     setStoreReleaseBusy(true);
@@ -1483,6 +1509,7 @@ export function FactoryShell({
               : {
                   storeReleaseActions: {
                     setMode: updateStoreReleaseMode,
+                    setExecutionTarget: updateStoreExecutionTarget,
                     clearPendingRequest: clearStoreReleasePendingRequest,
                     openAssetStudio,
                     prepareStoreAssets,

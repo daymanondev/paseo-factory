@@ -363,3 +363,45 @@ test("StoreReleaseCard renders Assets badge and always-visible Desktop Prepare S
   assert.doesNotMatch(mobileOffMarkup, /data-testid="factory-panel-store-release-prepare-assets"/);
   assert.doesNotMatch(mobileOffMarkup, /data-testid="factory-panel-store-release-open-studio"/);
 });
+
+test("StoreReleaseCard renders Execution target SegmentedControl + Hub caption on Desktop and stays read-only on mobile", async () => {
+  const { StoreReleaseCard } = await loadClientModule(
+    "plugin/client/factory/store-release-card.tsx",
+  );
+  const now = Date.parse("2026-12-27T12:00:00.000Z");
+  const desktopMarkup = renderToStaticMarkup(
+    createElement(StoreReleaseCard, {
+      theme: testTheme,
+      storeRelease: makeStoreRelease({
+        executionTarget: "github-actions",
+        remoteDispatchRepo: "daymanondev/release-lab-hub",
+      }),
+      mobile: false,
+      now,
+      actions: {
+        setMode: () => {},
+        setExecutionTarget: () => {},
+      },
+    }),
+  );
+  assert.match(desktopMarkup, /data-testid="factory-panel-store-release-target-badge"/);
+  assert.match(desktopMarkup, /data-testid="factory-panel-store-release-target"/);
+  assert.match(desktopMarkup, /data-testid="factory-panel-store-release-target-local"/);
+  assert.match(desktopMarkup, /data-testid="factory-panel-store-release-target-github-actions"/);
+  assert.match(desktopMarkup, /Remote runner via Hub: daymanondev\/release-lab-hub/);
+
+  const mobileMarkup = renderToStaticMarkup(
+    createElement(StoreReleaseCard, {
+      theme: testTheme,
+      storeRelease: makeStoreRelease({
+        executionTarget: "github-actions",
+        remoteDispatchRepo: "daymanondev/release-lab-hub",
+      }),
+      mobile: true,
+      now,
+      actions: { setExecutionTarget: () => {} },
+    }),
+  );
+  assert.doesNotMatch(mobileMarkup, /data-testid="factory-panel-store-release-target-local"/);
+  assert.doesNotMatch(mobileMarkup, /data-testid="factory-panel-store-release-target-github-actions"/);
+});

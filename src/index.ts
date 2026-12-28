@@ -512,6 +512,14 @@ export type {
   DesignLeadWaveSummary,
   DesignPeerDisposition,
 } from "./design-lead.ts";
+export {
+  STORE_EXECUTION_TARGETS,
+  isValidStoreExecutionTarget,
+  readReleaseLabProjectSettings,
+  releaseLabSettingsPath,
+  writeReleaseLabProjectExecutionTarget,
+} from "./release-lab-settings.ts";
+export type { StoreExecutionTarget } from "./release-lab-settings.ts";
 
 
 

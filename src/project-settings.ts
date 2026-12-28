@@ -11,6 +11,8 @@ import { atomicJson, readOptionalJson, stateMutation } from "./json-store.ts";
 import { parseOpenDesignLink } from "./open-design/open-design-link-state.ts";
 import type { OpenDesignProjectLink } from "./open-design/open-design-link-state.ts";
 import { isValidMcpName, MCP_NAME_MAX_CHARS, normalizeMcpName, safeId } from "./safe-id.ts";
+import { isValidStoreExecutionTarget } from "./release-lab-settings.ts";
+import type { StoreExecutionTarget } from "./release-lab-settings.ts";
 
 export const PROJECT_SKILL_PACKS = ["expo", "firebase", "zcode-3d", "science"] as const;
 
@@ -56,6 +58,7 @@ export function validScreenshotPlan(value: unknown): value is ScreenshotPlan {
 export interface StoreReleaseRequest {
   target: StoreReleaseRequestTarget;
   platforms?: StoreReleaseRequestPlatform[];
+  executionTarget?: StoreExecutionTarget;
   screenshots?: ScreenshotPlan;
   resumeRunId?: string;
   resolution?: unknown;
@@ -529,6 +532,9 @@ function storeReleaseRequestIsValid(value: unknown): value is StoreReleaseReques
   if (req.platforms !== undefined && normalizeStoreReleasePlatforms(req.platforms) === undefined) {
     return false;
   }
+  if (req.executionTarget !== undefined && !isValidStoreExecutionTarget(req.executionTarget)) {
+    return false;
+  }
   if (req.screenshots !== undefined && !validScreenshotPlan(req.screenshots)) return false;
   if (req.resumeRunId !== undefined && (typeof req.resumeRunId !== "string" || req.resumeRunId.trim() === "")) return false;
   if (req.requestedBy !== undefined && typeof req.requestedBy !== "string") return false;
@@ -554,6 +560,7 @@ export function setStoreReleaseRequest(
   request: {
     target?: StoreReleaseRequestTarget;
     platforms?: StoreReleaseRequestPlatform[];
+    executionTarget?: StoreExecutionTarget;
     screenshots?: ScreenshotPlan;
     resumeRunId?: string;
     resolution?: unknown;
@@ -581,10 +588,14 @@ export function setStoreReleaseRequest(
     if (request.screenshots !== undefined && (!validScreenshotPlan(request.screenshots) || resumeRunId || target === "production")) {
       throw new FactoryError("invalid-screenshot-plan", "Expected a screenshot plan for a new assets or staging request");
     }
+    if (request.executionTarget !== undefined && !isValidStoreExecutionTarget(request.executionTarget)) {
+      throw new FactoryError("invalid-store-execution-target", `Invalid store executionTarget: ${String(request.executionTarget)}`);
+    }
     const record: StoreReleaseRequest = {
       ...(request.screenshots ? { screenshots: request.screenshots } : {}),
       target,
       ...(platforms !== undefined ? { platforms } : {}),
+      ...(request.executionTarget !== undefined ? { executionTarget: request.executionTarget } : {}),
       ...(resumeRunId !== undefined ? { resumeRunId } : {}),
       ...(request.resolution !== undefined ? { resolution: request.resolution } : {}),
       requestedAt: request.requestedAt?.trim() || new Date().toISOString(),

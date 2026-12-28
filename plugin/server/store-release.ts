@@ -29,6 +29,10 @@ import {
   type StoreReleaseRequest,
 } from "./core/project-settings.ts";
 import {
+  readReleaseLabProjectSettings,
+  type StoreExecutionTarget,
+} from "./core/release-lab-settings.ts";
+import {
   detectMobilePlatforms,
   discoverReleaseLabInstall,
   isPlainRecord,
@@ -74,6 +78,12 @@ export interface StoreReleaseRunnerCall {
   env: Record<string, string>;
   timeoutMs?: number;
   graceMs?: number;
+  executionTarget?: StoreExecutionTarget;
+  paseoHome?: string;
+  projectSlug?: string;
+  runId?: string;
+  queueCeilingMs?: number;
+  watchdogPollMs?: number;
 }
 
 export interface StoreReleaseRunnerOutput {
@@ -93,6 +103,7 @@ export interface StoreReleaseInput {
   projectRoot: string;
   action: StoreReleaseAction;
   platforms?: StoreReleasePlatformTarget[];
+  executionTarget?: StoreExecutionTarget;
   runId?: string;
   resolution?: unknown;
   timeoutMs?: number;
@@ -171,17 +182,28 @@ export type RecordStoreNoteResult =
     };
 
 export const DEFAULT_RUNNER_TIMEOUT_MS = 75 * 60 * 1000;
+export const REMOTE_BUSY_QUEUE_RUNNER_CEILING_MS = 130 * 60 * 1000;
+const REMOTE_WATCHDOG_POLL_MS = 30_000;
+const QUEUED_REMOTE_STATUSES = new Set(["queued", "waiting", "requested", "pending"]);
 export const DEFAULT_RUNNER_GRACE_MS = 5_000;
 const DEFAULT_RUNNER_MAX_BUFFER = 8 * 1024 * 1024;
 const RUN_START_WINDOW_TOLERANCE_MS = 5_000;
 const POST_SIGKILL_SETTLE_TIMEOUT_MS = 2_000;
 const NON_FF_ERROR_PATTERN =
   /non-fast-forward|fetch first|tip of your current branch is behind|remote contains work that you do not have/i;
-const UNSAFE_PROJECT_SLUGS = new Set(["__proto__", "constructor", "prototype"]);
 
 let activeStoreReleaseCount = 0;
 const activeStoreReleaseCountBySlug = new Map<string, number>();
+const activeStoreReleasesByProject = new Map<
+  string,
+  { runId: string; action: StoreReleaseAction; status: "queued" | "running" }
+>();
+const localExecutionChainsByHome = new Map<string, Promise<void>>();
 const activeStoreReleaseListeners = new Set<() => void>();
+
+function projectActivityKey(paseoHome: string, projectSlug: string): string {
+  return `${normalizeFsPath(paseoHome)}\0${projectSlug}`;
+}
 
 /** Returns whether any asynchronous Store release execution (`stage`, `submit`, `resume`) is active. */
 export function hasActiveStoreReleases(): boolean {
@@ -258,12 +280,58 @@ function killRunnerProcessGroup(child: ChildProcess, pid: number | undefined, si
   }
 }
 
+function isRemoteRunCurrentlyQueued(opts: {
+  paseoHome: string;
+  projectSlug?: string;
+  projectRoot: string;
+  runStartedAt: number;
+  runId?: string;
+}): boolean {
+  const runsDir = join(opts.paseoHome, "release-lab", "runs");
+  const checkRecord = (rec: Record<string, unknown> | null): boolean => {
+    if (!rec) return false;
+    const dispatch = isPlainRecord(rec.remoteDispatch) ? rec.remoteDispatch : null;
+    if (!dispatch || typeof dispatch.status !== "string") return false;
+    return QUEUED_REMOTE_STATUSES.has(dispatch.status);
+  };
+  if (opts.runId && !opts.runId.includes("..") && /^[\w.-]+$/.test(opts.runId)) {
+    const direct = readJsonObject(join(runsDir, `${opts.runId}.json`));
+    if (direct !== null) return checkRecord(direct);
+  }
+  let entries: string[];
+  try {
+    entries = readdirSync(runsDir).filter((name) => name.endsWith(".json"));
+  } catch {
+    return false;
+  }
+  const normRoot = normalizeFsPath(opts.projectRoot);
+  let best: { updated: number; record: Record<string, unknown> } | null = null;
+  for (const name of entries) {
+    const rec = readJsonObject(join(runsDir, name));
+    if (!rec) continue;
+    const recRoot = typeof rec.projectRoot === "string" ? normalizeFsPath(rec.projectRoot) : null;
+    if (recRoot !== null) {
+      if (recRoot !== normRoot) continue;
+    } else if (opts.projectSlug && rec.projectSlug !== opts.projectSlug) {
+      continue;
+    }
+    const created = typeof rec.createdAt === "number" ? rec.createdAt : Date.parse(String(rec.createdAt ?? ""));
+    const updated = typeof rec.updatedAt === "number" ? rec.updatedAt : created;
+    if (!Number.isFinite(updated) || updated < opts.runStartedAt - RUN_START_WINDOW_TOLERANCE_MS) continue;
+    if (best === null || updated > best.updated) {
+      best = { updated, record: rec };
+    }
+  }
+  return best !== null ? checkRecord(best.record) : false;
+}
+
 export const builtinStoreReleaseRunner: StoreReleaseRunner = (call) =>
   new Promise<StoreReleaseRunnerOutput>((resolvePromise, reject) => {
-    const timeoutMs =
+    const explicitTimeout =
       typeof call.timeoutMs === "number" && Number.isFinite(call.timeoutMs) && call.timeoutMs >= 0
         ? call.timeoutMs
-        : DEFAULT_RUNNER_TIMEOUT_MS;
+        : undefined;
+    const timeoutMs = explicitTimeout ?? DEFAULT_RUNNER_TIMEOUT_MS;
     const graceMs =
       typeof call.graceMs === "number" && Number.isFinite(call.graceMs) && call.graceMs >= 0
         ? call.graceMs
@@ -290,6 +358,7 @@ export const builtinStoreReleaseRunner: StoreReleaseRunner = (call) =>
     let settled = false;
     let timedOut = false;
     let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    let watchdogTimer: ReturnType<typeof setInterval> | undefined;
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
     let postKillTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -297,6 +366,10 @@ export const builtinStoreReleaseRunner: StoreReleaseRunner = (call) =>
       if (timeoutTimer !== undefined) {
         clearTimeout(timeoutTimer);
         timeoutTimer = undefined;
+      }
+      if (watchdogTimer !== undefined) {
+        clearInterval(watchdogTimer);
+        watchdogTimer = undefined;
       }
       if (graceTimer !== undefined) {
         clearTimeout(graceTimer);
@@ -308,18 +381,9 @@ export const builtinStoreReleaseRunner: StoreReleaseRunner = (call) =>
       }
     };
 
-    child.stdout?.on("data", (chunk: Buffer) => {
-      appendBoundedChunk(stdoutState, chunk, DEFAULT_RUNNER_MAX_BUFFER);
-    });
-    child.stderr?.on("data", (chunk: Buffer) => {
-      appendBoundedChunk(stderrState, chunk, DEFAULT_RUNNER_MAX_BUFFER);
-    });
-    child.stdout?.on("error", () => {});
-    child.stderr?.on("error", () => {});
-
-    timeoutTimer = setTimeout(() => {
-      timeoutTimer = undefined;
+    const triggerTimeout = (): void => {
       if (settled) return;
+      clearAllTimers();
       timedOut = true;
       killRunnerProcessGroup(child, childPid, "SIGTERM");
       graceTimer = setTimeout(() => {
@@ -341,7 +405,56 @@ export const builtinStoreReleaseRunner: StoreReleaseRunner = (call) =>
         }, POST_SIGKILL_SETTLE_TIMEOUT_MS);
         postKillTimer.unref?.();
       }, graceMs);
-    }, timeoutMs);
+    };
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      appendBoundedChunk(stdoutState, chunk, DEFAULT_RUNNER_MAX_BUFFER);
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      appendBoundedChunk(stderrState, chunk, DEFAULT_RUNNER_MAX_BUFFER);
+    });
+    child.stdout?.on("error", () => {});
+    child.stderr?.on("error", () => {});
+
+    if (explicitTimeout === undefined && call.executionTarget === "github-actions" && call.paseoHome) {
+      const spawnStartedAt = Date.now();
+      const queueCeilingMs = call.queueCeilingMs ?? REMOTE_BUSY_QUEUE_RUNNER_CEILING_MS;
+      const pollMs = Math.max(50, call.watchdogPollMs ?? REMOTE_WATCHDOG_POLL_MS);
+      let activeDeadline = spawnStartedAt + DEFAULT_RUNNER_TIMEOUT_MS;
+      let wasQueued = false;
+      const paseoHome = call.paseoHome;
+      watchdogTimer = setInterval(() => {
+        if (settled) return;
+        const now = Date.now();
+        const queued = isRemoteRunCurrentlyQueued({
+          paseoHome,
+          projectSlug: call.projectSlug,
+          projectRoot: call.cwd,
+          runStartedAt: spawnStartedAt,
+          runId: call.runId,
+        });
+        if (queued) {
+          wasQueued = true;
+          if (now - spawnStartedAt >= queueCeilingMs) {
+            triggerTimeout();
+          }
+          return;
+        }
+        if (wasQueued) {
+          wasQueued = false;
+          activeDeadline = now + DEFAULT_RUNNER_TIMEOUT_MS;
+        }
+        if (now >= activeDeadline) {
+          triggerTimeout();
+        }
+      }, pollMs);
+      watchdogTimer.unref?.();
+    } else {
+      timeoutTimer = setTimeout(() => {
+        timeoutTimer = undefined;
+        triggerTimeout();
+      }, timeoutMs);
+    }
 
     child.on("error", (err) => {
       if (settled) return;
@@ -431,7 +544,7 @@ function missingVaultVariables(paseoHome: string, platforms: readonly StoreRelea
 
 function pendingRequestMatches(
   pending: StoreReleaseRequest,
-  input: Pick<StoreReleaseInput, "action" | "platforms" | "runId">,
+  input: Pick<StoreReleaseInput, "action" | "platforms" | "executionTarget" | "runId">,
 ): boolean {
   if (pending.target === "assets" && input.action !== "assets" && input.action !== "resume") {
     return false;
@@ -443,6 +556,13 @@ function pendingRequestMatches(
     for (const p of input.platforms) {
       if (!pending.platforms.includes(p)) return false;
     }
+  }
+  if (
+    pending.executionTarget !== undefined &&
+    input.executionTarget !== undefined &&
+    input.executionTarget !== pending.executionTarget
+  ) {
+    return false;
   }
   return true;
 }
@@ -501,19 +621,21 @@ function buildCliArgs(input: {
   projectRoot: string;
   projectSlug: string;
   platforms?: StoreReleasePlatformTarget[];
+  executor?: StoreExecutionTarget;
   runId?: string;
   resolution?: unknown;
 }): string[] {
   const explicitPlatforms =
     input.platforms !== undefined && input.platforms.length > 0 ? [...new Set(input.platforms)] : [];
   const platformsArgs = explicitPlatforms.length > 0 ? ["--platforms", explicitPlatforms.join(",")] : [];
+  const executorArgs = input.executor !== undefined ? ["--executor", input.executor] : [];
   switch (input.action) {
     case "probe":
       return ["probe", "--project", input.projectRoot, ...platformsArgs];
     case "assets":
-      return ["run", "--playbook", "screenshot-studio", "--project", input.projectRoot, "--slug", input.projectSlug, ...platformsArgs];
+      return ["run", "--playbook", "screenshot-studio", "--project", input.projectRoot, "--slug", input.projectSlug, ...platformsArgs, ...executorArgs];
     case "stage":
-      return ["run", "--playbook", explicitPlatforms.length === 1 && explicitPlatforms[0] === "ios" ? "testflight" : "stage-release", "--project", input.projectRoot, "--slug", input.projectSlug, ...platformsArgs];
+      return ["run", "--playbook", explicitPlatforms.length === 1 && explicitPlatforms[0] === "ios" ? "testflight" : "stage-release", "--project", input.projectRoot, "--slug", input.projectSlug, ...platformsArgs, ...executorArgs];
     case "submit":
       return [
         "submit-production",
@@ -531,6 +653,7 @@ function buildCliArgs(input: {
         "--run",
         input.runId!,
         ...(input.resolution !== undefined ? ["--resolution", JSON.stringify(input.resolution)] : ["--approve"]),
+        ...executorArgs,
       ];
   }
 }
@@ -541,6 +664,8 @@ interface ValidatedStoreReleaseContext {
   runnerBin: { binPath: string };
   detectedPlatforms: StoreReleasePlatform[];
   effectivePlatforms: StoreReleasePlatformTarget[];
+  effectiveExecutionTarget: StoreExecutionTarget;
+  explicitExecutor?: StoreExecutionTarget;
   effectiveRunId: string | undefined;
   effectiveResolution: unknown;
   isFinalApprovalResume: boolean;
@@ -549,17 +674,6 @@ interface ValidatedStoreReleaseContext {
 }
 
 const failStoreRelease = (code: string, message: string): StoreReleaseResult => ({ ok: false, code, message });
-
-function readReleaseLabExecutionTarget(paseoHome: string, projectSlug: string): "local" | "github-actions" {
-  const slug = projectSlug.trim();
-  if (slug === "" || UNSAFE_PROJECT_SLUGS.has(slug)) return "local";
-  const settings = readJsonObject(join(paseoHome, "release-lab", "settings.json"));
-  if (settings === null) return "local";
-  if (settings.version !== undefined && settings.version !== 1) return "local";
-  if (!isPlainRecord(settings.projects) || !Object.hasOwn(settings.projects, slug)) return "local";
-  const entry = settings.projects[slug];
-  return isPlainRecord(entry) && entry.executionTarget === "github-actions" ? "github-actions" : "local";
-}
 
 async function runGitCli(
   runner: VaultRunner,
@@ -764,7 +878,24 @@ async function validateStoreReleasePreconditions(
   }
 
   // 3. Repo integrity gate (for stage, submit, remote assets, and remote store-assets-approval resume)
-  const executionTarget = readReleaseLabExecutionTarget(input.paseoHome, input.projectSlug);
+  const configuredTarget = readReleaseLabProjectSettings(input.paseoHome, input.projectSlug).executionTarget;
+  if (
+    input.action !== "probe" &&
+    settings.mode === "on-request" &&
+    pendingRequest?.executionTarget === undefined &&
+    input.executionTarget !== undefined &&
+    input.executionTarget !== configuredTarget
+  ) {
+    return {
+      ok: false,
+      result: failStoreRelease(
+        "no-store-release-intent",
+        `Store release mode is on-request and the pending request does not authorize overriding executionTarget from ${configuredTarget} to ${input.executionTarget}.`,
+      ),
+    };
+  }
+  const explicitExecutor = input.executionTarget ?? pendingRequest?.executionTarget;
+  const executionTarget: StoreExecutionTarget = explicitExecutor ?? configuredTarget;
   const isRemoteStoreAssetsResume =
     input.action === "resume" &&
     runHoleInfo.holeKind === "store-assets-approval" &&
@@ -861,6 +992,8 @@ async function validateStoreReleasePreconditions(
       runnerBin,
       detectedPlatforms,
       effectivePlatforms,
+      effectiveExecutionTarget: executionTarget,
+      ...(explicitExecutor !== undefined ? { explicitExecutor } : {}),
       effectiveRunId,
       effectiveResolution,
       isFinalApprovalResume,
@@ -1986,6 +2119,10 @@ async function settleStoreReleaseRun(params: {
       args: cliArgs,
       cwd: input.projectRoot,
       env: runnerEnv,
+      executionTarget: ctx.effectiveExecutionTarget,
+      paseoHome: input.paseoHome,
+      projectSlug: input.projectSlug,
+      runId: trackingRunId,
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
       ...(input.graceMs !== undefined ? { graceMs: input.graceMs } : {}),
     });
@@ -2318,6 +2455,7 @@ export async function storeReleaseProject(input: StoreReleaseInput): Promise<Sto
     platforms: input.action === "probe" ? input.platforms :
       input.action === "stage" && ctx.effectivePlatforms.length === 1 && ctx.effectivePlatforms[0] === "ios"
         ? ["ios"] : (input.platforms ?? ctx.pendingRequest?.platforms),
+    executor: ctx.explicitExecutor,
     runId: ctx.effectiveRunId,
     resolution: ctx.effectiveResolution,
   });
@@ -2329,6 +2467,14 @@ export async function storeReleaseProject(input: StoreReleaseInput): Promise<Sto
     return runStoreReleaseProbe(input, ctx, runner, cliArgs, runnerEnv);
   }
 
+  const activityKey = projectActivityKey(input.paseoHome, input.projectSlug);
+  const existingActive = activeStoreReleasesByProject.get(activityKey);
+  if (existingActive !== undefined) {
+    return failStoreRelease(
+      "store-release-busy",
+      `Store release ${existingActive.action} (${existingActive.runId}) is already ${existingActive.status} for ${input.projectSlug}; wait for it to finish or pause at a Hole.`,
+    );
+  }
   if (activePlayEdits.has(input.projectSlug) && ctx.effectivePlatforms.includes("android")) {
     return failStoreRelease("play-edit-busy", "Wait for the active Play edit before starting an Android release.");
   }
@@ -2346,24 +2492,60 @@ export async function storeReleaseProject(input: StoreReleaseInput): Promise<Sto
       : {}),
   });
 
-  const runStartedAt = Date.now();
+  const isLocalQueue = ctx.effectiveExecutionTarget === "local";
+  activeStoreReleasesByProject.set(activityKey, {
+    runId: trackingRunId,
+    action,
+    status: isLocalQueue ? "queued" : "running",
+  });
   activeStoreReleaseCount += 1;
   activeStoreReleaseCountBySlug.set(
     input.projectSlug,
     (activeStoreReleaseCountBySlug.get(input.projectSlug) ?? 0) + 1,
   );
   notifyStoreReleaseActivity();
-  const settled: Promise<StoreReleaseSettledPause | undefined> = settleStoreReleaseRun({
-    input,
-    ctx,
-    action,
-    trackingRunId,
-    runner,
-    vaultRunner,
-    cliArgs,
-    runnerEnv,
-    runStartedAt,
-  })
+
+  const executeSettle = async (): Promise<StoreReleaseSettledPause | undefined> => {
+    const active = activeStoreReleasesByProject.get(activityKey);
+    if (active) active.status = "running";
+    const runStartedAt = Date.now();
+    return settleStoreReleaseRun({
+      input,
+      ctx,
+      action,
+      trackingRunId,
+      runner,
+      vaultRunner,
+      cliArgs,
+      runnerEnv,
+      runStartedAt,
+    });
+  };
+
+  let settled: Promise<StoreReleaseSettledPause | undefined>;
+  if (isLocalQueue) {
+    const homeKey = normalizeFsPath(input.paseoHome);
+    const prev = localExecutionChainsByHome.get(homeKey) ?? Promise.resolve();
+    let releaseLocal!: () => void;
+    const gate = new Promise<void>((resolveGate) => {
+      releaseLocal = resolveGate;
+    });
+    const chained = prev.catch(() => {}).then(() => gate);
+    localExecutionChainsByHome.set(homeKey, chained);
+    settled = prev
+      .catch(() => {})
+      .then(() => executeSettle())
+      .finally(() => {
+        releaseLocal();
+        if (localExecutionChainsByHome.get(homeKey) === chained) {
+          localExecutionChainsByHome.delete(homeKey);
+        }
+      });
+  } else {
+    settled = executeSettle();
+  }
+
+  settled = settled
     .catch((err) => {
       void input.notifyLead?.({
         slug: input.projectSlug,
@@ -2372,6 +2554,7 @@ export async function storeReleaseProject(input: StoreReleaseInput): Promise<Sto
       return undefined;
     })
     .finally(() => {
+      activeStoreReleasesByProject.delete(activityKey);
       activeStoreReleaseCount = Math.max(0, activeStoreReleaseCount - 1);
       const remaining = (activeStoreReleaseCountBySlug.get(input.projectSlug) ?? 0) - 1;
       if (remaining > 0) activeStoreReleaseCountBySlug.set(input.projectSlug, remaining);

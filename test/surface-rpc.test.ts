@@ -11622,6 +11622,44 @@ test("releaseSettingsWrite & storeReleaseWrite support Owner-only clearPendingRe
   assert.equal(agents.length, 2, "clear-only storeReleaseWrite must not retire or churn seats");
 });
 
+test("storeReleaseWrite updates executionTarget atomically, preserves pendingRequest, and rejects project seats", async (t) => {
+  const { readReleaseLabProjectSettings } = await import("../src/release-lab-settings.ts");
+  const dir = makeTempDir("store-exec-target-rpc-");
+  disposeDir(t, dir);
+  const repo = join(dir, "mobile-repo");
+  mkdirSync(join(repo, "ios", "App.xcodeproj"), { recursive: true });
+  writeFileSync(join(repo, "README.md"), "# mobile\n");
+  gitCommitAll(repo, "init");
+  const resolved = resolveProject(repo);
+  assert.ok(resolved.ok);
+
+  const { handlers, stateDir, home } = makeSurface(t, []);
+  writeProjectRegistration(stateDir, resolved.slug, { root: resolved.root });
+  setProjectStoreReleaseSettings(stateDir, resolved.slug, { mode: "on-request" });
+  setStoreReleaseRequest(stateDir, resolved.slug, { target: "staging", platforms: ["ios"] });
+
+  // Project seats cannot change executionTarget
+  for (const seat of ["supervisor", "lead"] as const) {
+    const refused = await handlers.storeReleaseWrite(
+      { projectRoot: repo, executionTarget: "github-actions" },
+      { seat },
+    );
+    assert.equal(refused.ok, false);
+    if (!refused.ok) assert.equal(refused.code, "seat-cannot-grant");
+  }
+
+  // Owner updates executionTarget without dropping pendingRequest
+  const updated = storeReleaseWrite.output.parse(
+    await handlers.storeReleaseWrite({ projectRoot: repo, executionTarget: "github-actions" }),
+  );
+  assert.ok(updated.ok);
+  assert.equal(updated.droppedPendingRequest, false);
+  assert.equal(updated.settings.executionTarget, "github-actions");
+  assert.equal(updated.settings.pendingRequest?.target, "staging");
+  assert.equal(readReleaseLabProjectSettings(home, resolved.slug).executionTarget, "github-actions");
+  assert.equal(readStoreReleaseRequest(stateDir, resolved.slug)?.target, "staging");
+});
+
 test("sweepProjectWorkspaces cleans settled Tasks (closed + landed accepted) while preserving open, pending-conflict, running Peers, and Seats", async (t) => {
   const dir = makeTempDir("sweep-settled-");
   disposeDir(t, dir);

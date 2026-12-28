@@ -12,7 +12,7 @@ import { BrandStyleArchetypeSchema, OpenDesignProjectLinkSchema } from "./view.t
  */
 import * as paseoPlugin from "@getpaseo/plugin";
 import { z } from "zod";
-import { CodexAccountViewSchema, DispositionLanesSchema, DocsAlignmentViewSchema, FactoryOverviewViewSchema, GateQueueViewSchema, GitHubPublishPreflightViewSchema, HelperMcpViewSchema, ImportMaterializationSchema, ImportStatusSchema, FactoryViewSchema, LaneNameSchema, LaneProfileViewSchema, LanesSchema, LanesUpdateSchema, PeerDispositionSchema, ProductSummaryViewSchema, ProjectDirectoryEntrySchema, ProjectHelperMcpViewSchema, ProjectQuotaFallbackConfigSchema, ProjectQuotaFallbackViewSchema, ProjectViewSchema, ReleaseModeSchema, ReleaseSettingsViewSchema, SeatDirectoryEntrySchema, StoreAssetsStatusSchema, StoreReleaseModeSchema, StoreReleaseViewSchema, VaultProjectInspectSchema, VaultStatusViewSchema } from "./view.ts";
+import { CodexAccountViewSchema, DispositionLanesSchema, DocsAlignmentViewSchema, FactoryOverviewViewSchema, GateQueueViewSchema, GitHubPublishPreflightViewSchema, HelperMcpViewSchema, ImportMaterializationSchema, ImportStatusSchema, FactoryViewSchema, LaneNameSchema, LaneProfileViewSchema, LanesSchema, LanesUpdateSchema, PeerDispositionSchema, ProductSummaryViewSchema, ProjectDirectoryEntrySchema, ProjectHelperMcpViewSchema, ProjectQuotaFallbackConfigSchema, ProjectQuotaFallbackViewSchema, ProjectViewSchema, ReleaseModeSchema, ReleaseSettingsViewSchema, SeatDirectoryEntrySchema, StoreAssetsStatusSchema, StoreExecutionTargetSchema, StoreReleaseModeSchema, StoreReleaseViewSchema, VaultProjectInspectSchema, VaultStatusViewSchema } from "./view.ts";
 
 const { defineRpc } = paseoPlugin;
 
@@ -1139,6 +1139,7 @@ export const storeReleaseWrite = defineRpc({
     projectRoot: z.string().optional(),
     project: z.string().optional(),
     mode: StoreReleaseModeSchema.optional(),
+    executionTarget: StoreExecutionTargetSchema.optional(),
     clearPendingRequest: z.boolean().optional(),
   }),
   output: z.union([
@@ -1244,6 +1245,7 @@ export const SetupProposalActionSchema = z.discriminatedUnion("kind", [
   }),
   z.object({ kind: z.literal("set_release_mode"), mode: ReleaseModeSchema, branch: z.string().nullable().optional() }),
   z.object({ kind: z.literal("set_store_release_mode"), mode: StoreReleaseModeSchema }),
+  z.object({ kind: z.literal("set_store_execution_target"), target: StoreExecutionTargetSchema }),
   z.object({ kind: z.literal("set_skill_pack"), pack: z.string(), enabled: z.boolean() }),
   z.object({ kind: z.literal("set_helper_mcp"), name: z.string(), enabled: z.boolean() }),
   z.object({ kind: z.literal("set_project_helper_mcp"), name: z.string(), enabled: z.boolean() }),

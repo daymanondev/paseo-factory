@@ -2180,6 +2180,11 @@ var sharedTools = {
               items: { type: "string", enum: ["android", "ios"] },
               description: "Optional platform filter (`android` and/or `ios`)."
             },
+            executionTarget: {
+              type: "string",
+              enum: ["local", "github-actions"],
+              description: "Optional one-shot `--executor` override (`local` | `github-actions`) for this Store release request without changing host settings.json."
+            },
             screenshots: {
               type: "object",
               required: ["mode"],
@@ -2452,6 +2457,11 @@ var sharedTools = {
           items: { type: "string", enum: ["android", "ios"] },
           description: "Optional platform filter (`android` and/or `ios`)."
         },
+        executionTarget: {
+          type: "string",
+          enum: ["local", "github-actions"],
+          description: "Optional one-shot `--executor` override (`local` | `github-actions`) for `assets`, `stage`, or `resume`."
+        },
         runId: {
           type: "string",
           description: "Existing release-lab run ID. For Play provide the staged Android run except for optional scoping on inspect-store, audit-listing and sync-listing."
@@ -2504,7 +2514,7 @@ var sharedTools = {
   },
   supervisor_setup_factory: {
     name: "supervisor_setup_factory",
-    description: "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, set_project_helper_mcp, sync_open_design, align_project_docs; Tier 2 external/daemon/machine-wide/repo-trust/product-contract changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, publish_github_private, connect_github_origin, set_release_mode, set_store_release_mode, set_helper_mcp, approve_repo_mcp, set_product_member_contract).",
+    description: "Validate, canonically order, and execute or propose Factory setup actions (Tier 1 local plumbing applied directly: vault_hydrate, factory-skills-pack, set_skill_pack, set_project_helper_mcp, sync_open_design, align_project_docs; Tier 2 external/daemon/machine-wide/repo-trust/product-contract changes bundled into one atomic Setup Proposal for Owner approval in Needs you: factory-release-lab, publish_github_private, connect_github_origin, set_release_mode, set_store_release_mode, set_store_execution_target, set_helper_mcp, approve_repo_mcp, set_product_member_contract).",
     inputSchema: {
       type: "object",
       properties: {
@@ -2522,6 +2532,7 @@ var sharedTools = {
                   "connect_github_origin",
                   "set_release_mode",
                   "set_store_release_mode",
+                  "set_store_execution_target",
                   "set_skill_pack",
                   "set_helper_mcp",
                   "set_project_helper_mcp",
@@ -2545,6 +2556,11 @@ var sharedTools = {
               mode: {
                 type: "string",
                 description: "Mode for `set_release_mode` (`off` | `on-request` | `auto`) or `set_store_release_mode` (`off` | `on-request` | `auto-staging`)."
+              },
+              target: {
+                type: "string",
+                enum: ["local", "github-actions"],
+                description: "Execution target for `set_store_execution_target` (`local` | `github-actions`)."
               },
               branch: {
                 type: "string",
@@ -4892,6 +4908,13 @@ async function handleToolCall(name, rawArgs) {
         }
         resumeRunId = args.storeRelease.resumeRunId.trim();
       }
+      let executionTarget;
+      if (args.storeRelease.executionTarget !== undefined) {
+        if (args.storeRelease.executionTarget !== "local" && args.storeRelease.executionTarget !== "github-actions") {
+          return toolResult("supervisor_dispatch_lead: `storeRelease.executionTarget` must be \"local\" or \"github-actions\".", true);
+        }
+        executionTarget = args.storeRelease.executionTarget;
+      }
       if (args.storeRelease.screenshots !== undefined &&
           (!storeReleaseCapability.validScreenshotPlan(args.storeRelease.screenshots) || resumeRunId || target === "production")) {
         return toolResult("Use screenshots only on new assets or staging requests. Select reuse, full, or partial with unique locale/scene.png slots.", true);
@@ -4900,6 +4923,7 @@ async function handleToolCall(name, rawArgs) {
         target,
         ...(args.storeRelease.screenshots !== undefined ? { screenshots: args.storeRelease.screenshots } : {}),
         ...(platforms !== undefined ? { platforms } : {}),
+        ...(executionTarget !== undefined ? { executionTarget } : {}),
         ...(resumeRunId !== undefined ? { resumeRunId } : {}),
         ...(args.storeRelease.resolution !== undefined ? { resolution: args.storeRelease.resolution } : {}),
       };
@@ -5144,6 +5168,13 @@ async function handleToolCall(name, rawArgs) {
       }
       platforms = [...new Set(args.platforms)];
     }
+    let executionTarget;
+    if (args.executionTarget !== undefined) {
+      if (args.executionTarget !== "local" && args.executionTarget !== "github-actions") {
+        return toolResult("lead_store_release: `executionTarget` must be \"local\" or \"github-actions\".", true);
+      }
+      executionTarget = args.executionTarget;
+    }
     let runId;
     if (args.runId !== undefined) {
       if (typeof args.runId !== "string" || args.runId.trim() === "") {
@@ -5160,6 +5191,7 @@ async function handleToolCall(name, rawArgs) {
       kind: "store-release",
       action,
       ...(platforms !== undefined ? { platforms } : {}),
+      ...(executionTarget !== undefined ? { executionTarget } : {}),
       ...(runId !== undefined ? { runId } : {}),
       ...(args.resolution !== undefined ? { resolution: args.resolution } : {}),
       ...(ctx.projectSlug !== undefined ? { projectSlug: ctx.projectSlug } : {}),

@@ -1423,6 +1423,9 @@ export type GitHubPublishPreflightView = z.infer<typeof GitHubPublishPreflightVi
 export const StoreReleaseModeSchema = z.enum(["off", "on-request", "auto-staging"]);
 export type StoreReleaseMode = z.infer<typeof StoreReleaseModeSchema>;
 
+export const StoreExecutionTargetSchema = z.enum(["local", "github-actions"]);
+export type StoreExecutionTarget = z.infer<typeof StoreExecutionTargetSchema>;
+
 export const StoreReleasePlatformSchema = z.enum(["android", "ios", "expo"]);
 export type StoreReleasePlatform = z.infer<typeof StoreReleasePlatformSchema>;
 
@@ -1451,10 +1454,13 @@ export const StoreReleaseViewSchema = z.object({
   project: z.string(),
   projectRoot: z.string(),
   mode: StoreReleaseModeSchema,
+  executionTarget: StoreExecutionTargetSchema.optional(),
+  remoteDispatchRepo: z.string().nullable().optional(),
   updatedAt: z.string().nullable(),
   pendingRequest: z.object({
     target: z.enum(["assets", "staging", "production"]),
     platforms: z.array(z.enum(["android", "ios"])).optional(),
+    executionTarget: StoreExecutionTargetSchema.optional(),
     resumeRunId: z.string().optional(),
     requestedAt: z.string(),
   }).nullable(),

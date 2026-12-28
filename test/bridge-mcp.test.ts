@@ -4068,7 +4068,7 @@ test("ADR 0073 wave 2: supervisor_inspect_factory & supervisor_setup_factory exp
       assert.deepEqual(items.required, ["kind"]);
       assert.deepEqual(
         Object.keys(items.properties).sort(),
-        ["branch", "description", "enabled", "id", "kind", "mode", "name", "owner", "pack", "projectId", "sha256"],
+        ["branch", "description", "enabled", "id", "kind", "mode", "name", "owner", "pack", "projectId", "sha256", "target"],
       );
       const kindEnum = (items.properties.kind as { enum?: string[] }).enum ?? [];
       assert.equal(kindEnum.includes("publish_github_private"), true);

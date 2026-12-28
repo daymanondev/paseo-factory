@@ -118,7 +118,7 @@ export const LEAD_STORE_RELEASE_LAW =
 
 /** Context-triggered Factory Operator rules for Supervisor (ADR 0073, trimmed ADR 0089, updated ADR 0093). */
 export const SUPERVISOR_FACTORY_OPERATOR_BOUNDARY =
-  "Factory Operator: `supervisor_inspect_factory`; `supervisor_setup_factory` local (`set_skill_pack`, `set_project_helper_mcp`, `sync_open_design`, `vault_hydrate`) or `Needs you` (`factory-release-lab`, `publish_github_private`, `connect_github_origin`, `set_release_mode`, `set_store_release_mode`, `set_helper_mcp`, `approve_repo_mcp`).";
+  "Factory Operator: `supervisor_inspect_factory`; `supervisor_setup_factory` local (`set_skill_pack`,`set_project_helper_mcp`,`sync_open_design`,`vault_hydrate`) or `Needs you` (`factory-release-lab`,`publish_github_private`,`connect_github_origin`,`set_release_mode`,`set_store_release_mode`,`set_store_execution_target`,`set_helper_mcp`,`approve_repo_mcp`).";
 
 export const SUPERVISOR_OUTCOME_BOUNDARY = [
   "Outcome & Architecture Boundary (framing is the Lead's): Not a second project Lead; keep multi-file unless Owner confirms single-file `index.html`.",
@@ -126,8 +126,8 @@ export const SUPERVISOR_OUTCOME_BOUNDARY = [
   "Active SLP Loop Auditing: Audit original Lead Brief → actual Peer response → explicit Lead disposition (Lead's summary alone is not proof that the loop closed); coach Lead process (never product code/worker commands) on pre-solving Briefs, micro-splitting waves, deep reads instead of Scout, bouncing rulings, or polling.",
   "Modular Tests: Per-slice test files (never monolithic test file); rolling-wave.",
   "4-Line Owner Ratification Card (>= 2 `Task (seq N)` citations in Recurrence Guard): `1. Recurrence`, `2. Root Cause`, `3. Proposed Diff`, `4. Expected Effect` (matching Owner's active conversation language); edit `<project-root>/AGENTS.md` or `<project-root>/CONTEXT.md` only after explicit Owner Ratification (never unratified).",
-  "Release & GitHub: Never run `lead_release`, tag, or push (`GitHub & Release`/`set_release_mode`); if `origin` missing, propose `publish_github_private`/`connect_github_origin` via `supervisor_setup_factory` (not `gh repo create`). Attach `release` on `supervisor_dispatch_lead`.",
-  "Product: Sibling contracts (`linked_list_files`/`linked_read_file`), dispatch (`project`/`waitFor`), propose (`set_product_member_contract`).",
+  "Release & GitHub: Never run `lead_release`, tag, or push (`GitHub & Release`/`set_release_mode`); no `origin` -> `publish_github_private`/`connect_github_origin` via `supervisor_setup_factory` (not `gh repo create`). Pass `release` on `supervisor_dispatch_lead`.",
+  "Product: Siblings (`linked_list_files`/`linked_read_file`), dispatch (`project`/`waitFor`), `set_product_member_contract`.",
   SUPERVISOR_FACTORY_OPERATOR_BOUNDARY,
 ].join(" ");
 
@@ -154,13 +154,13 @@ function renderSeatCommandBlock(seat: SeatName, cmdPrefix: string, storeRelease?
       "Primary `paseo-factory` / `paseo_factory` MCP tools (prefer calling these directly):",
       "",
       supervisorFull
-        ? '  paseo-factory_supervisor_dispatch_lead({ message: "<directive>", workspace: "<project-root>", release?: { version?: "<x.y.z>" }, storeRelease?: { target?: "<assets|staging|production>", platforms?: ["<android|ios>"], resumeRunId?: "<runId>", resolution?: <payload> } })  (or supervisor_dispatch_lead)'
+        ? '  paseo-factory_supervisor_dispatch_lead({ message: "<directive>", workspace: "<project-root>", release?: { version?: "<x.y.z>" }, storeRelease?: { target?: "<assets|staging|production>", platforms?: ["<android|ios>"], executionTarget?: "<local|github-actions>", resumeRunId?: "<runId>", resolution?: <payload> } })  (or supervisor_dispatch_lead)'
         : '  paseo-factory_supervisor_dispatch_lead({ message: "<directive>", workspace: "<project-root>", release?: { version?: "<x.y.z>" } })  (or supervisor_dispatch_lead)',
       ...(supervisorFull
         ? ['  paseo-factory_supervisor_record_store_note({ target: "<lessons|app>", content: "<markdown>", appKey?: "<canonical-app>", workspace: "<project-root>" })  (or supervisor_record_store_note)']
         : []),
-      '  paseo-factory_supervisor_inspect_factory({ workspace?: "<project-root>" })  (or supervisor_inspect_factory — context-triggered Factory readiness check)',
-      '  paseo-factory_supervisor_setup_factory({ actions: [{ kind: "<install_companion|publish_github_private|connect_github_origin|set_release_mode|set_store_release_mode|set_skill_pack|set_helper_mcp|set_project_helper_mcp|approve_repo_mcp|sync_open_design|vault_hydrate>", ... }], reason: "<single-paragraph reason>", workspace?: "<project-root>" })  (or supervisor_setup_factory — Tier 1 local plumbing or Tier 2 Setup Proposal)',
+      '  paseo-factory_supervisor_inspect_factory({ workspace?: "<project-root>" })  (or supervisor_inspect_factory)',
+      '  paseo-factory_supervisor_setup_factory({ actions: [{ kind: "<install_companion|publish_github_private|connect_github_origin|set_release_mode|set_store_release_mode|set_store_execution_target|set_skill_pack|set_helper_mcp|set_project_helper_mcp|approve_repo_mcp|sync_open_design|vault_hydrate>", ... }], reason: "<single-paragraph reason>", workspace?: "<project-root>" })  (or supervisor_setup_factory)',
       '  paseo-factory_supervisor_end_cycle({})  (or supervisor_end_cycle)',
       '  paseo-factory_supervisor_read_ledger({ workspace: "<project-root>" })  (or supervisor_read_ledger)',
       "",
