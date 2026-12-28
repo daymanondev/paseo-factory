@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.68.0] - 2026-12-28
+
+### Added
+
+- Recover approved work from the Project panel or the Owner CLI. A blocked merge retains the task and its worktree, holds subsequent writable work and surfaces the reason.
+- Integrate stacked task commits in a dedicated Git worktree. Verify the resolved commit through the Gate queue and check upstream freshness before GitHub release.
+- Show build, typecheck and test stages during supported Gate runs. Factory update actions now wait for a safe opportunity by refusing updates during an active Gate.
+
 ## [0.67.1] - 2026-12-28
 
 ### Fixed

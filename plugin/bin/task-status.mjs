@@ -30,7 +30,7 @@ function projectTask(events, task) {
     return { attempt, events: own, gate, review, reviewState, gateOpen: (queued || started) && gate === void 0, reportComplete, open: (queued || started) && !reportComplete, ownerEligible, leadEligible: ownerEligible && leadRefusal === void 0, leadRefusal };
   });
   const dispatch = epoch.findLast((event) => event.event === "spawn_dispatched" || event.event === "respawn_dispatched");
-  const status = closure !== void 0 ? "closed" : acceptance !== void 0 ? "accepted" : needsHuman ? "needs-human" : attempts.some((attempt) => attempt.open) || dispatch !== void 0 && dispatch.seq > (latestGate?.seq ?? -1) ? "running" : numbers.length === 0 ? "waiting" : latestGate?.verdict === "green" ? "ready-to-accept" : "red";
+  const status = closure !== void 0 ? "closed" : settled ? "accepted" : acceptance !== void 0 ? "merge-blocked" : needsHuman ? "needs-human" : attempts.some((attempt) => attempt.open) || dispatch !== void 0 && dispatch.seq > (latestGate?.seq ?? -1) ? "running" : numbers.length === 0 ? "waiting" : latestGate?.verdict === "green" ? "ready-to-accept" : "red";
   const currentAttempt = acceptance === void 0 ? attempts.at(-1) : attempts.find((entry) => entry.attempt === acceptance.attempt);
   const verdict = acceptance === void 0 ? currentAttempt?.gate?.verdict : "green";
   return { currentAttempt, verdict, task, history, contract, epochSeq, epochId, epoch, attempts, acceptance, settled, closed: closure === void 0 ? void 0 : { seq: closure.seq, at: closure.ts, reason: closure.reason, by: closure.closed_by ?? "owner" }, pendingLanding: acceptance?.landing === "pending-conflict", needsHuman, needs: needsHuman ? needs : void 0, status, maxAttempt: numbers.at(-1) ?? 0, inFlightAttempt: attempts.find((attempt) => attempt.open)?.attempt };
@@ -174,7 +174,7 @@ function renderTaskStatusLine(events, task, workspaceFilter) {
   const eligible = (role) => state.attempts.filter((attempt) => attempt[role]).map((attempt) => attempt.attempt).join(",") || "-";
   const closedPart = state.closed === void 0 ? "" : ` closed=yes reason="${state.closed.reason}"`;
   const needsPart = state.needs === void 0 ? "" : ` needs-human=${state.needs.reason}`;
-  const acceptedFlag = state.acceptance === void 0 ? "no" : "yes";
+  const acceptedFlag = state.pendingLanding ? "no approved=yes merge-blocked=" + JSON.stringify(state.acceptance?.landingNote ?? "pending") : state.settled ? "yes" : "no";
   const line = `${task} attempts=${state.maxAttempt} verdict=${state.verdict ?? "-"} sha=${sha} accepted=${acceptedFlag}${closedPart} eye=${eye} choke=${count("permit_allowed")}/${count("permit_denied")}/${count("git_blocked")}${needsPart} review=${review} owner-eligible=${eligible("ownerEligible")} lead-eligible=${eligible("leadEligible")}`;
   return { line, settled: classifySettled(state) };
 }

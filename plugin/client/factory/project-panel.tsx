@@ -100,6 +100,7 @@ export interface ProjectPanelActions {
   setProjectHelperMcp?(name: string, enabled: boolean): void;
   resetProjectHelperMcps?(): void;
   approveRepoHelperMcp?(name: string, sha256: string): void;
+  retryIntegration?(): void;
   cancelGateQueueItem?(id: string): void;
   resumePeer?(task: string): Promise<boolean | { ok: boolean; error?: string }> | void;
   handBackPeerToLead?(task: string): Promise<boolean | { ok: boolean; error?: string }> | void;
@@ -148,6 +149,7 @@ const NEEDS_YOU_TONE: Record<PanelNeedsYouItem["kind"], "wait" | "bad"> = {
   "needs-human": "wait",
   "store-release-hole": "wait",
   "attempt-ceiling": "bad",
+  "merge-blocked": "bad",
   "seat-stuck": "bad",
   "no-supervisor": "bad",
   "supervisor-near-mark": "wait",
@@ -329,6 +331,7 @@ function NeedsYouRow({ theme, item, mobile, wide, actions, onOpenAssetStudio, on
     : action.kind === "handoff-supervisor" ? primary(() => actions.handoffStart("supervisor"))
     : action.kind === "reopen-seat" ? primary(() => { void actions.reopenSeat?.(action.seat); })
     : action.kind === "retry-handoff" ? (mobile ? <Text style={text(theme, "meta")}>Try again on Paseo Desktop, or use Replace now below.</Text> : primary(() => actions.handoffRetry(action.seat)))
+    : action.kind === "retry-integration" ? (mobile ? <Text style={text(theme,"meta")}>Retry on Paseo Desktop.</Text> : primary(() => actions.retryIntegration?.()))
     : action.kind === "setup-proposal" ? null
     : mobile ? <Text testID={`factory-panel-needs-you-hint-${item.key}`} style={text(theme, "meta")}>{DESKTOP_ONLY_HINT[action.kind]}</Text>
     : action.kind === "open-asset-studio" ? (onOpenAssetStudio === undefined ? null : primary(() => { void onOpenAssetStudio(action.runId, action.tab); }, false))
@@ -610,7 +613,7 @@ function SeatRow({
 }
 
 function teamGateQueueLabel(entry: PanelGateQueueEntry): string {
-  if (entry.status === "running") return "Gate · running";
+  if (entry.status === "running") return entry.stage ? "Gate · running · "+entry.stage : "Gate · running";
   if (entry.aheadLabel !== null) return `Gate · queued (#${entry.position} behind ${entry.aheadLabel})`;
   if (entry.paused) return `Gate · queued (#${entry.position} · paused)`;
   return `Gate · queued (#${entry.position})`;

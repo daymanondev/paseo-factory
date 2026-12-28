@@ -1906,3 +1906,20 @@ test("TOCTOU guard: concurrent writable spawn calls serialize per Project and op
   assert.equal(spawnC.ok, false, "open gate_queued on T-A blocks writable spawn for T-C even with zero live agents");
   if (!spawnC.ok) assert.equal(spawnC.code, "writable-peer-in-flight");
 });
+
+test("live progress is sanitized and Factory refuses self update while a Gate is running", async t => {
+  const h=setupMultiProjectHarness(t);
+  const surface=createSurfaceHandlers({factory:h.rootFactory, registry:h.registry, stateDir:h.stateDir,home:h.dir,gateQueue:h.gateQueue,daemon:h.fake.daemon,
+    listPlugins:async()=>({ok:true as const,plugins:[]})});
+  const factory=h.registry.factoryForProject(h.regA.slug);
+  factory.setContract({task:"STAGE",workspace:h.regA.root,gate:"echo '[factory-stage] tests:pos'; echo private-value; sleep 3"});
+  const reply=await handleSpoolRequest(h.rootFactory,{kind:"claim",task:"STAGE",sha:h.shaA,id:"s",handoff,projectSlug:h.regA.slug},{gateQueue:h.gateQueue},h.registry);
+  assert(reply.ok);
+  const update=await surface.selfUpdateApply({});
+  assert(!update.ok);
+  assert.equal(update.code,"gate-in-flight");
+  const all=await surface.pluginsManage({pluginId:"all",action:"update"});
+  assert(!all.ok && all.code==="gate-in-flight");
+  for(let i=0;i<40&&!h.gateQueue.snapshot().running[0]?.stage;i++) await new Promise(r=>setTimeout(r,30));
+  assert.equal(h.gateQueue.snapshot().running[0]?.stage,"POS tests");
+});

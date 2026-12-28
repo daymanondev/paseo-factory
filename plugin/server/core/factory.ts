@@ -1,8 +1,9 @@
+import { integrationTarget, isIntegrated, ensureClean, requireCheckpoint, pendingTips } from "./integration.ts";
 import { pendingUpgradeFor } from "./upgrade-state.ts";
 import { readLocalWriterIdentity } from "./writer-identity.ts";
 import { liveWorkspaceConflict, normalized, acceptedTasks } from "./workspace-conflict.ts";
 import { createHash } from "node:crypto";
-import { maxTaskAttemptAcrossEpochs, projectTask } from "./task-state.ts";
+import { maxTaskAttemptAcrossEpochs, projectTask, pendingLandings } from "./task-state.ts";
 import type { AcceptanceRole } from "./task-state.ts";
 import { existsSync, readFileSync, renameSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
@@ -751,6 +752,7 @@ export interface ExecuteQueuedClaimInput {
   signal?: AbortSignal;
   shutdownSignal?: AbortSignal;
   cancelNote?: string;
+  onStage?: (stage: string) => void;
   onSpawn?: (pid: number | undefined) => void;
 }
 
@@ -1284,9 +1286,10 @@ export function createFactory(options: FactoryOptions): Factory {
     signal?: AbortSignal;
     shutdownSignal?: AbortSignal;
     cancelNote?: string;
+    onStage?: (stage: string) => void;
     onSpawn?: (pid: number | undefined) => void;
   }): Promise<ClaimOutcome | undefined> => {
-    const { task, attempt, claimedSha, contract, disposition, executionDir, admittedHandoff, mechanical, agent, timeoutMs, signal, shutdownSignal, cancelNote, onSpawn } = input;
+    const { task, attempt, claimedSha, contract, disposition, executionDir, admittedHandoff, mechanical, agent, timeoutMs, signal, shutdownSignal, cancelNote, onSpawn, onStage } = input;
     let scopeViolations: string[] | undefined;
     const watchContext = () => ({
       agent,
@@ -1407,6 +1410,7 @@ export function createFactory(options: FactoryOptions): Factory {
         ...(signal === undefined ? {} : { signal }),
         ...(shutdownSignal === undefined ? {} : { shutdownSignal }),
         ...(cancelNote === undefined ? {} : { cancelNote }),
+        ...(onStage === undefined ? {} : { onStage }),
         ...(onSpawn === undefined ? {} : { onSpawn }),
       });
     } catch (err) {
@@ -1607,6 +1611,7 @@ export function createFactory(options: FactoryOptions): Factory {
     return { contract, priorAccept, gate, effectiveWatchAck, alreadyAutoSettled: false };
   };
 
+  const blockedBy = (workspace: string) => pendingLandings(ledger.events, workspace)[0]?.task;
   const factory: Factory = {
     history,
     ledger,
@@ -1621,6 +1626,8 @@ export function createFactory(options: FactoryOptions): Factory {
       // instead of spawning a shell (the claim station's law).
       const resolvedDisposition = disposition ?? "engineer";
       const readOnly = isReadOnlyPeerDisposition(disposition);
+      const blocked = !readOnly && blockedBy(workspace);
+      if (blocked && blocked !== task) throw new FactoryError("merge-blocked", `Integrate ${blocked} before assigning another writable task. Keep its worktree.`);
       const gateCommand = gate ?? "";
       if (!readOnly && gateCommand.trim() === "") {
         throw new FactoryError(
@@ -1832,7 +1839,14 @@ export function createFactory(options: FactoryOptions): Factory {
       const priorBase = priorContract?.workspace === workspace && liveWorktree !== undefined && directoryExists(liveWorktree)
         ? priorContract.base
         : undefined;
-      const base = headCommitSync(workspace, (inputBase === "" ? undefined : inputBase) ?? priorBase ?? "HEAD");
+      const integration = options.projectSlug && !workspace.startsWith(join(dataDir,"integration") + "/")
+        ? integrationTarget({stateDir, slug:options.projectSlug, root:workspace}) : undefined;
+      if (integration && !readOnly && !priorBase) {
+        ensureClean(integration.path);
+        if (inputBase && headCommitSync(workspace,inputBase) !== integration.head)
+          throw new FactoryError("base-moved", `Use integration HEAD ${integration.head} at ${integration.path}`);
+      }
+      const base = headCommitSync(workspace, (inputBase === "" ? undefined : inputBase) ?? priorBase ?? integration?.head ?? "HEAD");
       if (base === undefined) {
         throw new FactoryError(
           "invalid-contract",
@@ -2109,7 +2123,7 @@ export function createFactory(options: FactoryOptions): Factory {
       });
     },
 
-    async executeQueuedClaim({ task, attempt, sha, handoff, mechanical, agent, timeoutMs, signal, shutdownSignal, cancelNote, onSpawn }) {
+    async executeQueuedClaim({ task, attempt, sha, handoff, mechanical, agent, timeoutMs, signal, shutdownSignal, cancelNote, onSpawn, onStage }) {
       assertTaskId(task);
       const contract = this.contractFor(task);
       if (!contract) throw new FactoryError("unknown-task", `no contract set for task ${task} — register one first`);
@@ -2137,7 +2151,7 @@ export function createFactory(options: FactoryOptions): Factory {
         signal,
         shutdownSignal,
         cancelNote,
-        onSpawn,
+        onSpawn, onStage,
       });
     },
 
@@ -2212,8 +2226,19 @@ export function createFactory(options: FactoryOptions): Factory {
         }
       } else if (worktree !== undefined && gate.sha !== undefined) {
         const contractSlug = projectSlugOfWorkspace(contract.workspace);
+        const context = options.projectSlug ? {stateDir, slug:options.projectSlug, root:contract.workspace} : undefined;
+        const target = context && integrationTarget(context);
+        if (target && context) {
+          ensureClean(target.path);
+          if (priorAccept?.landing === "pending-conflict") {
+            const tips = pendingTips(this,context);
+            if (!tips.some(t=>t.sha===target.head)) requireCheckpoint(this,target);
+            if (!isIntegrated(target,gate.sha))
+              throw new FactoryError("merge-blocked", "Prepare integration before retrying approval.");
+          }
+        }
         const result = await landTaskWorktree({
-          projectRoot: contract.workspace,
+          projectRoot: target?.path ?? contract.workspace,
           worktree,
           claimedCommit: gate.sha,
           ...(priorAccept?.landing === "pending-conflict" ? { retry: true } : {}),
@@ -2372,6 +2397,8 @@ export function createFactory(options: FactoryOptions): Factory {
           `task ${task} was already closed (reason: ${closure.reason}) — the retirement is terminal`,
         );
       }
+      const blocked = !isReadOnlyPeerDisposition(contract.disposition) && blockedBy(contract.workspace);
+      if (blocked) return refuse("merge-blocked", "spawn:merge-blocked", `Integration of ${blocked} is pending`);
       const epochState = projectTask(fullHistory, task);
       if (epochState.attempts.length >= MAX_ATTEMPTS && !epochState.epoch.some((e) => e.event === "gate_finished" && e.verdict === "green")) {
         return refuse(

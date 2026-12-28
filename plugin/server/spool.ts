@@ -1,3 +1,6 @@
+import { queueIntegrationCheck, recoverIntegration } from "./integration.ts";
+import { integrationTarget } from "./core/integration.ts";
+import { pendingLandings } from "./core/task-state.ts";
 import { spoolRequestSemanticKey } from "./core/mcp/transport.ts";
 export { spoolRequestSemanticKey } from "./core/mcp/transport.ts";
 import { withProjectIngressLock } from "./core/project-ingress-lock.ts";
@@ -840,6 +843,7 @@ export interface SpoolDesignLeadNotebookRequest {
 }
 
 export type SpoolRequest =
+  | { id:string; kind:"integration"; action:"prepare"|"verify"|"retry"; projectSlug:string; submitter?:string; seat?:SpoolSeat; gate?:string; sha?:string }
   | ({ id: string; kind: "upgrade"; submitter?: string; seat?: SpoolSeat } & Omit<UpgradeInput, "controlId">)
   | { id: string; kind: "history_import" | "history_import_status"; sources?: HistoryImportSource[]; project?: string; submitter?: string; seat?: SpoolSeat }
   | SpoolDesignLeadDispatchRequest
@@ -1074,6 +1078,15 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
   const projectSlugParsed = parseOptionalProjectSlug(req.projectSlug);
   if (!projectSlugParsed.ok) return undefined;
   const projectSlugField = projectSlugParsed.projectSlug === undefined ? {} : { projectSlug: projectSlugParsed.projectSlug };
+  if (req.kind === "integration") {
+    if (!projectSlugParsed.projectSlug || !["prepare","verify","retry"].includes(String(req.action))) return undefined;
+    const action = req.action;
+    if (action !== "prepare" && action !== "verify" && action !== "retry") return undefined;
+    const base = {id:req.id,kind:"integration" as const,projectSlug:projectSlugParsed.projectSlug,...submitterField,...seatField};
+    if (action !== "verify") return {...base,action};
+    if (typeof req.gate !== "string" || !req.gate.trim() || typeof req.sha !== "string" || !/^[a-f0-9]{40,64}$/.test(req.sha)) return undefined;
+    return {...base,action,gate:req.gate,sha:req.sha};
+  }
   if (req.kind === "design_lead_notebook") {
     if (typeof req.content !== "string" || req.content.trim() === "") return undefined;
     if (req.project !== undefined && typeof req.project !== "string") return undefined;
@@ -2697,6 +2710,7 @@ export type SpoolRouting = { factory: Factory; slug?: string } | { reply: SpoolR
 
 /** The Project-scoped kinds the registry routes; machine-level kinds stay on the root Factory. */
 const PROJECT_SCOPED_SPOOL_KINDS = new Set([
+  "integration",
   "contract",
   "claim",
   "accept",
@@ -2723,6 +2737,7 @@ const PROJECT_SCOPED_SPOOL_KINDS = new Set([
 /** The context-first resolver's input, lifted off one spool request's own fields. */
 function contextOfSpoolRequest(request: SpoolRequest): TargetProjectContext {
   switch (request.kind) {
+    case "integration": return {project:request.projectSlug, submitter:request.submitter};
     case "contract":
       return { project: request.projectSlug, workspace: request.workspace, submitter: request.submitter };
     case "claim":
@@ -3430,6 +3445,8 @@ export function createGateQueueSettler(input: {
       item.useRootFactory === true || input.registry === undefined
         ? input.rootFactory
         : input.registry.factoryForProject(item.projectSlug);
+    // Owner checkpoints have no Peer to wake and never dispatch release work.
+    if (item.task.startsWith("integration-check-") && item.mechanical && item.cwd.includes("/integration/")) return;
     await settleClaimOutcome({
       factory: targetFactory,
       task: item.task,
@@ -3631,6 +3648,17 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
             peerAgentId: res.peerAgentId,
           }
         : { id: request.id, ok: false, code: res.code, message: res.message };
+    }
+    if (request.kind === "integration") {
+      if (effectiveSeat !== undefined || request.seat !== undefined || request.submitter !== "owner")
+        throw new FactoryError("owner-only", "Integration recovery requires Owner authority.");
+      const reg = routedSlug && readProjectRegistration(factory.stateDir,routedSlug);
+      if (!reg || routedSlug !== request.projectSlug || !gateQueue) throw new FactoryError("unknown-project","Use a registered Project with the Desktop Gate queue.");
+      const context = {stateDir:factory.stateDir,slug:routedSlug,root:reg.root};
+      const summary = request.action === "verify"
+        ? await queueIntegrationCheck(factory,context,gateQueue,request.gate!,request.sha!)
+        : await recoverIntegration(factory,context,{daemon:resolvedDaemon,home,queue:gateQueue},request.action);
+      return {id:request.id,ok:true,summary};
     }
     if (request.kind === "upgrade") {
       if (effectiveSeat !== undefined) return { id: request.id, ok: false, code: "seat-cannot-upgrade", message: "Persistent history upgrade/restore requires Owner authority" };
@@ -4069,7 +4097,21 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
       if (hasRunningTaskGate()) return gateInFlightReply();
       const hasLivePeer = previousPeers.some((peer) => peer.status !== "error");
     const coreSeat = effectiveSeat === "supervisor" || effectiveSeat === "lead" || effectiveSeat === "agent" ? effectiveSeat : undefined;
-    const contractEvt = factory.setContract({
+      let integrationHint = "";
+      if (boundSlug && !hasLivePeer && !factory.contractFor(request.task) && !isReadOnlyPeerDisposition(request.disposition)) {
+        const context = {stateDir:factory.stateDir,slug:boundSlug,root:request.workspace};
+        const reg = readProjectRegistration(factory.stateDir,boundSlug);
+        if (reg?.root === request.workspace && !pendingLandings(factory.ledger.events).length) {
+          const status = spawnSync("git",["status","--porcelain"],{cwd:reg.root,encoding:"utf8",timeout:5000});
+          const settings = readProjectSettings(factory.stateDir,boundSlug).release;
+          if (integrationTarget(context) || (status.status===0 && status.stdout.trim()) || (settings && settings.mode!=="off" && settings.branch)) {
+            const prepared = await recoverIntegration(factory,context,{queue:gateQueue},"prepare");
+            integrationHint = " · isolated integration " + prepared;
+          }
+        }
+      }
+      if (hasRunningTaskGate()) return gateInFlightReply();
+      const contractEvt = factory.setContract({
         task: request.task,
         workspace: request.workspace,
         gate: request.gate ?? "",
@@ -4153,7 +4195,7 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
         id: request.id,
         ok: true,
         summary:
-          `contract set for ${request.task}: ${(request.gate ?? "").trim() === "" ? "no shell gate (read-only disposition)" : `\`${request.gate}\``} in ${request.workspace}` +
+          `contract set for ${request.task}: ${(request.gate ?? "").trim() === "" ? "no shell gate (read-only disposition)" : `\`${request.gate}\``} in ${request.workspace}` + integrationHint +
           `${contractEvt.freshEyes === true ? " · fresh eyes ON" : ""}${request.watch === true ? " · watch ON" : ""}` +
           `${contractEvt.disposition !== undefined ? ` · ${contractEvt.disposition} disposition` : ""}` +
           `${contractEvt.gateTier !== undefined ? ` · ${contractEvt.gateTier} gate` : ""}` +
@@ -4790,7 +4832,8 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
           (e) => e.seq > preSpawnContract.seq && e.event === "attempt_accepted",
         );
         if (!hasPriorClaims && !hasAccepted && upstreamLandedAfterContract && existsSync(preSpawnContract.workspace)) {
-          const headOut = spawnSync("git", ["-C", preSpawnContract.workspace, "rev-parse", "HEAD"], {
+          const integration = routedSlug ? integrationTarget({stateDir:factory.stateDir,slug:routedSlug,root:preSpawnContract.workspace}) : undefined;
+          const headOut = spawnSync("git", ["-C", integration?.path ?? preSpawnContract.workspace, "rev-parse", "HEAD"], {
             encoding: "utf8",
             timeout: 5_000,
           });
@@ -5651,12 +5694,16 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
       // grew past its Gate-boundary line — the one closing `meter_written`.
       await usageMeter?.({ task: request.task, attempt: request.attempt });
     }
+    if (accepted.landing === "pending-conflict") {
+      return {id:request.id,ok:false,code:"merge-blocked",message:`Approved ${request.task}, integration blocked: ${accepted.landingNote}. Keep the worktree, stop writable waves and report the blocker to Supervisor. Retry integration from the Project panel.`};
+    }
     const acceptProject = acceptContract === undefined ? undefined : resolveProject(acceptContract.workspace);
     const acceptSlug = routedSlug ?? (acceptProject?.ok ? acceptProject.slug : undefined);
+    const landedTarget = accepted.landing==="landed" && acceptSlug && acceptContract
+      ? integrationTarget({stateDir:factory.stateDir,slug:acceptSlug,root:acceptContract.workspace}) : undefined;
     const acceptCheckpointDebt =
       effectiveSeat === "lead" &&
       !alreadyAutoSettled &&
-      accepted.landing !== "pending-conflict" &&
       acceptContract !== undefined &&
       !isReadOnlyPeerDisposition(acceptContract.disposition)
         ? countWritableWavesSinceCheckpoint(factory.ledger.events, acceptContract.workspace)
@@ -5672,7 +5719,7 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
       ok: true,
       summary: (alreadyAutoSettled
         ? `task ${request.task} attempt ${request.attempt} already accepted (auto-settled read-only) — no action needed`
-        : acceptanceSummary({ task: request.task, attempt: request.attempt, by: acceptedBy, landing: accepted.landing, landingNote: accepted.landingNote })) + acceptCheckpointDebtHint + quietYieldHint,
+        : acceptanceSummary({ task: request.task, attempt: request.attempt, by: acceptedBy, target:landedTarget ? `${landedTarget.path} @ ${landedTarget.head}` : undefined, landing: accepted.landing, landingNote: accepted.landingNote })) + acceptCheckpointDebtHint + quietYieldHint,
     };
   } catch (err) {
     if (err instanceof FactoryError) {

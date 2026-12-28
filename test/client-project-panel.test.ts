@@ -5520,3 +5520,14 @@ test("ADR 0093 M3: SetupProposalCard renders PRIVATE / Verified PRIVATE badges a
     assert.equal(hasHook(card, "factory-setup-proposal-warning"), false);
   }
 });
+
+test("merge blocker shows the retained work and a desktop-only integration retry", async () => {
+  const panel=makePanel({needsYou:[{key:"merge-blocked",kind:"merge-blocked",title:"Merge blocked · T-15",detail:"Owner checkout unchanged",action:{kind:"retry-integration",label:"Retry integration"}}]});
+  const html=await render(panel);
+  assert(hasHook(html,"factory-panel-needs-you-merge-blocked"));
+  assert(hasHook(html,"factory-panel-needs-you-action-merge-blocked"));
+  assert.match(html,/Retry integration/);
+  const mobile=await render(panel,{mobile:true});
+  assert.match(mobile,/Retry on Paseo Desktop/);
+  assert(!hasHook(mobile,"factory-panel-needs-you-action-merge-blocked"));
+});

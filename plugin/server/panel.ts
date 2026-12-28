@@ -556,6 +556,14 @@ function needsYou(input: PanelInput): PanelNeedsYouItem[] {
       ...(holeSecondaryAction !== undefined ? { secondaryAction: holeSecondaryAction } : {}),
     });
   }
+  const blocked = input.tasks.filter(t=>t.pendingLanding);
+  if (blocked.length) {
+    const names = blocked.map(t=>t.task).join(", ");
+    const reasons = [...new Set(blocked.map(t=>t.landingNote?.split(" — ")[0]).filter(Boolean))];
+    items.push({key:"merge-blocked",kind:"merge-blocked",title:`Merge blocked · ${names}`,
+      detail:`${blocked.length} approved, pending integration. Release paused. ${reasons.join(" · ")}. Retry uses an isolated checkout and retains unresolved work.`,
+      action:{kind:"retry-integration",label:"Retry integration"}});
+  }
   for (const task of input.tasks) {
     if (task.status !== "needs-human") continue;
     items.push({ key: `needs-human:${task.task}`, kind: "needs-human", title: `${task.task} needs your decision`, detail: task.needsHumanReason === null ? null : (NEEDS_HUMAN_GLOSS[task.needsHumanReason] ?? task.needsHumanReason), action: deciderAction });
@@ -797,7 +805,7 @@ function latestAcceptedMilestone(
     const active = events.slice(resetIdx + 1);
     for (let i = active.length - 1; i >= 0; i--) {
       const evt = active[i]!;
-      if (evt.event === "attempt_accepted") {
+      if (evt.event === "attempt_accepted" && evt.landing !== "pending-conflict") {
         const taskView = input.tasks.find((t) => t.task === evt.task);
         return {
           task: evt.task,
@@ -809,7 +817,7 @@ function latestAcceptedMilestone(
   }
   let best: { task: string; ts: string; headline: string | null; ms: number } | null = null;
   for (const task of input.tasks) {
-    if (task.status !== "accepted") continue;
+    if (task.status !== "accepted" || task.pendingLanding) continue;
     const latestTs = task.attempts.reduce<string | null>((acc, att) => att.verdictAt ?? att.claimedAt ?? acc, null);
     if (latestTs === null) continue;
     const ms = Date.parse(latestTs);

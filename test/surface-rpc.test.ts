@@ -11703,7 +11703,11 @@ test("sweepProjectWorkspaces cleans settled Tasks (closed + landed accepted) whi
     execFileSync("git", ["worktree", "add", "-q", wtAccepted, "factory/T-SWEEP-ACCEPTED"], { cwd: root });
   }
 
-  // 3. T-SWEEP-CONFLICT -> accepted with landing: "pending-conflict" (MUST be preserved)
+  // 3. T-SWEEP-OPEN -> already open before a merge blocks new writes (MUST be preserved)
+  factory.setContract({ task: "T-SWEEP-OPEN", workspace: resolved.root, gate: "true", artifact: "README.md" });
+  factory.requestSpawn({ task: "T-SWEEP-OPEN", provider: "pi/zai/glm-5.3", arity: 1, worktree: wtOpen });
+
+  // 4. T-SWEEP-CONFLICT -> accepted with landing: "pending-conflict" (MUST be preserved)
   factory.setContract({ task: "T-SWEEP-CONFLICT", workspace: resolved.root, gate: "true", artifact: "README.md" });
   factory.requestSpawn({ task: "T-SWEEP-CONFLICT", provider: "pi/zai/glm-5.3", arity: 1, worktree: wtConflict });
   factory.ledger.append({ event: "claim_reported", task: "T-SWEEP-CONFLICT", attempt: 1, sha: baseSha });
@@ -11711,10 +11715,6 @@ test("sweepProjectWorkspaces cleans settled Tasks (closed + landed accepted) whi
   factory.ledger.append({ event: "gate_finished", task: "T-SWEEP-CONFLICT", attempt: 1, exit: 0, verdict: "green", note: "ok", sha: baseSha });
   factory.ledger.append({ event: "report_written", task: "T-SWEEP-CONFLICT", attempt: 1, path: "report-T-SWEEP-CONFLICT-1.md" });
   factory.ledger.append({ event: "attempt_accepted", task: "T-SWEEP-CONFLICT", attempt: 1, accepted_by: "lead", landing: "pending-conflict", note: "preserve" });
-
-  // 4. T-SWEEP-OPEN -> open task (MUST be preserved)
-  factory.setContract({ task: "T-SWEEP-OPEN", workspace: resolved.root, gate: "true", artifact: "README.md" });
-  factory.requestSpawn({ task: "T-SWEEP-OPEN", provider: "pi/zai/glm-5.3", arity: 1, worktree: wtOpen });
 
   writeProjectRegistration(stateDir, slug, {
     root: resolved.root,

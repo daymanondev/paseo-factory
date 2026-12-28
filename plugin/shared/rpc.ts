@@ -219,6 +219,12 @@ export const overview = defineRpc({
   output: z.union([z.object({ ok: z.literal(true) }).merge(FactoryOverviewViewSchema), Failure]),
 });
 
+export const integrationRetry = defineRpc({
+  name:"factory.integration.retry",
+  input:z.object({project:z.string().min(1)}),
+  output:z.union([z.object({ok:z.literal(true),summary:z.string()}),Failure]),
+});
+
 export const gateQueuePause = defineRpc({
   name: "factory.gate.queue.pause",
   input: z.object({}),

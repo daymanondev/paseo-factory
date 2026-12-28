@@ -30,6 +30,7 @@ export interface GateQueueItem {
   startedAt?: string;
   status: "queued" | "running";
   pid?: number;
+  stage?: string;
 }
 
 export interface GateQueueFile {
@@ -153,7 +154,7 @@ export function statusGateQueueLines(stateDir: string, now = Date.now()): string
     if (item.status === "running") {
       const startedMs = item.startedAt ? Date.parse(item.startedAt) : Date.parse(item.enqueuedAt);
       const elapsed = formatQueueDuration(Number.isFinite(startedMs) ? Math.max(0, now - startedMs) : 0);
-      lines.push(`  #${pos} [running] ${item.projectSlug} · ${item.task} attempt #${item.attempt} · elapsed ${elapsed}${mech}`);
+      lines.push(`  #${pos} [running] ${item.projectSlug} · ${item.task} attempt #${item.attempt} · elapsed ${elapsed}${mech}${item.stage ? " · "+item.stage : ""}`);
     } else {
       const enqueuedMs = Date.parse(item.enqueuedAt);
       const wait = formatQueueDuration(Number.isFinite(enqueuedMs) ? Math.max(0, now - enqueuedMs) : 0);

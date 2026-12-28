@@ -81,6 +81,7 @@ export interface GateQueue {
   readonly path: string;
   enqueue(input: GateQueueEnqueueInput): GateQueueEnqueueResult;
   snapshot(): GateQueueSnapshot;
+  holdForUpdate?(): (()=>void) | undefined;
   hasRunning(projectSlug?: string): boolean;
   hasQueued(projectSlug?: string): boolean;
   pause(): GateQueueSnapshot;
@@ -334,6 +335,13 @@ export function createGateQueue(options: GateQueueOptions): GateQueue {
           signal: controller.signal,
           shutdownSignal: shutdownController.signal,
           ...(runEntry.cancelNote === undefined ? {} : { cancelNote: runEntry.cancelNote }),
+          onStage: (stage) => {
+            const current = state.items.find(entry=>entry.id===item.id);
+            if (stopped || !current || current.status!=="running" || current.stage===stage) return;
+            current.stage=stage;
+            persist();
+            emitChange();
+          },
           onSpawn: (pid) => {
             if (stopped || pid === undefined) return;
             const current = state.items.find((entry) => entry.id === item.id);
@@ -367,8 +375,9 @@ export function createGateQueue(options: GateQueueOptions): GateQueue {
     })();
   };
 
+  let updating = false;
   const pump = (): void => {
-    if (stopped || state.paused) return;
+    if (stopped || updating || state.paused) return;
     let startedAny = false;
     while (activeRuns.size < state.concurrency) {
       const next = state.items.find((entry) => entry.status === "queued" && !activeRuns.has(entry.id));
@@ -455,6 +464,11 @@ export function createGateQueue(options: GateQueueOptions): GateQueue {
       return snapshotFromFile(state);
     },
 
+    holdForUpdate() {
+      if (updating || activeRuns.size || state.items.some(i=>i.status==="running")) return undefined;
+      updating = true;
+      return () => { updating = false; pump(); };
+    },
     hasRunning(projectSlug) {
       return state.items.some(
         (entry) => entry.status === "running" && (projectSlug === undefined || entry.projectSlug === projectSlug),

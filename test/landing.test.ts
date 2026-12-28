@@ -305,3 +305,15 @@ test("untracked supabase/.temp CLI cache does not block claim, commitSeatMemoryO
     assert.equal((await factory.accept({ task, attempt: 2 })).landing, "pending-conflict");
   });
 });
+
+test("approval with a blocked merge holds writes, allows scouts and reports an open task", async t => {
+  const { factory, task, workspace, claimed } = landingFixture(t);
+  await factory.claim({ task, sha: claimed, mechanical: "lead_verify" });
+  writeFileSync(join(workspace, "owner.txt"), "do not touch");
+  await factory.accept({ task, attempt: 1 });
+  const { projectTask } = await import("../src/task-state.ts");
+  assert.equal(projectTask(factory.ledger.events, task).status, "merge-blocked");
+  assert.throws(() => factory.setContract({ task: "NEXT", workspace, gate: "true" }), factoryErrorCode("merge-blocked"));
+  factory.setContract({ task: "AUDIT", workspace, disposition: "scout", gate: "" });
+  assert.equal(readFileSync(join(workspace, "owner.txt"), "utf8"), "do not touch");
+});

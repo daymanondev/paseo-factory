@@ -97,7 +97,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
       type: "object",
       properties: {
         task: { type: "string", description: "Unique Task ID (letters, digits, '.', '_', '-')." },
-        gate: { type: "string", description: "Gate command to verify the Task's outcome and regression invariants. Mandatory for writable dispositions (engineer | designer); optional (defaults to empty) for scout | architect | reviewer (ADR 0054)." },
+        gate: { type: "string", description: "Gate command to verify the Task's outcome and regression invariants. Workers run focused checks only. Leave full suites to one checkpoint. Emit [factory-stage] build, typecheck, tests, tests:pos, tests:api or registry before each phase. Mandatory for writable dispositions (engineer | designer); optional (defaults to empty) for scout | architect | reviewer (ADR 0054)." },
         gateTier: {
           type: "string",
           enum: ["wave", "checkpoint"],
@@ -177,7 +177,7 @@ export const sharedTools: Record<string, ToolDefinition> = {
   lead_accept_task: {
     name: "lead_accept_task",
     description:
-      "Accept a green Attempt after Lead diff inspection (`by: lead`) and land its Task worktree commit into `<project-root>`.",
+      "Accept a green Attempt after Lead diff inspection (`by: lead`) and land its Task worktree commit. Use integration HEAD as the next base. On merge-blocked stop writable waves and report to Supervisor for recovery.",
     inputSchema: {
       type: "object",
       properties: {

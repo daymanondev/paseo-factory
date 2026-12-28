@@ -4,7 +4,7 @@
 import type { AttemptAccepted, ContractSet, FreshEyesWritten, GateFinished, LedgerEvent, NeedsHuman, PermitDenied, TaskClosed } from "./events.ts";
 
 export type AcceptanceRole = "owner" | "supervisor" | "lead" | "agent";
-export type TaskStateStatus = "accepted" | "closed" | "needs-human" | "running" | "waiting" | "ready-to-accept" | "red";
+export type TaskStateStatus = "merge-blocked" | "accepted" | "closed" | "needs-human" | "running" | "waiting" | "ready-to-accept" | "red";
 export type ReviewState = "off" | "pending" | "incomplete" | "clear" | "concern" | "failed";
 
 /** The terminal retirement's own four facts (v0.5.0, ADR 0054 §5, ticket 05) — `by` reads the line's `closed_by` (the `accepted_by` seat law, defaulting to the delegated-Owner reading on legacy lines). */
@@ -73,7 +73,7 @@ export function projectTask(events: readonly LedgerEvent[], task: string) {
   // it wins the status word wherever the slice carries one (close refuses
   // already-accepted Tasks, so the pair never legitimately coexists; a closed
   // read of a re-contracted slice is still the last word on that Task).
-  const status: TaskStateStatus = closure !== undefined ? "closed" : acceptance !== undefined ? "accepted" : needsHuman ? "needs-human" : attempts.some((attempt) => attempt.open) || (dispatch !== undefined && dispatch.seq > (latestGate?.seq ?? -1)) ? "running" : numbers.length === 0 ? "waiting" : latestGate?.verdict === "green" ? "ready-to-accept" : "red";
+  const status: TaskStateStatus = closure !== undefined ? "closed" : settled ? "accepted" : acceptance !== undefined ? "merge-blocked" : needsHuman ? "needs-human" : attempts.some((attempt) => attempt.open) || (dispatch !== undefined && dispatch.seq > (latestGate?.seq ?? -1)) ? "running" : numbers.length === 0 ? "waiting" : latestGate?.verdict === "green" ? "ready-to-accept" : "red";
   const currentAttempt = acceptance === undefined ? attempts.at(-1) : attempts.find((entry) => entry.attempt === acceptance.attempt);
   const verdict = acceptance === undefined ? currentAttempt?.gate?.verdict : "green";
   return { currentAttempt, verdict, task, history, contract, epochSeq, epochId, epoch, attempts, acceptance, settled, closed: closure === undefined ? undefined : { seq: closure.seq, at: closure.ts, reason: closure.reason, by: closure.closed_by ?? "owner" }, pendingLanding: acceptance?.landing === "pending-conflict", needsHuman, needs: needsHuman ? needs : undefined, status, maxAttempt: numbers.at(-1) ?? 0, inFlightAttempt: attempts.find((attempt) => attempt.open)?.attempt };
@@ -128,4 +128,18 @@ export function repokeContextFromLedger(
     (options.agent !== undefined ? denials.findLast((event) => event.agent === options.agent) : undefined) ??
     denials.at(-1);
   return { contract, contractUnchanged, latestDenial };
+}
+
+/** Only the latest acceptance counts. A retry supersedes the earlier blocked entry. */
+export function pendingLandings(events: readonly LedgerEvent[], workspace?: string): AttemptAccepted[] {
+  const pending = new Map<string, AttemptAccepted>();
+  const roots = new Map<string, string>();
+  for (const event of events) {
+    if (event.event === "contract_set") roots.set(event.task, event.workspace);
+    if (event.event === "attempt_accepted") {
+      if (event.landing === "pending-conflict") pending.set(event.task, event);
+      else pending.delete(event.task);
+    }
+  }
+  return [...pending.values()].filter(e => workspace === undefined || roots.get(e.task) === workspace);
 }

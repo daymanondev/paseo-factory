@@ -940,11 +940,14 @@ function allocateTaskWorktree(stateDir, contract, task, events = []) {
   if (!isRoot) {
     return { ok: true, legacy: true, cwd: contract.workspace, branch: task };
   }
+  const approval = events.findLast((e) => e.event === "attempt_accepted" && e.task === task);
+  if (approval) return { ok: false, reason: "Already approved. Retain the task branch and retry integration." };
+  const integration = (0, import_node_path3.join)(stateDir, "projects", resolved.slug, "integration", (0, import_node_path3.basename)(resolved.root));
   let baseCommit = contract.base;
   const contractSeq = typeof contract.seq === "number" ? contract.seq : -1;
   const upstreamLandedAfterContract = contractSeq >= 0 && events.some((e) => typeof e.seq === "number" && e.seq > contractSeq && e.event === "attempt_accepted") && !events.some((e) => typeof e.seq === "number" && e.seq > contractSeq && e.event === "claim_reported" && e.task === task);
   if (upstreamLandedAfterContract || typeof baseCommit !== "string" || !/^[0-9a-f]{40}$/i.test(baseCommit)) {
-    const headOut = (0, import_node_child_process2.spawnSync)(gitBin, ["rev-parse", "HEAD"], { cwd: resolved.root, encoding: "utf8", timeout: GIT_TIMEOUT_MS });
+    const headOut = (0, import_node_child_process2.spawnSync)(gitBin, ["rev-parse", "HEAD"], { cwd: (0, import_node_fs3.existsSync)(integration) ? integration : resolved.root, encoding: "utf8", timeout: GIT_TIMEOUT_MS });
     if (headOut.status !== 0) {
       return { ok: false, reason: `cannot resolve HEAD in ${resolved.root}` };
     }
@@ -1819,7 +1822,7 @@ function projectTask(events, task) {
     return { attempt, events: own, gate, review, reviewState, gateOpen: (queued || started) && gate === void 0, reportComplete, open: (queued || started) && !reportComplete, ownerEligible, leadEligible: ownerEligible && leadRefusal === void 0, leadRefusal };
   });
   const dispatch = epoch.findLast((event) => event.event === "spawn_dispatched" || event.event === "respawn_dispatched");
-  const status = closure !== void 0 ? "closed" : acceptance !== void 0 ? "accepted" : needsHuman ? "needs-human" : attempts.some((attempt) => attempt.open) || dispatch !== void 0 && dispatch.seq > (latestGate?.seq ?? -1) ? "running" : numbers.length === 0 ? "waiting" : latestGate?.verdict === "green" ? "ready-to-accept" : "red";
+  const status = closure !== void 0 ? "closed" : settled ? "accepted" : acceptance !== void 0 ? "merge-blocked" : needsHuman ? "needs-human" : attempts.some((attempt) => attempt.open) || dispatch !== void 0 && dispatch.seq > (latestGate?.seq ?? -1) ? "running" : numbers.length === 0 ? "waiting" : latestGate?.verdict === "green" ? "ready-to-accept" : "red";
   const currentAttempt = acceptance === void 0 ? attempts.at(-1) : attempts.find((entry) => entry.attempt === acceptance.attempt);
   const verdict = acceptance === void 0 ? currentAttempt?.gate?.verdict : "green";
   return { currentAttempt, verdict, task, history, contract, epochSeq, epochId, epoch, attempts, acceptance, settled, closed: closure === void 0 ? void 0 : { seq: closure.seq, at: closure.ts, reason: closure.reason, by: closure.closed_by ?? "owner" }, pendingLanding: acceptance?.landing === "pending-conflict", needsHuman, needs: needsHuman ? needs : void 0, status, maxAttempt: numbers.at(-1) ?? 0, inFlightAttempt: attempts.find((attempt) => attempt.open)?.attempt };
@@ -1963,7 +1966,7 @@ function renderTaskStatusLine(events, task, workspaceFilter) {
   const eligible = (role) => state.attempts.filter((attempt) => attempt[role]).map((attempt) => attempt.attempt).join(",") || "-";
   const closedPart = state.closed === void 0 ? "" : ` closed=yes reason="${state.closed.reason}"`;
   const needsPart = state.needs === void 0 ? "" : ` needs-human=${state.needs.reason}`;
-  const acceptedFlag = state.acceptance === void 0 ? "no" : "yes";
+  const acceptedFlag = state.pendingLanding ? "no approved=yes merge-blocked=" + JSON.stringify(state.acceptance?.landingNote ?? "pending") : state.settled ? "yes" : "no";
   const line = `${task} attempts=${state.maxAttempt} verdict=${state.verdict ?? "-"} sha=${sha} accepted=${acceptedFlag}${closedPart} eye=${eye} choke=${count("permit_allowed")}/${count("permit_denied")}/${count("git_blocked")}${needsPart} review=${review} owner-eligible=${eligible("ownerEligible")} lead-eligible=${eligible("leadEligible")}`;
   return { line, settled: classifySettled(state) };
 }
@@ -2226,7 +2229,7 @@ var sharedTools = {
       type: "object",
       properties: {
         task: { type: "string", description: "Unique Task ID (letters, digits, '.', '_', '-')." },
-        gate: { type: "string", description: "Gate command to verify the Task's outcome and regression invariants. Mandatory for writable dispositions (engineer | designer); optional (defaults to empty) for scout | architect | reviewer (ADR 0054)." },
+        gate: { type: "string", description: "Gate command to verify the Task's outcome and regression invariants. Workers run focused checks only. Leave full suites to one checkpoint. Emit [factory-stage] build, typecheck, tests, tests:pos, tests:api or registry before each phase. Mandatory for writable dispositions (engineer | designer); optional (defaults to empty) for scout | architect | reviewer (ADR 0054)." },
         gateTier: {
           type: "string",
           enum: ["wave", "checkpoint"],
@@ -2300,7 +2303,7 @@ var sharedTools = {
   },
   lead_accept_task: {
     name: "lead_accept_task",
-    description: "Accept a green Attempt after Lead diff inspection (`by: lead`) and land its Task worktree commit into `<project-root>`.",
+    description: "Accept a green Attempt after Lead diff inspection (`by: lead`) and land its Task worktree commit. Use integration HEAD as the next base. On merge-blocked stop writable waves and report to Supervisor for recovery.",
     inputSchema: {
       type: "object",
       properties: {

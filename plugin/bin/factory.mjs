@@ -118,6 +118,8 @@ commands:
              [--timeout-seconds <n>] Gate timeout in seconds (integer 60..3600;
                                      defaults to 900 seconds when omitted)
 
+  integration  prepare | verify --sha <HEAD> --gate-file <path> | retry --project <slug>
+               Prepare an isolated merge, verify its exact commit and settle pending approvals.
   accept     Accept one green attempt of a task (the Owner's act)
              accept <task> --attempt <n> [--by owner|supervisor|lead] [--ack-watch "<reason>"] [--project <slug>]
              --by names the accepting seat (v0.0.14): owner/supervisor are
@@ -795,6 +797,22 @@ if (command === "contract") {
   };
   const reply = await roundTrip(request, waitSeconds(parsed));
   console.log(`factory: ${reply.summary}`);
+  process.exit(0);
+}
+
+if (command === "integration") {
+  const parsed = parseCommandOptions({project:{type:"string"},sha:{type:"string"},"gate-file":{type:"string"},"wait-secs":{type:"string"}});
+  const action = parsed.positionals[0];
+  const projectSlug = parsed.values.project;
+  if (!projectSlug || !["prepare","verify","retry"].includes(action) || parsed.positionals.length !== 1)
+    fail("integration: specify prepare, verify or retry and --project <slug>");
+  const sha = parsed.values.sha;
+  const file = parsed.values["gate-file"];
+  if (action === "verify" && (!file || !/^[0-9a-f]{40,64}$/.test(sha ?? ""))) fail("verify requires --gate-file and --sha <full revision>");
+  const gate = action === "verify" ? readFileSync(file,"utf8").trim() : undefined;
+  if (gate === "") fail("empty checkpoint");
+  const reply = await roundTrip({id:randomId(),kind:"integration",action,projectSlug,sha,gate},waitSeconds(parsed,180));
+  console.log(reply.summary);
   process.exit(0);
 }
 

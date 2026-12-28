@@ -34,7 +34,7 @@ function renderTaskStatusLine(events: readonly LedgerEvent[], task: string, work
   const eligible = (role: "ownerEligible" | "leadEligible") => state.attempts.filter(attempt => attempt[role]).map(attempt => attempt.attempt).join(",") || "-";
   const closedPart = state.closed === undefined ? "" : ` closed=yes reason="${state.closed.reason}"`;
   const needsPart = state.needs === undefined ? "" : ` needs-human=${state.needs.reason}`;
-  const acceptedFlag = state.acceptance === undefined ? "no" : "yes";
+  const acceptedFlag = state.pendingLanding ? "no approved=yes merge-blocked=" + JSON.stringify(state.acceptance?.landingNote ?? "pending") : state.settled ? "yes" : "no";
   const line =
     `${task} attempts=${state.maxAttempt} verdict=${state.verdict ?? "-"} sha=${sha} accepted=${acceptedFlag}` +
     `${closedPart} eye=${eye} choke=${count("permit_allowed")}/${count("permit_denied")}/${count("git_blocked")}` +

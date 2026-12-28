@@ -23,6 +23,7 @@
  *   at base), while landing (the plugin/core side) preserves `factory/<task>`
  *   on every conflict path.
  */
+import { basename, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync, rmSync } from "node:fs";
 
@@ -135,7 +136,9 @@ export function prepareTaskWorkspace(stateDir, contract, task, events = []) {
     typeof contract.seq === "number" &&
     events.some((e) => typeof e.seq === "number" && e.seq > contract.seq && e.event === "attempt_accepted") &&
     !events.some((e) => typeof e.seq === "number" && e.seq > contract.seq && e.task === task && e.event === "claim_reported");
-  const base = upstreamLandedAfterContract ? undefined : contract.base;
+  if (events.some(e=>e.event==="attempt_accepted" && e.task===task)) return {ok:false,reason:"Already approved. Retry integration."};
+  const integration = join(projectStateDir(stateDir,project.slug),"integration",basename(project.root));
+  const base = upstreamLandedAfterContract ? (existsSync(integration) ? gitIn(integration,["rev-parse","HEAD"]).stdout.trim() : undefined) : contract.base;
   const prepared = prepareTaskWorktree({ stateDir, workspace: contract.workspace, task, base });
   if (prepared.ok) {
     return { ok: true, cwd: prepared.path, branch: prepared.branch, worktree: prepared.path, reset: prepared.reset };

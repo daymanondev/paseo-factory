@@ -20,6 +20,7 @@ export interface GateInput {
   /** Note recorded when aborted via `signal` (defaults to `"cancelled-by-owner"`). */
   cancelNote?: string | undefined;
   /** Optional callback invoked right after spawning with the shell PID (diagnostic metadata only). */
+  onStage?: (stage:string)=>void;
   onSpawn?: ((pid: number | undefined) => void) | undefined;
 }
 
@@ -111,12 +112,27 @@ export function runGate(input: GateInput): Promise<GateResult> {
     // One interleaved stream, kept from the end: the note's summary and the
     // persisted log both want the output as it happened, not stdout-then-stderr.
     const keepRaw = (prev: string, chunk: Buffer): string => (prev + chunk.toString("utf8")).slice(-GATE_OUTPUT_CAP_BYTES);
-    child.stdout.on("data", (chunk: Buffer) => {
-      raw = keepRaw(raw, chunk);
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      raw = keepRaw(raw, chunk);
-    });
+    // Send fixed labels only. Keep output, paths and command arguments out of progress events.
+    const labels: Record<string,string> = {
+      install:"Dependencies",build:"Build",typecheck:"Typecheck",tests:"Tests","tests:pos":"POS tests",
+      "tests:api":"API tests","tests:admin":"Admin tests",registry:"Registry",browser:"Browser",offline:"Offline recovery",
+    };
+    const capture = (chunk: Buffer) => {
+      raw = keepRaw(raw,chunk);
+      if (!input.onStage) return;
+      for (const line of chunk.toString("utf8").split(/[\r\n]/)) {
+        const marker = /^\[factory-stage\] ([\w:]+)\s*$/.exec(line)?.[1];
+        if (marker && Object.hasOwn(labels,marker)) input.onStage(labels[marker]!);
+        else if (/^> .*\btypecheck\b/.test(line)) input.onStage("Typecheck");
+        else if (/^> .*\bbuild\b/.test(line)) input.onStage("Build");
+        else if (/^> .*\btest\b/.test(line)) {
+          const app = /\/(pos|admin|api)\s*$/.exec(line)?.[1];
+          input.onStage(labels["tests:"+app] ?? "Tests");
+        }
+      }
+    };
+    child.stdout.on("data",capture);
+    child.stderr.on("data",capture);
 
     let graceKillTimer: ReturnType<typeof setTimeout> | undefined;
     let cleanup: Promise<void> | undefined;

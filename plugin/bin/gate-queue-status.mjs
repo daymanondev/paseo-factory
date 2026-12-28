@@ -80,7 +80,7 @@ function statusGateQueueLines(stateDir, now = Date.now()) {
     if (item.status === "running") {
       const startedMs = item.startedAt ? Date.parse(item.startedAt) : Date.parse(item.enqueuedAt);
       const elapsed = formatQueueDuration(Number.isFinite(startedMs) ? Math.max(0, now - startedMs) : 0);
-      lines.push(`  #${pos} [running] ${item.projectSlug} \xB7 ${item.task} attempt #${item.attempt} \xB7 elapsed ${elapsed}${mech}`);
+      lines.push(`  #${pos} [running] ${item.projectSlug} \xB7 ${item.task} attempt #${item.attempt} \xB7 elapsed ${elapsed}${mech}${item.stage ? " \xB7 " + item.stage : ""}`);
     } else {
       const enqueuedMs = Date.parse(item.enqueuedAt);
       const wait = formatQueueDuration(Number.isFinite(enqueuedMs) ? Math.max(0, now - enqueuedMs) : 0);

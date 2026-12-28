@@ -49,6 +49,9 @@ export function allocateTaskWorktree(stateDir: string, contract: ContractSet, ta
   if (!isRoot) {
     return { ok: true, legacy: true, cwd: contract.workspace, branch: task };
   }
+  const approval = events.findLast(e=>e.event==="attempt_accepted" && e.task===task);
+  if (approval) return {ok:false,reason:"Already approved. Retain the task branch and retry integration."};
+  const integration = join(stateDir,"projects",resolved.slug,"integration",basename(resolved.root));
   let baseCommit = contract.base;
   const contractSeq = typeof contract.seq === "number" ? contract.seq : -1;
   const upstreamLandedAfterContract =
@@ -56,7 +59,7 @@ export function allocateTaskWorktree(stateDir: string, contract: ContractSet, ta
     events.some((e) => typeof e.seq === "number" && e.seq > contractSeq && e.event === "attempt_accepted") &&
     !events.some((e) => typeof e.seq === "number" && e.seq > contractSeq && e.event === "claim_reported" && e.task === task);
   if (upstreamLandedAfterContract || typeof baseCommit !== "string" || !/^[0-9a-f]{40}$/i.test(baseCommit)) {
-    const headOut = spawnSync(gitBin, ["rev-parse", "HEAD"], { cwd: resolved.root, encoding: "utf8", timeout: GIT_TIMEOUT_MS });
+    const headOut = spawnSync(gitBin, ["rev-parse", "HEAD"], { cwd: existsSync(integration) ? integration : resolved.root, encoding: "utf8", timeout: GIT_TIMEOUT_MS });
     if (headOut.status !== 0) {
       return { ok: false, reason: `cannot resolve HEAD in ${resolved.root}` };
     }

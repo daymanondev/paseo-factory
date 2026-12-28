@@ -185,6 +185,7 @@ function GateQueueRow({
             {entry.task}
           </Text>
           <Pill theme={theme} label={`Attempt ${entry.attempt}`} mono />
+          {running && entry.stage ? <Pill theme={theme} label={entry.stage} /> : null}
           {entry.mechanical === "lead_verify" ? (
             <ToneBadge theme={theme} label="lead_verify" colour={palette.lead} dot={false} pill={false} />
           ) : null}

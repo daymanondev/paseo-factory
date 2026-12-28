@@ -242,7 +242,7 @@ export type AttemptView = z.infer<typeof AttemptViewSchema>;
  * - `red` — the latest verdict is red and unaccepted.
  * - `waiting` — contracted, never run (no attempt and no spawn yet).
  */
-export const TaskStatusSchema = z.enum(["accepted", "closed", "needs-human", "running", "ready-to-accept", "red", "waiting"]);
+export const TaskStatusSchema = z.enum(["merge-blocked", "accepted", "closed", "needs-human", "running", "ready-to-accept", "red", "waiting"]);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 
 export const TaskViewSchema = z.object({
@@ -253,6 +253,7 @@ export const TaskViewSchema = z.object({
   ownerEligible: z.boolean().optional(),
   leadEligible: z.boolean().optional(),
   pendingLanding: z.boolean().optional(),
+  landingNote: z.string().optional(),
   accepted: z.boolean(),
   acceptedBy: z.string().nullable(),
   /** The clean retirement's own facts (v0.5.0, ADR 0054 §5) — present exactly when `status` is `closed`. */
@@ -682,6 +683,7 @@ export type SetupProposalPanelView = z.infer<typeof SetupProposalPanelViewSchema
 export const PanelNeedsYouActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("setup-proposal"), label: z.string() }),
   z.object({ kind: z.literal("handoff-supervisor"), label: z.string() }),
+  z.object({ kind: z.literal("retry-integration"), label:z.string() }),
   z.object({ kind: z.literal("retry-handoff"), seat: z.string(), label: z.string() }),
   z.object({ kind: z.literal("open-agent"), agentId: z.string(), label: z.string() }),
   z.object({ kind: z.literal("open-release-lab"), label: z.string() }),
@@ -698,7 +700,7 @@ export const PanelNeedsYouActionSchema = z.discriminatedUnion("kind", [
 export type PanelNeedsYouAction = z.infer<typeof PanelNeedsYouActionSchema>;
 
 /** The Owner-actionable item kinds, in the order the list shows them. */
-export const PANEL_NEEDS_YOU_KINDS = ["setup-proposal", "needs-human", "store-release-hole", "attempt-ceiling", "seat-stuck", "no-supervisor", "supervisor-near-mark", "handoff-failed", "handoff-stuck", "prerequisites", "open-design-broken", "design-draft-review"] as const;
+export const PANEL_NEEDS_YOU_KINDS = ["setup-proposal", "merge-blocked", "needs-human", "store-release-hole", "attempt-ceiling", "seat-stuck", "no-supervisor", "supervisor-near-mark", "handoff-failed", "handoff-stuck", "prerequisites", "open-design-broken", "design-draft-review"] as const;
 
 export const PanelNeedsYouItemSchema = z.object({
   key: z.string(),
@@ -777,6 +779,7 @@ export const GateQueueEntryViewSchema = z.object({
   task: z.string(),
   attempt: z.number().int().min(1),
   status: z.enum(["queued", "running"]),
+  stage: z.string().optional(),
   queuedAt: z.string(),
   startedAt: z.string().nullable(),
   waitMs: z.number().int().nonnegative(),
@@ -812,6 +815,7 @@ export const PanelGateQueueEntrySchema = z.object({
   aheadLabel: z.string().nullable(),
   ahead: z.array(GateQueueAheadEntrySchema).optional(),
   paused: z.boolean(),
+  stage: z.string().optional(),
   queuedAt: z.string(),
   startedAt: z.string().nullable(),
   mechanical: z.literal("lead_verify").optional(),

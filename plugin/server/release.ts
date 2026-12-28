@@ -9,6 +9,8 @@
  * `release_failed` with the failing step and error code so retries can resume
  * safely without re-tagging or re-pushing already-landed commits.
  */
+import { integrationTarget, checkUpstream, requireCheckpoint } from "./core/integration.ts";
+import { pendingLandings } from "./core/task-state.ts";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { isSeatMemoryRelativePathAllowed } from "./core/choke.ts";
@@ -394,6 +396,7 @@ export async function checkRepoReleaseIntegrity(input: {
 }): Promise<RepoIntegrityResult> {
   const runner = input.runner ?? builtinVaultRunner;
 
+  if (pendingLandings(input.factory.ledger.events).length) return {ok:false,code:"merge-blocked",message:"Integrate all pending approvals before release."};
   const statusRes = await runCli(runner, "git", ["status", "--porcelain"], input.projectRoot);
   if (!statusRes.ok) {
     return { ok: false, code: "root-dirty", message: `could not read repository status: ${statusRes.message}` };
@@ -536,6 +539,20 @@ export async function releaseProject(input: ReleaseProjectInput): Promise<Releas
     );
   }
 
+  const context = {stateDir:input.stateDir,slug:input.projectSlug,root:input.projectRoot};
+  let managed: ReturnType<typeof integrationTarget>;
+  try {
+    managed = integrationTarget(context);
+    if (managed) {
+      if (settings.branch && settings.branch !== managed.branch) return preFail("branch-mismatch","The configured branch differs from the integration target.");
+      await checkUpstream(context,managed);
+      requireCheckpoint(input.factory,managed);
+      input = {...input,projectRoot:managed.path};
+    }
+  } catch (err) {
+    return preFail("integration-not-ready",err instanceof Error ? err.message : "Check integration.");
+  }
+
   // 2. origin exists
   const originRes = await runCli(runner, "git", ["remote", "get-url", "origin"], input.projectRoot);
   if (!originRes.ok || originRes.stdout.trim() === "") {
@@ -590,7 +607,8 @@ export async function releaseProject(input: ReleaseProjectInput): Promise<Releas
     }
   }
 
-  const branch = await resolveEffectiveBranch(runner, input.projectRoot, settings.branch, checkedOutBranch);
+  if (managed && headCommit!==managed.head) return preFail("base-moved","Integration moved during release preflight.");
+  const branch = managed?.branch ?? await resolveEffectiveBranch(runner, input.projectRoot, settings.branch, checkedOutBranch);
   const skipped: string[] = [];
 
   const recordStepFailure = (step: Exclude<ReleaseStep, "preconditions">, code: string, message: string): ReleaseProjectResult => {
@@ -615,12 +633,12 @@ export async function releaseProject(input: ReleaseProjectInput): Promise<Releas
       return recordStepFailure("tag", "tag-conflict", `tag ${tag} already exists on commit ${taggedCommit || "unknown"}, not HEAD (${headCommit})`);
     }
   } else {
-    let tagRes = await runCli(runner, "git", ["tag", "-a", tag, "-m", `Release ${tag}`], input.projectRoot);
+    let tagRes = await runCli(runner, "git", ["tag", "-a", tag, "-m", `Release ${tag}`, ...(managed ? [headCommit] : [])], input.projectRoot);
     if (!tagRes.ok && IDENTITY_ERROR_PATTERN.test(tagRes.message)) {
       tagRes = await runCli(
         runner,
         "git",
-        ["-c", "user.name=Factory", "-c", "user.email=factory@local", "tag", "-a", tag, "-m", `Release ${tag}`],
+        ["-c", "user.name=Factory", "-c", "user.email=factory@local", "tag", "-a", tag, "-m", `Release ${tag}`, ...(managed ? [headCommit] : [])],
         input.projectRoot,
       );
     }
@@ -637,7 +655,7 @@ export async function releaseProject(input: ReleaseProjectInput): Promise<Releas
   if (remoteBranchSha === headCommit) {
     skipped.push("push-branch");
   } else {
-    const pushBranchRes = await runCli(runner, "git", ["push", "origin", `HEAD:refs/heads/${branch}`], input.projectRoot);
+    const pushBranchRes = await runCli(runner, "git", ["push", "origin", `${managed ? headCommit : "HEAD"}:refs/heads/${branch}`], input.projectRoot);
     if (!pushBranchRes.ok) {
       const code = NON_FF_ERROR_PATTERN.test(pushBranchRes.message) ? "release-not-fast-forward" : "push-rejected";
       return recordStepFailure("push-branch", code, `failed to push HEAD to ${branch}: ${pushBranchRes.message}`);

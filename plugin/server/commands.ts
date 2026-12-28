@@ -1,6 +1,7 @@
 /** Shared acceptance execution. Entrances supply trusted caller authority
  * separately from the attribution carried by their transport codec.
  */
+import { integrationTarget } from "./core/integration.ts";
 import { blockingWatchSignals, createFactory, type AcceptInput, type Factory } from "./core/factory.ts";
 import { readCorrelations } from "./core/correlations.ts";
 import { isReadOnlyPeerDisposition, type LedgerEvent, type SpawnDispatched, type WatchWritten } from "./core/events.ts";
@@ -32,7 +33,9 @@ export async function executeAcceptance(
   return factory.history.runOperation(async () => {
     factory.validateAccept({ ...input, authority: deps.authority });
     const contract = factory.contractFor(input.task);
-    if (contract !== undefined && !isReadOnlyPeerDisposition(contract.disposition)) {
+    const owner = contract && resolveProject(contract.workspace);
+    const isolated = owner?.ok && integrationTarget({stateDir:factory.stateDir,slug:owner.slug,root:owner.root});
+    if (!isolated && contract !== undefined && !isReadOnlyPeerDisposition(contract.disposition)) {
       let excludePaths: Set<string> | undefined;
       const attempt = projectTask(factory.ledger.events, input.task).attempts.find((a) => a.attempt === input.attempt);
       const claimedSha = attempt?.events.findLast((e) => e.event === "claim_reported")?.sha;
@@ -73,11 +76,11 @@ export async function executeAcceptance(
  * (the UI's Accept). One wording, both doors; `landing` absent is the legacy
  * shared-checkout path (no landing ran).
  */
-export function acceptanceSummary(input: { task: string; attempt: number; by: string; landing?: LandingResult["landing"]; landingNote?: string }): string {
+export function acceptanceSummary(input: { task: string; attempt: number; by: string; target?: string; landing?: LandingResult["landing"]; landingNote?: string }): string {
   return (
     `task ${input.task} accepted at attempt ${input.attempt} by ${input.by}` +
     (input.landing === "landed"
-      ? " · landed into <project-root>"
+      ? " · landed into " + (input.target ?? "<project-root>")
       : input.landing === "pending-conflict"
         ? ` · landing pending-conflict: ${input.landingNote ?? "(no reason recorded)"} — branch factory/${input.task} is preserved`
         : "")

@@ -63,6 +63,7 @@ import type { QuotaReader } from "./quota-reader.ts";
 import { attemptEvidenceName } from "./core/factory.ts";
 import { boundTaskPeers } from "./task-peers.ts";
 import { peerHandoffsInProgress, projectOwnAndTaskEventsOf, projectPeersInFlight } from "./peer-in-flight.ts";
+import { recoverIntegration } from "./integration.ts";
 import { withProjectIngressLock } from "./core/project-ingress-lock.ts";
 import { projectTask } from "./core/task-state.ts";
 import { upgradeFactory } from "./core/history-upgrade.ts";
@@ -217,6 +218,7 @@ import {
   overview,
   gateQueueCancel,
   gateQueueConcurrency,
+  integrationRetry,
   gateQueuePause,
   gateQueueResume,
   projectDelete,
@@ -960,6 +962,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         task: item.task,
         attempt: item.attempt,
         status: item.status,
+        ...(item.stage ? {stage:item.stage} : {}),
         queuedAt: item.enqueuedAt,
         startedAt: item.startedAt ?? null,
         waitMs,
@@ -1019,6 +1022,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         aheadLabel: headAhead === undefined ? null : `${headAhead.projectName} · ${headAhead.task}`,
         ...(entry.ahead.length === 0 ? {} : { ahead: entry.ahead }),
         paused: snap.paused,
+        ...(entry.stage ? {stage:entry.stage} : {}),
         queuedAt: entry.queuedAt,
         startedAt: entry.startedAt,
         ...(entry.mechanical === undefined ? {} : { mechanical: entry.mechanical }),
@@ -5156,6 +5160,18 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       };
     },
 
+    async integrationRetry(input:{project:string},context?:SurfaceCallContext) {
+      const reg = readProjectRegistration(deps.stateDir,input.project);
+      if (!reg) return failure("unknown-project","Open a registered Project.");
+      const factory = factoryForSlug(reg.slug);
+      try {
+        const summary = await withProjectIngressLock(deps.stateDir,reg.slug,()=>
+          factory.history.runOperation(()=>recoverIntegration(factory,{stateDir:deps.stateDir,slug:reg.slug,root:reg.root},
+            {daemon:resolveDaemon(context),home:deps.home,queue:resolveGateQueue()}),{newWork:true}));
+        return {ok:true as const,summary};
+      } catch(err) { return failure(codeOf(err),messageOf(err)); }
+    },
+
     async gateQueuePause(_input: {}, _context?: SurfaceCallContext) {
       const queue = resolveGateQueue();
       if (queue === undefined) return failure("gate-queue-unavailable", "Gate queue is not active on this server");
@@ -9059,6 +9075,20 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
   return new Proxy(handlers, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver);
+      if (key === "selfUpdateApply" || key === "pluginsManage" || key === "pluginsInstall") {
+        return async (arg: {action?:string;pluginId?:string;target?:string},context?:SurfaceCallContext) => {
+          const id = arg?.target ?? arg?.pluginId;
+          const core = key==="selfUpdateApply" || ((id==="all" || id===CORE_PLUGIN_ENTRY.id) &&
+            (key==="pluginsInstall" || arg?.action==="update" || arg?.action==="reload"));
+          if (!core) return deps.factory.history.runOperation(()=>value.call(receiver,arg,context),{newWork:true});
+          const queue = resolveGateQueue();
+          const release = queue?.holdForUpdate?.();
+          if (!release && (queue?.holdForUpdate || currentGateQueueSnapshot().running.length))
+            return failure("gate-in-flight","Wait for the active Gate or update to finish, then retry the update.");
+          try { return await value.call(receiver,arg,context); }
+          finally { release?.(); }
+        };
+      }
       if (typeof key !== "string" || typeof value !== "function" || reads.has(key)) return value;
       // v0.0.89 (ADR 0045 §1.3): a project reset/delete takes its target
       // Project's OWN maintenance lane — independent Projects keep admitting
@@ -9123,6 +9153,7 @@ export function registerSurfaceRpc(
       server.handle(snapshot, (input, context) => handlers.snapshot(input, pass(context)));
   server.handle(seatsDirectory, (input, context) => handlers.seatsDirectory(input, pass(context)));
   server.handle(overview, (input, context) => handlers.overview(input, pass(context)));
+  server.handle(integrationRetry, (input, context) => handlers.integrationRetry(input, pass(context)));
   server.handle(gateQueuePause, (input, context) => handlers.gateQueuePause(input, pass(context)));
   server.handle(gateQueueResume, (input, context) => handlers.gateQueueResume(input, pass(context)));
   server.handle(gateQueueConcurrency, (input, context) => handlers.gateQueueConcurrency(input, pass(context)));
