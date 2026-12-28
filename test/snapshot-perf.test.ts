@@ -23,12 +23,7 @@ import { createSurfaceHandlers, type SurfaceAgentSnapshot, type SurfaceDaemonApi
 import { createUsageRuntime } from "../plugin/server/usage-rollup.ts";
 import { disposeDir, gitCommitAll, makeTempDir } from "./helpers.ts";
 
-function makeFakeDaemon(agents: SurfaceAgentSnapshot[], options?: { delayMs?: number }): SurfaceDaemonApi {
-  const delay = async () => {
-    if (options?.delayMs && options.delayMs > 0) {
-      await new Promise((r) => setTimeout(r, options.delayMs));
-    }
-  };
+function makeFakeDaemon(agents: SurfaceAgentSnapshot[], delay: () => Promise<void> = async () => {}): SurfaceDaemonApi {
   return {
     agents: {
       list: async () => {
@@ -78,25 +73,34 @@ test("snapshot-cache: Promise.all runs independent probes concurrently and inspe
   const probeDelay = 45;
   let gitCalls = 0;
   let vaultCalls = 0;
-  const daemon = makeFakeDaemon([], { delayMs: probeDelay });
+  const starts: number[] = [];
+  const ends: number[] = [];
+  const probe = async () => {
+    starts.push(performance.now());
+    await new Promise((r) => setTimeout(r, probeDelay));
+    ends.push(performance.now());
+  };
+  const daemon = makeFakeDaemon([], probe);
 
   const cache = createSnapshotCache({
     factory,
     stateDir,
     home,
     userHome: dir,
+    probeResolveProject: async () => resolved,
+    probeOsSandbox: () => ({ supported: true, kind: "sandbox-exec" }),
     listPlugins: async () => {
-      await new Promise((r) => setTimeout(r, probeDelay));
+      await probe();
       return { ok: true, plugins: [] };
     },
     probeGitReadiness: async () => {
       gitCalls += 1;
-      await new Promise((r) => setTimeout(r, probeDelay));
+      await probe();
       return { gitRepo: true, hasCommits: true };
     },
     probeVaultStatus: async () => {
       vaultCalls += 1;
-      await new Promise((r) => setTimeout(r, probeDelay));
+      await probe();
       return {
         configured: false,
         repo: null,
@@ -147,11 +151,13 @@ test("snapshot-cache: Promise.all runs independent probes concurrently and inspe
     readRecoveredSetupProposal: () => null,
   });
 
-  // 4 independent async probes each delaying 45ms (>= 180ms if sequential);
-  // Promise.all overlaps them cleanly well below 150ms.
-  const t0 = performance.now();
+  // Time the five probes themselves, excluding subsequent Git reads and
+  // panel assembly. The warm snapshot p95 test below covers the full path.
   const snap = await cache.gatherSnapshot({ projectRoot: root });
-  const elapsedMs = performance.now() - t0;
+  assert.equal(starts.length, 5, "agents, providers, plugins, Git and vault all started");
+  assert.equal(ends.length, 5);
+  assert.ok(Math.max(...starts) < Math.min(...ends), "every probe starts before the first one finishes");
+  const elapsedMs = Math.max(...ends) - Math.min(...starts);
   assert.equal(snap.ok, true);
   assert.equal(gitCalls, 1);
   assert.equal(vaultCalls, 1);

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.69.2] - 2026-12-28
+
+### Fixed
+
+- The snapshot concurrency test now verifies that all five probes overlap and measures their 160 ms budget independently of later Git reads and panel rendering. The separate end-to-end snapshot p95 budget is unchanged. This patch has no runtime behavior changes from v0.69.1.
+
+### Included in the 0.69 series
+
+- Lead can verify the exact integration commit without a new Peer or report-only commit. Publishing remains a separate action.
+- Eligible checkpoints can opt in to reusing accepted results for verification Markdown only.
+- Project and overview panels track verification, merge, push and matching GitHub Actions deployments with estimates when history is available. See [setup and safeguards](docs/adr/0104-release-checkpoints-and-progress.md).
+
 ## [0.69.1] - 2026-12-28
 
 ### Fixed
