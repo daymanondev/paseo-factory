@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.69.1] - 2026-12-28
+
+### Fixed
+
+- Avoid reapplying an unchanged agent configuration when Desktop retries creation for a registered workspace.
+- Scan long Watch transcripts for URL credentials without repeatedly trying every suffix of a possible scheme. Preserve custom schemes and redaction.
+- Make the checkpoint and Desktop test fixtures independent of global Git identity, temporary-directory aliases, locally installed providers and the Node 22 event loop.
+
 ## [0.69.0] - 2026-12-28
 
 ### Added

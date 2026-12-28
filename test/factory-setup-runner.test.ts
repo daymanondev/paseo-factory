@@ -812,6 +812,10 @@ test("applySetupProposalSteps fails fast with scrubbed diagnostics, resumes from
   assert.equal(storeModeCalls, 1);
   assert.ok(retryResult.steps.every((s) => s.status === "done"));
 
+  // Model the long-lived Desktop host while testing unref'ed deadline timers.
+  // Node 22 can otherwise exit the test file with the awaited timeout pending.
+  const host = setTimeout(() => {}, 5000);
+  t.after(() => clearTimeout(host));
   // Timeout enforcement for vault_hydrate and install_companion
   const vaultTimeout = await applySetupProposalSteps(
     { stateDir, home, userHome, vaultHydrateTimeoutMs: 25 },

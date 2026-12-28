@@ -884,7 +884,9 @@ export const SETUP_SECRET_PATTERNS: readonly SetupSecretPatternRule[] = [
     id: "url-userpass",
     label: "URL user:pass credentials",
     phase: "post-collapse",
-    pattern: /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/,
+    // Only the first letter in a run of valid scheme characters can
+    // start a match. Retrying every suffix makes long tool output quadratic.
+    pattern: /([a-zA-Z](?<![a-zA-Z][0-9+.-]*[a-zA-Z])[a-zA-Z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/,
     replacement: "$1[REDACTED]@",
   },
   {

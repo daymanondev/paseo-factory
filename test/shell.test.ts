@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import contribute from "../plugin/index.server.ts";
 import { pluginDirFor, resolvePaseoHome, stateDirFor } from "../plugin/server/paths.ts";
@@ -781,7 +781,7 @@ test("contribute gates live role contracts via server.registerWorktreeManager an
 
   // 1. >=0.17.1 host (server.registerWorktreeManager present)
   {
-    const homeDir = makeTempDir("shell-live-contracts-");
+    const homeDir = realpathSync(makeTempDir("shell-live-contracts-"));
     disposeDir(t, homeDir);
     const paseoHome = join(homeDir, ".paseo");
     const stateDir = stateDirFor(paseoHome);

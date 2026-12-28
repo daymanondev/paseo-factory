@@ -1011,6 +1011,14 @@ test("classifySetupActionScope & isSetupActionMachineWide partition all 9 action
 });
 
 // 12. Shared secret pattern extraction (ADR 0075 M1)
+test("URL credential scanning preserves adjacent punctuation and custom schemes after long tool output", () => {
+  const prefix = "x1-".repeat(65_000) + " 23.-";
+  const scheme = "git+ssh.v2://";
+  const text = prefix + scheme + "example:sample@host/path";
+  assert.equal(scanSecretPatterns(text).find((hit) => hit.id === "url-userpass")?.count, 1);
+  assert.equal(scrubSetupDiagnostic(text, text.length), prefix + scheme + "[REDACTED]@host/path");
+});
+
 test("SETUP_SECRET_PATTERNS are non-global and scanSecretPatterns is stateless, guards PEM double-counting, and ignores redacted placeholders", () => {
   assert.equal(SETUP_SECRET_PATTERNS.length, 9);
   for (const rule of SETUP_SECRET_PATTERNS) {

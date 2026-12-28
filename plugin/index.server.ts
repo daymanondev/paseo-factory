@@ -11,6 +11,7 @@
  * reaches the same loop through `plugin/bin/factory.mjs` (`contract`,
  * `accept`), which is never on an agent PATH.
  */
+import { isDeepStrictEqual } from "node:util";
 import { homedir } from "node:os";
 import { existsSync, watch, type FSWatcher } from "node:fs";
 import { SleepInhibitor } from "./server/core/sleep-inhibitor.ts";
@@ -62,7 +63,7 @@ import { migrateLegacyRootState } from "./server/core/ledger-migration.ts";
 import { consumeStudioEventsSweep, hasActiveStoreReleases, onStoreReleaseActivityChange } from "./server/store-release.ts";
 import { readJsonObject } from "./server/core/store-release-probe.ts";
 
-const SHELL_VERSION = "0.69.0";
+const SHELL_VERSION = "0.69.1";
 
 const log = (message: string) => console.log(`[${PLUGIN_ID}] ${message}`);
 
@@ -604,7 +605,11 @@ export default function contribute(server: PluginServerContext) {
         log(`roles: injected the ${injected.env?.PASEO_FACTORY_SEAT ?? "agent"} contract into the agent created in ${next.config.cwd}`);
       }
       const candidate = injected === undefined ? (next === request ? undefined : next) : injected;
-      return candidate === undefined ? undefined : sanitizeAgentCreateHookResult(candidate);
+      if (candidate === undefined) return undefined;
+      const result = sanitizeAgentCreateHookResult(candidate);
+      // A canonical registered cwd can cause normalization to add reserved
+      // labels on every retry. The host never receives those internal labels.
+      return injected === undefined && isDeepStrictEqual(result, request) ? undefined : result;
     }),
   );
 

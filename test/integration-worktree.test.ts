@@ -297,6 +297,8 @@ test("Lead checkpoints the merged integration SHA through the queue without a Pe
   const factory = registry.factoryForProject(project.slug);
   const remote = join(dir, "origin");
   git(root, "clone", root, remote);
+  git(remote, "config", "user.name", "Factory Test");
+  git(remote, "config", "user.email", "test@example.com");
   git(root, "remote", "add", "origin", remote);
   const target = await prepareIntegration({ ...context, stateDir }, factory);
   writeFileSync(join(target.path, "app"), "landed");

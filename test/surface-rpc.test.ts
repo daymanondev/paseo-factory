@@ -11796,7 +11796,8 @@ test("ADR 0081: sweepProjectWorkspaces auto-settles historical unblocked ready-t
   const stateDir = join(dir, "state");
   const home = join(dir, "home");
   const slug = resolved.slug;
-  const factory = createFactory({ stateDir: join(stateDir, "projects", slug) });
+  // Historical Watch evidence is seeded below, no installed provider is needed.
+  const factory = createFactory({ stateDir: join(stateDir, "projects", slug), watchCopilotProbe: () => true });
   t.after(() => factory.history.stop());
 
   const wtRoReady = taskWorktreePath(stateDir, slug, "T-RO-READY");

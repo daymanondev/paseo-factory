@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildRoleKickoffPrompt, LEAD_STORE_RELEASE_LAW, LEAD_WAVE_LAWS, renderRoleAppendSystem, renderRoleContract, renderSeatBootstrapPrompt, SUPERVISOR_OUTCOME_BOUNDARY, SUPERVISOR_STORE_RELEASE_BOUNDARY, SUPERVISOR_STORE_RELEASE_OFF_HINT } from "../src/roles-contract.ts";
@@ -3623,7 +3623,8 @@ test("Wave 3 (Feature 12): Lead kickoff roster filters to active Project and omi
 });
 
 test("Wave 3 (Iteration 2): standalone agy-pre-tool-hook.mjs prevents process.cwd() hijacking across Subcases A-E", (t) => {
-  const dir = makeTempDir("roles-wave3-cwd-hijack-");
+  // An unrelated repository must live outside the explicitly writable /tmp tree.
+  const dir = mkdtempSync(join(realpathSync(homedir()), ".roles-wave3-cwd-hijack-"));
   disposeDir(t, dir);
   const stateDir = join(dir, "state");
   const userHome = join(dir, "home");
@@ -3910,7 +3911,8 @@ test("Wave 3 (Iteration 2): injectRoleOnCreate and injectSessionEnv enforce Pi w
 });
 
 test("Wave 3 (Iteration 3): standalone agy-pre-tool-hook.mjs passes complete Rows 1-5 remediation matrix", (t) => {
-  const dir = makeTempDir("roles-wave3-r3-matrix-");
+  // An unrelated repository must live outside the explicitly writable /tmp tree.
+  const dir = mkdtempSync(join(realpathSync(homedir()), ".roles-wave3-r3-matrix-"));
   disposeDir(t, dir);
   const realState = join(dir, "real-state");
   const linkState = join(dir, "link-state");
