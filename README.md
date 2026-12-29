@@ -15,7 +15,7 @@ See the [integration recovery runbook](docs/adr/0103-isolated-integration-and-re
 See [release checkpoints and progress](docs/adr/0104-release-checkpoints-and-progress.md) for the Lead workflow and safe verification report reuse.
 
 **Status: v0.70.0.** The verification core and installed plugin have automated
-validation through `npm run check`; the CI workflow covers Node 22 and 24.
+validation through the local `npm run check` command.
 The Paseo 0.13 plugin owns the Ledger as its single
 writer and serves CLI, MCP and surface RPC entrances. Acceptance uses trusted
 caller authority and shared Task/Attempt state; Vault history is staged before
@@ -92,15 +92,15 @@ Generation uses development dependencies; plugin installation needs no build.
 
 ## Required checks
 
-Use Node 22.22.0 or 24.21.0 and the committed lockfile:
+Run all checks locally with Node 22.22.0 or 24.21.0 and the committed lockfile.
+GitHub Actions must stay disabled for this repository.
 
 ```sh
 npm ci
 npm run check
 ```
 
-Push and pull-request CI runs these same commands on both versions. The check
-command verifies copied-core and generated-output drift, typechecks the actual
+`npm run check` verifies copied-core and generated-output drift, typechecks the actual
 canonical TypeScript policy bodies, compiles the isolated installed client/server
 bundles, and runs every behavior test. The tests include standalone assets
 copied without source or development dependencies, the bridge copied alone, and

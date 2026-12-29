@@ -2,6 +2,12 @@
 
 Research and build repo for `paseo-factory` — a thin verification core delivered as a Paseo plugin.
 
+## Local verification only — GitHub Actions prohibited
+
+- **Never use GitHub Actions for this repository (`daymanondev/paseo-factory`).** Keep Actions disabled in the repository settings. Never add, restore, generate or commit files under `.github/workflows/`, including during merges, setup, upgrades and releases. Never enable, trigger or rerun a workflow.
+- **Run all tests, builds and verification locally.** Run `npm run check` locally for releases. Peer shells follow the local verification slice below. Never require a hosted CI result for this repository.
+- Before pushing any branch or tag, verify that the outgoing tree contains no workflow files and that `gh api repos/daymanondev/paseo-factory/actions/permissions --jq .enabled` returns `false`. If either check fails, stop the push and resolve it locally or in repository settings.
+
 ## Runtime & release
 
 - **Desktop-first runtime**: Live projects run on Paseo Desktop (`~/.paseo` locally, or `ssh andrews-mac-mini` at `~/.paseo-factory` for remote Mac Mini runs) so the Owner has UI visibility into models, errors, and stuck seats. Do not run or test tasks on the local headless trial daemon (`~/.paseo-factory`) unless explicitly asked (`docs/runbooks/live-run.md`).
