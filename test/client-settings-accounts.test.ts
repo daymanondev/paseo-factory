@@ -100,3 +100,58 @@ test("settingsWarnings flags broken Codex accounts and SettingsReadOnly stays vi
   assert.match(mobileHtml, /5h 8%/);
   assert.doesNotMatch(mobileHtml, /<button|<input/, "mobile Settings accounts must stay strictly view-only");
 });
+
+test("Agent Switch shows saved profiles, expired grants and missing bindings separately from imported slots", async () => {
+  const { AccountsSettingsBody } = await loadClientModule("plugin/client/factory/accounts-settings.tsx");
+  const html = renderToStaticMarkup(createElement(AccountsSettingsBody, {
+    theme, accounts: [], actions: noopActions,
+    agentSwitch: {
+      profiles: [{ id: "one", alias: "Work", email: "work@example.org", plan: "team", expiresAt: 1 }],
+      projects: [{ slug: "demo", name: "Demo", profileId: "missing" }], skipped: 0, unavailable: false,
+    },
+  }));
+  assert.match(html, /factory-agent-switch-profile-one/);
+  assert.match(html, /Refresh in Agent Switch/);
+  assert.match(html, /Linked login missing/);
+  assert.doesNotMatch(html, /factory-account-remove-one/);
+});
+
+test("Desktop owner can sync, link the chosen identity and unlink without importing a slot", async () => {
+  const { JSDOM } = await import(["jsdom"].join(""));
+  const dom = new JSDOM("<div id='root'></div>");
+  const g = globalThis as Record<string, unknown>;
+  const saved = { window: g.window, document: g.document, IS_REACT_ACT_ENVIRONMENT: g.IS_REACT_ACT_ENVIRONMENT };
+  Object.assign(g, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const { createRoot } = await import("react-dom/client");
+  const { act } = await import("react");
+  const container = dom.window.document.querySelector("#root");
+  const root = createRoot(container);
+  try {
+    const { AccountsSettingsBody } = await loadClientModule("plugin/client/factory/accounts-settings.tsx");
+    const calls: unknown[] = [];
+    const actions = { ...noopActions, agentSwitch: async (input: unknown) => { calls.push(input); return { ok: true }; } };
+    const render = (profileId?: string | null) => act(async () => {
+      root.render(createElement(AccountsSettingsBody, {
+        theme, accounts: [], actions, agentSwitch: profileId === undefined ? undefined : {
+          profiles: [{ id: "p", alias: "Work", expiresAt: Date.now() + 120_000, email: null, plan: null }],
+          projects: [{ name: "Demo", slug: "demo", profileId }], skipped: 0, unavailable: false,
+        },
+      }));
+    });
+    const click = (name: string) => act(async () => container.querySelector('[data-testid="factory-agent-switch-' + name + '"]').click());
+    await render();
+    await click("sync");
+    await render(null);
+    await click("bind-demo");
+    await click("select-demo-p");
+    await render("p");
+    await click("bind-demo");
+    await click("unlink-demo");
+    assert.deepEqual(calls, [{ action: "sync" }, { action: "bind", slug: "demo", profileId: "p" },
+      { action: "bind", slug: "demo", profileId: null }]);
+  } finally {
+    await act(async () => root.unmount());
+    Object.assign(g, saved);
+    dom.window.close();
+  }
+});

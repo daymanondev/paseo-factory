@@ -1554,6 +1554,16 @@ const stateUpdatesDefinition = {
  * plain contract descriptor on `< 0.16.0` hosts where `defineSubscription` is
  * absent so module load never crashes.
  */
+export const accountsAgentSwitch = defineRpc({
+  name: "factory.accounts.agent_switch",
+  input: z.discriminatedUnion("action", [
+    z.object({ action: z.literal("sync") }),
+    z.object({ action: z.literal("disconnect") }),
+    z.object({ action: z.literal("bind"), slug: z.string().min(1), profileId: z.string().regex(/^[a-f0-9]{32}$/).nullable() }),
+  ]),
+  output: z.union([z.object({ ok: z.literal(true) }), Failure]),
+});
+
 export const accountsImportCodex = defineRpc({
   name: "factory.accounts.import_codex",
   input: z.object({

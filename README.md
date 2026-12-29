@@ -14,7 +14,7 @@ See the [integration recovery runbook](docs/adr/0103-isolated-integration-and-re
 
 See [release checkpoints and progress](docs/adr/0104-release-checkpoints-and-progress.md) for the Lead workflow and safe verification report reuse.
 
-**Status: v0.69.2.** The verification core and installed plugin have automated
+**Status: v0.70.0.** The verification core and installed plugin have automated
 validation through `npm run check`; the CI workflow covers Node 22 and 24.
 The Paseo 0.13 plugin owns the Ledger as its single
 writer and serves CLI, MCP and surface RPC entrances. Acceptance uses trusted
@@ -40,6 +40,27 @@ Persistent history upgrades are explicit: inspect the
 one. The [hardening validation report](docs/validation/codebase-hardening-2026-10-23.md)
 records regression checks, disposable trial results and their limits. Release
 notes are in [CHANGELOG.md](CHANGELOG.md).
+
+## Link an Agent Switch login
+
+On Paseo Desktop, open **Factory → Settings → Accounts → Sync from Agent Switch**.
+Choose **Link account** beside a project and select a saved ChatGPT login on the same host.
+Factory reads local profiles on subsequent Settings refreshes. A renamed profile keeps its
+link. Each project has one default identity. A named Codex slot in Models takes precedence.
+Agent Switch profiles stay out of the quota fallback list.
+
+For a new default Codex seat, Factory writes the current access and identity tokens to a
+private project and account home (directory 0700, auth file 0600). This home has its own
+Codex settings and history. The regular Codex home stays untouched. Agent Switch alone
+keeps the refresh grant for this integration. Never import the same login into a second
+managed slot. The integration uses Codex external auth, verified with CLI 0.180.0.
+
+If a login expires, refresh it in Agent Switch and sync again. A running Codex process
+can keep its previous token in memory. Reopen the linked seat to pick up renewed access.
+After changing the linked identity, start a new seat. Use **Change → Unlink** to remove
+the local access file while keeping history. This leaves the original Agent Switch login
+and already running processes intact. **Disconnect** stops discovery after all links
+are removed.
 
 ## Layout
 

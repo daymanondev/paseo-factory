@@ -4,13 +4,14 @@
  *
  * - Codex: reads `<codexHome>/auth.json` and calls ChatGPT's usage endpoint
  *   (`https://chatgpt.com/backend-api/wham/usage`, matching Paseo's built-in
- *   `codex-usage-source`), cached in memory for 3 minutes per `CODEX_HOME`.
+ *   `codex-usage-source`), cached for 60s per Codex home or linked identity.
  * - Antigravity: lazily runs `agy -p /usage --output-format json` (18s timeout)
  *   only when explicitly refreshed (`force: true`) or when evaluating a chain
  *   with an `antigravity` step whose cache is older than 8 minutes.
  *
  * OAuth tokens are NEVER logged, returned, or serialized into any error string.
  */
+import { linkedProfileId, linkedQuotaAuth } from "./agent-switch.ts";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -178,8 +179,8 @@ export interface RoleQuotaEvaluation {
 }
 
 export interface QuotaReader {
-  readCodexSlotQuota(slotId?: string | null, opts?: { force?: boolean }): Promise<CodexQuotaReport>;
-  getCachedCodexSlotQuota(slotId?: string | null): CodexQuotaReport | null;
+  readCodexSlotQuota(slotId?: string | null, opts?: { force?: boolean; slug?: string }): Promise<CodexQuotaReport>;
+  getCachedCodexSlotQuota(slotId?: string | null, slug?: string): CodexQuotaReport | null;
   readAntigravityModelQuota(modelId: string, opts?: { force?: boolean }): Promise<QuotaMeasurement>;
   readCopilotQuota(opts?: { force?: boolean }): Promise<QuotaMeasurement>;
   getCachedCopilotQuota(): QuotaMeasurement | null;
@@ -298,19 +299,18 @@ export function createQuotaReader(options: CreateQuotaReaderOptions): QuotaReade
   let copilotInFlight: Promise<QuotaMeasurement> | null = null;
   let lastQuotaRefreshAt: string | null = null;
 
-  const resolveCodexHome = (slotId?: string | null): string => {
+  const resolveCodexHome = (slotId?: string | null): string | undefined => {
     if (slotId && slotId.trim() !== "") {
-      const slot = getCodexAccount(stateDir, slotId);
-      if (slot) return slot.codexHome;
+      return getCodexAccount(stateDir, slotId)?.codexHome;
     }
     return process.env.CODEX_HOME || join(userHome, ".codex");
   };
 
-  const fetchCodexDirect = async (codexHome: string, slotId?: string | null): Promise<CodexQuotaReport> => {
+  const fetchCodexDirect = async (codexHome: string | undefined, slotId?: string | null, linked?: string): Promise<CodexQuotaReport> => {
     const fetchedAtMs = now();
     const fetchedAt = new Date(fetchedAtMs).toISOString();
-    const authPath = join(codexHome, "auth.json");
-    if (!existsSync(authPath)) {
+    const authPath = codexHome ? join(codexHome, "auth.json") : undefined;
+    if (!authPath || (!linked && !existsSync(authPath))) {
       return {
         status: "unavailable",
         email: null,
@@ -320,13 +320,13 @@ export function createQuotaReader(options: CreateQuotaReaderOptions): QuotaReade
         weeklyRemainingPct: null,
         weeklyResetsAt: null,
         fetchedAt,
-        error: "auth.json not found",
+        error: authPath ? "auth.json not found" : "Selected Codex slot is missing.",
       };
     }
 
     let rawJson: unknown;
     try {
-      rawJson = JSON.parse(readFileSync(authPath, "utf8"));
+      rawJson = linked ? linkedQuotaAuth(userHome, linked) : JSON.parse(readFileSync(authPath, "utf8"));
     } catch {
       return {
         status: "unavailable",
@@ -337,7 +337,7 @@ export function createQuotaReader(options: CreateQuotaReaderOptions): QuotaReade
         weeklyRemainingPct: null,
         weeklyResetsAt: null,
         fetchedAt,
-        error: "auth.json is unreadable",
+        error: linked ? "Refresh the linked account in Agent Switch." : "auth.json is unreadable",
       };
     }
 
@@ -431,8 +431,8 @@ export function createQuotaReader(options: CreateQuotaReaderOptions): QuotaReade
         fetchedAt,
         error: null,
       };
-    } catch (error) {
-      log(`quota-reader: codex usage fetch failed for ${slotId ?? "default"} — ${String(error)}`);
+    } catch {
+      log(`quota-reader: codex usage fetch failed for ${slotId ?? "default"}`);
       return {
         status: "unavailable",
         email: identity.email,
@@ -442,17 +442,19 @@ export function createQuotaReader(options: CreateQuotaReaderOptions): QuotaReade
         weeklyRemainingPct: null,
         weeklyResetsAt: null,
         fetchedAt,
-        error: error instanceof Error ? error.message.slice(0, 120) : "Usage fetch failed",
+        error: "Usage fetch failed",
       };
     }
   };
 
   const readCodexSlotQuota = async (
     slotId?: string | null,
-    opts?: { force?: boolean },
+    opts?: { force?: boolean; slug?: string },
   ): Promise<CodexQuotaReport> => {
+    const linked = !slotId && opts?.slug ? linkedProfileId(stateDir, opts.slug) : undefined;
     const codexHome = resolveCodexHome(slotId);
-    const key = resolve(codexHome);
+    if (!codexHome) return fetchCodexDirect(undefined, slotId);
+    const key = linked ? "agent-switch:" + linked : resolve(codexHome);
     const cached = codexCache.get(key);
     if (!opts?.force && cached && now() - cached.fetchedAtMs < CODEX_QUOTA_TTL_MS) {
       return cached.report;
@@ -460,7 +462,7 @@ export function createQuotaReader(options: CreateQuotaReaderOptions): QuotaReade
     const existing = codexInFlight.get(key);
     if (existing) return existing;
 
-    const task = fetchCodexDirect(codexHome, slotId)
+    const task = fetchCodexDirect(codexHome, slotId, linked)
       .then((report) => {
         codexCache.set(key, { fetchedAtMs: now(), report });
         return report;
@@ -472,9 +474,11 @@ export function createQuotaReader(options: CreateQuotaReaderOptions): QuotaReade
     return task;
   };
 
-  const getCachedCodexSlotQuota = (slotId?: string | null): CodexQuotaReport | null => {
+  const getCachedCodexSlotQuota = (slotId?: string | null, slug?: string): CodexQuotaReport | null => {
+    const linked = !slotId && slug ? linkedProfileId(stateDir, slug) : undefined;
+    if (linked) return codexCache.get("agent-switch:" + linked)?.report ?? null;
     const codexHome = resolveCodexHome(slotId);
-    return codexCache.get(resolve(codexHome))?.report ?? null;
+    return codexHome ? codexCache.get(resolve(codexHome))?.report ?? null : null;
   };
 
   const defaultRunAgyUsage = async (): Promise<string> => {
@@ -700,13 +704,14 @@ export function createQuotaReader(options: CreateQuotaReaderOptions): QuotaReade
   const getCachedCopilotQuota = (): QuotaMeasurement | null => copilotCache?.measurement ?? null;
 
   const measureStep = async (
+    slug: string,
     step: QuotaFallbackStep,
     opts?: { force?: boolean; includeAntigravity?: boolean },
   ): Promise<QuotaMeasurement | undefined> => {
     const parsed = parseLane(step.lane);
     if (!parsed) return undefined;
     if (isCodexLaneProvider(parsed.provider)) {
-      const report = await readCodexSlotQuota(step.account, { force: opts?.force });
+      const report = await readCodexSlotQuota(step.account, { slug, force: opts?.force });
       return {
         status: report.status,
         fiveHourRemainingPct: report.fiveHourRemainingPct,
@@ -742,7 +747,7 @@ export function createQuotaReader(options: CreateQuotaReaderOptions): QuotaReade
     const stepStatuses: QuotaStepSnapshot[] = [];
 
     for (const step of chain) {
-      const measurement = await measureStep(step, opts);
+      const measurement = await measureStep(slug, step, opts);
       const { snapshot } = evaluateStepHealth(step, measurement, cooldowns, nowMs);
       snapshotsByStepId[step.id] = snapshot;
       stepStatuses.push(snapshot);

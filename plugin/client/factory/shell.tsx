@@ -9,7 +9,7 @@ import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
-import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, accountsImportCodex, accountsLoginCodex, accountsTestCodex, accountsRemoveCodex, quotaFallbackSet, quotaFallbackRefresh, lanesSet, lanesReset, lanesSetBatch, lanesSetDisposition, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, integrationRetry, peerResume, peerHandBack, seatReopen, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, openDesignPreview, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, helperMcpsSetProject, helperMcpsResetProject, helperMcpsApproveRepo, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, storeReleaseStudioOpen, storeReleaseAssetsPrep, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, docsAlignmentRun, snapshot, overview, productSetMemberContract, productSetPrimary, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultInspectProjects, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
+import { skillsImport, skillsPackSave, skillsPackDelete, skillsPackReset, skillsTogglePack, accountsAgentSwitch, accountsImportCodex, accountsLoginCodex, accountsTestCodex, accountsRemoveCodex, quotaFallbackSet, quotaFallbackRefresh, lanesSet, lanesReset, lanesSetBatch, lanesSetDisposition, handoffStart, handoffReplaceNow, handoffCancel, handoffRetry, handoffHandover, integrationRetry, peerResume, peerHandBack, seatReopen, onboardingInspect, onboardingStart, onboardingStatus, openDesignSync, openDesignPreview, helperMcpsSyncAndProbe, helperMcpsSetEnabled, helperMcpsSetToken, helperMcpsClearAuth, helperMcpsStartOAuth, helperMcpsOAuthStatus, helperMcpsSetProject, helperMcpsResetProject, helperMcpsApproveRepo, pluginsInstall, pluginsManage, pluginsCheckUpdates, releaseSettingsRead, releaseSettingsWrite, storeReleaseRead, storeReleaseWrite, storeReleaseStudioOpen, storeReleaseAssetsPrep, githubPublishPreflight, githubPublish, selfUpdateApply, selfUpdateStatus, profilesApply, profilesDelete, profilesSave, projectDelete, projectReset, projectRotate, setupProposalApprove, setupProposalDecline, setupProposalDismiss, docsAlignmentRun, snapshot, overview, productSetMemberContract, productSetPrimary, stateUpdates, supervisorAdopt, supervisorStart, vaultConfigure, vaultHydrate, vaultImport, vaultInspectProjects, vaultSync, gateQueueCancel, gateQueueConcurrency } from "../../shared/rpc.ts";
 import { GH_LOGIN_CMD } from "./github-release-card.tsx";
 import type { GitHubPublishSubmitInput, ReleaseCardFeedback } from "./github-release-card.tsx";
 import { isSafeStudioUrl } from "./store-release-card.tsx";
@@ -81,6 +81,7 @@ export function FactoryShell({
 }) {
   const toast = useToast();
   const snapshotCall = useRpc(snapshot);
+  const agentSwitchCall = useRpc(accountsAgentSwitch);
   const accountsImportCodexCall = useRpc(accountsImportCodex);
   const accountsLoginCodexCall = useRpc(accountsLoginCodex);
   const accountsTestCodexCall = useRpc(accountsTestCodex);
@@ -1375,8 +1376,14 @@ export function FactoryShell({
                 <AccountsSettingsBody
                   theme={theme}
                   accounts={view.codexAccounts ?? []}
+                  agentSwitch={view.agentSwitch}
                   actions={{
                     busy: busy || activePluginAct !== null,
+                    agentSwitch: async (input) => {
+                      const reply = await agentSwitchCall(input);
+                      if (reply.ok) void refresh();
+                      return reply.ok ? { ok: true } : { ok: false, message: reply.error };
+                    },
                     importCodex: async (input) => {
                       const reply = await accountsImportCodexCall(input);
                       if (reply.ok) void refresh();

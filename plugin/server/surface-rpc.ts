@@ -65,6 +65,7 @@ import { attemptEvidenceName } from "./core/factory.ts";
 import { boundTaskPeers } from "./task-peers.ts";
 import { peerHandoffsInProgress, projectOwnAndTaskEventsOf, projectPeersInFlight } from "./peer-in-flight.ts";
 import { recoverIntegration } from "./integration.ts";
+import { agentSwitchView, changeAgentSwitch, linkedProfileId, type AgentSwitchCommand } from "./agent-switch.ts";
 import { withProjectIngressLock } from "./core/project-ingress-lock.ts";
 import { projectTask } from "./core/task-state.ts";
 import { upgradeFactory } from "./core/history-upgrade.ts";
@@ -249,6 +250,7 @@ import {
   historyImports,
   vaultPush,
   vaultSync,
+  accountsAgentSwitch,
   accountsImportCodex,
   accountsLoginCodex,
   accountsTestCodex,
@@ -3445,7 +3447,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         const parsed = parseLane(step.lane);
         let measurement: Parameters<typeof evaluateStepHealth>[1];
         if (parsed && isCodexLaneProvider(parsed.provider)) {
-          const cached = quotaReader.getCachedCodexSlotQuota(step.account);
+          const cached = quotaReader.getCachedCodexSlotQuota(step.account, slug);
           if (cached) {
             if (cached.fetchedAt && (lastRefresh === null || cached.fetchedAt > lastRefresh)) {
               lastRefresh = cached.fetchedAt;
@@ -3490,6 +3492,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       allExhaustedByRole,
       earliestResetAtByRole,
       lastQuotaRefreshAt: lastRefresh,
+      agentSwitchLinked: !!linkedProfileId(deps.stateDir, slug),
     };
   };
 
@@ -5128,6 +5131,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         view: {
           ...reply.view,
           codexAccounts,
+          ...(!input.projectRoot ? { agentSwitch: agentSwitchView(deps.stateDir, deps.userHome ?? homedir()) } : {}),
           panel: {
             ...reply.view.panel,
             ...(quotaFallback !== undefined ? { quotaFallback } : {}),
@@ -5254,6 +5258,15 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
       };
     },
 
+    async accountsAgentSwitch(input: AgentSwitchCommand) {
+      try {
+        changeAgentSwitch(deps.stateDir, deps.userHome ?? homedir(), input);
+        quotaReader.clearCache();
+        return { ok: true as const };
+      } catch (error) {
+        return failure(codeOf(error), messageOf(error));
+      }
+    },
     async accountsImportCodex(input: { id: string; label?: string }) {
       try {
         const sourceCodexHome = process.env.CODEX_HOME || join(deps.userHome ?? homedir(), ".codex");
@@ -6239,6 +6252,9 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         log(`delete: the daemon workspace/project sweep did not land — ${messageOf(err)}`);
       }
 
+      if (linkedProfileId(deps.stateDir, project.slug)) {
+        changeAgentSwitch(deps.stateDir, deps.userHome ?? homedir(), { action: "bind", slug: project.slug, profileId: null });
+      }
       // 6. Reset in-memory mailbox, purge Ledger events/reports/gate logs/retro files, purge CorrelationRegistry, and delete <stateDir>/projects/<slug>/ completely.
       try {
         deps.resetProjectMailbox?.(project.slug);
@@ -9173,6 +9189,7 @@ export function registerSurfaceRpc(
   server.handle(designStudioAdoptOpenDesign, input => handlers.designStudioAdoptOpenDesign(input));
   server.handle(designStudioPrep, (input, context) => handlers.designStudioPrep(input, pass(context)));
   server.handle(designLeadOpen, input => handlers.designLeadOpen(input));
+  server.handle(accountsAgentSwitch, input => handlers.accountsAgentSwitch(input));
   server.handle(accountsImportCodex, input => handlers.accountsImportCodex(input));
   server.handle(accountsLoginCodex, input => handlers.accountsLoginCodex(input));
   server.handle(accountsTestCodex, input => handlers.accountsTestCodex(input));

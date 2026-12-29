@@ -12664,3 +12664,28 @@ test("ADR 0094: ensureSupervisorForStoreReleaseWakeup resolves Product anchor an
 });
 
 
+
+test("Agent Switch sync exposes a sanitized local account list and supports disconnect", async t => {
+  const { handlers, dir } = makeSurface(t);
+  const old = process.env.AGY_PROFILES_DIR;
+  process.env.AGY_PROFILES_DIR = join(dir, "profiles");
+  t.after(() => { if (old === undefined) delete process.env.AGY_PROFILES_DIR; else process.env.AGY_PROFILES_DIR = old; });
+  const folder = join(dir, "profiles", "codex");
+  mkdirSync(folder, { recursive: true });
+  const token = "a." + Buffer.from(JSON.stringify({
+    exp: Math.floor(Date.now() / 1000) + 3600, sub: "demo",
+    "https://api.openai.com/auth": { chatgpt_account_id: "test" },
+  })).toString("base64url") + ".b";
+  writeFileSync(join(folder, "work.json"), JSON.stringify({ tokens: {
+    access_token: token, id_token: token, refresh_token: "refresh-secret",
+  } }), { mode: 0o600 });
+  assert.deepEqual(await handlers.accountsAgentSwitch({ action: "sync" }), { ok: true });
+  const snap = await handlers.snapshot({});
+  assert.ok(snap.ok);
+  assert.equal(snap.view.agentSwitch?.profiles[0]?.alias, "work");
+  assert.ok(!JSON.stringify(snap).includes(token));
+  assert.ok(!JSON.stringify(snap).includes("refresh-secret"));
+  assert.deepEqual(await handlers.accountsAgentSwitch({ action: "disconnect" }), { ok: true });
+  const after = await handlers.snapshot({});
+  assert.ok(after.ok && !after.view.agentSwitch);
+});

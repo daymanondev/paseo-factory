@@ -10,12 +10,13 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { TextInput } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Text, View } from "react-native";
-import type { CodexAccountView } from "../../shared/view.ts";
+import type { AgentSwitchView, CodexAccountView } from "../../shared/view.ts";
 import { Btn, Pill } from "../kit/pill.tsx";
 import { CONTROL_SM, MONO_FONT, RADIUS, SPACING, text } from "../kit/theme.ts";
 
 export interface CodexAccountsActions {
   busy: boolean;
+  agentSwitch?(input: { action: "sync" } | { action: "disconnect" } | { action: "bind"; slug: string; profileId: string | null }): Promise<{ ok: boolean; message?: string }>;
   importCodex(input: { id: string; label?: string }): Promise<{ ok: boolean; message?: string }> | void;
   loginCodex(input: { id: string; label?: string }): Promise<{ ok: boolean; message?: string }> | void;
   testCodex(id: string): Promise<{ ok: boolean; message?: string }> | void;
@@ -39,10 +40,12 @@ export function formatResetCountdown(iso: string | null | undefined, nowMs = Dat
 export function AccountsSettingsBody({
   theme,
   accounts,
+  agentSwitch,
   actions,
 }: {
   theme: PluginTheme;
   accounts: readonly CodexAccountView[];
+  agentSwitch?: AgentSwitchView;
   actions: CodexAccountsActions;
 }) {
   const [mode, setMode] = useState<null | "import" | "login">(null);
@@ -50,6 +53,26 @@ export function AccountsSettingsBody({
   const [slotLabel, setSlotLabel] = useState("");
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: "statusSuccess" | "statusDanger" | "foregroundMuted"; text: string } | null>(null);
+
+  const [pending, setPending] = useState(false);
+  const [editingProject, setEditingProject] = useState<string | null>(null);
+  const locked = pending || actions.busy;
+  const updateLink = async (command: Parameters<NonNullable<CodexAccountsActions["agentSwitch"]>>[0]) => {
+    if (!actions.agentSwitch || locked) return;
+    setPending(true);
+    try {
+      const result = await actions.agentSwitch(command);
+      if (!result.ok) {
+        setNotice({ tone: "statusDanger", text: result.message ?? "Could not update Agent Switch." });
+        return;
+      }
+      setEditingProject(null);
+      setNotice({ tone: "foregroundMuted", text: command.action === "sync" ? "Checked local profiles." :
+        command.action === "disconnect" ? "Disconnected Agent Switch." : "Saved for new Codex seats." });
+    } catch {
+      setNotice({ tone: "statusDanger", text: "Could not reach Factory. Try again." });
+    } finally { setPending(false); }
+  };
 
   const normalizedId = slotId
     .trim()
@@ -84,9 +107,81 @@ export function AccountsSettingsBody({
         Isolated Codex homes (CODEX_HOME) shared across Projects so multiple accounts can run concurrently without restarting Paseo.
       </Text>
 
+      {notice ? <Text testID="factory-account-notice" style={text(theme, "meta", notice.tone)}>{notice.text}</Text> : null}
+      <View testID="factory-agent-switch" style={{ gap: SPACING[2], padding: SPACING[2.5], borderWidth: 1, borderColor: theme.colors.border, borderRadius: RADIUS.md }}>
+        <Text style={text(theme, "rowTitle")}>Agent Switch</Text>
+        <Text style={text(theme, "meta")}>
+          Link an existing ChatGPT login to a project’s default Codex seats. Agent Switch handles refresh. New seats use a private Codex home. Running seats keep their current login.
+        </Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: SPACING[1.5] }}>
+          <Btn theme={theme} small testID="factory-agent-switch-sync" label="Sync from Agent Switch" disabled={locked} onPress={() => void updateLink({ action: "sync" })} />
+          {agentSwitch && !agentSwitch.projects.some(p => p.profileId) ? (
+            <Btn theme={theme} small variant="ghost" testID="factory-agent-switch-disconnect" label="Disconnect" disabled={locked} onPress={() => void updateLink({ action: "disconnect" })} />
+          ) : null}
+        </View>
+        {agentSwitch ? (
+          <>
+            {agentSwitch.unavailable || agentSwitch.profiles.length === 0 ? (
+              <Text testID="factory-agent-switch-empty" style={text(theme, "meta", "statusWarning")}>
+                {agentSwitch.unavailable ? "Cannot read Agent Switch on this Paseo host." : "No saved ChatGPT logins found on this Paseo host."}
+              </Text>
+            ) : null}
+            {agentSwitch.skipped > 0 ? (
+              <Text style={text(theme, "meta", "statusWarning")}>{agentSwitch.skipped} unsupported, unreadable or insecure profile(s) skipped.</Text>
+            ) : null}
+            {agentSwitch.profiles.map(profile => {
+              const expired = profile.expiresAt <= Date.now() + 60_000;
+              return (
+                <View key={profile.id} testID={`factory-agent-switch-profile-${profile.id}`} style={{ gap: SPACING[1] }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: SPACING[1.5], flexWrap: "wrap" }}>
+                    <Text style={text(theme, "rowTitle")}>{profile.alias}</Text>
+                    {profile.plan ? <Pill theme={theme} label={profile.plan} tone="foregroundMuted" /> : null}
+                    <Pill theme={theme} label={expired ? "Refresh in Agent Switch" : "Saved login"} tone={expired ? "statusWarning" : "foregroundMuted"} />
+                  </View>
+                  {profile.email ? <Text style={text(theme, "meta")}>{profile.email}</Text> : null}
+                </View>
+              );
+            })}
+            {agentSwitch.projects.map(project => {
+              const linked = agentSwitch.profiles.find(p => p.id === project.profileId);
+              return (
+                <View key={project.slug} testID={`factory-agent-switch-project-${project.slug}`} style={{ gap: SPACING[1] }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: SPACING[1] }}>
+                    <Text style={text(theme, "rowTitle")}>{project.name}</Text>
+                    <Btn theme={theme} small variant="ghost" testID={`factory-agent-switch-bind-${project.slug}`}
+                      label={editingProject === project.slug ? "Cancel" : project.profileId ? "Change" : "Link account"}
+                      disabled={locked} onPress={() => setEditingProject(editingProject === project.slug ? null : project.slug)} />
+                  </View>
+                  <Text style={text(theme, "meta", project.profileId && !linked ? "statusWarning" : "foregroundMuted")}>
+                    {linked?.alias ?? (project.profileId ? "Linked login missing" : "Default Codex home")}
+                  </Text>
+                  {editingProject === project.slug ? (
+                    <>
+                      <Text style={text(theme, "meta")}>Choose a login for new default Codex seats. An access token and identity token are stored locally on launch. Explicit account slots keep their own login.</Text>
+                      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: SPACING[1.5] }}>
+                        {agentSwitch.profiles.map(p => (
+                          <Btn key={p.id} theme={theme} small label={p.alias}
+                            testID={`factory-agent-switch-select-${project.slug}-${p.id}`}
+                            disabled={locked || project.profileId === p.id || p.expiresAt <= Date.now() + 60_000}
+                            onPress={() => void updateLink({ action: "bind", slug: project.slug, profileId: p.id })} />
+                        ))}
+                        {project.profileId ? (
+                          <Btn theme={theme} small variant="ghost" label="Unlink" testID={`factory-agent-switch-unlink-${project.slug}`}
+                            disabled={locked} onPress={() => void updateLink({ action: "bind", slug: project.slug, profileId: null })} />
+                        ) : null}
+                      </View>
+                    </>
+                  ) : null}
+                </View>
+              );
+            })}
+          </>
+        ) : null}
+      </View>
+
       {accounts.length === 0 ? (
         <Text testID="settings-accounts-empty" style={text(theme, "meta")}>
-          No Codex account slots yet. Import from your current ~/.codex or login a new slot below.
+          {agentSwitch ? "No separate Codex slots. Linked projects already use Agent Switch." : "No Codex account slots yet. Sync Agent Switch above or add a separate slot below."}
         </Text>
       ) : (
         <View style={{ gap: SPACING[2] }}>
@@ -199,12 +294,6 @@ export function AccountsSettingsBody({
           })}
         </View>
       )}
-
-      {notice ? (
-        <Text testID="factory-account-notice" style={text(theme, "meta", notice.tone)}>
-          {notice.text}
-        </Text>
-      ) : null}
 
       {mode ? (
         <View

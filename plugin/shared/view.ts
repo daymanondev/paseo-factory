@@ -112,6 +112,7 @@ export const QuotaStepStatusViewSchema = z.object({
 export type QuotaStepStatusView = z.infer<typeof QuotaStepStatusViewSchema>;
 
 export const ProjectQuotaFallbackViewSchema = z.object({
+  agentSwitchLinked: z.boolean().optional(),
   config: ProjectQuotaFallbackConfigSchema,
   activeStepByRole: z.object({
     worker: z.string().optional(),
@@ -147,6 +148,17 @@ export const CodexAccountQuotaViewSchema = z.object({
   error: z.string().nullable(),
 });
 export type CodexAccountQuotaView = z.infer<typeof CodexAccountQuotaViewSchema>;
+
+export const AgentSwitchViewSchema = z.object({
+  profiles: z.array(z.object({
+    id: z.string(), alias: z.string(), email: z.string().nullable(),
+    plan: z.string().nullable(), expiresAt: z.number(),
+  })),
+  projects: z.array(z.object({ slug: z.string(), name: z.string(), profileId: z.string().nullable() })),
+  skipped: z.number(),
+  unavailable: z.boolean(),
+});
+export type AgentSwitchView = z.infer<typeof AgentSwitchViewSchema>;
 
 export const CodexAccountViewSchema = z.object({
   id: z.string(),
@@ -1313,6 +1325,7 @@ export const FactoryViewSchema = z.object({
   companionTools: z.array(CompanionPluginViewSchema).optional(),
   /** Machine-wide Codex account pool slots for quota fallback routing. */
   codexAccounts: z.array(CodexAccountViewSchema).optional(),
+  agentSwitch: AgentSwitchViewSchema.optional(),
   helperMcps: z.array(HelperMcpViewSchema).optional(),
   projectHelperMcps: z.array(ProjectHelperMcpViewSchema).optional(),
   projectHelperMcpsExplicit: z.boolean().optional(),

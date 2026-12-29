@@ -14,8 +14,10 @@ import { resolveRoleLane } from "./provider-lanes.ts";
  */
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { provisionAgyPlugin, ensureFactoryBinScripts } from "./core/agy-home.ts";
+import { FactoryError } from "./core/errors.ts";
+import { agentSwitchLaunch } from "./agent-switch.ts";
 import { resolveCodexHomeForSlot } from "./core/account-pool.ts";
 import { CorrelationRegistry } from "./core/correlations.ts";
 import { normalizeLaneWithProviders, parseLane } from "./core/lanes.ts";
@@ -1042,7 +1044,7 @@ export function resolveSlotCodexHomeEnv(
   if (!slotId) return undefined;
   if (effectiveFamily !== "codex") return undefined;
   const codexHome = resolveCodexHomeForSlot(stateDir, slotId);
-  if (!codexHome) return undefined;
+  if (!codexHome) throw new FactoryError("codex-slot-missing", "Selected Codex slot is missing. Check Settings → Accounts.");
   return { slotId, codexHome };
 }
 
@@ -1386,8 +1388,16 @@ export function injectRoleOnCreate<R extends AgentCreateRequest>(
       mergedEnv.CODEX_HOME = slotEnv.codexHome;
       mergedEnv.PASEO_FACTORY_ACCOUNT_SLOT = slotEnv.slotId;
     }
-    const nextMetadata =
-      slotEnv !== undefined
+    const linked = effectiveFamily === "codex" && !slotEnv
+      ? agentSwitchLaunch(stateDir, userHome ?? homedir(), target.promptProject.slug, request.env?.PASEO_FACTORY_AGENT_SWITCH_ID)
+      : undefined;
+    if (linked) {
+      mergedEnv.CODEX_HOME = linked;
+      mergedEnv.PASEO_FACTORY_AGENT_SWITCH_ID = basename(linked);
+    }
+    const nextMetadata = linked
+      ? { ...(request.metadata ?? {}), factoryAgentSwitchId: basename(linked) }
+      : slotEnv !== undefined
         ? { ...(request.metadata ?? {}), factoryAccountSlot: slotEnv.slotId }
         : request.metadata;
     return sanitizeAgentCreateHookResult({
@@ -1974,6 +1984,19 @@ export function injectSessionEnv<
     if (slotEnv !== undefined) {
       nextEnv.CODEX_HOME = slotEnv.codexHome;
       nextEnv.PASEO_FACTORY_ACCOUNT_SLOT = slotEnv.slotId;
+    }
+    if (effectiveFamily === "codex" && !slotEnv) {
+      const prior = typeof request.metadata?.factoryAgentSwitchId === "string"
+        ? request.metadata.factoryAgentSwitchId
+        : nextEnv.PASEO_FACTORY_AGENT_SWITCH_ID ?? request.config?.env?.PASEO_FACTORY_AGENT_SWITCH_ID;
+      // A pre-link thread still lives in its original home. Moving a resume would lose its history.
+      const linked = !prior && (request.reason === "resume" || request.reason === "import")
+        ? undefined
+        : agentSwitchLaunch(stateDir, userHome ?? homedir(), resolved.promptProject.slug, prior, isHistoryOpen);
+      if (linked) {
+        nextEnv.CODEX_HOME = linked;
+        nextEnv.PASEO_FACTORY_AGENT_SWITCH_ID = basename(linked);
+      }
     }
     const hadRequestLiveContract =
       request.env?.PASEO_FACTORY_CONTRACT_MODE === "live" ||

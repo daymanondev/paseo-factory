@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.0] - 2026-12-29
+
+### Sync from Agent Switch
+
+- Open **Factory → Settings → Accounts → Sync from Agent Switch**, then choose **Link account** beside a project. New default Codex seats use the selected local ChatGPT login. Existing seats and explicitly assigned Codex slots keep their own logins.
+- Factory isolates each project and login in a private Codex home. It reads the latest access and identity tokens at launch and leaves refresh tokens with Agent Switch. Quota checks use the linked identity.
+- If access expires, refresh the account in Agent Switch and reopen the linked seat. After changing identities, start a new seat. Unlinking removes the local auth file and keeps history.
+- Missing explicit Codex slots now stop launch instead of silently using the default login.
+
 ## [0.69.2] - 2026-12-28
 
 ### Fixed

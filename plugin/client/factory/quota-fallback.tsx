@@ -653,7 +653,7 @@ export function QuotaFallbackSection({
                         <Text style={text(theme, "badge")}>ACCOUNT</Text>
                         <Chip
                           theme={theme}
-                          label="Default (~/.codex)"
+                          label={quotaFallback?.agentSwitchLinked ? "Default (Agent Switch)" : "Default (~/.codex)"}
                           active={draftAccount === ""}
                           count={0}
                           onPress={() => setDraftAccount("")}
