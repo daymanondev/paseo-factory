@@ -347,6 +347,10 @@ export function createGateQueue(options: GateQueueOptions): GateQueue {
             const current = state.items.find((entry) => entry.id === item.id);
             if (current === undefined || current.status !== "running") return;
             current.pid = pid;
+            if (current.stage === "Waiting for host") {
+              current.startedAt = new Date().toISOString();
+              current.stage = "Running";
+            }
             persist();
             emitChange();
           },

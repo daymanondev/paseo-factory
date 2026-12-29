@@ -22,9 +22,10 @@
 import { isMcpStdioLaunch } from "./mcp-launch-policy.mjs";
 import { accessSync, appendFileSync, constants as fsConstants, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { inheritChildOutcome, isFactoryInfrastructureProcess, isTaskWorktreeScopedProcess } from "./process-policy.mjs";
+import { withHostExecution, insideHostExecution } from "./host-execution.mjs";
+import { HOST_EXECUTABLES, inheritChildOutcome, isFactoryInfrastructureProcess, isTaskWorktreeScopedProcess } from "./process-policy.mjs";
 import { refuseReleaseGhArgv } from "./git-refusals.mjs";
 
 const tool = process.argv[2] ?? "";
@@ -254,7 +255,44 @@ if (realBin === undefined) {
   process.exit(127);
 }
 
-const child = spawn(realBin, argv, { stdio: "inherit" });
-inheritChildOutcome(child, (err) => {
-  console.error(`exec-shim: failed to exec ${realBin}: ${err.message}`);
-});
+// The native MCP / ACP provider transport lives for a whole session. It
+// cannot hold the execution slot. Code Mode acquires at its RPC boundary.
+function providerInterpreter() {
+  // A provider with "#!/usr/bin/env node" re-enters PATH before the seat
+  // has received any task. Holding the slot here would deadlock its Gates.
+  if (tool !== "node" || !argv[0] || !isAbsolute(argv[0])) return false;
+  const name = basename(argv[0]);
+  if (!["codex", "claude", "pi", "opencode", "copilot", "agy", "paseo"].includes(name)
+      && !(name === "npx" && isMcpStdioLaunch(argv.slice(1)))) return false;
+  const entry = resolveRealBinary(name);
+  return entry !== undefined && realpathSync(entry) === realpathSync(argv[0]);
+}
+const transport = (tool === "npx" && isMcpStdioLaunch(argv)) || providerInterpreter();
+if (!inFactorySeat || !HOST_EXECUTABLES.includes(tool) || transport || insideHostExecution()) {
+  const child = spawn(realBin, argv, { stdio: "inherit" });
+  inheritChildOutcome(child, (err) => {
+    console.error(`exec-shim: failed to exec ${realBin}: ${err.message}`);
+  });
+} else {
+  try {
+    const result = await withHostExecution("peer", job => new Promise((resolve, reject) => {
+      const child = spawn(realBin, argv, { stdio: "inherit", env: { ...process.env, ...job.env } });
+      job.track(child.pid);
+      const handlers = ["SIGINT", "SIGTERM", "SIGHUP"].map(signal => {
+        const forward = () => child.kill(signal);
+        process.on(signal, forward);
+        return () => process.removeListener(signal, forward);
+      });
+      child.once("error", reject);
+      child.once("close", (code, signal) => {
+        for (const remove of handlers) remove();
+        resolve({ code, signal });
+      });
+    }));
+    if (result.signal) process.kill(process.pid, result.signal);
+    else process.exitCode = result.code ?? 1;
+  } catch (error) {
+    console.error("Factory execution refused:", error.message);
+    process.exitCode = REFUSAL_EXIT;
+  }
+}

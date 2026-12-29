@@ -14,7 +14,7 @@ See the [integration recovery runbook](docs/adr/0103-isolated-integration-and-re
 
 See [release checkpoints and progress](docs/adr/0104-release-checkpoints-and-progress.md) for the Lead workflow and safe verification report reuse.
 
-**Status: v0.70.0.** The verification core and installed plugin have automated
+**Status: v0.71.0.** The verification core and installed plugin have automated
 validation through the local `npm run check` command.
 The Paseo 0.13 plugin owns the Ledger as its single
 writer and serves CLI, MCP and surface RPC entrances. Acceptance uses trusted

@@ -524,7 +524,7 @@ export function settleProductDispatches(
   for (const node of Object.values(file.dispatches)) {
     if (node.status !== "dispatched") continue;
     if (input.dispatchId !== undefined) {
-      if (node.dispatchId !== input.dispatchId) continue;
+      if (node.dispatchId !== input.dispatchId || node.targetProject !== input.projectSlug) continue;
     } else if (node.targetProject !== input.projectSlug) {
       continue;
     }
@@ -585,7 +585,7 @@ export function cascadeUpstreamFailure(
   for (const node of Object.values(file.dispatches)) {
     if (node.status !== "waiting" && node.status !== "dispatched") continue;
     const matches =
-      (input.dispatchId !== undefined && node.dispatchId === input.dispatchId) ||
+      (input.dispatchId !== undefined && node.dispatchId === input.dispatchId && (input.projectSlug===undefined || node.targetProject===input.projectSlug)) ||
       (input.dispatchId === undefined && input.projectSlug !== undefined && node.targetProject === input.projectSlug);
     if (!matches) continue;
     node.status = input.status;

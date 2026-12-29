@@ -3113,6 +3113,7 @@ test("bridge.mjs: lead_store_release, supervisor_dispatch_lead({ storeRelease })
     registry,
     leadDispatch: (req) => mailRuntime.dispatchLead(req),
     supervisorDispatch: (req) => mailRuntime.dispatchSupervisor(req),
+    supervisorReport: (req) => mailRuntime.reportSupervisor(req),
     listPlugins: async () => ({
       ok: true,
       plugins: [{ id: "factory-release-lab", path: join(pluginRoot, "plugin"), enabled: true, status: "running" }],
@@ -3194,7 +3195,7 @@ test("bridge.mjs: lead_store_release, supervisor_dispatch_lead({ storeRelease })
 
   try {
     const corr = new CorrelationRegistry(stateDir);
-    const leadCorr = corr.issue({ role: "lead", projectSlug: project.slug, projectRoot: realpathSync(repoDir) });
+    const leadCorr = corr.issue({ role: "lead", agentId: "lead-store-1", projectSlug: project.slug, projectRoot: realpathSync(repoDir) });
     const supCorr = corr.issue({ role: "supervisor", projectSlug: project.slug, projectRoot: realpathSync(repoDir) });
     const agentCorr = corr.issue({ role: "agent", projectSlug: project.slug, projectRoot: realpathSync(repoDir), task: "T-ST" });
 
@@ -3229,7 +3230,7 @@ test("bridge.mjs: lead_store_release, supervisor_dispatch_lead({ storeRelease })
         params: {
           name: "supervisor_dispatch_lead",
           arguments: {
-            message: "Stage Android build to Google Play internal.",
+            message: "@receipt staging stage Stage Android build to Google Play internal.",
             storeRelease: { target: "staging", platforms: ["android"] },
           },
         },
@@ -3249,7 +3250,7 @@ test("bridge.mjs: lead_store_release, supervisor_dispatch_lead({ storeRelease })
         jsonrpc: "2.0",
         id: 1,
         method: "tools/call",
-        params: { name: "supervisor_dispatch_lead", arguments: { message: "Check status" } },
+        params: { name: "supervisor_dispatch_lead", arguments: { message: "@review status Check status" } },
       }],
     });
     assert.notEqual((disp2[0].result as { isError?: boolean }).isError, true);
@@ -3281,6 +3282,24 @@ test("bridge.mjs: lead_store_release, supervisor_dispatch_lead({ storeRelease })
     assert.equal(JSON.parse((play[0].result as { content: Array<{ text: string }> }).content[0].text).state, "PUBLISHED");
     assert.equal(readStoreReleaseRequest(stateDir, project.slug)?.target, "staging");
 
+    const read = await runMcpSession({
+      args: ["--correlation", leadCorr.correlationId, "--state-dir", stateDir],
+      cwd: repoDir,
+      requests: [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "lead_read_ledger", arguments: { requirements: {} } } },
+        { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "lead_read_ledger", arguments: { shadowPair: {} } } }],
+    });
+    const index = JSON.parse((read[0].result as { content: Array<{ text: string }> }).content[0].text);
+    assert.equal(index.rows.length, 2);
+    assert.equal(JSON.parse((read[1].result as { content: Array<{ text: string }> }).content[0].text).execution,"serial");
+    const {dispatchId,revision}=index.rows[1];
+    const progress = await runMcpSession({
+      args: ["--correlation", leadCorr.correlationId, "--state-dir", stateDir],
+      cwd: repoDir,
+      requests: [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "lead_report_to_supervisor", arguments: {
+        message:"Checked status",outcome:"complete",dispatchId,revision,proofs:[{id:"status",verification:"Verified store probe and inspected release status"}]
+      } } }],
+    });
+    assert.notEqual((progress[0].result as { isError?: boolean }).isError,true);
     // 5. Lead stage runs asynchronously, consumes on-request, records Ledger, wakes Lead via mailbox
     const stageRes = await runMcpSession({
       args: ["--correlation", leadCorr.correlationId, "--state-dir", stateDir],
@@ -3315,7 +3334,7 @@ test("bridge.mjs: lead_store_release, supervisor_dispatch_lead({ storeRelease })
         params: {
           name: "supervisor_dispatch_lead",
           arguments: {
-            message: "Stage Android build with Day-0 guide.",
+            message: "@receipt staging stage Stage Android build with Day-0 guide.",
             storeRelease: { target: "staging", platforms: ["android"] },
           },
         },
@@ -3365,7 +3384,7 @@ test("bridge.mjs: lead_store_release, supervisor_dispatch_lead({ storeRelease })
         params: {
           name: "supervisor_dispatch_lead",
           arguments: {
-            message: "Prepare store assets.",
+            message: "@receipt listing assets Prepare store assets.",
             storeRelease: { target: "assets", platforms: ["ios"] },
           },
         },

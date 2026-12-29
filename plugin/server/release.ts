@@ -1,3 +1,5 @@
+import { withHostExecution } from "./core/host-execution.ts";
+import { requirementBlock, receiptRevisions } from "./requirements.ts";
 import { trackRelease } from "./release-progress.ts";
 /**
  * Lead-owned Release runner (v0.14.0, ADR 0061):
@@ -505,7 +507,14 @@ export async function checkRepoReleaseIntegrity(input: {
 }
 
 export async function releaseProject(input: ReleaseProjectInput): Promise<ReleaseProjectResult> {
-  return trackRelease(input.stateDir, input.projectSlug, phase => publish(input, phase));
+  return trackRelease(input.stateDir, input.projectSlug, phase =>
+    withHostExecution("release", job => {
+      const runner = input.runner ?? builtinVaultRunner;
+      return publish({ ...input, runner: call => {
+        job.scanDescendants();
+        return runner({ ...call, env: { ...call.env, ...job.env } });
+      } }, phase);
+    }));
 }
 
 async function publish(input: ReleaseProjectInput, phase: (name: "Tagging" | "Pushing branch" | "Pushing tag" | "Publishing GitHub release") => void): Promise<ReleaseProjectResult> {
@@ -545,6 +554,10 @@ async function publish(input: ReleaseProjectInput, phase: (name: "Tagging" | "Pu
   }
 
   const context = {stateDir:input.stateDir,slug:input.projectSlug,root:input.projectRoot};
+  const readiness = (head?:string) => requirementBlock({...context,events:input.factory.ledger.events},"publish",head);
+  const blocked=readiness();
+  if(blocked) return preFail("requirements-not-ready",blocked);
+  const requirementRevisions=receiptRevisions(input.stateDir,input.projectSlug,"publish");
   let managed: ReturnType<typeof integrationTarget>;
   try {
     managed = integrationTarget(context);
@@ -642,8 +655,10 @@ async function publish(input: ReleaseProjectInput, phase: (name: "Tagging" | "Pu
       return recordStepFailure("tag", "tag-conflict", `tag ${tag} already exists on commit ${taggedCommit || "unknown"}, not HEAD (${headCommit})`);
     }
   } else {
+    if (readiness(headCommit)) return preFail("requirements-not-ready","Recheck requirements before publication.");
     let tagRes = await runCli(runner, "git", ["tag", "-a", tag, "-m", `Release ${tag}`, ...(managed ? [headCommit] : [])], input.projectRoot);
     if (!tagRes.ok && IDENTITY_ERROR_PATTERN.test(tagRes.message)) {
+      if (readiness(headCommit)) return preFail("requirements-not-ready","Recheck requirements before publication.");
       tagRes = await runCli(
         runner,
         "git",
@@ -665,6 +680,7 @@ async function publish(input: ReleaseProjectInput, phase: (name: "Tagging" | "Pu
   if (remoteBranchSha === headCommit) {
     skipped.push("push-branch");
   } else {
+    if (readiness(headCommit)) return preFail("requirements-not-ready","Recheck requirements before publication.");
     const pushBranchRes = await runCli(runner, "git", ["push", "origin", `${managed ? headCommit : "HEAD"}:refs/heads/${branch}`], input.projectRoot);
     if (!pushBranchRes.ok) {
       const code = NON_FF_ERROR_PATTERN.test(pushBranchRes.message) ? "release-not-fast-forward" : "push-rejected";
@@ -698,6 +714,7 @@ async function publish(input: ReleaseProjectInput, phase: (name: "Tagging" | "Pu
       );
     }
   } else {
+    if (readiness(headCommit)) return preFail("requirements-not-ready","Recheck requirements before publication.");
     const pushTagRes = await runCli(runner, "git", ["push", "origin", `refs/tags/${tag}`], input.projectRoot);
     if (!pushTagRes.ok) {
       const code = /already exists|cannot lock ref/i.test(pushTagRes.message) ? "tag-conflict" : "push-rejected";
@@ -732,6 +749,7 @@ async function publish(input: ReleaseProjectInput, phase: (name: "Tagging" | "Pu
       tag,
       ...(notes !== undefined ? ["--notes", notes] : ["--generate-notes"]),
     ];
+    if (readiness(headCommit)) return preFail("requirements-not-ready","Recheck requirements before publication.");
     const createRes = await runCli(runner, "gh", createArgs, input.projectRoot);
     if (!createRes.ok) {
       const code = isGhMissingError(createRes.error)
@@ -752,6 +770,7 @@ async function publish(input: ReleaseProjectInput, phase: (name: "Tagging" | "Pu
   clearReleaseRequest(input.stateDir, input.projectSlug);
   input.factory.ledger.append({
     event: "release_published",
+    projectSlug:input.projectSlug, requirementRevisions,
     version: cleanVersion,
     tag,
     commit: headCommit,

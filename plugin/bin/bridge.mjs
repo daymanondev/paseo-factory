@@ -2153,7 +2153,7 @@ var sharedTools = {
     inputSchema: {
       type: "object",
       properties: {
-        message: { type: "string", description: "The directive text for Lead in English (translate non-English Owner messages; preserve non-English only for literal product UI/i18n copy)." },
+        message: { type: "string", description: "Relay the full directive in English. Preserve literal copy, exclusions and stop conditions. One criterion per line, @code ID description (default), @review ID description for non-code, @constraint ID description, @stop production|store|publish|all reason, @receipt ID stage|submit|publish details. Split independently verifiable variants. To amend, begin with @replace REVISION reason and restate all scope. @defer or @cancel REVISION reason must stand alone." },
         workspace: { type: "string", description: "Optional Project root path (defaults to current project root)." },
         project: { type: "string", description: "Optional Member Project slug within the Product (required in >= 2-member Products when workspace is omitted)." },
         dispatchId: { type: "string", description: "Optional safe dispatch identifier for Product waitFor chaining (generated automatically when in a Product)." },
@@ -2411,10 +2411,20 @@ var sharedTools = {
       properties: {
         message: { type: "string", description: "Report message for Supervisor in English (Supervisor adapts to Owner's active conversation language when replying to Owner)." },
         workspace: { type: "string", description: "Optional Project root path." },
-        dispatchId: { type: "string", description: "Optional Product dispatchId settled by this report." },
+        dispatchId: { type: "string", description: "Required with revision for acceptance and completion." },
+        revision: { type: "string", description: "Immutable revision from lead_read_ledger requirements. Omitted outcome means progress only." },
+        proofs: { type: "array", description: "Explicit Lead acceptance by criterion. Send on progress before release. Code needs task, contractSeq, attempt and exact green sha. Receipts need the run ID or published tag.", items: { type: "object", properties: {
+          id: { type: "string" },
+          verification: { type: "string", description: "Specific behavior verified, method and result" },
+          task: { type: "string" },
+          contractSeq: { type: "integer" },
+          attempt: { type: "integer" },
+          sha: { type: "string" },
+          receipt: { type: "string" }
+        }, required: ["id", "verification"] } },
         outcome: {
           type: "string",
-          enum: ["complete", "blocked", "needs_human"],
+          enum: ["progress", "complete", "blocked", "needs_human"],
           description: "Optional outcome classification (`complete` settles waitFor dependents; `blocked` / `needs_human` fails them closed)."
         },
         contractDigest: {
@@ -2766,6 +2776,7 @@ var sharedTools = {
       type: "object",
       properties: {
         workspace: { type: "string", description: "Optional Project root path filter." },
+        requirements: { type: "object", description: "Lead or Supervisor only. List requirement revisions or read literal source and evidence by revision. Follow next and nextCriterion until null.", properties: { revision: { type: "string" }, offset: { type: "integer" }, criterionOffset: { type: "integer" } } },
         full: { type: "boolean", description: "When true, return every historical Task row instead of collapsing settled Tasks." }
       }
     }
@@ -2830,7 +2841,23 @@ var sharedRoles = {
   unbound: ["factory_dispatch_supervisor", "factory_status"]
 };
 sharedTools.supervisor_read_ledger = { ...sharedTools.factory_status, name: "supervisor_read_ledger" };
-sharedTools.lead_read_ledger = { ...sharedTools.factory_status, name: "lead_read_ledger" };
+sharedTools.lead_read_ledger = extendTool({ ...sharedTools.factory_status, name: "lead_read_ledger" }, {
+  shadowPair: { type: "object", description: "Optional Lead-only shadow check of two ready current-wave engineers. Logs a decision. Execution stays serial. Supply verified base SHA and two candidates. Use file:path, api:name, data:name, lifecycle:name, fixture:name, port:number, device:name or resource:name. List effects including migrations and shared API changes. Set complete only when all dependencies and resources are known.", properties: {
+    base: { type: "string" },
+    candidates: { type: "array", minItems: 2, maxItems: 2, items: { type: "object", properties: {
+      task: { type: "string" },
+      contractSeq: { type: "integer" },
+      ready: { type: "boolean" },
+      independent: { type: "boolean" },
+      complete: { type: "boolean" },
+      inputs: { type: "array", items: { type: "object", properties: { task: { type: "string" }, sha: { type: "string" } } } },
+      reads: { type: "array", items: { type: "string" } },
+      writes: { type: "array", items: { type: "string" } },
+      exclusive: { type: "array", items: { type: "string" } },
+      effects: { type: "array", items: { type: "string" } }
+    } } }
+  } }
+});
 sharedTools.lead_record_store_note = { ...sharedTools.supervisor_record_store_note, name: "lead_record_store_note" };
 sharedTools.supervisor_end_cycle = { name: "supervisor_end_cycle", description: "Finish this Supervisor turn and await the next Owner directive or Lead report.", inputSchema: { type: "object", properties: {} } };
 for (const [name, source] of Object.entries({ lead_dispatch_agent: "lead_spawn_agent", lead_merge: "lead_accept_task", lead_retire_task: "lead_close_task" })) {
@@ -4780,6 +4807,13 @@ async function handleToolCall(name, rawArgs) {
         statusWorkspaceFilter = targetProj.root;
       }
     }
+    if (isSeatRead && (args.requirements !== undefined || args.shadowPair !== undefined)) {
+      const reply = await roundTripSpool(ctx, {
+        id:randomId(), kind:"supervisor_report", message:"Read requirements", requirements:args.shadowPair===undefined ? args.requirements : {shadowPair:args.shadowPair},
+        project:statusProjectSlug, projectSlug:ctx.projectSlug, seat:ctx.role,
+      });
+      return reply.ok ? toolResult(reply.summary) : toolResult(reply.code + ": " + reply.message,true);
+    }
     return toolResult(
       formatFactoryStatus(ctx.stateDir, statusWorkspaceFilter, {
         ...(statusProjectSlug !== undefined ? { projectSlug: statusProjectSlug } : {}),
@@ -5675,8 +5709,8 @@ async function handleToolCall(name, rawArgs) {
     }
     let outcome;
     if (args.outcome !== undefined) {
-      if (args.outcome !== "complete" && args.outcome !== "blocked" && args.outcome !== "needs_human") {
-        return toolResult("lead_report_to_supervisor: `outcome` must be \"complete\", \"blocked\", or \"needs_human\".", true);
+      if (args.outcome !== "progress" && args.outcome !== "complete" && args.outcome !== "blocked" && args.outcome !== "needs_human") {
+        return toolResult("lead_report_to_supervisor: `outcome` must be \"progress\", \"complete\", \"blocked\", or \"needs_human\".", true);
       }
       outcome = args.outcome;
     }
@@ -5690,6 +5724,8 @@ async function handleToolCall(name, rawArgs) {
     const reply = await roundTripSpool(ctx, {
       id: randomId(),
       kind: "supervisor_report",
+      ...(args.revision !== undefined ? {revision:args.revision} : {}),
+      ...(args.proofs !== undefined ? {proofs:args.proofs} : {}),
       ...(workspace ? { workspace } : ctx.projectSlug ? { project: ctx.projectSlug } : {}),
       ...(ctx.projectSlug !== undefined ? { projectSlug: ctx.projectSlug } : {}),
       message,

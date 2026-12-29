@@ -3340,6 +3340,8 @@ test("Lead builds a substitute after a plugin restart during failed extraction",
   lead.cwd = f.projectRoot;
   await f.surface.leadEnsure({ projectRoot: f.projectRoot });
   const path = join(projectStateDir(f.stateDir, f.slug), "lead-handoff.md");
+  await f.leadMail.enqueueLeadMail(f.slug,{from:"supervisor",kind:"directive",text:"@stop production Internal only"});
+  await f.leadMail.pumpProjectLead(f.slug);
   writeFileSync(path, "# Durable prior handoff\nArchitecture survives restart.");
   await f.leadMail.onLeadTurnEnded({ agentId: lead.id, outcome: { kind: "completed" }, timeline: [] });
   f.leadMail.stop();
@@ -3353,6 +3355,7 @@ test("Lead builds a substitute after a plugin restart during failed extraction",
   await restarted.pumpProjectLead(f.slug);
   assert.match(handoffBodyOnDisk(path), /Plugin-built handover/);
   assert.match(f.fake.sent.find(item => item.agentId !== lead.id)!.text, /Plugin-built handover/);
+  assert.match(f.fake.sent.find(item => item.agentId !== lead.id)!.text, /production stop open Internal only/);
 });
 
 test("rotation_pending holds on an unsettled Task and an errored successor retains held mail until an Owner handoff", async (t) => {
@@ -4604,4 +4607,158 @@ test("Supervisor receives the screenshot decision only on an opted-in dispatch, 
   const dispatched = await f.leadMail.dispatchLead(parsed);
   assert.ok(dispatched.ok, dispatched.ok ? "" : dispatched.message);
   assert.deepEqual(readStoreReleaseRequest(f.stateDir, f.slug)?.screenshots, screenshots);
+});
+
+for (const variant of ["normal", "long", "stale", "progress"]) {
+  test("rotation experiment " + variant, async (t) => {
+    const lead: FakeAgent = { id: "current", status: "idle" };
+    const { slug, projectRoot, surface, leadMail, fake, stateDir } = makeSpooledRuntime(t, [lead]);
+    lead.labels = { seat: "lead", project: slug };
+    lead.cwd = projectRoot;
+    await surface.leadEnsure({ projectRoot });
+    const text =
+      "R1@1 Lookup\nR2@1 Delivery\nR3@1 Prices\n" +
+      "ş".repeat(1650) +
+      "\nR6@1 Replace full-width expiry banner with compact badge and contact popover on variants A and B.\n" +
+      "ß".repeat(2000) +
+      "\nR4@1 Sync\nR5@1 Print\nInternal only. No production.";
+    await leadMail.enqueueLeadMail(slug, { from: "supervisor", kind: "directive", text });
+    await leadMail.pumpProjectLead(slug);
+    assert(fake.sent.some((s) => s.agentId === lead.id && s.text.includes("R6@1")));
+    lead.lastUsage = { contextWindowUsedTokens: LEAD_ROTATE_TOKENS + 5000 };
+    if (variant === "progress")
+      await leadMail.enqueueLeadMail(slug, {
+        to: "supervisor",
+        from: "lead",
+        kind: "report",
+        text: "Partial progress",
+      });
+    await leadMail.onLeadTurnEnded({ agentId: lead.id, outcome: { kind: "completed" }, timeline: [] });
+    assert(readMailboxLines(stateDir, slug).some((e) => e.type === "mail_acked"));
+    const prose =
+      "1. Current Wave & In-Flight State\nLast wave.\n\n2. Open Questions & Owner Decisions\nNone\n" +
+      (variant === "long" ? "y".repeat(12000) : variant === "stale" ? "## Active Directive\nOld version" : "");
+    await leadMail.onLeadTurnEnded({
+      agentId: lead.id,
+      outcome: { kind: "completed" },
+      timeline: [{ type: "assistant_message", text: prose }],
+    });
+    const next = fake.sent.find((s) => s.agentId === "agent-created-1");
+    assert(next?.text.includes("# Lead handoff"));
+    assert(next?.text.includes("R6@1"), "missing requirement in delivered successor kickoff");
+    if (variant === "progress") {
+      const successor = fake.agents.find((a) => a.id === "agent-created-1")!;
+      successor.lastUsage = { contextWindowUsedTokens: LEAD_ROTATE_TOKENS + 5000 };
+      await leadMail.onLeadTurnEnded({ agentId: successor.id, outcome: { kind: "completed" }, timeline: [] });
+      await leadMail.onLeadTurnEnded({
+        agentId: successor.id,
+        outcome: { kind: "completed" },
+        timeline: [{ type: "assistant_message", text: prose }],
+      });
+      assert(fake.sent.find((s) => s.agentId === "agent-created-2")?.text.includes("R6@1"));
+    }
+  });
+}
+
+test("R1 scoped recovery, supersession, explicit deferral, duplicate and wrong-seat rejection", async (t) => {
+  const lead: FakeAgent = { id: "authorized", status: "idle" };
+  const f = makeSpooledRuntime(t, [lead]);
+  lead.labels = { seat: "lead", project: f.slug };
+  lead.cwd = f.projectRoot;
+  await f.surface.leadEnsure({ projectRoot: f.projectRoot });
+  const { enqueueLeadMail } = await import("../plugin/server/core/mailbox.ts");
+  const { requirementState, requirementBlock } = await import("../plugin/server/requirements.ts");
+  const mailbox = join(projectStateDir(f.stateDir, f.slug), "mailbox.jsonl");
+  const text = "@review test " + "đặt món 🥑".repeat(1000) + "\n@stop production Do not submit.";
+  const original = { from: "supervisor" as const, kind: "directive" as const, text, requestId: "replay" };
+  const revision = enqueueLeadMail(mailbox, original).mailId;
+  assert.equal(enqueueLeadMail(mailbox, original).mailId, revision);
+  assert.throws(() => enqueueLeadMail(mailbox, { ...original, text: "another message" }), /changed source/);
+  const other = enqueueLeadMail(mailbox, {
+    ...original,
+    requestId: "other",
+    text: "@review other Separate outcome",
+  }).mailId;
+  const req = {
+    id: "read",
+    kind: "supervisor_report" as const,
+    message: "Read",
+    seat: "lead" as const,
+    submitter: lead.id,
+    project: f.slug,
+  };
+  let result = "",
+    offset: number | null = 0;
+  while (offset !== null) {
+    const reply = await f.leadMail.reportSupervisor({ ...req, requirements: { revision, offset } });
+    assert(reply.ok, JSON.stringify(reply));
+    const page = JSON.parse(reply.summary!);
+    assert.equal(page.offset, offset);
+    result += page.text;
+    offset = page.next;
+  }
+  assert.equal(result, text);
+  for (const change of [{ projectSlug: "wrong" }, { seat: "agent" as const }, { submitter: "retired" }]) {
+    const reply = await f.leadMail.reportSupervisor({ ...req, ...change, requirements: { revision } });
+    assert.equal(reply.ok, false);
+  }
+  const updated = enqueueLeadMail(mailbox, {
+    ...original,
+    requestId: "edit",
+    text: "@replace " + revision + " changed scope\nA new unnumbered outcome\n@stop production Internal only",
+  }).mailId;
+  const stale = await f.leadMail.reportSupervisor({
+    ...req,
+    dispatchId: revision,
+    revision,
+    outcome: "complete",
+    proofs: [
+      { id: "test", verification: "Inspected" },
+      { id: "production", verification: "No submission" },
+    ],
+  });
+  assert.equal(stale.ok, false);
+  assert.deepEqual(
+    requirementState(mailbox).current.map((d) => d.revision),
+    [other, updated],
+  );
+  enqueueLeadMail(mailbox, { ...original, requestId: "defer", text: "@defer " + other + " pending Owner review" });
+  assert.deepEqual(
+    requirementState(mailbox).current.map((d) => d.revision),
+    [updated],
+  );
+  const ctx = { stateDir: f.stateDir, root: f.projectRoot, slug: f.slug, events: f.factory.ledger.events };
+  rmSync(join(projectStateDir(f.stateDir, f.slug), "requirements", updated + ".json"));
+  assert.match(requirementBlock(ctx, "publish")!, /Missing/);
+  assert.equal((await f.leadMail.reportSupervisor({ ...req, outcome: "progress" })).ok, true);
+  f.leadMail.rotateProjectMailbox(f.slug);
+  assert.equal(requirementState(mailbox).directives.length, 0);
+});
+
+test("R5.1 Replace now transfers Lead authority while an admitted Gate retains host capacity", async (t) => {
+  const { runGate } = await import("../plugin/server/core/gate.ts");
+  const { hostExecutionStatus } = await import("../plugin/server/core/host-execution.ts");
+  const f = makeSpooledRuntime(t);
+  f.fake.agents.push({ id: "lead-owner", provider: "pi/zai/glm-5.3", labels: { seat: "lead", project: f.slug }, cwd: f.projectRoot });
+  writeProjectRegistration(f.stateDir, f.slug, { root: f.projectRoot, lead: "lead-owner" });
+  const signal = new AbortController();
+  let notify!: () => void;
+  const launched = new Promise<void>(resolve => { notify = resolve; });
+  const gate = runGate({cmd:"exec sleep 15", cwd:f.projectRoot, signal:signal.signal, onSpawn:notify});
+  try {
+    await Promise.race([launched,gate]);
+    const before = hostExecutionStatus();
+    assert.equal(before.status,"running");
+    const reply = await f.leadMail.handoff({slug:f.slug,action:"replaceNow"});
+    assert.ok(reply.ok);
+    assert.notEqual(readProjectRegistration(f.stateDir,f.slug)?.lead,"lead-owner");
+    assert.deepEqual(hostExecutionStatus(),before);
+    const abort = new AbortController();
+    const next = await runGate({cmd:"exit 0",cwd:f.projectRoot,signal:abort.signal,onStage:()=>abort.abort()});
+    assert.ok(next.cancelled);
+  } finally {
+    signal.abort();
+    await gate;
+  }
+  assert.equal(hostExecutionStatus().status,"idle");
 });

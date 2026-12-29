@@ -16,7 +16,7 @@
  * Judging is mechanical: exact tokens, never substrings, so
  * `--force-with-lease`, `fetch -f`, `checkout -b` and `clean -n` stay clear.
  */
-import { isFactoryInfrastructureProcess, isTaskWorktreeScopedProcess } from "./process-policy.ts";
+import { unguardedExecution, isFactoryInfrastructureProcess, isTaskWorktreeScopedProcess } from "./process-policy.ts";
 import { inspectShellHeredocs, stripNonInterpreterHeredocs, rawShellSegments, quoteAwareWords, PROCESS_KILL_WRAPPER_PREFIXES, isTimeoutOrNiceOperand } from "./shell-heredoc-policy.ts";
 export { stripNonInterpreterHeredocs } from "./shell-heredoc-policy.ts";
 import { isMcpStdioLaunch } from "./mcp-launch-policy.ts";
@@ -1072,6 +1072,9 @@ export function judgeSeatShellCommand(
   }
   for (const segment of splitShellSegments(expandedCommand)) {
     if (isFactoryCliSegment(segment, projectRoot, stateDir, tmpDirs)) continue;
+    const words = quoteAwareWords(segment);
+    const reason = unguardedExecution(words, commandWordIndex(words));
+    if (reason) return { behavior: "deny", rule: "host-execution", reason };
     const segTokens = shellTokens(segment);
     const s1 = judgeS1(segTokens);
     if (s1.behavior === "deny") {
@@ -1231,6 +1234,9 @@ export function judgeShellCommand(command: string, roots: WritableRoots, memory?
   const s1 = judgeS1(tokens, inIsolatedWorktree);
   if (s1.behavior === "deny") return s1;
   for (const segment of splitShellSegments(expandedCommand)) {
+    const words = quoteAwareWords(segment);
+    const reason = unguardedExecution(words, commandWordIndex(words));
+    if (reason) return { behavior: "deny", rule: "host-execution", reason };
     const releaseFence = judgeReleaseFenceSegment(shellTokens(segment));
     if (releaseFence.behavior === "deny") return releaseFence;
   }

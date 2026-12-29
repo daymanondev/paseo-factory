@@ -1,3 +1,4 @@
+import { isDirective, preserveSource } from "./requirement-source.ts";
 import { appendFileSync, closeSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
@@ -52,6 +53,8 @@ export type LeadMailboxEvent =
       ts: string;
       type: "mail_queued";
       mailId: string;
+      sourceVersion?: 1;
+      directiveText?: string;
       requestId?: string;
       to?: MailRecipient;
       from: LeadMailFrom;
@@ -60,6 +63,8 @@ export type LeadMailboxEvent =
       storeRelease?: boolean;
       fromProject?: string;
       dispatchId?: string;
+      reportOutcome?: "progress" | "complete" | "blocked" | "needs_human";
+      reportRevision?: string;
       topologyRevision?: number;
       contractDigestSummary?: string;
       text: string;
@@ -109,6 +114,8 @@ export interface LeadMailItem {
   storeRelease?: boolean;
   fromProject?: string;
   dispatchId?: string;
+  reportOutcome?: "progress" | "complete" | "blocked" | "needs_human";
+  reportRevision?: string;
   topologyRevision?: number;
   contractDigestSummary?: string;
   text: string;
@@ -185,6 +192,8 @@ export function foldLeadMailboxEvents(events: readonly LeadMailboxEvent[]): Lead
           ...(evt.task === undefined ? {} : { task: evt.task }),
           ...(evt.storeRelease === undefined ? {} : { storeRelease: evt.storeRelease }),
           ...(evt.fromProject === undefined ? {} : { fromProject: evt.fromProject }),
+          ...(evt.reportOutcome === undefined ? {} : {reportOutcome:evt.reportOutcome}),
+          ...(evt.reportRevision === undefined ? {} : {reportRevision:evt.reportRevision}),
           ...(evt.dispatchId === undefined ? {} : { dispatchId: evt.dispatchId }),
           ...(evt.topologyRevision === undefined ? {} : { topologyRevision: evt.topologyRevision }),
           ...(evt.contractDigestSummary === undefined ? {} : { contractDigestSummary: evt.contractDigestSummary }),
@@ -265,6 +274,8 @@ export function foldLeadMailboxEvents(events: readonly LeadMailboxEvent[]): Lead
               ...(item.task === undefined ? {} : { task: item.task }),
               ...(item.storeRelease === undefined ? {} : { storeRelease: item.storeRelease }),
               ...(item.fromProject === undefined ? {} : { fromProject: item.fromProject }),
+              ...(item.reportOutcome === undefined ? {} : { reportOutcome: item.reportOutcome }),
+              ...(item.reportRevision === undefined ? {} : { reportRevision: item.reportRevision }),
               ...(item.dispatchId === undefined ? {} : { dispatchId: item.dispatchId }),
               ...(item.topologyRevision === undefined ? {} : { topologyRevision: item.topologyRevision }),
               ...(item.contractDigestSummary === undefined ? {} : { contractDigestSummary: item.contractDigestSummary }),
@@ -323,6 +334,7 @@ export function enqueueLeadMail(
   path: string,
   mail: {
     requestId?: string;
+    directiveText?: string;
     to?: MailRecipient;
     from: LeadMailFrom;
     kind: LeadMailKind;
@@ -330,6 +342,8 @@ export function enqueueLeadMail(
     storeRelease?: boolean;
     fromProject?: string;
     dispatchId?: string;
+    reportOutcome?: "progress" | "complete" | "blocked" | "needs_human";
+    reportRevision?: string;
     topologyRevision?: number;
     contractDigestSummary?: string;
     text: string;
@@ -337,11 +351,17 @@ export function enqueueLeadMail(
 ): QueuedEvent {
   if (mail.requestId) {
     const previous = readMailboxEvents(path).find(e => e.type === "mail_queued" && e.requestId === mail.requestId);
-    if (previous?.type === "mail_queued") return previous;
+    if (previous?.type === "mail_queued") {
+      if (isDirective(previous) && (previous.from!==mail.from || (previous.directiveText??previous.text)!==(mail.directiveText??mail.text)))
+        throw Error("Directive retry changed source");
+      return previous;
+    }
   }
   return appendMailboxEvent(path, {
     type: "mail_queued",
     mailId: randomUUID(),
+    ...(mail.kind === "directive" && mail.to !== "supervisor" && (mail.from === "owner" || mail.from === "supervisor") ? {sourceVersion: 1 as const} : {}),
+    ...(mail.directiveText === undefined ? {} : { directiveText: mail.directiveText }),
     ...(mail.requestId === undefined ? {} : { requestId: mail.requestId }),
     ...(mail.to === undefined ? {} : { to: mail.to }),
     from: mail.from,
@@ -349,6 +369,8 @@ export function enqueueLeadMail(
     ...(mail.task === undefined ? {} : { task: mail.task }),
     ...(mail.storeRelease === undefined ? {} : { storeRelease: mail.storeRelease }),
     ...(mail.fromProject === undefined ? {} : { fromProject: mail.fromProject }),
+    ...(mail.reportOutcome === undefined ? {} : {reportOutcome:mail.reportOutcome}),
+    ...(mail.reportRevision === undefined ? {} : {reportRevision:mail.reportRevision}),
     ...(mail.dispatchId === undefined ? {} : { dispatchId: mail.dispatchId }),
     ...(mail.topologyRevision === undefined ? {} : { topologyRevision: mail.topologyRevision }),
     ...(mail.contractDigestSummary === undefined ? {} : { contractDigestSummary: mail.contractDigestSummary }),
@@ -519,6 +541,7 @@ function appendMailboxEvent<T extends PendingMailboxEvent>(path: string, pending
   mkdirSync(dirname(path), { recursive: true });
   const events = readMailboxEvents(path);
   const record = { seq: (events.at(-1)?.seq ?? 0) + 1, ts: new Date().toISOString(), ...pending } as T & { seq: number; ts: string };
+  if (isDirective(record)) preserveSource(path, record);
   appendFileSync(path, `${JSON.stringify(record)}\n`);
   return record;
 }
@@ -581,6 +604,10 @@ function shapeIsValid(evt: LeadMailboxEvent, prevSeq: number): boolean {
         (asRecord.task === undefined || typeof asRecord.task === "string") &&
         (asRecord.storeRelease === undefined || typeof asRecord.storeRelease === "boolean") &&
         (asRecord.fromProject === undefined || typeof asRecord.fromProject === "string") &&
+        (asRecord.directiveText === undefined || typeof asRecord.directiveText === "string") &&
+        (asRecord.sourceVersion === undefined || asRecord.sourceVersion === 1) &&
+        (asRecord.reportOutcome === undefined || ["progress", "complete", "blocked", "needs_human"].includes(String(asRecord.reportOutcome))) &&
+        (asRecord.reportRevision === undefined || typeof asRecord.reportRevision === "string") &&
         (asRecord.dispatchId === undefined || typeof asRecord.dispatchId === "string") &&
         (asRecord.topologyRevision === undefined || (typeof asRecord.topologyRevision === "number" && Number.isInteger(asRecord.topologyRevision) && asRecord.topologyRevision >= 0)) &&
         (asRecord.contractDigestSummary === undefined || typeof asRecord.contractDigestSummary === "string") &&
@@ -759,6 +786,7 @@ export function aggregateActiveDirective(
   events: readonly LeadMailboxEvent[],
   options?: AggregateActiveDirectiveOptions,
 ): string | null {
+  const settled = new Set<string>();
   let latestStandaloneReport: ReportBoundary | undefined;
   for (let i = 0; i < events.length; i += 1) {
     const evt = events[i]!;
@@ -768,6 +796,10 @@ export function aggregateActiveDirective(
       evt.from === "lead" &&
       evt.kind === "report"
     ) {
+      if (evt.reportOutcome !== undefined) {
+        if(evt.reportOutcome==="complete" && evt.reportRevision) settled.add(evt.reportRevision);
+        continue;
+      }
       const candidate: ReportBoundary = {
         ts: evt.ts,
         tsMs: parseTimestampMs(evt.ts),
@@ -793,6 +825,10 @@ export function aggregateActiveDirective(
         evt.kind === "report" &&
         (projectSlug === undefined || evt.fromProject === projectSlug)
       ) {
+        if (evt.reportOutcome !== undefined) {
+          if(evt.reportOutcome==="complete" && evt.reportRevision) settled.add(evt.reportRevision);
+          continue;
+        }
         const candidate: ReportBoundary = {
           ts: evt.ts,
           tsMs: parseTimestampMs(evt.ts),
@@ -817,6 +853,7 @@ export function aggregateActiveDirective(
     ) {
       continue;
     }
+    if (settled.has(evt.mailId)) continue;
     if (latestStandaloneReport !== undefined && !isDirectiveAfterStandaloneBoundary(evt, i, latestStandaloneReport)) {
       continue;
     }

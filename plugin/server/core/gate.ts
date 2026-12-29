@@ -1,3 +1,4 @@
+import { withHostExecution, type Execution } from "./host-execution.ts";
 import { spawn } from "node:child_process";
 import { inspectArtifact } from "./artifact.ts";
 import { killProcessGroup } from "./process-policy.ts";
@@ -19,6 +20,7 @@ export interface GateInput {
   shutdownSignal?: AbortSignal | undefined;
   /** Note recorded when aborted via `signal` (defaults to `"cancelled-by-owner"`). */
   cancelNote?: string | undefined;
+  beforeLaunch?:()=>Promise<void>;
   /** Optional callback invoked right after spawning with the shell PID (diagnostic metadata only). */
   onStage?: (stage:string)=>void;
   onSpawn?: ((pid: number | undefined) => void) | undefined;
@@ -65,28 +67,30 @@ function resolvedCancelNote(signal: AbortSignal | undefined, cancelNote: string 
  * level up, in `gate-<task>-<attempt>.log` next to the report.
  */
 export function runGate(input: GateInput): Promise<GateResult> {
+  const { signal, shutdownSignal, cancelNote } = input;
+
+  const cancelled = () => !!(signal?.aborted || shutdownSignal?.aborted);
+  const onCancel = (): GateResult => ({
+    exit: null,
+    verdict: "red",
+    timedOut: false,
+    ...(shutdownSignal?.aborted
+      ? { note: "daemon-shutdown", abortedOnShutdown: true }
+      : { note: resolvedCancelNote(signal, cancelNote), cancelled: true }),
+  });
+  if (cancelled()) return Promise.resolve(onCancel());
+
+  return withHostExecution<GateResult>("gate", async job => {
+    if (input.beforeLaunch) await input.beforeLaunch();
+    return cancelled() ? onCancel() : spawnGate(input, job);
+  }, {
+    cancelled, onCancel, onWait: () => input.onStage?.("Waiting for host"),
+  });
+}
+
+function spawnGate(input: GateInput, job: Execution): Promise<GateResult> {
   const { cmd, cwd, artifact, signal, shutdownSignal, cancelNote, onSpawn } = input;
   const timeoutMs = input.timeoutMs ?? DEFAULT_GATE_TIMEOUT_MS;
-
-  if (shutdownSignal?.aborted) {
-    return Promise.resolve({
-      exit: null,
-      verdict: "red",
-      note: "daemon-shutdown",
-      timedOut: false,
-      abortedOnShutdown: true,
-    });
-  }
-  if (signal?.aborted) {
-    return Promise.resolve({
-      exit: null,
-      verdict: "red",
-      note: resolvedCancelNote(signal, cancelNote),
-      timedOut: false,
-      cancelled: true,
-    });
-  }
-
   return new Promise((resolve, reject) => {
     let raw = "";
     let timedOut = false;
@@ -98,7 +102,7 @@ export function runGate(input: GateInput): Promise<GateResult> {
     // kill the whole tree (npm spawns children), not just the shell.
     // NODE_TEST_CONTEXT must not leak: it switches a nested `node --test`
     // gate into silent child mode (0 tests, exit 0 — a false green).
-    const env = { ...process.env };
+    const env: NodeJS.ProcessEnv = { ...process.env, ...job.env };
     delete env.NODE_TEST_CONTEXT;
     const child = spawn(cmd, {
       shell: true,
@@ -107,6 +111,7 @@ export function runGate(input: GateInput): Promise<GateResult> {
       env,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    job.track(child.pid, process.platform !== "win32");
     onSpawn?.(child.pid);
 
     // One interleaved stream, kept from the end: the note's summary and the

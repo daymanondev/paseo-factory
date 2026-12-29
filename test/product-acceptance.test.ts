@@ -464,7 +464,7 @@ test("Acceptance (Seam 2 & 3): Parallel waitFor fan-out, lead_needs_human + repo
         jsonrpc: "2.0",
         id: 2,
         method: "tools/call",
-        params: { name: "supervisor_dispatch_lead", arguments: { project: fx.regBe.slug, dispatchId: "dsp_be_1", message: "Add taxCode field" } },
+        params: { name: "supervisor_dispatch_lead", arguments: { project: fx.regBe.slug, dispatchId: "dsp_be_1", message: "@review schema Review taxCode field" } },
       },
       {
         jsonrpc: "2.0",
@@ -503,6 +503,8 @@ test("Acceptance (Seam 2 & 3): Parallel waitFor fan-out, lead_needs_human + repo
           name: "lead_report_to_supervisor",
           arguments: {
             dispatchId: "dsp_be_1",
+            revision: readDispatchDeps(fx.stateDir, "pos-tax").dispatches.dsp_be_1!.mailId,
+            proofs: [{ id: "schema", verification: "Inspected the updated contract and confirmed the expected schema." }],
             outcome: "complete",
             message: "taxCode added to OpenAPI",
             contractDigest: { summary: "Added taxCode field", contractFiles: ["contracts/openapi.yaml"] },

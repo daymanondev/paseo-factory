@@ -1,3 +1,5 @@
+import { withHostExecution, type Execution } from "./core/host-execution.ts";
+import { requirementBlock, receiptRevisions } from "./requirements.ts";
 /**
  * Store Release Server Bridge (ADR 0066):
  * runs strictly inside the plugin server (never inside bridge.mjs or a seat
@@ -333,6 +335,32 @@ function isRemoteRunCurrentlyQueued(opts: {
 }
 
 export const builtinStoreReleaseRunner: StoreReleaseRunner = (call) =>
+  withHostExecution("store", job => spawnStoreRunner(call, job));
+
+function admittedStoreRun(
+  input: StoreReleaseInput | PlayOperationInput,
+  runner: StoreReleaseRunner,
+  call: StoreReleaseRunnerCall,
+  prepare?: () => (output: StoreReleaseRunnerOutput) => void,
+) {
+  const expected = headCommitSync(input.projectRoot);
+  return withHostExecution("store", async job => {
+    if (readStoreReleaseSettings(input.stateDir, input.projectSlug).mode === "off") {
+      throw Error("Store release permission was revoked while waiting for host execution");
+    }
+    if (headCommitSync(input.projectRoot) !== expected) throw Error("Project HEAD changed while waiting for host execution");
+    const blocked = storeRequirementBlock(input);
+    if (blocked) throw Error(blocked);
+    const cleanup = prepare?.();
+    const output = await (runner === builtinStoreReleaseRunner
+      ? spawnStoreRunner(call, job)
+      : runner({ ...call, env: { ...call.env, ...job.env } }));
+    if (cleanup) job.afterDrain(() => cleanup(output));
+    return output;
+  });
+}
+
+const spawnStoreRunner = (call: StoreReleaseRunnerCall, job: Execution) =>
   new Promise<StoreReleaseRunnerOutput>((resolvePromise, reject) => {
     const explicitTimeout =
       typeof call.timeoutMs === "number" && Number.isFinite(call.timeoutMs) && call.timeoutMs >= 0
@@ -351,7 +379,7 @@ export const builtinStoreReleaseRunner: StoreReleaseRunner = (call) =>
     try {
       child = spawn(process.execPath, [call.binPath, ...call.args], {
         cwd: call.cwd,
-        env: { ...process.env, ...call.env },
+        env: { ...process.env, ...call.env, ...job.env },
         stdio: ["ignore", "pipe", "pipe"],
         detached: process.platform !== "win32",
         windowsHide: true,
@@ -362,6 +390,7 @@ export const builtinStoreReleaseRunner: StoreReleaseRunner = (call) =>
     }
 
     const childPid = child.pid;
+    job.track(childPid, process.platform !== "win32");
     let settled = false;
     let timedOut = false;
     let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
@@ -680,6 +709,13 @@ interface ValidatedStoreReleaseContext {
   syncedRemote?: { branch: string; commit: string };
 }
 
+function storeRequirementBlock(input:StoreReleaseInput | PlayOperationInput,head?:string) {
+  if(["probe","inspect-store","audit-listing","watch-review","reconcile-store"].includes(input.action)) return undefined;
+  const production=["submit","submit-review","prepare-production"].includes(input.action) ||
+    (input.action==="resume" && readStoreReleaseRequest(input.stateDir,input.projectSlug)?.target!=="staging");
+  return requirementBlock({stateDir:input.stateDir,slug:input.projectSlug,root:input.projectRoot,events:input.factory.ledger.events},
+    production?"production":input.action,head ?? headCommitSync(input.projectRoot));
+}
 const failStoreRelease = (code: string, message: string): StoreReleaseResult => ({ ok: false, code, message });
 
 async function runGitCli(
@@ -700,6 +736,7 @@ async function runGitCli(
  * `Execution target = github-actions` and `HEAD` is not yet reachable on `origin/*`.
  */
 async function syncBranchForRemoteStoreRelease(input: {
+  request: StoreReleaseInput;
   projectRoot: string;
   branch: string;
   commit: string;
@@ -733,6 +770,8 @@ async function syncBranchForRemoteStoreRelease(input: {
     return { ok: true };
   }
 
+  const blocked=storeRequirementBlock(input.request,input.commit);
+  if(blocked) return {ok:false,code:"requirements-not-ready",message:blocked};
   const pushRes = await runGitCli(
     input.runner,
     ["push", "origin", `HEAD:refs/heads/${input.branch}`],
@@ -979,6 +1018,7 @@ async function validateStoreReleasePreconditions(
     }
     if (executionTarget === "github-actions") {
       const syncRes = await syncBranchForRemoteStoreRelease({
+    request:input,
         projectRoot: input.projectRoot,
         branch: integrity.branch,
         commit: integrity.commit,
@@ -1019,7 +1059,9 @@ async function runStoreReleaseProbe(
 ): Promise<StoreReleaseResult> {
   let out: StoreReleaseRunnerOutput;
   try {
-    out = await runner({
+    const blocked=storeRequirementBlock(input);
+    if(blocked) throw Error(blocked);
+    out = await admittedStoreRun(input, runner, {
       binPath: ctx.runnerBin.binPath,
       args: cliArgs,
       cwd: input.projectRoot,
@@ -2133,6 +2175,7 @@ async function maybeSyncCompletedStoreReleaseBranch(params: {
     return `Remote branch sync skipped: checked-out branch ${integrity.branch} does not match configured release branch ${pinnedBranch}`;
   }
   const syncRes = await syncBranchForRemoteStoreRelease({
+    request:input,
     projectRoot: input.projectRoot,
     branch: integrity.branch,
     commit: integrity.commit,
@@ -2160,19 +2203,40 @@ async function settleStoreReleaseRun(params: {
 }): Promise<StoreReleaseSettledPause | undefined> {
   const { input, ctx, action, trackingRunId, runner, vaultRunner, cliArgs, runnerEnv, runStartedAt } = params;
   const isLocalRun = ctx.effectiveExecutionTarget === "local";
-  const preRunTrackedDirty = isLocalRun ? listTrackedDirtyPathsOnRoot(input.projectRoot) : null;
-  const headBefore = isLocalRun ? headCommitSync(input.projectRoot) : undefined;
-  const maybeRestoreLeakedBuildFiles = (pbxprojOnly: boolean): string[] => {
-    if (!isLocalRun || preRunTrackedDirty === null) return [];
-    return restoreEphemeralStoreBuildMutationsOnRoot(input.projectRoot, {
-      preExistingDirtyPaths: preRunTrackedDirty,
-      ...(headBefore !== undefined ? { headBefore } : {}),
-      pbxprojOnly,
-    }).restoredPaths;
+  let restoredLeakedBuildFiles: string[] = [];
+  const prepare = () => {
+    const settings = readStoreReleaseSettings(input.stateDir, input.projectSlug);
+    const request = readStoreReleaseRequest(input.stateDir, input.projectSlug);
+    if (settings.mode !== ctx.mode || JSON.stringify(request) !== JSON.stringify(ctx.pendingRequest)) {
+      throw Error("Store authorization changed while waiting for host execution");
+    }
+    // Take the backup boundary after waiting. An edit made during the wait
+    // belongs to the user and must never be rolled back as build residue.
+    const preExistingDirtyPaths = isLocalRun ? listTrackedDirtyPathsOnRoot(input.projectRoot) : null;
+    const headBefore = isLocalRun ? headCommitSync(input.projectRoot) : undefined;
+    return (output: StoreReleaseRunnerOutput) => {
+      if (!preExistingDirtyPaths) return;
+      const stdoutObj = parseJsonObject(output.stdout) as ParsedRunnerSummary | null;
+      const isDay0Hole =
+        stdoutObj?.status === "paused-hole" &&
+        (stdoutObj.pausedAtHole?.kind === "day0-store-init" ||
+          stdoutObj.phases?.some(
+            (p) =>
+              p.state === "paused-hole" &&
+              (p.hole === "day0-store-init" || (isPlainRecord(p.hole) && p.hole.kind === "day0-store-init")),
+          ));
+      restoredLeakedBuildFiles = restoreEphemeralStoreBuildMutationsOnRoot(input.projectRoot, {
+        preExistingDirtyPaths,
+        ...(headBefore !== undefined ? { headBefore } : {}),
+        pbxprojOnly: !output.timedOut && Boolean(isDay0Hole),
+      }).restoredPaths;
+    };
   };
   let out: StoreReleaseRunnerOutput;
   try {
-    out = await runner({
+    const blocked=storeRequirementBlock(input);
+    if(blocked) throw Error(blocked);
+    out = await admittedStoreRun(input, runner, {
       binPath: ctx.runnerBin.binPath,
       args: cliArgs,
       cwd: input.projectRoot,
@@ -2183,7 +2247,7 @@ async function settleStoreReleaseRun(params: {
       runId: trackingRunId,
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
       ...(input.graceMs !== undefined ? { graceMs: input.graceMs } : {}),
-    });
+    }, prepare);
   } catch (error) {
     await recordAndNotifyStoreReleaseFailure({
       input,
@@ -2202,7 +2266,7 @@ async function settleStoreReleaseRun(params: {
     typeof stdoutObj?.id === "string" && stdoutObj.id.trim() !== "" ? stdoutObj.id.trim() : trackingRunId;
 
   if (out.timedOut === true) {
-    const restoredOnTimeout = maybeRestoreLeakedBuildFiles(false);
+    const restoredOnTimeout = restoredLeakedBuildFiles;
     const effectiveTimeoutMs = input.timeoutMs ?? DEFAULT_RUNNER_TIMEOUT_MS;
     const preferredRunIds = [
       ...(typeof stdoutObj?.id === "string" && stdoutObj.id.trim() !== "" ? [stdoutObj.id.trim()] : []),
@@ -2245,15 +2309,6 @@ async function settleStoreReleaseRun(params: {
 
   // Day-0 Android keystore write-back on both `paused-hole` (day0-store-init) and `completed`
   const keystoreWriteBackNote = await maybeWriteBackAndroidKeystore(input, stdoutObj, vaultRunner);
-  const isDay0Hole =
-    stdoutObj?.status === "paused-hole" &&
-    (stdoutObj.pausedAtHole?.kind === "day0-store-init" ||
-      stdoutObj.phases?.some(
-        (p) =>
-          p.state === "paused-hole" &&
-          (p.hole === "day0-store-init" || (isPlainRecord(p.hole) && p.hole.kind === "day0-store-init")),
-      ));
-  const restoredLeakedBuildFiles = maybeRestoreLeakedBuildFiles(Boolean(isDay0Hole));
   const restoredBuildFilesNote =
     restoredLeakedBuildFiles.length > 0
       ? `Restored ephemeral build file(s): ${restoredLeakedBuildFiles.join(", ")}`
@@ -2386,6 +2441,8 @@ async function settleStoreReleaseRun(params: {
       }
       input.factory.ledger.append({
         event: "store_release_completed",
+        projectSlug:input.projectSlug,
+        trackingRunId,
         runId: settledRunId,
         action,
         platforms: settledPlatforms,
@@ -2478,6 +2535,8 @@ async function runPlayAction(input: PlayOperationInput) {
   if (!runId && !["inspect-store", "audit-listing", "sync-listing"].includes(action)) {
     return fail("play-run-required", "Specify the Android upload run ID.");
   }
+  const blocked=storeRequirementBlock(input);
+  if(blocked) return fail("requirements-not-ready",blocked);
   const checked = await validateStoreReleasePreconditions(
     { ...input, action: "probe", platforms: ["android"] }, input.vaultRunner ?? builtinVaultRunner,
   );
@@ -2489,6 +2548,7 @@ async function runPlayAction(input: PlayOperationInput) {
   if (["sync-listing", "create-draft", "submit-review"].includes(action)) {
     const target = action === "submit-review" ? "production" : "staging";
     const plan = await input.factory.history.runOperation(() => {
+      if(storeRequirementBlock(input)) return undefined;
       const req = readStoreReleaseRequest(stateDir, projectSlug);
       if (!req || req.target !== target || req.platforms?.length !== 1 || req.platforms[0] !== "android" ||
           req.resumeRunId !== runId || !isPlainRecord(req.resolution) || req.resolution.playAction !== action ||
@@ -2502,7 +2562,9 @@ async function runPlayAction(input: PlayOperationInput) {
   }
   const runner = input.runner ?? builtinStoreReleaseRunner;
   try {
-    const out = await runner({
+    const changed=storeRequirementBlock(input);
+    if(changed) return fail("requirements-not-ready",changed);
+    const out = await admittedStoreRun(input, runner, {
       binPath: checked.ctx.runnerBin.binPath, cwd: projectRoot, args,
       env: { PASEO_HOME: paseoHome, PATH: buildVaultPath(process.env.PATH ?? "") },
       timeoutMs: input.timeoutMs ?? DEFAULT_RUNNER_TIMEOUT_MS,
@@ -2524,6 +2586,8 @@ export async function storeReleaseProject(input: StoreReleaseInput): Promise<Sto
   const runner = input.runner ?? builtinStoreReleaseRunner;
   const vaultRunner = input.vaultRunner ?? builtinVaultRunner;
 
+  const blocked=storeRequirementBlock(input);
+  if(blocked) return failStoreRelease("requirements-not-ready",blocked);
   const validated = await validateStoreReleasePreconditions(input, vaultRunner);
   if (!validated.ok) return validated.result;
   const ctx = validated.ctx;
@@ -2563,10 +2627,13 @@ export async function storeReleaseProject(input: StoreReleaseInput): Promise<Sto
     return failStoreRelease("play-edit-busy", "Wait for the active Play edit before starting an Android release.");
   }
   const action = input.action;
+  const changed=storeRequirementBlock(input);
+  if(changed) return failStoreRelease("requirements-not-ready",changed);
   const trackingRunId = ctx.effectiveRunId ?? `store-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
 
   input.factory.ledger.append({
     event: "store_release_started",
+    projectSlug:input.projectSlug, requirementRevisions:receiptRevisions(input.stateDir,input.projectSlug,action),
     runId: trackingRunId,
     action,
     platforms: ctx.effectivePlatforms,

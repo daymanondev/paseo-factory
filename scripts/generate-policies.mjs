@@ -23,6 +23,7 @@ async function compile(source, globalName) {
 }
 
 const targets = [
+  ["src/host-execution.ts", "plugin/bin/host-execution.mjs"],
   ["src/usage-status.ts", "plugin/bin/usage-status.mjs"],
   ["src/gate-queue-status.ts", "plugin/bin/gate-queue-status.mjs"],
   ["src/agy-transcript.ts", "plugin/bin/agy-transcript.mjs"],

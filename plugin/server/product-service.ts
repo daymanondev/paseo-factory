@@ -179,7 +179,8 @@ export interface HandleSupervisorReportInput {
   projectRoot: string;
   message: string;
   dispatchId?: string;
-  outcome?: "complete" | "blocked" | "needs_human";
+  outcome?: "progress" | "complete" | "blocked" | "needs_human";
+  verifyCompletion?: () => void;
   contractDigest?: Partial<Omit<ContractHandoffDigest, "fromProject" | "recordedAt">>;
   hasUnresolvedNeedsHuman?: boolean;
 }
@@ -1376,6 +1377,9 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
         };
       }
 
+      if(input.outcome!=="complete" || !input.dispatchId || !input.verifyCompletion)
+        return {blocked:false,settledIds:[],releasedDispatchIds:[],affectedBlockedIds:[]};
+      const verifyCompletion=input.verifyCompletion;
       const member = product.members.find((m) => m.slug === input.projectSlug);
       const releasedTargets: string[] = [];
 
@@ -1383,7 +1387,7 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
         const depsFile = readDispatchDeps(deps.stateDir, product.slug);
         const matchingUpstream = Object.values(depsFile.dispatches).filter((node) => {
           if (node.status !== "dispatched") return false;
-          if (input.dispatchId !== undefined) return node.dispatchId === input.dispatchId;
+          if (input.dispatchId !== undefined) return node.targetProject === input.projectSlug && node.dispatchId === input.dispatchId;
           return node.targetProject === input.projectSlug;
         });
         if (matchingUpstream.length === 0) {
@@ -1414,6 +1418,7 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
             : {}),
         });
 
+        verifyCompletion();
         const settled = settleProductDispatches(deps.stateDir, product.slug, {
           projectSlug: input.projectSlug,
           ...(input.dispatchId !== undefined ? { dispatchId: input.dispatchId } : {}),
@@ -1458,6 +1463,7 @@ export function createProductService(deps: ProductServiceDeps): ProductService {
                 kind: "directive",
                 ...(isStoreRelease ? { storeRelease: true } : {}),
                 dispatchId: rel.node.dispatchId,
+                directiveText: rel.node.message,
                 contractDigestSummary: digest.summary,
                 text,
               });

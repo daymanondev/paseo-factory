@@ -183,13 +183,18 @@ test("Spool ignores forged owner bindings and refuses overlapping current Contra
   assert.equal(readFileSync(factory.ledger.path, "utf8"), before);
 });
 
-test("independent Gates stay concurrent and their real external Spool continuations do not deadlock pending imports", { timeout: 15_000 }, async (t) => {
+test("independent claims retain both leases while serial Gates use real Spool continuations during pending imports", { timeout: 15_000 }, async (t) => {
   const { factory, sources, workspace, sha, stateDir, dir } = fixture(t);
   const { createServer } = await import("node:http");
   const { createChoke } = await import("../plugin/server/choke.ts");
   const entered = deferred();
   const responses: import("node:http").ServerResponse[] = [];
-  const server = createServer((_request, response) => { responses.push(response); if (responses.length === 2) entered.resolve(); });
+  const second = deferred();
+  const server = createServer((_request, response) => {
+    responses.push(response);
+    if (responses.length === 1) entered.resolve();
+    else second.resolve();
+  });
   server.listen(0, "127.0.0.1");
   await new Promise<void>((done) => server.once("listening", done));
   t.after(() => { for (const response of responses) response.end(); server.closeAllConnections(); server.close(); });
@@ -207,7 +212,13 @@ test("independent Gates stay concurrent and their real external Spool continuati
   const staged = factory.history.stage(sources);
   assert.equal(staged.status, "pending");
   assert.equal(factory.history.activeOperations, 2, "both Gate pipelines acquired independent leases");
-  for (const response of responses) response.end("resume");
+  assert.equal(responses.length, 1);
+  assert.equal(factory.ledger.events.filter(e => e.event === "gate_started").length, 1);
+  responses[0]!.end("resume");
+  await second.promise;
+  assert.equal(factory.ledger.events.filter(e => e.event === "permit_allowed").length, 1);
+  assert.equal(factory.history.status()[0]?.status, "pending");
+  responses[1]!.end("resume");
   const outcomes = await claims;
   assert.ok("ok" in outcomes[0]! && outcomes[0].ok);
   assert.equal(outcomes[1]?.verdict, "green", JSON.stringify(outcomes));

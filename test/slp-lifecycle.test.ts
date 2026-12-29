@@ -605,20 +605,33 @@ test("on-request lifecycle: Supervisor dispatch carries release intent, Lead lea
   const supDispatch = await callMcpTool({
     args: ["--correlation", supAgent.env.PASEO_FACTORY_CORRELATION!, "--state-dir", stateDir],
     toolName: "supervisor_dispatch_lead",
-    toolArgs: { message: "Release v0.14.0 after final wave.", release: { version: "0.14.0" } },
+    toolArgs: { message: "@code wave Complete final wave.\n@receipt tag publish Release v0.14.0 after final wave.", release: { version: "0.14.0" } },
   });
   assert.notEqual(supDispatch.isError, true, supDispatch.text);
   const leadAgent = agents.find((a) => a.labels.seat === "lead")!;
   await leadMail.onLeadTurnEnded({ agentId: leadAgent.id, outcome: { kind: "completed" }, timeline: [] });
 
   // Land accepted wave matching HEAD
-  factory.setContract({ task: "T-REL", workspace: projectRoot, gate: "true", artifact: "CHANGELOG.md" });
-  factory.ledger.append({ event: "claim_reported", task: "T-REL", attempt: 1, sha: headSha });
+  factory.setContract({ task: "T-REL", workspace: projectRoot, gate: "true", gateTier:"checkpoint", artifact: "CHANGELOG.md" });
+  factory.ledger.append({ event: "claim_reported", task: "T-REL", attempt: 1, sha: headSha, handoff:{outcome:"complete",scope:"CHANGELOG.md",verification:"Release notes match the release",unknowns:"none"} });
   factory.ledger.append({ event: "gate_started", task: "T-REL", attempt: 1, cmd: "true" });
   factory.ledger.append({ event: "gate_finished", task: "T-REL", attempt: 1, exit: 0, verdict: "green", note: "ok", sha: headSha });
   factory.ledger.append({ event: "report_written", task: "T-REL", attempt: 1, path: "report-T-REL-1.md" });
   await factory.accept({ task: "T-REL", attempt: 1, accepted_by: "lead" });
 
+  const seatArgs = ["--correlation", leadAgent.env.PASEO_FACTORY_CORRELATION!, "--state-dir", stateDir];
+  const denied = await callMcpTool({args:seatArgs,toolName:"lead_release",toolArgs:{version:"0.14.0"}});
+  assert.equal(denied.isError,true);
+  assert.match(denied.text,/requirements-not-ready/);
+  const index=await callMcpTool({args:seatArgs,toolName:"lead_read_ledger",toolArgs:{requirements:{}}});
+  assert.notEqual(index.isError,true,index.text);
+  const {revision,dispatchId}=JSON.parse(index.text).rows[0];
+  const contractSeq=factory.contractFor("T-REL")!.seq;
+  const accepted=await callMcpTool({args:seatArgs,toolName:"lead_report_to_supervisor",toolArgs:{
+    message:"Verified final wave",revision,dispatchId,outcome:"progress",
+    proofs:[{id:"wave",task:"T-REL",attempt:1,contractSeq,sha:headSha,verification:"Verified the release notes on the accepted commit"}]
+  }});
+  assert.notEqual(accepted.isError,true,accepted.text);
   // First lead_release succeeds and consumes the one-shot request
   const firstRelease = await callMcpTool({
     args: ["--correlation", leadAgent.env.PASEO_FACTORY_CORRELATION!, "--state-dir", stateDir],
@@ -629,6 +642,11 @@ test("on-request lifecycle: Supervisor dispatch carries release intent, Lead lea
   assert.match(firstRelease.text, /v0\.14\.0/);
   assert.match(firstRelease.text, /https:\/\/github\.com\/owner\/demo\/releases\/tag\/v0\.14\.0/);
 
+  const finished=await callMcpTool({args:seatArgs,toolName:"lead_report_to_supervisor",toolArgs:{
+    message:"Published",revision,dispatchId,outcome:"complete",
+    proofs:[{id:"tag",receipt:"v0.14.0",verification:"Verified the published tag"}]
+  }});
+  assert.notEqual(finished.isError,true,finished.text);
   // Second lead_release on the same on-request Project refuses with no-release-intent
   const secondRelease = await callMcpTool({
     args: ["--correlation", leadAgent.env.PASEO_FACTORY_CORRELATION!, "--state-dir", stateDir],

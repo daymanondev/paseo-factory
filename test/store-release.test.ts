@@ -5505,3 +5505,179 @@ test("storeReleaseProject fast-forward pushes unpushed repair + post-stage auto-
     `expected non-fatal sync warning in Lead wakeup, got: ${wakeups.join("\n---\n")}`,
   );
 });
+
+test("R3 six outcomes require both variants before release, and staging proof before final closure", async (t) => {
+  const { enqueueLeadMail } = await import("../plugin/server/core/mailbox.ts");
+  const { reviewRequirements, requirementBlock } = await import("../plugin/server/requirements.ts");
+  const dir = makeTempDir("requirements-stage-");
+  disposeDir(t, dir);
+  const paseoHome = join(dir, "home"),
+    stateDir = join(paseoHome, "state");
+  const root = makeMobileRepo(dir, ["android"]);
+  const reg = ensureProjectRegistered(stateDir, root);
+  assert(reg.ok);
+  const { slug } = reg;
+  const factory = createFactory({ stateDir: join(stateDir, "projects", slug) });
+  t.after(() => factory.history.stop());
+  const mailbox = join(factory.stateDir, "mailbox.jsonl");
+  const source = enqueueLeadMail(mailbox, {
+    from: "supervisor",
+    kind: "directive",
+    text: [
+      "@code R1 Lookup",
+      "@code R2 Sync",
+      "@code R3 Pricing",
+      "@code R6-A Compact badge with contact popover on A",
+      "@code R6-B Compact badge with contact popover on B",
+      "@code R4 Print",
+      "@code R5 Checkout",
+      "@stop production Internal only",
+      "@receipt internal stage Require a staging receipt",
+    ].join("\n"),
+  });
+  const ctx = {
+    stateDir,
+    root,
+    slug,
+    get events() {
+      return factory.ledger.events;
+    },
+  };
+  const task = "integrate";
+  writeFileSync(join(root, "features.txt"), "A B\n");
+  const sha = gitCommitAll(root);
+  factory.setContract({ task, workspace: root, gate: "true", gateTier: "checkpoint", artifact: "features.txt" });
+  const contractSeq = ctx.events.find((e) => e.event === "contract_set")!.seq;
+  factory.ledger.append({
+    event: "claim_reported",
+    task,
+    attempt: 1,
+    sha,
+    handoff: {
+      outcome: "complete",
+      scope: "features",
+      verification: "both variants and all five scenarios",
+      unknowns: "none",
+      ownership: "lease returned",
+    },
+  });
+  factory.ledger.append({ event: "gate_started", task, attempt: 1, cmd: "true" });
+  factory.ledger.append({
+    event: "gate_finished",
+    task,
+    attempt: 1,
+    exit: 0,
+    verdict: "green",
+    note: "tests passed",
+    sha,
+  });
+  factory.ledger.append({ event: "report_written", task, attempt: 1, path: "report.md" });
+  await factory.accept({ task, attempt: 1, accepted_by: "lead" });
+  const review = (proofs: unknown, complete = false) =>
+    reviewRequirements(ctx, source.mailId, source.mailId, proofs, complete);
+  const proof = (id: string) => ({
+    id,
+    task,
+    contractSeq,
+    attempt: 1,
+    sha,
+    verification: "Verified behavior " + id + " in the fixture",
+  });
+  review(["R1", "R2", "R3", "R4", "R5"].map(proof));
+  assert.throws(() => review(undefined, true), /R6-A/);
+  const base = { stateDir, factory, projectSlug: slug, projectRoot: root, paseoHome };
+  setProjectReleaseSettings(stateDir, slug, { mode: "auto" });
+  setProjectStoreReleaseSettings(stateDir, slug, { mode: "auto-staging" });
+  let writes = 0;
+  const runner = async () => {
+    writes++;
+    return {
+      exitCode: 0,
+      stdout: JSON.stringify({ id: "fixture-stage", status: "completed", platforms: ["android"], phases: [] }),
+      stderr: "",
+    };
+  };
+  for (const action of ["stage", "submit", "resume", "assets"] as const) {
+    const result = await storeReleaseProject({ ...base, action, runner });
+    assert(!result.ok && result.code === "requirements-not-ready", JSON.stringify(result));
+  }
+  const publication = await releaseProject({
+    ...base,
+    version: "1.0.0",
+    runner: async () => {
+      writes++;
+      throw Error("unexpected publish");
+    },
+  });
+  assert(!publication.ok && publication.code === "requirements-not-ready");
+  assert.equal(writes, 0);
+  review([proof("R6-A")]);
+  assert.match(requirementBlock(ctx, "stage")!, /R6-B/);
+  assert.throws(() => review([{ ...proof("R6-B"), contractSeq: 0 }]), /stale/);
+  for (const change of [
+    { event: "claim_reported", handoff: { outcome: "partial", scope: "badge", verification: "A only", unknowns: "B" } },
+    { event: "contract_set", disposition: "scout" },
+    { event: "attempt_accepted", landing: "pending-conflict" },
+  ]) {
+    const events = ctx.events.map((e) => (e.event === change.event ? { ...e, ...change } : e)) as typeof ctx.events;
+    assert.throws(() => reviewRequirements({ ...ctx, events }, source.mailId, source.mailId, [proof("R6-B")]), /stale/);
+  }
+  review([proof("R6-B"), { id: "production", verification: "Staging only" }]);
+  assert.throws(() => review(undefined, true), /internal/);
+  assert.equal(requirementBlock(ctx, "stage"), undefined);
+  installFakeRunnerPlugin(paseoHome);
+  writeVaultStoreEnv(paseoHome, { GPLAY_KEY_PATH: "/tmp/synth-gplay.json" });
+  setStoreReleaseRequest(stateDir, slug, { target: "staging", platforms: ["android"] });
+  const staged = await storeReleaseProject({
+    ...base,
+    action: "stage",
+    platforms: ["android"],
+    runner,
+    listPlugins: async () => ({ ok: false as const, reason: "offline" }),
+  });
+  assert(staged.ok, JSON.stringify(staged));
+  if ("settled" in staged) await staged.settled;
+  assert.equal(writes, 1);
+  assert.match(requirementBlock(ctx, "production")!, /prohibits/);
+  assert.throws(() => review([{ id: "internal", receipt: "other", verification: "Wrong receipt" }], true));
+  review([{ id: "internal", receipt: "fixture-stage", verification: "Confirmed internal run" }], true);
+  assert.throws(() => review(undefined, true), /stale/);
+  enqueueLeadMail(mailbox, {
+    from: "supervisor",
+    kind: "directive",
+    text: "@replace " + source.mailId + " reopen\n@code R6-B Recheck popover",
+  });
+  assert.match(requirementBlock(ctx, "stage")!, /R6-B/);
+});
+
+test("R5.1 Store rechecks authority after waiting behind another Project's Gate", async t => {
+  const { withHostExecution } = await import("../src/host-execution.ts");
+  const paseoHome = makeTempDir("store-host-authority-");
+  disposeDir(t, paseoHome);
+  const stateDir = join(paseoHome, "plugin-state", "paseo-factory");
+  installFakeRunnerPlugin(paseoHome);
+  writeVaultStoreEnv(paseoHome, { GPLAY_KEY_PATH: "/tmp/synth-gplay.json" });
+  const projectRoot = makeMobileRepo(join(paseoHome, "mobile"), ["android"]);
+  const project = ensureProjectRegistered(stateDir, projectRoot);
+  assert.ok(project.ok);
+  const factory = createFactory({ stateDir: join(stateDir, "projects", project.slug) });
+  t.after(() => factory.history.stop());
+  setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "auto-staging" });
+  let launches = 0;
+  const request = await withHostExecution("gate", async () => {
+    const queued = await storeReleaseProject({
+      factory, stateDir, paseoHome, projectSlug: project.slug, projectRoot, action: "assets", platforms: ["android"],
+      listPlugins: async () => ({ ok: false as const, reason: "offline" }),
+      runner: async () => {
+        launches++;
+        return { exitCode: 0, stdout: JSON.stringify({ id: "unauthorized", status: "completed" }), stderr: "" };
+      },
+    });
+    assert.ok(queued.ok && "settled" in queued);
+    setProjectStoreReleaseSettings(stateDir, project.slug, { mode: "off" });
+    return queued;
+  });
+  await request.settled;
+  assert.equal(launches, 0);
+  assert.ok(factory.ledger.events.some(event => event.event === "store_release_failed"));
+});

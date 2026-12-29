@@ -4,6 +4,7 @@
  * into `plugin/bin/gate-queue-status.mjs` while `plugin/server/gate-queue.ts`
  * reuses the exact same persisted schema and reader.
  */
+import { hostExecutionStatus } from "./host-execution.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PeerHandoffFields } from "./events.ts";
@@ -135,13 +136,28 @@ export function formatQueueDuration(ms: number): string {
  * `<stateDir>/gate-queue.json`. Returns `[]` when unpaused and empty so
  * idle status output stays concise.
  */
+function hostLines(): string[] {
+  try {
+    const host = hostExecutionStatus();
+    if (host.status === "idle") return [];
+    return [
+      `Host execution · ${host.status} · ${host.kind} · PID ${host.owner} · since ${host.created}`,
+      ...(host.status === "quarantined" ? ["Reboot the execution host before retrying. Do not delete the active reservation."] : []),
+    ];
+  } catch {
+    return ["Host execution · unknown · cannot verify the reservation"];
+  }
+}
+
 export function statusGateQueueLines(stateDir: string, now = Date.now()): string[] {
+  const host = hostLines();
   const file = readPersistedGateQueue(join(stateDir, GATE_QUEUE_FILENAME), 1);
-  if (file === undefined) return [];
+  if (file === undefined) return host;
   const snap = snapshotFromGateQueueFile(file);
-  if (!snap.paused && snap.running.length === 0 && snap.queued.length === 0) return [];
+  if (!snap.paused && snap.running.length === 0 && snap.queued.length === 0) return host;
 
   const lines: string[] = [
+    ...host,
     "Gate queue",
     `  state: ${snap.paused ? `paused${snap.pausedAt ? ` (since ${snap.pausedAt})` : ""}` : "active"} · concurrency=${snap.concurrency} · running=${snap.running.length} · queued=${snap.queued.length}`,
   ];

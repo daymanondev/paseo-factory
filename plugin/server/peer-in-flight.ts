@@ -206,6 +206,8 @@ export function projectStreamOf(source: ProjectLedgerSource, slug: string, stric
     if (evt.event === "contract_set") projectTasks.add(evt.task);
   }
   const wiredOnly = source.factory.ledger.events.filter((evt) => {
+    if (evt.event==="release_published" || evt.event==="store_release_started" || evt.event==="store_release_completed")
+      return evt.projectSlug===slug;
     if (!("task" in evt) || typeof evt.task !== "string") return false;
     return !projectTasks.has(evt.task);
   });
@@ -234,6 +236,7 @@ function filterProjectEvents(
   const stream = projectStreamOf(source, slug, strict);
   const normRoot = realpathSafe(resolve(root));
   const worktreesDir = join(projectStateDir(stateDir, slug), "worktrees");
+  const integrationDir=join(projectStateDir(stateDir,slug),"integration");
   const wsRealpathCache = new Map<string, string>();
   const belongsByTask = new Map<string, boolean>();
 
@@ -256,6 +259,7 @@ function filterProjectEvents(
       ws.startsWith(`${root}/`) ||
       normWs === normRoot ||
       normWs.startsWith(`${normRoot}/`) ||
+      ws.startsWith(integrationDir+"/") ||
       ws === worktreesDir ||
       ws.startsWith(`${worktreesDir}/`);
     belongsByTask.set(task, belongs);

@@ -423,7 +423,7 @@ test("bridge routes Product dispatches, waitFor digests, linked_*, inspect/setup
       // storeRelease targeting non-mobile member A -> store-release-disabled
       { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "supervisor_dispatch_lead", arguments: { project: regA.slug, message: "Store", storeRelease: { target: "staging" } } } },
       // Valid upstream dispatch to A with explicit dispatchId
-      { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "supervisor_dispatch_lead", arguments: { project: regA.slug, dispatchId: "dsp_api_1", message: "Ship v2 schema" } } },
+      { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "supervisor_dispatch_lead", arguments: { project: regA.slug, dispatchId: "dsp_api_1", message: "@review schema Review v2 schema" } } },
       // Valid downstream dispatch to B waiting on dsp_api_1 (with storeRelease on mobile B)
       { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "supervisor_dispatch_lead", arguments: { project: regB.slug, dispatchId: "dsp_mob_1", waitFor: ["dsp_api_1"], message: "Consume v2 schema", storeRelease: { target: "staging" } } } },
       // Inspect omitted workspace -> whole-Product summary; explicit member B -> single member
@@ -480,6 +480,8 @@ test("bridge routes Product dispatches, waitFor digests, linked_*, inspect/setup
           arguments: {
             message: "v2 schema shipped",
             dispatchId: "dsp_api_1",
+            revision: readDispatchDeps(stateDir, "acme").dispatches.dsp_api_1!.mailId,
+            proofs: [{ id: "schema", verification: "Inspected the updated contract and confirmed the expected schema." }],
             outcome: "complete",
             contractDigest: {
               summary: "Added /v2/items",

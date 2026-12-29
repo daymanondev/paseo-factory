@@ -42,3 +42,19 @@ export function isTaskWorktreeScopedProcess(text: string): boolean {
     // A scoped path must never mask another daemon target or command.
     && !/plugin-process|paseo|opencode/i.test(normalized.replace(paths, ""));
 }
+
+/** PATH tools that can start builds or execute project code (ADR 0106). */
+export const HOST_EXECUTABLES = [
+  "npm", "npx", "pnpm", "yarn", "bun", "node", "deno", "tsx", "tsc", "vitest", "jest",
+  "gradle", "gradlew", "mvn", "mvnw", "xcodebuild", "swift", "swiftc", "make", "cmake",
+  "ninja", "cargo", "go", "dotnet", "pytest", "python", "python3", "java", "javac", "flutter",
+];
+
+export function unguardedExecution(words: readonly string[], index: number): string | undefined {
+  const executable = words[index] ?? "";
+  const name = executable.split("/").pop()!;
+  if (!HOST_EXECUTABLES.includes(name)) return;
+  if (name !== executable || words.slice(0, index).some(w => w.startsWith("PATH=") || w === "sudo")) {
+    return "Execution would bypass the Factory host slot. Use a managed PATH command or ask the Lead for a Gate.";
+  }
+}

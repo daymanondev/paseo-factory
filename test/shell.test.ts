@@ -1,3 +1,5 @@
+import { pathToFileURL } from "node:url";
+import { HOST_EXECUTABLES } from "../src/process-policy.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -193,7 +195,7 @@ test("the agent PATH surface contains factory-claim and policy shims — the fac
   ensureGitShim(stateDir, pluginDir, "/daemon/node");
   assert.deepEqual(
     readdirSync(claimCliBinDir(stateDir)).sort(),
-    ["agy", "bun", "copilot", "factory-claim", "gh", "git", "kill", "killall", "npm", "npx", "paseo", "pkill", "pnpm", "yarn"],
+    ["agy", "copilot", "factory-claim", "gh", "git", "kill", "killall", "paseo", "pkill", ...HOST_EXECUTABLES].sort(),
     "the one dir injectClaimCliPath puts on every agent's PATH holds the claim CLI and the OS PATH shims — never the Owner CLI (factory.mjs), whose every wrapper would be an orchestration door",
   );
   // And the wrapper that IS there points at factory-claim.mjs, not factory.mjs.
@@ -334,6 +336,12 @@ test("ensureGitShim OS PATH shims (pkill, kill, killall, paseo, gh) block forbid
 
 
 
+function isolateHostShim(dir: string, stateDir: string): string {
+  const url = pathToFileURL(join(stateDir, "runtime-bin", "host-execution.mjs")).href;
+  const setup = `import { machine } from ${JSON.stringify(url)}; machine.directory = () => ${JSON.stringify(join(dir,"host"))};`;
+  return "--import=data:text/javascript," + encodeURIComponent(setup);
+}
+
 test("package-manager PATH shims refuse seat mutations with role guidance and preserve agent and read-only execution", (t) => {
   const dir = makeTempDir("package-shims-");
   disposeDir(t, dir);
@@ -346,7 +354,7 @@ test("package-manager PATH shims refuse seat mutations with role guidance and pr
   ensureGitShim(stateDir, join(repoRoot, "plugin"), process.execPath);
   const run = (tool: string, args: string[], seat: string) => spawnSync(join(stateDir, "bin", tool), args, {
     cwd: dir, encoding: "utf8", timeout: 10_000,
-    env: { ...process.env, PATH: `${join(stateDir, "bin")}${delimiter}${stubBin}`, PASEO_FACTORY_SEAT: seat },
+    env: { ...process.env, NODE_OPTIONS: isolateHostShim(dir, stateDir), PATH: `${join(stateDir, "bin")}${delimiter}${stubBin}`, PASEO_FACTORY_SEAT: seat },
   });
   for (const seat of ["supervisor", "lead"]) {
     for (const [tool, args] of [["npm", ["install"]], ["npx", ["vite"]], ["pnpm", ["add", "react"]], ["yarn", []], ["bun", ["install"]]] as const) {
@@ -380,7 +388,7 @@ test("package-manager shims recognize mutation verbs after global option values 
   ensureGitShim(stateDir, join(repoRoot, "plugin"), process.execPath);
   const run = (tool: string, args: string[]) => spawnSync(join(stateDir, "bin", tool), args, {
     encoding: "utf8", timeout: 10_000,
-    env: { ...process.env, PATH: `${join(stateDir, "bin")}${delimiter}${stubBin}`, PASEO_FACTORY_SEAT: "lead" },
+    env: { ...process.env, NODE_OPTIONS: isolateHostShim(dir, stateDir), PATH: `${join(stateDir, "bin")}${delimiter}${stubBin}`, PASEO_FACTORY_SEAT: "lead" },
   });
   for (const [tool, args] of [
     ["npm", ["--prefix", "/tmp/app", "install"]], ["pnpm", ["--dir", "/tmp/app", "add", "react"]],
@@ -460,10 +468,10 @@ test("ensureClaimCli and ensureGitShim stage self-contained runtime-bin scripts 
   rmSync(volatilePluginDir, { recursive: true, force: true });
   assert.equal(existsSync(volatilePluginDir), false, "old plugin checkout directory was deleted");
 
-  // <stateDir>/bin/ must still hold only the 15 wrapper executables
+  // <stateDir>/bin/ must still hold only the managed wrapper executables
   assert.deepEqual(
     readdirSync(claimCliBinDir(stateDir)).sort(),
-    ["agy", "bun", "copilot", "factory-claim", "gh", "git", "kill", "killall", "npm", "npx", "paseo", "pkill", "pnpm", "yarn"],
+    ["agy", "copilot", "factory-claim", "gh", "git", "kill", "killall", "paseo", "pkill", ...HOST_EXECUTABLES].sort(),
   );
 
   // And <stateDir>/bin/git must still execute cleanly without MODULE_NOT_FOUND!

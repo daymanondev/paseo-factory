@@ -1,3 +1,4 @@
+import { supervisorIndex } from "./requirements.ts";
 /** Supervisor continuity; called only on the Lead mailbox's serialized Project/Product lane. */
 import { z } from 'zod';
 import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
@@ -318,7 +319,7 @@ export function createSupervisorHandoffRuntime(deps: {
       data.kickoff ??= `${buildSeatKickoffPacket({ role: 'supervisor', projectSlug: scope.projectSlug, projectRoot: scope.root, ledgerEvents: evidence.events, ...(normalizedLanes !== undefined ? { lanes: normalizedLanes } : {}), stateDir: deps.stateDir, omitSystemPromptDuplicates: true, ...(includeDynamicStoreReleaseContract ? { includeDynamicStoreReleaseContract: true } : {}), ...(productTopology !== undefined ? { productTopology } : {}) })}\n\n# Supervisor handover\n${data.text}\n\nLive Lead: ${lead?.id ?? '(none)'}\nOpen Tasks:\n${evidence.tasks || '(none)'}\nHeld reports: ${mail.supervisorQueued.length}`;
       save(slug, data);
       // Send before marking any report delivered. A failed send keeps this exact kickoff durable.
-      await deps.daemon().agents.ref(data.successorId).send(data.kickoff + (mail.supervisorQueued.length ? `\n\n${deps.renderMail(mail.supervisorQueued)}` : ''));
+      await deps.daemon().agents.ref(data.successorId).send(supervisorIndex(deps.stateDir,scope.projectSlug,scope.product) + data.kickoff + (mail.supervisorQueued.length ? `\n\n${deps.renderMail(mail.supervisorQueued)}` : ''));
       deps.markKickoffSent(data.successorId);
       if (mail.supervisorQueued.length) deliverLeadMail(mailboxPath, { to: 'supervisor', mailIds: mail.supervisorQueued.map(i => i.mailId), toAgentId: data.successorId });
       data.kickoffDelivered = true; save(slug, data);

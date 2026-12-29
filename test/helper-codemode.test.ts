@@ -51,7 +51,7 @@ import { projectLedgerPath } from "../src/ledger-project.ts";
 import { ensureProjectRegistered } from "../src/project.ts";
 import { projectSettingsPath, setProjectHelperMcps, setRepoMcpTrust } from "../src/project-settings.ts";
 import { computeRepoMcpSha256 } from "../src/repo-capabilities.ts";
-import { disposeDir, gitCommitAll, makeTempDir, repoRoot } from "./helpers.ts";
+import { disposeDir, gitCommitAll, makeTempDir, repoRoot, testMachineDir } from "./helpers.ts";
 
 const GATEWAY_BIN = join(repoRoot, "plugin", "bin", "helper-codemode.mjs");
 const RUNNER_BIN = join(repoRoot, "plugin", "bin", "helper-codemode-runner.mjs");
@@ -89,7 +89,9 @@ function startGatewaySession(
     }
   }
 
-  const child = spawn(process.execPath, [GATEWAY_BIN, ...args], {
+  const setup = `import { helperHost } from ${JSON.stringify(pathToFileURL(GATEWAY_BIN).href)};
+    helperHost.directory = () => ${JSON.stringify(testMachineDir)};`;
+  const child = spawn(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent(setup), GATEWAY_BIN, ...args], {
     env: cleanEnv,
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -1701,7 +1703,7 @@ test("4e. Unsupported OS fail-closed refuses helper_execute cleanly without unsa
   assert.deepEqual(res.logs, []);
 });
 
-test("4f. Clean gateway shutdown on stdin EOF kills spawned upstream stdio MCP child processes", async (t) => {
+test("4f. Gateway drains upstream stdio processes before releasing each host slot and exits cleanly on EOF", async (t) => {
   const env = setupHermeticProject(t, { helperMcps: ["orphan-check"] });
   const pidFile = join(env.dir, "upstream.pid");
   const srvScript = writeMockStdioServer(env.dir, "orphan-srv.mjs", {
@@ -1724,16 +1726,20 @@ test("4f. Clean gateway shutdown on stdin EOF kills spawned upstream stdio MCP c
   ]);
   await gw.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1" } });
 
-  const sRes = parseToolText<HelperSearchResult>(
-    await gw.request("tools/call", { name: "helper_search", arguments: {} }),
-  );
+  const { withHostExecution } = await import("../src/host-execution.ts");
+  const { pending } = await withHostExecution("gate", async () => {
+    const pending = gw.request("tools/call", { name: "helper_search", arguments: {} });
+    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.equal(existsSync(pidFile), false, "no helper starts while another Project holds the host");
+    return { pending };
+  });
+  const sRes = parseToolText<HelperSearchResult>(await pending);
   assert.equal(sRes.data.totalTools, 1);
   assert.equal(existsSync(pidFile), true);
   const upstreamPid = Number(readFileSync(pidFile, "utf8").trim());
   assert.ok(Number.isInteger(upstreamPid) && upstreamPid > 0);
 
-  // Confirm upstream process is alive before stdin EOF
-  assert.doesNotThrow(() => process.kill(upstreamPid, 0));
+  assert.throws(() => process.kill(upstreamPid, 0), { code: "ESRCH" });
 
   const exit = await gw.close();
   assert.equal(exit.code, 0);
@@ -2354,7 +2360,7 @@ rl.on("close", () => { clearInterval(keepAlive); process.exit(0); });
 test("6b. Wave 1.2: VM prototype pollution safety, MAX_RUNNER_OLD_SPACE_MB=192 in runner args, and FIFO concurrency semaphore", async (t) => {
   assert.equal(MAX_RUNNER_OLD_SPACE_MB, 192);
   assert.equal(OS_MAX_RUNNER_OLD_SPACE_MB, 192);
-  assert.equal(DEFAULT_MAX_CONCURRENT_RUNNERS, 2);
+  assert.equal(DEFAULT_MAX_CONCURRENT_RUNNERS, 1);
 
   const env = setupHermeticProject(t, { helperMcps: ["mock"] });
   const callOrderLog = join(env.dir, "semaphore-calls.jsonl");
@@ -2670,7 +2676,7 @@ test("6c. Wave 1.4: fail-closed task disposition, cross-ledger loadLooseTaskCont
   assert.equal(sBefore.totalServers, 2);
   assert.equal(existsSync(pidFileB), true);
   const pidB = Number(readFileSync(pidFileB, "utf8").trim());
-  assert.doesNotThrow(() => process.kill(pidB, 0));
+  assert.throws(() => process.kill(pidB, 0), { code: "ESRCH" });
 
   // Remove srv-b from helperMcps
   setProjectHelperMcps(stateDir, regA.slug, ["srv-a"]);

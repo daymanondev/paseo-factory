@@ -1923,3 +1923,41 @@ test("live progress is sanitized and Factory refuses self update while a Gate is
   for(let i=0;i<40&&!h.gateQueue.snapshot().running[0]?.stage;i++) await new Promise(r=>setTimeout(r,30));
   assert.equal(h.gateQueue.snapshot().running[0]?.stage,"POS tests");
 });
+
+test("R5.1 raising daemon concurrency cannot start two Gates or spend a waiting attempt's execution budget", async t => {
+  const { withHostExecution } = await import("../src/host-execution.ts");
+  const h = setupMultiProjectHarness(t, { concurrency: 4 });
+  const trace = join(h.dir, "executions");
+  const fixtures = [
+    { reg: h.regA, sha: h.shaA, task: "HOST-A" },
+    { reg: h.regB, sha: h.shaB, task: "HOST-B" },
+  ];
+  await withHostExecution("store", async () => {
+    for (const { reg, sha, task } of fixtures) {
+      const factory = h.registry.factoryForProject(reg.slug);
+      const gate = `echo start-${task} >> "${trace}" && sleep 0.25 && echo end-${task} >> "${trace}"`;
+      factory.setContract({ task, workspace: reg.root, gate, artifact: "README.md" });
+      const id = "queue-" + task;
+      await factory.admitClaim({ task, sha, handoff, queueId: id });
+      h.gateQueue.enqueue({ id, projectSlug: reg.slug, task, attempt: 1, sha, cmd: gate,
+        cwd: reg.root, artifact: "README.md", timeoutMs: 1200, handoff });
+    }
+    await until(() => assert.equal(h.gateQueue.snapshot().running.filter(item => item.stage === "Waiting for host").length, 2));
+    assert.equal(existsSync(trace), false);
+    for (const { reg, task } of fixtures) {
+      assert.equal(h.registry.factoryForProject(reg.slug).ledger.eventsFor(task).some(e => e.event === "gate_started"), false);
+    }
+    await new Promise(resolve => setTimeout(resolve, 1250));
+  });
+  await until(() => {
+    for (const { reg, task } of fixtures) {
+      const events = h.registry.factoryForProject(reg.slug).ledger.eventsFor(task);
+      assert.equal(events.findLast(e => e.event === "gate_finished")?.verdict, "green");
+      assert.equal(events.filter(e => e.event === "gate_started").length, 1);
+    }
+  });
+  const lines = readFileSync(trace, "utf8").trim().split("\n");
+  assert.equal(lines.length, 4);
+  assert.equal(lines[1], lines[0]!.replace("start-", "end-"));
+  assert.equal(lines[3], lines[2]!.replace("start-", "end-"));
+});

@@ -8,6 +8,14 @@ import type { TestContext } from "node:test";
 import { FactoryError } from "../src/errors.ts";
 import { saveLanes } from "../src/lanes.ts";
 
+import { machine as sourceMachine } from "../src/host-execution.ts";
+import { machine as pluginMachine } from "../plugin/server/core/host-execution.ts";
+
+// Tests simulate distinct physical hosts. Never borrow a live Desktop reservation.
+export const testMachineDir = mkdtempSync(join(tmpdir(),"factory-test-machine-"));
+sourceMachine.directory = pluginMachine.directory = () => testMachineDir;
+process.once("exit",()=>rmSync(testMachineDir,{recursive:true,force:true}));
+
 export const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /**

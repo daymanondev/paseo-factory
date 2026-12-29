@@ -84,7 +84,7 @@ test("three enqueues batch into one delivery; one ack closes the batch", (t) => 
 
   const lines = readFileSync(path, "utf8").trimEnd().split("\n");
   assert.equal(lines.length, 5, "one line per event");
-  assert.deepEqual(lineWithoutTs(lines[0]!), { seq: 1, type: "mail_queued", mailId: a.mailId, from: "supervisor", kind: "directive", text: "ship the fold" });
+  assert.deepEqual(lineWithoutTs(lines[0]!), { seq: 1, type: "mail_queued", mailId: a.mailId, sourceVersion: 1, from: "supervisor", kind: "directive", text: "ship the fold" });
   assert.deepEqual(lineWithoutTs(lines[3]!), { seq: 4, type: "mail_delivered", deliveryId: delivery.deliveryId, mailIds: [a.mailId, b.mailId, c.mailId], toAgentId: "lead-7" });
   assert.deepEqual(lineWithoutTs(lines[4]!), { seq: 5, type: "mail_acked", deliveryId: delivery.deliveryId, mailIds: [a.mailId, b.mailId, c.mailId], byAgentId: "lead-7" });
 });

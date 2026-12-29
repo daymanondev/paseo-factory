@@ -840,6 +840,8 @@ export interface ReleasePublished extends EventIdentityMetadata {
   seq: number;
   ts: Timestamp;
   event: "release_published";
+  projectSlug?: string;
+  requirementRevisions?: string[];
   version: string;
   tag: string;
   commit: string;
@@ -874,6 +876,8 @@ export interface StoreReleaseStarted extends EventIdentityMetadata {
   seq: number;
   ts: Timestamp;
   event: "store_release_started";
+  projectSlug?: string;
+  requirementRevisions?: string[];
   runId: string;
   action: StoreReleaseAction;
   platforms: string[];
@@ -899,6 +903,8 @@ export interface StoreReleaseCompleted extends EventIdentityMetadata {
   seq: number;
   ts: Timestamp;
   event: "store_release_completed";
+  projectSlug?: string;
+  trackingRunId?: string;
   runId: string;
   action: StoreReleaseAction;
   platforms: string[];

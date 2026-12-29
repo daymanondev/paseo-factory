@@ -1,3 +1,4 @@
+import { supervisorIndex } from "./requirements.ts";
 import { releaseProgress } from "./release-progress.ts";
 import { saveSkillPack, deleteSkillPack } from './core/skill-packs.ts';
 import { recentSeatModels } from "./seat-model-history.ts";
@@ -2131,7 +2132,7 @@ export function createSurfaceHandlers(deps: SurfaceDeps) {
         : {}),
     });
     try {
-      await daemon.agents.ref(agent.id).send(kickoff);
+      await daemon.agents.ref(agent.id).send(supervisorIndex(deps.stateDir,project.slug,kickoffProduct) + kickoff);
       deps.onSeatKickoffSent?.({ slug: project.slug, seat: "supervisor", agentId: agent.id });
     } catch (err) {
       log(`supervisor: the kickoff packet to ${agent.id} did not land (${messageOf(err)}) — the seat is bound either way`);

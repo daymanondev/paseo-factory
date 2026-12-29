@@ -9,6 +9,10 @@
  * executes LLM scripts inside an OS-network-isolated `node --permission`
  * child (`helper-codemode-runner`).
  */
+import { AsyncLocalStorage } from "node:async_hooks";
+import { withHostExecution, type Execution } from "./host-execution.ts";
+export { machine as helperHost } from "./host-execution.ts";
+const helperExecution = new AsyncLocalStorage<Execution>();
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -86,7 +90,7 @@ export const MIN_EXECUTE_TIMEOUT_MS = 200;
 export const MAX_EXECUTE_TIMEOUT_MS = 60_000;
 export const MAX_TOOLS_LIST_PAGES = 20;
 export const MAX_ARGS_PREVIEW_CHARS = 200;
-export const DEFAULT_MAX_CONCURRENT_RUNNERS = 2;
+export const DEFAULT_MAX_CONCURRENT_RUNNERS = 1;
 export const CONFIG_CACHE_TTL_MS = 2_000;
 
 export const DEFAULT_DENY_TOOLS: ReadonlySet<string> = new Set([
@@ -855,10 +859,11 @@ export class StdioUpstreamClient implements UpstreamClient {
       }
       this.stdoutBuffer = Buffer.alloc(0);
       const child = spawn(this.cfg.command, this.cfg.args ?? [], {
-        env: { ...process.env, ...(this.cfg.env ?? {}) },
+        env: { ...process.env, ...(this.cfg.env ?? {}), ...helperExecution.getStore()?.env },
         stdio: ["pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
       });
+      helperExecution.getStore()?.track(child.pid, process.platform !== "win32");
       this.proc = child;
 
       child.stderr.on("data", () => {
@@ -1019,11 +1024,11 @@ export class StdioUpstreamClient implements UpstreamClient {
     return this.request("tools/call", { name: tool, arguments: args ?? {} }, timeoutMs, opts?.signal);
   }
 
-  async close(): Promise<void> {
+  async close(preserveCatalog = false): Promise<void> {
     const proc = this.proc;
     this.proc = null;
     this.initPromise = null;
-    this.toolsCache = null;
+    if (!preserveCatalog) this.toolsCache = null;
     this.rejectAllPending(new UpstreamRpcError(`Upstream "${this.name}" closed`, { errorCode: "rpc_error" }));
     if (!proc) return;
     try {
@@ -1054,8 +1059,13 @@ export class StdioUpstreamClient implements UpstreamClient {
       sendSignal("SIGKILL");
     }, 500);
     killTimer.unref();
-    proc.once("exit", () => {
-      clearTimeout(killTimer);
+    await new Promise<void>((resolve) => {
+      const limit = setTimeout(resolve, 1_500);
+      proc.once("exit", () => {
+        clearTimeout(killTimer);
+        clearTimeout(limit);
+        resolve();
+      });
     });
   }
 }
@@ -1689,6 +1699,7 @@ export interface CodeModeGatewayOptions {
   upstreamConfigs?: Record<string, GatewayUpstreamServerConfig>;
   probeOsSandbox?: () => OsNetworkSandboxProbeResult;
   nodePath?: string;
+  /** @deprecated A host always admits one execution. */
   maxConcurrentRunners?: number;
   lazyContext?: boolean;
 }
@@ -1802,22 +1813,38 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
   let cachedConfigs: Record<string, GatewayUpstreamServerConfig> | null = null;
   let cachedConfigsAt = 0;
 
-  const maxConcurrentRunners = Math.max(
-    1,
-    typeof options.maxConcurrentRunners === "number" && Number.isFinite(options.maxConcurrentRunners)
-      ? Math.floor(options.maxConcurrentRunners)
-      : DEFAULT_MAX_CONCURRENT_RUNNERS,
-  );
-  let activeRunners = 0;
-  const runnerWaiters: Array<() => void> = [];
+  // Serialize the entire RPC, including discovery, sandbox startup and
+  // upstream teardown. Nested discovery belongs to the same admission.
+  function admitted<T>(job: Execution, work: () => Promise<T>): Promise<T> {
+    return helperExecution.run(job, async () => {
+      try {
+        return await work();
+      } finally {
+        for (const client of clients.values()) {
+          if (client instanceof StdioUpstreamClient) await client.close(true);
+        }
+      }
+    });
+  }
 
-  function releaseRunnerSlot(): void {
-    const next = runnerWaiters.shift();
-    if (next) {
-      next();
-    } else {
-      activeRunners = Math.max(0, activeRunners - 1);
-    }
+  function handleHelperSearch(args: Record<string, unknown> = {}, signal?: AbortSignal) {
+    return withHostExecution("helper", job => admitted(job, () => search(args, signal)), {
+      cancelled: () => signal?.aborted === true,
+    });
+  }
+
+  function handleHelperExecute(args: Record<string, unknown> = {}) {
+    const raw = typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs)
+      ? Math.floor(args.timeoutMs) : DEFAULT_EXECUTE_TIMEOUT_MS;
+    const timeoutMs = Math.max(MIN_EXECUTE_TIMEOUT_MS, Math.min(raw, MAX_EXECUTE_TIMEOUT_MS));
+    const deadline = Date.now() + timeoutMs;
+    const timedOut = () => finalizeExecuteOutput({
+      ok: false, error: `Timed out waiting for Code Mode execution slot after ${timeoutMs}ms`, logs: [], _trace: [],
+    }, 0, []);
+    return withHostExecution<HelperExecuteResult & { _seatDenied?: boolean }>(
+      "helper", job => admitted(job, () => execute(args, deadline, timeoutMs, timedOut)),
+      { cancelled: () => Date.now() >= deadline, onCancel: timedOut },
+    );
   }
 
   function checkSeatPermission(): string | null {
@@ -2007,7 +2034,7 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
     clients.clear();
   }
 
-  async function handleHelperSearch(
+  async function search(
     args: Record<string, unknown> = {},
     signal?: AbortSignal,
   ): Promise<HelperSearchResult & { _seatDenied?: boolean }> {
@@ -2142,7 +2169,7 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
     };
   }
 
-  async function handleHelperExecute(args: Record<string, unknown> = {}): Promise<HelperExecuteResult & { _seatDenied?: boolean }> {
+  async function execute(args: Record<string, unknown>, deadline: number, timeoutMs: number, timedOut: () => HelperExecuteResult): Promise<HelperExecuteResult & { _seatDenied?: boolean }> {
     const seatErr = checkSeatPermission();
     if (seatErr) {
       return {
@@ -2176,12 +2203,6 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
         [],
       );
     }
-
-    const rawTimeout =
-      typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs)
-        ? Math.floor(args.timeoutMs)
-        : DEFAULT_EXECUTE_TIMEOUT_MS;
-    const timeoutMs = Math.max(MIN_EXECUTE_TIMEOUT_MS, Math.min(rawTimeout, MAX_EXECUTE_TIMEOUT_MS));
 
     const sandboxProbe = (options.probeOsSandbox ?? probeOsNetworkSandbox)();
     if (!sandboxProbe.supported) {
@@ -2245,56 +2266,8 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
       };
     }
 
-    const deadline = Date.now() + timeoutMs;
-    if (activeRunners < maxConcurrentRunners) {
-      activeRunners += 1;
-    } else {
-      const acquired = await new Promise<boolean>((resolveWait) => {
-        const waitMs = Math.max(1, deadline - Date.now());
-        let doneWaiting = false;
-        const wake = () => {
-          if (doneWaiting) return;
-          doneWaiting = true;
-          clearTimeout(waitTimer);
-          resolveWait(true);
-        };
-        const waitTimer = setTimeout(() => {
-          if (doneWaiting) return;
-          doneWaiting = true;
-          const idx = runnerWaiters.indexOf(wake);
-          if (idx !== -1) runnerWaiters.splice(idx, 1);
-          resolveWait(false);
-        }, waitMs);
-        runnerWaiters.push(wake);
-      });
-      if (!acquired) {
-        return finalizeExecuteOutput(
-          {
-            ok: false,
-            error: `Timed out waiting for Code Mode execution slot after ${timeoutMs}ms`,
-            logs: [],
-            _trace: [],
-          },
-          0,
-          [],
-        );
-      }
-    }
-
     const remainingBeforeSpawn = deadline - Date.now();
-    if (remainingBeforeSpawn <= 0) {
-      releaseRunnerSlot();
-      return finalizeExecuteOutput(
-        {
-          ok: false,
-          error: `Timed out waiting for Code Mode execution slot after ${timeoutMs}ms`,
-          logs: [],
-          _trace: [],
-        },
-        0,
-        [],
-      );
-    }
+    if (remainingBeforeSpawn <= 0) return timedOut();
     const remainingMs = Math.max(1, remainingBeforeSpawn);
 
     const serverNames = Object.keys(configs);
@@ -2305,22 +2278,14 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
     let upstreamBytes = 0;
 
     return new Promise((resolveExec) => {
-      let slotReleased = false;
-      const releaseSlotOnce = () => {
-        if (!slotReleased) {
-          slotReleased = true;
-          releaseRunnerSlot();
-        }
-      };
-
       let child: ChildProcessWithoutNullStreams;
       try {
         child = spawn(spawnSpec.command, spawnSpec.args, {
-          env: runnerEnv,
+          env: { ...runnerEnv, ...helperExecution.getStore()?.env },
           stdio: ["pipe", "pipe", "pipe"],
         });
+        helperExecution.getStore()?.track(child.pid);
       } catch (err) {
-        releaseSlotOnce();
         resolveExec(
           finalizeExecuteOutput(
             {
@@ -2349,7 +2314,6 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
         closing = true;
         clearTimeout(timer);
         rl.close();
-        releaseSlotOnce();
         resolveExec(finalizeExecuteOutput(payload, upstreamBytes, trace));
       };
 
@@ -2469,7 +2433,7 @@ export function createCodeModeGateway(options: CodeModeGatewayOptions = {}): Cod
           const limit = Math.max(1, Math.min(rawLimit, 30));
           const runDiscover = async (): Promise<void> => {
             try {
-              const searchRes = await handleHelperSearch(
+              const searchRes = await search(
                 {
                   queries: rawQueries,
                   ...(targetServer ? { server: targetServer } : {}),

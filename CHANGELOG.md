@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.71.0] - 2026-12-29
+
+### Requirement continuity and host execution
+
+- Preserve the original directive across Lead handoffs and restarts. Track each revision and require evidence against the current requirements before completion. Recheck authorization before a queued Store launch.
+- Let the Lead evaluate two independent candidates in shadow mode. The single writable Peer rule stays in effect. Read-only work can continue during verification.
+- Share one host execution slot across participating Gate, release, Store, Code Mode and managed seat commands. A higher daemon queue setting cannot raise host capacity. The Gate execution timeout starts after admission.
+- Inspect `factory gate-queue status` if execution stops. When a holder is lost or cleanup cannot be verified, preserve work and reboot the host before retrying. Never remove the reservation manually. External commands and providers that bypass managed execution remain outside this guarantee.
+
+See [requirement continuity](docs/adr/0105-requirement-continuity-and-independent-work.md) and [host execution and recovery](docs/adr/0106-host-execution.md).
+
 ## [0.70.0] - 2026-12-29
 
 ### Sync from Agent Switch

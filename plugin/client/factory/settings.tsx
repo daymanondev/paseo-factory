@@ -211,7 +211,7 @@ export function DiagnosticsBody({
       </View>
       <View style={{ gap: SPACING[1] }}>
         <Text style={text(theme, "label")}>Gate queue max concurrency</Text>
-        <Text style={text(theme, "meta")}>Max concurrent background Gate runs across all Projects (default 1).</Text>
+        <Text style={text(theme, "meta")}>Gate requests admitted by this daemon. Only one heavy job can run on the host at a time.</Text>
         <View style={{ flexDirection: "row", alignItems: "center", gap: SPACING[1.5], flexWrap: "wrap" }}>
           <View
             style={{

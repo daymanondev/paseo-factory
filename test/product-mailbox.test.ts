@@ -292,7 +292,7 @@ test("Cross-repo waitFor queue, Contract Handoff Digest release, fail-closed blo
     kind: "supervisor_dispatch",
     seat: "supervisor",
     project: backend.slug,
-    message: "Add GET /v2/users to openapi.yaml",
+    message: "@code schema Add GET /v2/users to openapi.yaml\n@review consumer Verify the consumer contract",
     dispatchId: "disp-api-1",
   } as SpoolSupervisorDispatchRequest);
   assert.equal(upstreamReply.ok, true);
@@ -346,17 +346,50 @@ test("Cross-repo waitFor queue, Contract Handoff Digest release, fail-closed blo
   assert.equal(sent.some((s) => s.agentId === "lead-mobile"), false);
   assert.equal(readDispatchDeps(stateDir, "acme").dispatches["disp-mob-1"]?.status, "waiting");
 
+  for (const outcome of [undefined,"progress","complete"] as const) {
+    const result = await runtimeRef.reportSupervisor({
+      id: "interim-"+outcome, kind:"supervisor_report", project:backend.slug, seat:"lead",
+      submitter:"lead-backend", message:"Unverified", dispatchId:"disp-api-1", outcome,
+    } as SpoolSupervisorReportRequest);
+    assert.equal(result.ok, outcome!=="complete");
+    assert.equal(readDispatchDeps(stateDir,"acme").dispatches["disp-api-1"]?.status,"dispatched");
+    assert.equal(readDispatchDeps(stateDir,"acme").dispatches["disp-mob-1"]?.status,"waiting");
+  }
   // 3. Clean completion report from Backend Lead settles disp-api-1, delivers Contract Handoff Digest to Mobile Lead
   writeFileSync(join(backendRoot, "openapi.yaml"), "openapi: 3.1.0\n");
   execFileSync("git", ["add", "."], { cwd: backendRoot });
   execFileSync("git", ["commit", "-q", "-m", "v2"], { cwd: backendRoot });
 
+  const sha=execFileSync("git",["rev-parse","HEAD"],{cwd:backendRoot,encoding:"utf8"}).trim();
+  const task="api-schema";
+  rootFactory.setContract({task,workspace:backendRoot,gate:"true",gateTier:"checkpoint"});
+  const contractSeq=rootFactory.contractFor(task)!.seq;
+  rootFactory.ledger.append({event:"claim_reported",task,attempt:1,sha,handoff:{outcome:"complete",scope:"schema",verification:"Validated OpenAPI",unknowns:"none"}});
+  rootFactory.ledger.append({event:"gate_finished",task,attempt:1,exit:0,verdict:"green",note:"ok",sha});
+  rootFactory.ledger.append({event:"report_written",task,attempt:1,path:"report.md"});
+  await rootFactory.accept({task,attempt:1,accepted_by:"lead"});
+  const revision=readDispatchDeps(stateDir,"acme").dispatches["disp-api-1"]!.mailId;
+  const partial=await runtimeRef.reportSupervisor({
+    id:"schema-only",kind:"supervisor_report",project:backend.slug,seat:"lead",submitter:"lead-backend",
+    message:"Schema implemented",outcome:"progress",dispatchId:"disp-api-1",revision,
+    proofs:[{id:"schema",task,contractSeq,attempt:1,sha,verification:"Verified the new endpoint"}]
+  });
+  assert(partial.ok,JSON.stringify(partial));
+  const premature=await runtimeRef.reportSupervisor({
+    id:"premature",kind:"supervisor_report",project:backend.slug,seat:"lead",submitter:"lead-backend",
+    message:"Premature",outcome:"complete",dispatchId:"disp-api-1",revision
+  });
+  assert(!premature.ok && premature.message.includes("consumer"));
+  assert.equal(readDispatchDeps(stateDir,"acme").dispatches["disp-mob-1"]?.status,"waiting");
   const reportOk = await runtimeRef.reportSupervisor({
     id: "rep-api-1",
     kind: "supervisor_report",
     project: backend.slug,
     message: "Added GET /v2/users",
     dispatchId: "disp-api-1",
+    seat:"lead", submitter:"lead-backend",
+    revision: readDispatchDeps(stateDir, "acme").dispatches["disp-api-1"]!.mailId,
+    proofs: [{ id: "consumer", verification: "Inspected the updated contract and confirmed the expected schema." }],
     outcome: "complete",
   } as SpoolSupervisorReportRequest);
   assert.equal(reportOk.ok, true);
@@ -410,7 +443,7 @@ test("Cross-repo waitFor queue, Contract Handoff Digest release, fail-closed blo
 
   const sentCountBeforeFailReport = sent.length;
   await runtimeRef.reportSupervisor({
-    id: "rep-api-2",
+    id: "rep-api-2", seat:"lead", submitter:"lead-backend",
     kind: "supervisor_report",
     project: backend.slug,
     message: "Completed partial auth work",

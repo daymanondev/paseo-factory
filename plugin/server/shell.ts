@@ -15,6 +15,7 @@
  * exec-time net for PATH-resolved dangerous git (the ask-time net is the
  * choke in `plugin/server/choke.ts`).
  */
+import { HOST_EXECUTABLES } from "./core/process-policy.ts";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
@@ -169,7 +170,7 @@ export function ensureGitShim(stateDir: string, pluginDir: string, nodeBinary: s
     nodeBinary,
   });
   const execShimScript = join(scriptDir, "exec-shim.mjs");
-  for (const tool of ["pkill", "kill", "killall", "paseo", "gh", "npm", "npx", "pnpm", "yarn", "bun", "agy", "copilot"] as const) {
+  for (const tool of ["pkill", "kill", "killall", "paseo", "gh", ...HOST_EXECUTABLES, "agy", "copilot"] as const) {
     ensureGeneratedWrapper({
       target: join(binDir, tool),
       script: execShimScript,

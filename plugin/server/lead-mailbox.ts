@@ -1,3 +1,6 @@
+import { recordShadowPair } from "./shadow-pair.ts";
+import { deliveryIndex, supervisorIndex, requirementPage, reviewRequirements } from "./requirements.ts";
+import { requirementDir } from "./core/requirement-source.ts";
 import { screenshotDecision } from "./screenshot-decision.ts";
 import { prepareOpenDesignDispatch } from "./core/open-design/open-design-link.ts";
 import { resolveProjectHelperMcpRoster } from "./core/helper-mcp-sync.ts";
@@ -101,7 +104,7 @@ import {
 import type { ProductRegistration } from "./core/products.ts";
 import { withProductIngressLock } from "./core/product-ingress-lock.ts";
 import { buildKickoffProductTopology, buildLinkedSiblingManifest } from "./core/product-contracts.ts";
-import { attachDispatchMailId, readDispatchDeps, type ContractHandoffDigest } from "./core/product-dispatch-deps.ts";
+import { attachDispatchMailId, readDispatchDeps } from "./core/product-dispatch-deps.ts";
 import { FactoryError } from "./core/errors.ts";
 import { loadLanes, normalizeLanesWithProviders, parseLane, saveLanes } from "./core/lanes.ts";
 import { buildSeatKickoffPacket, summarizeActiveStoreRelease } from "./core/preflight.ts";
@@ -1433,7 +1436,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     const rawBody = pendingHandoff !== undefined ? (mailPrompt === "" ? pendingHandoff : `${pendingHandoff}\n\n${mailPrompt}`) : mailPrompt;
     const body = topologyDeltaHeader !== undefined ? (rawBody === "" ? topologyDeltaHeader : `${topologyDeltaHeader}\n\n${rawBody}`) : rawBody;
     const prompt = await prependKickoffPacketIfFirstTurn("lead", slug, lead, body, daemon);
-    await daemon.agents.ref(lead.id).send(prompt);
+    await daemon.agents.ref(lead.id).send(deliveryIndex(mailboxPath(slug),slug) + prompt);
     if (product !== undefined && product.topologyRevision !== reg?.deliveredTopologyRevision) {
       inFlightTopologyRevisionByAgentId.set(lead.id, product.topologyRevision);
     }
@@ -1556,7 +1559,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
         ? `${baseBatch}\n\n${SUPERVISOR_COMPACTION_SAFE_STORE_RELEASE_REMINDER}`
         : baseBatch;
     const prompt = await prependKickoffPacketIfFirstTurn("supervisor", slug, supervisor, batch, daemon);
-    await daemon.agents.ref(supervisor.id).send(prompt);
+    await daemon.agents.ref(supervisor.id).send(deliveryIndex(mailboxPath(slug),slug,true) + prompt);
     if (isFirstTurn) {
       failedFirstTurnAgentIds.delete(supervisor.id);
       kickoffSentAgentIds.add(supervisor.id);
@@ -1622,7 +1625,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
         ? `${baseBatch}\n\n${SUPERVISOR_COMPACTION_SAFE_STORE_RELEASE_REMINDER}`
         : baseBatch;
     const prompt = await prependKickoffPacketIfFirstTurn("supervisor", product.primaryProject, supervisor, batch, daemon);
-    await daemon.agents.ref(supervisor.id).send(prompt);
+    await daemon.agents.ref(supervisor.id).send(supervisorIndex(deps.stateDir,product.primaryProject,product) + prompt);
     if (isFirstTurn) {
       failedFirstTurnAgentIds.delete(supervisor.id);
       kickoffSentAgentIds.add(supervisor.id);
@@ -2744,6 +2747,8 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
         if (!ensured.ok) return ensured;
         if (beforePump !== undefined) {
           await beforePump();
+          if (!stillCurrent(slug, "lead dispatch"))
+            return {ok:false,code:"project-rotated",error:"Seats rotated during dispatch"};
         }
         const from = request.from ?? "owner";
         if (request.release !== undefined && from !== "peer") {
@@ -2779,11 +2784,12 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
         const kind = from === "peer" ? "peer_challenge" : "directive";
         const queued = queueMail(slug, {
           ...(from === "peer" ? { to: "lead" as const } : {}),
-          ...(gatedDispatchId !== undefined ? { requestId: `product-dispatch:${gatedDispatchId}`, dispatchId: gatedDispatchId } : {}),
+          ...(gatedDispatchId !== undefined ? { requestId: `product-dispatch:${gatedDispatchId}`, dispatchId: gatedDispatchId } : {requestId: "dispatch:"+request.id}),
           from,
           kind,
           ...(from === "peer" && blockerTask !== undefined ? { task: blockerTask } : {}),
           ...(isStoreReleaseDispatch ? { storeRelease: true } : {}),
+          ...(effectiveMessage !== request.message ? {directiveText: request.message} : {}),
           text: effectiveMessage,
         });
         return { ok: true, agentId: ensured.agentId, mailId: queued.mailId };
@@ -2872,6 +2878,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
             kind: "directive",
             fromProject: slug,
             text: request.message,
+            requestId:"owner:"+slug+":"+request.id,
           },
           slug,
         );
@@ -2928,6 +2935,7 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
         to: "supervisor",
         from: "owner",
         kind: "directive",
+        requestId:"owner:"+request.id,
         text: request.message,
       });
       return { ok: true, mailId: queued.mailId };
@@ -2969,17 +2977,49 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
     const target = resolveTargetProject(request, "supervisor report");
     if (!target.ok) return target;
     const { root, slug } = target;
-    const ext = request as SpoolSupervisorReportRequest & {
-      dispatchId?: string;
-      outcome?: "complete" | "blocked" | "needs_human";
-      contractDigest?: Partial<Omit<ContractHandoffDigest, "fromProject" | "recordedAt">>;
-    };
     const product = supervisorProductOf(slug);
+    const refuse = (error:unknown) => ({id:request.id,ok:false as const,code:"requirements-not-ready",message:messageOf(error)});
+    const authorize = () => {
+      const reg=readProjectRegistration(deps.stateDir,slug);
+      const sender=request.submitter;
+      const link=sender ? readCorrelations(deps.stateDir).findLast(r=>r.correlationId===sender || r.agentId===sender) : undefined;
+      const agent=link?.agentId ?? sender;
+      const supervisor=request.requirements!==undefined && request.seat==="supervisor";
+      const registered=supervisor ? product?.supervisor ?? reg?.supervisor : reg?.lead;
+      if(!agent || (!supervisor && request.seat!=="lead") ||
+         (registered ? agent!==registered : !link || link.role!==request.seat || link.projectSlug!==slug) ||
+         (!supervisor && (request.projectSlug && request.projectSlug!==slug || link && link.projectSlug!==slug)))
+        throw Error("Current Project seat required");
+    };
+    const verifyCompletion = () => {
+      authorize();
+      reviewRequirements({stateDir:deps.stateDir,slug,root,events:projectOwnAndTaskEventsOf(slug,root)},
+        request.dispatchId,request.revision,request.proofs,request.outcome==="complete");
+    };
+    try {
+      if(request.requirements!==undefined) {
+        authorize();
+        if(request.requirements.shadowPair!==undefined){
+          if(request.seat!=="lead") return refuse(Error("Only the Lead may propose a pair"));
+          return {id:request.id,ok:true,summary:JSON.stringify(recordShadowPair(
+            {stateDir:deps.stateDir,slug,root,events:projectOwnAndTaskEventsOf(slug,root)},request.requirements.shadowPair))};
+        }
+        return {id:request.id,ok:true,summary:JSON.stringify(requirementPage(mailboxPath(slug),request.requirements))};
+      }
+      if(request.outcome==="complete" || request.proofs!==undefined || request.outcome==="blocked" || request.outcome==="needs_human") authorize();
+      if(request.proofs!==undefined && request.outcome!=="complete"){
+        if(product){
+          const node=readDispatchDeps(deps.stateDir,product.slug).dispatches[request.dispatchId??""];
+          if(node?.targetProject!==slug || node.status!=="dispatched" || node.mailId!==request.revision) throw Error("No matching active Product dispatch");
+        }
+        verifyCompletion();
+      }
+    } catch(e) {return refuse(e);}
     if (product !== undefined) {
       const depsFile = readDispatchDeps(deps.stateDir, product.slug);
       const matchingActive = Object.values(depsFile.dispatches).filter((node) => {
         if (node.status !== "dispatched") return false;
-        if (ext.dispatchId !== undefined) return node.dispatchId === ext.dispatchId;
+        if (request.dispatchId !== undefined) return node.targetProject===slug && node.dispatchId === request.dispatchId;
         return node.targetProject === slug;
       });
       const sinceTs = matchingActive.reduce<string | undefined>((earliest, node) => {
@@ -3002,6 +3042,25 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
         return touchedTasks.has(t.task);
       });
 
+      if(request.dispatchId && !matchingActive.length && request.outcome && request.outcome!=="progress")
+        return refuse(Error("No matching active Product dispatch"));
+      try {
+        if (deps.productService !== undefined) {
+          const result=await deps.productService.handleSupervisorReport({
+            verifyCompletion,
+            productSlug: product.slug,
+            projectSlug: slug,
+            projectRoot: root,
+            message: request.message,
+            ...(request.dispatchId !== undefined ? { dispatchId: request.dispatchId } : {}),
+            ...(request.outcome !== undefined ? { outcome: request.outcome } : {}),
+            ...(request.contractDigest !== undefined ? { contractDigest: request.contractDigest } : {}),
+            hasUnresolvedNeedsHuman,
+          });
+          if(request.outcome==="complete" && !result.settledIds.includes(request.dispatchId??""))
+            return refuse(Error("Product dispatch was not settled"));
+        } else if(request.outcome==="complete") return refuse(Error("Product service unavailable"));
+      } catch(e) { return refuse(e); }
       const laneOutcome = await productLane(product.slug, async (): Promise<{ ok: true; mailId: string }> => {
         const queued = queueProductMail(
           product.slug,
@@ -3010,26 +3069,16 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
             from: "lead",
             kind: "report",
             fromProject: slug,
-            ...(ext.dispatchId !== undefined ? { dispatchId: ext.dispatchId } : {}),
+            ...(request.dispatchId !== undefined ? { dispatchId: request.dispatchId } : {}),
             text: request.message,
+            requestId:"report:"+slug+":"+request.id,
+            reportOutcome:request.outcome??"progress",reportRevision:request.revision,
           },
           slug,
         );
         return { ok: true, mailId: queued.mailId };
       });
       const { mailId } = laneOutcome;
-      if (deps.productService !== undefined) {
-        await deps.productService.handleSupervisorReport({
-          productSlug: product.slug,
-          projectSlug: slug,
-          projectRoot: root,
-          message: request.message,
-          ...(ext.dispatchId !== undefined ? { dispatchId: ext.dispatchId } : {}),
-          ...(ext.outcome !== undefined ? { outcome: ext.outcome } : {}),
-          ...(ext.contractDigest !== undefined ? { contractDigest: ext.contractDigest } : {}),
-          hasUnresolvedNeedsHuman,
-        });
-      }
       await pumpProductSupervisor(product.slug);
       const routed = await liveProductSupervisorAgent(resolveDaemon(), product).catch(() => undefined);
       return routed === undefined
@@ -3050,10 +3099,16 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
           };
     }
     const laneOutcome = await projectLane(slug, async (): Promise<{ ok: true; mailId: string } | { ok: false; code: string; error: string }> => {
+      if(request.outcome==="complete") {
+        try { verifyCompletion(); }
+        catch(e) { return {ok:false,code:"requirements-not-ready",error:messageOf(e)}; }
+      }
       const queued = queueMail(slug, {
         to: "supervisor",
         from: "lead",
         kind: "report",
+        requestId:"report:"+request.id,
+        reportOutcome:request.outcome??"progress",reportRevision:request.revision,dispatchId:request.dispatchId,
         text: request.message,
       });
       return { ok: true, mailId: queued.mailId };
@@ -3685,9 +3740,9 @@ export function createLeadMailRuntime(deps: LeadMailRuntimeDeps): LeadMailRuntim
    */
   const rotateProjectMailbox = (slug: string): void => {
     clearSeatRuntime(slug);
-    for (const path of [mailboxPath(slug), join(projectStateDir(deps.stateDir, slug), "lead-handoff.md"), extractionPath(slug)]) {
+    for (const path of [requirementDir(mailboxPath(slug)), mailboxPath(slug), join(projectStateDir(deps.stateDir, slug), "lead-handoff.md"), extractionPath(slug)]) {
       try {
-        rmSync(path, { force: true });
+        rmSync(path, { force: true, recursive: path===requirementDir(mailboxPath(slug)) });
       } catch (err) {
         log(`lead-mailbox: could not drop ${path} on rotate (${messageOf(err)})`);
       }
@@ -4609,7 +4664,8 @@ function renderMailPrompt(items: readonly LeadMailItem[]): string {
 export function renderSupervisorMailBatch(items: readonly LeadMailItem[]): string {
   const lines: string[] = [`# Supervisor mailbox — ${items.length} item${items.length === 1 ? "" : "s"}`, ""];
   for (const [index, item] of items.entries()) {
-    const projectTag = item.fromProject === undefined ? "" : ` [${item.fromProject}]`;
+    const projectTag = (item.fromProject === undefined ? "" : ` [${item.fromProject}]`) +
+      (item.reportOutcome===undefined ? "" : ` [${item.reportOutcome}${item.dispatchId?" "+item.dispatchId:""}]`);
     lines.push(`${index + 1}. ${item.kind} from ${item.from}${projectTag}${item.task === undefined ? "" : ` (task ${item.task})`}`);
     lines.push(item.text);
   }

@@ -407,7 +407,10 @@ export interface SpoolSupervisorReportRequest {
   workspace?: string;
   message: string;
   dispatchId?: string;
-  outcome?: "complete" | "blocked" | "needs_human";
+  outcome?: "progress" | "complete" | "blocked" | "needs_human";
+  revision?: string;
+  proofs?: unknown[];
+  requirements?: Record<string,unknown>;
   contractDigest?: SpoolSupervisorReportContractDigest;
   submitter?: string;
   seat?: SpoolSeat;
@@ -1441,7 +1444,10 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
         ...projectSlugField,
       };
     }
-    if (req.outcome !== undefined && req.outcome !== "complete" && req.outcome !== "blocked" && req.outcome !== "needs_human") {
+    if (req.revision !== undefined && typeof req.revision !== "string") return undefined;
+    if (req.proofs !== undefined && !Array.isArray(req.proofs)) return undefined;
+    if (req.requirements !== undefined && (!req.requirements || typeof req.requirements !== "object" || Array.isArray(req.requirements))) return undefined;
+    if (req.outcome !== undefined && req.outcome !== "progress" && req.outcome !== "complete" && req.outcome !== "blocked" && req.outcome !== "needs_human") {
       return undefined;
     }
     let contractDigest: SpoolSupervisorReportContractDigest | undefined;
@@ -1467,6 +1473,9 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
     return {
       id: req.id,
       kind: "supervisor_report",
+      ...(req.requirements !== undefined ? {requirements:req.requirements as Record<string,unknown>} : {}),
+      ...(req.revision !== undefined ? {revision:req.revision} : {}),
+      ...(req.proofs !== undefined ? {proofs:req.proofs} : {}),
       ...(req.project === undefined ? {} : { project: req.project }),
       ...(req.workspace === undefined ? {} : { workspace: req.workspace }),
       message: req.message,
@@ -1987,6 +1996,14 @@ export function parseSpoolRequest(body: unknown): SpoolRequest | undefined {
 
 function resolveDaemonArg(daemon?: SurfaceDaemonApi | (() => SurfaceDaemonApi | undefined)): SurfaceDaemonApi | undefined {
   return typeof daemon === "function" ? daemon() : daemon;
+}
+
+function matchesReleaseLead(stateDir:string, slug:string, request:{projectSlug?:string; submitter?:string}):boolean {
+  const sender = request.submitter;
+  const bound = sender ? readCorrelations(stateDir).findLast(r => r.correlationId === sender || r.agentId === sender) : undefined;
+  const current = readProjectRegistration(stateDir, slug)?.lead;
+  return (!bound || bound.projectSlug === slug) && (!current || current === (bound?.agentId ?? sender)) &&
+    (!request.projectSlug || request.projectSlug === slug);
 }
 
 async function resolveEffectiveSeat(
@@ -5382,6 +5399,8 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
           message: "release requires a registered Project workspace",
         };
       }
+      if (effectiveSeat === "lead" && !matchesReleaseLead(factory.stateDir, target.projectSlug, request))
+        return {id:request.id, ok:false, code:"cross-project-refused", message:"Only the current Lead of this Project can request this action"};
       if (request.action === "checkpoint") {
         if (effectiveSeat !== "lead" || !gateQueue) throw new FactoryError("lead-required", "Use the Lead seat with the Desktop Gate queue.");
         const registered = readProjectRegistration(factory.stateDir, target.projectSlug);
@@ -5434,6 +5453,8 @@ async function handleAdmittedSpoolRequest(factory: Factory, request: SpoolReques
           message: "store-release requires a registered Project workspace",
         };
       }
+      if (effectiveSeat === "lead" && !matchesReleaseLead(factory.stateDir, target.projectSlug, request))
+        return {id:request.id, ok:false, code:"cross-project-refused", message:"Only the current Lead of this Project can request this action"};
       const paseoHome = resolveSpoolPaseoHome(factory.stateDir, home);
       if (isPlayAction(request.action)) {
         const data = await playOperationProject({

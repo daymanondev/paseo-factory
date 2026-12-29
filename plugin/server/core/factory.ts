@@ -1312,7 +1312,7 @@ export function createFactory(options: FactoryOptions): Factory {
       mechanical,
     };
 
-    ledger.append({
+    const claim = ledger.append({
       event: "claim_reported",
       task,
       attempt,
@@ -1321,19 +1321,35 @@ export function createFactory(options: FactoryOptions): Factory {
       ...(mechanical === undefined ? {} : { mechanical }),
       ...(agent === undefined || agent.trim() === "" ? {} : { agent }),
     });
-    ledger.append({ event: "gate_started", task, attempt, cmd: contract.gate });
+    // A daemon queue entry can spend time behind a different Project's
+    // host execution. Start the Gate clock only when verification begins.
+    let started = false;
+    const beginGate = () => {
+      if (started) return;
+      const current = attemptEvents(epochEventsFor(ledger, task), attempt);
+      if (!current.some(e => e.seq === claim.seq && e.event === "claim_reported") ||
+          current.some(e => e.event === "gate_finished" || e.event === "report_written")) {
+        throw new FactoryError("invalid-claim", "Gate admission no longer belongs to this open attempt");
+      }
+      ledger.append({ event: "gate_started", task, attempt, cmd: contract.gate });
+      started = true;
+    };
+    const finishPreflight = (...args: Parameters<typeof finish>) => {
+      beginGate();
+      return finish(...args);
+    };
 
     // Station 1 — the claimed commit must exist as one full object.
     const resolved = await resolveClaimedCommit(executionDir, claimedSha);
     if (!resolved.ok) {
-      return finish(finishCtx, attempt, { exit: null, verdict: "red", note: resolved.reason, timedOut: false }, undefined, watchContext());
+      return finishPreflight(finishCtx, attempt, { exit: null, verdict: "red", note: resolved.reason, timedOut: false }, undefined, watchContext());
     }
 
     // Read-only synthetic empty Gate (ADR 0054 §2).
     if (isReadOnlyPeerDisposition(contract.disposition) && contract.gate.trim() === "") {
       const clean = await checkCleanAt(executionDir, resolved.full);
       if (!clean.ok) {
-        return finish(
+        return finishPreflight(
           finishCtx,
           attempt,
           { exit: null, verdict: "red", note: `dirty-worktree-before-gate: ${clean.reason}`, timedOut: false },
@@ -1344,7 +1360,7 @@ export function createFactory(options: FactoryOptions): Factory {
       if (contract.base !== undefined) {
         const diff = await changedFiles(executionDir, contract.base, resolved.full);
         if (!diff.ok) {
-          return finish(
+          return finishPreflight(
             finishCtx,
             attempt,
             { exit: null, verdict: "red", note: `memory fence check failed: ${diff.reason}`, timedOut: false },
@@ -1354,7 +1370,7 @@ export function createFactory(options: FactoryOptions): Factory {
         }
         const fenced = diff.files.filter((file) => (MEMORY_FILES as readonly string[]).includes(file));
         if (fenced.length > 0) {
-          return finish(
+          return finishPreflight(
             finishCtx,
             attempt,
             {
@@ -1370,7 +1386,7 @@ export function createFactory(options: FactoryOptions): Factory {
           );
         }
       }
-      return finish(
+      return finishPreflight(
         finishCtx,
         attempt,
         {
@@ -1388,7 +1404,7 @@ export function createFactory(options: FactoryOptions): Factory {
     // Station 2 — clean tree, HEAD at the claimed commit, before the gate.
     const before = await checkCleanAt(executionDir, resolved.full);
     if (!before.ok) {
-      return finish(
+      return finishPreflight(
         finishCtx,
         attempt,
         {
@@ -1409,6 +1425,11 @@ export function createFactory(options: FactoryOptions): Factory {
     let result: GateResult;
     try {
       result = reused ?? await runGate({
+        beforeLaunch: async () => {
+          const admitted = await checkCleanAt(executionDir, resolved.full);
+          beginGate();
+          if (!admitted.ok) throw Error("Workspace changed while awaiting host execution: " + admitted.reason);
+        },
         cmd: contract.gate,
         cwd: executionDir,
         ...(contract.artifact.trim() === "" ? {} : { artifact: contract.artifact }),
@@ -1431,6 +1452,7 @@ export function createFactory(options: FactoryOptions): Factory {
     if (result.abortedOnShutdown || shutdownSignal?.aborted) {
       return undefined;
     }
+    beginGate(); // Reused report, queued cancellation or launch refusal.
     if (result.cancelled) {
       return finish(finishCtx, attempt, result, resolved.full, watchContext());
     }
